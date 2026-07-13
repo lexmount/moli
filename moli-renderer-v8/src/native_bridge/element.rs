@@ -549,8 +549,8 @@ pub(super) use global_attributes::{
     table_cell_axis_getter_function, table_cell_headers_getter_function,
     table_cell_no_wrap_getter_function, table_cell_no_wrap_setter_function,
     table_cell_scope_getter_function, table_ch_getter_function, table_ch_off_getter_function,
-    table_col_span_getter_function, table_col_span_setter_function, table_v_align_getter_function,
-    unsigned_long_reflection_setter_function, usv_string_reflection_setter_function,
+    table_v_align_getter_function, unsigned_long_reflection_setter_function,
+    usv_string_reflection_setter_function,
 };
 use html_elements::{
     body_background_getter_function, body_background_setter_function, li_value_getter_function,
@@ -562,6 +562,7 @@ use html_elements::{
     table_caption_setter_function, table_cell_col_span_getter_function,
     table_cell_col_span_setter_function, table_cell_index_getter_function,
     table_cell_row_span_getter_function, table_cell_row_span_setter_function,
+    table_col_span_getter_function, table_col_span_setter_function,
     table_create_caption_callback, table_create_t_body_callback, table_create_t_foot_callback,
     table_create_t_head_callback, table_delete_caption_callback, table_delete_row_callback,
     table_delete_t_foot_callback, table_delete_t_head_callback, table_insert_row_callback,
