@@ -670,59 +670,6 @@ fn set_html_unsigned_long_attribute_for_receiver<'s>(
     set_reflected_attribute(scope, runtime_ptr, handle, content_attr, &value.to_string());
 }
 
-pub(super) fn table_span_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    name: &str,
-    min: u32,
-    max: u32,
-) -> u32 {
-    runtime
-        .dom_host()
-        .dom()
-        .element(handle)
-        .and_then(|element| element.attribute(name))
-        .and_then(parse_non_negative_integer)
-        .map(|value| value.clamp(min, max))
-        .unwrap_or(1)
-}
-
-pub(in crate::native_bridge) fn table_col_span_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        return;
-    };
-    rv.set_uint32(table_span_value(
-        unsafe { &*runtime_ptr },
-        handle,
-        "span",
-        1,
-        1000,
-    ));
-}
-
-pub(in crate::native_bridge) fn table_col_span_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    set_html_unsigned_long_attribute_for_receiver(
-        scope,
-        args.this(),
-        "span",
-        args.get(0),
-        1,
-        "HTMLTableColElement",
-        "span",
-    );
-    rv.set_undefined();
-}
-
 pub(in crate::native_bridge) fn html_download_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1158,6 +1105,18 @@ pub(in crate::native_bridge) fn null_to_empty_dom_string_reflection_setter_funct
     if let Some(descriptor) =
         NullToEmptyDomStringReflection::descriptor_from_callback_data(scope, args.data())
     {
+        if let Some(local_name) = descriptor.html_local_name
+            && html_element_setter_receiver(
+                scope,
+                args.this(),
+                descriptor.interface,
+                descriptor.member,
+                local_name,
+            )
+            .is_none()
+        {
+            return;
+        }
         set_dom_string_treat_null_as_empty_on_object(
             scope,
             args.this(),
@@ -1655,12 +1614,11 @@ fn canonical_scope_value(raw: &str) -> &'static str {
 // ---------- Unsigned-long content attribute reflections ----------
 //
 // Each parses the content attribute via the HTML "non-negative integer
-// parsing rules" (leading whitespace skipped, leading digits consumed) and
-// returns the parsed value (clamped to [0, u32::MAX] then narrowed to i32 for
-// the IDL `unsigned long`). When the attribute is missing or unparseable the
-// attribute-specific default applies.
+// parsing rules" (leading whitespace skipped, leading digits consumed).
+// Attribute-specific reflection code decides whether to apply the signed
+// 31-bit boundary or a narrower getter clamp.
 
-fn parse_non_negative_integer(value: &str) -> Option<u32> {
+pub(in crate::native_bridge::element) fn parse_non_negative_integer(value: &str) -> Option<u32> {
     // Per HTML "rules for parsing non-negative integers": skip leading ASCII
     // whitespace, then consume leading ASCII digits. Out-of-range results
     // saturate at u32::MAX rather than falling back to the attribute default
@@ -2642,8 +2600,19 @@ pub(in crate::native_bridge) fn node_tab_index_setter_function<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::canonical_dir_value;
+    use super::{canonical_dir_value, parse_non_negative_integer};
     use crate::dom::forms::parse_html_integer_prefix;
+
+    #[test]
+    fn parses_html_non_negative_integer_including_minus_zero() {
+        assert_eq!(parse_non_negative_integer(""), None);
+        assert_eq!(parse_non_negative_integer("\u{b}7"), None);
+        assert_eq!(parse_non_negative_integer(" +7tail"), Some(7));
+        assert_eq!(parse_non_negative_integer("-0"), Some(0));
+        assert_eq!(parse_non_negative_integer("-00tail"), Some(0));
+        assert_eq!(parse_non_negative_integer("-1"), None);
+        assert_eq!(parse_non_negative_integer("4294967296"), Some(u32::MAX));
+    }
 
     #[test]
     fn parses_tab_index_attribute_like_html_signed_integer() {
