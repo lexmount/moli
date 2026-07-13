@@ -1744,3 +1744,72 @@ fn implicit_html_children_are_created_in_the_containing_document() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn table_legacy_dom_string_reflectors_use_owner_prototype() {
+    let mut vm = new_storage_test_vm("https://table-legacy-dom-string-reflectors.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const assert = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
+  const throwsTypeError = callback => {
+    try {
+      callback();
+      return false;
+    } catch (error) {
+      return error instanceof TypeError;
+    }
+  };
+  const cases = [
+    ["frame", "frame", false],
+    ["rules", "rules", false],
+    ["summary", "summary", false],
+    ["cellPadding", "cellpadding", true],
+    ["cellSpacing", "cellspacing", true]
+  ];
+  const detachedDocument = document.implementation.createHTMLDocument("");
+
+  for (const [name, attribute, nullAsEmpty] of cases) {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLTableElement.prototype, name);
+    assert(!!descriptor, `${name} descriptor missing`);
+    assert(typeof descriptor.get === "function", `${name} getter`);
+    assert(typeof descriptor.set === "function", `${name} setter`);
+    assert(descriptor.enumerable === true, `${name} enumerable`);
+    assert(descriptor.configurable === true, `${name} configurable`);
+    assert(!own(HTMLElement.prototype, name), `${name} should not be on HTMLElement.prototype`);
+
+    for (const [doc, label] of [[document, "live"], [detachedDocument, "detached"]]) {
+      const table = doc.createElement("table");
+      assert(!own(table, name), `${label}.${name} should not be own before set`);
+      assert(table[name] === "", `${label}.${name} missing-value default`);
+      table[name] = { toString: () => `${name}-value` };
+      assert(table[name] === `${name}-value`, `${label}.${name} getter`);
+      assert(table.getAttribute(attribute) === `${name}-value`, `${label}.${name} attribute`);
+      table[name] = null;
+      const expectedNull = nullAsEmpty ? "" : "null";
+      assert(table[name] === expectedNull, `${label}.${name} null getter`);
+      assert(table.getAttribute(attribute) === expectedNull, `${label}.${name} null attribute`);
+      assert(!own(table, name), `${label}.${name} should stay inherited after set`);
+      assert(delete table[name], `${label}.${name} delete`);
+      assert(!own(table, name), `${label}.${name} should stay inherited after delete`);
+      assert(table[name] === expectedNull, `${label}.${name} after delete`);
+    }
+
+    for (const receiver of [document.createElement("div"), {}]) {
+      assert(throwsTypeError(() => descriptor.get.call(receiver)), `${name} getter receiver`);
+      assert(throwsTypeError(() => descriptor.set.call(receiver, "wrong")), `${name} setter receiver`);
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("table legacy DOMString reflectors should evaluate");
+
+    assert_eq!(result, "ok");
+}
