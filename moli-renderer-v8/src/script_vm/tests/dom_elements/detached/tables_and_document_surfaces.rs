@@ -197,6 +197,25 @@ fn detached_table_structural_accessors_use_owner_prototypes() {
     assert(secondCell.colSpan === 1000 && secondCell.getAttribute("colspan") === "2000", `${label}.colSpan clamp`);
     assert(secondCell.rowSpan === 1 && secondCell.getAttribute("rowspan") === "1", `${label}.rowSpan clamp`);
 
+    firstCell.setAttribute("colspan", "4294967296");
+    firstCell.setAttribute("rowspan", "2147483648");
+    assert(firstCell.colSpan === 1000, `${label}.colSpan large content clamp`);
+    assert(firstCell.rowSpan === 65534, `${label}.rowSpan large content clamp`);
+    firstCell.setAttribute("rowspan", "-0");
+    assert(firstCell.rowSpan === 0, `${label}.rowSpan minus-zero content`);
+    firstCell.colSpan = "-0";
+    assert(firstCell.getAttribute("colspan") === "0" && firstCell.colSpan === 1, `${label}.colSpan zero setter`);
+    firstCell.colSpan = 1001;
+    assert(firstCell.getAttribute("colspan") === "1001" && firstCell.colSpan === 1000, `${label}.colSpan setter clamp`);
+    firstCell.rowSpan = 65535;
+    assert(firstCell.getAttribute("rowspan") === "65535" && firstCell.rowSpan === 65534, `${label}.rowSpan setter clamp`);
+    firstCell.colSpan = 2147483648;
+    firstCell.rowSpan = 4294967295;
+    assert(firstCell.getAttribute("colspan") === "1" && firstCell.colSpan === 1, `${label}.colSpan setter default`);
+    assert(firstCell.getAttribute("rowspan") === "1" && firstCell.rowSpan === 1, `${label}.rowSpan setter default`);
+    firstCell.colSpan = 7;
+    firstCell.rowSpan = 0;
+
     for (const [element, names, elementLabel] of [
       [tbody, ["rows"], "tbody"],
       [firstRow, ["rowIndex", "sectionRowIndex", "cells"], "firstRow"],
@@ -365,6 +384,14 @@ fn table_legacy_alignment_accessors_use_owner_prototypes() {
     if (!condition) throw new Error(message);
   };
   const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
+  const throwsTypeError = callback => {
+    try {
+      callback();
+      return false;
+    } catch (error) {
+      return error instanceof TypeError;
+    }
+  };
   const accessor = (prototype, name) => {
     const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
     assert(!!descriptor, `${name} descriptor missing`);
@@ -460,10 +487,21 @@ fn table_legacy_alignment_accessors_use_owner_prototypes() {
     element.span = 1002;
     assert(element.getAttribute("span") === "1002", `${label}.span large attr`);
     assert(element.span === 1000, `${label}.span large canonical`);
+    element.setAttribute("span", "4294967296");
+    assert(element.span === 1000, `${label}.span large content clamp`);
+    element.span = 2147483648;
+    assert(element.getAttribute("span") === "1", `${label}.span setter default attr`);
+    assert(element.span === 1, `${label}.span setter default`);
     element.setAttribute("span", "invalid");
     assert(element.span === 1, `${label}.span invalid canonical`);
     assert(delete element.span, `${label}.span delete`);
     assert(!own(element, "span"), `${label}.span should stay inherited`);
+  }
+
+  const spanDescriptor = Object.getOwnPropertyDescriptor(HTMLTableColElement.prototype, "span");
+  for (const receiver of [document.createElement("div"), document.createElement("td"), {}]) {
+    assert(throwsTypeError(() => spanDescriptor.get.call(receiver)), "span getter receiver");
+    assert(throwsTypeError(() => spanDescriptor.set.call(receiver, 2)), "span setter receiver");
   }
   return "ok";
 })()
