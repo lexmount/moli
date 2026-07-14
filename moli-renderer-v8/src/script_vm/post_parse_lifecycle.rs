@@ -937,6 +937,10 @@ impl ScriptVm {
         report: &mut ScriptExecutionReport,
         work: Vec<PostParsePageOwnedWork>,
     ) -> PostParseLifecycleRound {
+        if !self.document_runtime.dom_content_loaded_dispatched() {
+            self.document_runtime
+                .clear_classic_defer_timer_schedule_ranges();
+        }
         let queue_stats = post_parse_lifecycle_queue_stats(&work);
         self.queue_initial_connected_style_loads_for_current_owner();
         self.document_runtime.drain_document_processing_wakes();
@@ -1791,6 +1795,12 @@ impl ScriptVm {
     ) -> PostParseProcessingStep {
         let action = PostParseProcessingAction::from_document_processing_action(action);
         if action.work.is_domcontentloaded_task()
+            && self.document_runtime.has_ready_timeout_queued_by_classic_defer_script()
+        {
+            page_task_queue.enqueue_front_post_parse_work_preserving_order([action.work]);
+            return PostParseProcessingStep::TimerQueuedByClassicDeferBeforeDomContentLoaded;
+        }
+        if action.work.is_domcontentloaded_task()
             && let Some(owner) = action.work.main_document_lifecycle_owner()
             && self
                 ._context_host
@@ -1867,6 +1877,11 @@ impl ScriptVm {
                     return Ok(PostParseLifecycleAdvance::PageOwnedTask(Box::new(
                         execution.into_page_owned_task(),
                     )));
+                }
+                PostParseProcessingStep::TimerQueuedByClassicDeferBeforeDomContentLoaded => {
+                    return Ok(
+                        PostParseLifecycleAdvance::TimerQueuedByClassicDeferBeforeDomContentLoaded,
+                    );
                 }
                 PostParseProcessingStep::NeedsContinuation => {
                     return Ok(PostParseLifecycleAdvance::NeedsContinuation);
