@@ -1,5 +1,3 @@
-use dom::ElementState as StyloElementState;
-
 use crate::{
     document_runtime::DomHandle,
     dom_presentation::is_details_content_child,
@@ -10,6 +8,7 @@ use crate::{
     util::{v8_string, v8str},
     webidl,
 };
+use dom::ElementState as StyloElementState;
 
 use super::super::{
     PageScriptHost, node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,

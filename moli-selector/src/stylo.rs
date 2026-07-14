@@ -12,6 +12,15 @@ use crate::{
     dom::{NodeId, native::DomHost},
 };
 
+/// Returns the shadow-including descendants whose heading levels can depend
+/// on `root`'s heading attributes, including both shadow and light children.
+pub fn stylo_heading_descendants(
+    host: &DomHost,
+    root: NodeId,
+) -> impl Iterator<Item = NodeId> + '_ {
+    query::heading_descendants(host, root)
+}
+
 mod atoms;
 mod invalidation;
 mod layout_context;
