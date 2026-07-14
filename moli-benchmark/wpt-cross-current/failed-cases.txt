@@ -2470,7 +2470,6 @@ html/semantics/the-button-element/command-and-commandfor/on-popover-behavior.htm
 html/semantics/the-button-element/command-and-commandfor/source-attribute-retargeting.html
 html/semantics/the-button-element/command-and-commandfor/toggleevent-source-attribute-retargeting.html
 html/syntax/charset/inheritance-bogus-meta.html
-html/syntax/parsing/DOMContentLoaded-defer.html
 html/syntax/parsing/cdata-in-integration-point-fragment.html
 html/syntax/parsing/html5lib_webkit02.html?run_type=uri
 html/syntax/parsing/html5lib_webkit02.html?run_type=write

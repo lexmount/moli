@@ -17,6 +17,7 @@ pub(crate) enum PreparedScriptFinishBehavior {
 
 pub(crate) enum PostParseLifecycleAdvance {
     PageOwnedTask(Box<PostParsePageOwnedTask>),
+    TimerQueuedByClassicDeferBeforeDomContentLoaded,
     NeedsContinuation,
     AwaitProgress,
     Complete(PostParseLifecycleCompletionAction),
@@ -262,6 +263,7 @@ pub(crate) enum PostParseRuntimeDriverStep {
 
 pub(crate) enum PostParseProcessingStep {
     Action(Box<PostParseProcessingAction>),
+    TimerQueuedByClassicDeferBeforeDomContentLoaded,
     NeedsContinuation,
     AwaitProgress,
     Idle,
