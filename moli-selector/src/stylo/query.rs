@@ -19,7 +19,7 @@ mod element;
 // platform semantics, while the element adapter should stay mostly structural.
 mod pseudo;
 pub use pseudo::html_auto_directionality_root;
-pub(crate) use pseudo::html_directionality;
+pub(crate) use pseudo::{flat_tree_heading_descendants, html_directionality};
 
 use style::{
     context::QuirksMode,

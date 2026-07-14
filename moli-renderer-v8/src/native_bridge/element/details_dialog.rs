@@ -1,5 +1,3 @@
-use dom::ElementState as StyloElementState;
-
 use crate::{
     document_runtime::DomHandle,
     dom_presentation::is_details_content_child,
@@ -10,6 +8,8 @@ use crate::{
     util::{v8_string, v8str},
     webidl,
 };
+use dom::ElementState as StyloElementState;
+use moli_selector::stylo_flat_tree_heading_descendants;
 
 use super::super::{
     PageScriptHost, node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
@@ -255,16 +255,31 @@ fn dialog_boolean_attribute_getter<'s>(
 }
 
 fn set_dialog_modal_state(runtime_ptr: *mut PageScriptHost, handle: DomHandle, modal: bool) {
+    let old_heading_states = {
+        let runtime = unsafe { &*runtime_ptr };
+        stylo_flat_tree_heading_descendants(runtime.dom_host(), handle)
+            .into_iter()
+            .map(|heading| (heading, runtime.retained_current_element_state(heading)))
+            .collect::<Vec<_>>()
+    };
     let runtime = unsafe { &mut *runtime_ptr };
     let old_state = runtime.retained_current_element_state(handle);
     let effects = runtime
         .dom_host_mut()
         .set_dialog_modal_effects(handle, modal);
-    if effects.did_change() {
-        runtime.note_focus_state_changes(effects.style().focus_state_changes());
+    if !effects.did_change() {
+        return;
+    }
+    runtime.note_focus_state_changes(effects.style().focus_state_changes());
+    runtime.note_element_state_style_activity_with_old_state(
+        handle,
+        StyloElementState::MODAL,
+        old_state,
+    );
+    for (heading, old_state) in old_heading_states {
         runtime.note_element_state_style_activity_with_old_state(
-            handle,
-            StyloElementState::MODAL,
+            heading,
+            StyloElementState::HEADING_LEVEL_BITS,
             old_state,
         );
     }
