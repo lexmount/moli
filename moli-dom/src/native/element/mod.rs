@@ -312,6 +312,27 @@ impl Element {
         self.find_attribute_ns(namespace, local_name).is_some()
     }
 
+    /// Returns the reflected `headingOffset` value.
+    ///
+    /// HTML defines this unsigned-long reflection with `ReflectRange=(0, 8)`:
+    /// malformed and negative values fall back to zero, while larger parsed
+    /// values are clamped to eight.
+    pub fn heading_offset(&self) -> u32 {
+        self.attribute("headingoffset")
+            .and_then(parse_html_non_negative_integer)
+            .map(|value| value.min(8))
+            .unwrap_or(0)
+    }
+
+    /// Returns the reflected `headingReset` state.
+    ///
+    /// Modal dialogs are heading-offset boundaries even without an explicit
+    /// `headingreset` content attribute.
+    pub fn heading_reset(&self) -> bool {
+        self.has_attribute("headingreset")
+            || (self.is_html_element("dialog") && self.dialog_modal())
+    }
+
     pub fn custom_element_state(&self) -> CustomElementState {
         self.rare_data.custom_element_state()
     }
