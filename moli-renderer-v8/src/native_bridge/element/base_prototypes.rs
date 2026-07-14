@@ -985,6 +985,20 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
     outer_text: (),
     #[webapi(method = "attachInternals", enumerable, callback = element_attach_internals_callback)]
     attach_internals: (),
+    #[webapi(
+        accessor_property = "headingOffset",
+        enumerable,
+        getter = element_heading_offset_getter_function,
+        setter = element_heading_offset_setter_function
+    )]
+    heading_offset: (),
+    #[webapi(
+        accessor_property = "headingReset",
+        enumerable,
+        getter = element_heading_reset_getter_function,
+        setter = element_heading_reset_setter_function
+    )]
+    heading_reset: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

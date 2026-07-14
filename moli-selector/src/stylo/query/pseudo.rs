@@ -8,7 +8,7 @@ use crate::{
             InputType, form_control_type_supports_intrinsic_validation, input_range_overflow,
             input_range_underflow, parse_input_numeric_value,
         },
-        native::{Element, Node},
+        native::{DomHost, Element, Node},
     },
     stylo::query::QueryElement,
 };
@@ -144,19 +144,7 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn heading_state(self) -> ElementState {
-        const HEADING_NAMES: [(&str, u64); 6] = [
-            ("h1", 1),
-            ("h2", 2),
-            ("h3", 3),
-            ("h4", 4),
-            ("h5", 5),
-            ("h6", 6),
-        ];
-        HEADING_NAMES
-            .iter()
-            .find_map(|(name, level)| self.element().is_html_element(name).then_some(*level))
-            .map(|level| ElementState::from_bits_retain(level << HEADING_LEVEL_OFFSET))
-            .unwrap_or_else(ElementState::empty)
+        heading_state_for_element(self.host, self.handle)
     }
 
     pub(in crate::stylo) fn resolved_direction(self) -> CssDirection {
@@ -525,6 +513,55 @@ impl<'a> QueryElement<'a> {
         }
         None
     }
+}
+
+pub(crate) fn heading_state_for_element(host: &DomHost, handle: NodeId) -> ElementState {
+    let Some(base_level) = host
+        .node(handle)
+        .and_then(Node::as_element)
+        .and_then(heading_base_level)
+    else {
+        return ElementState::empty();
+    };
+
+    // Heading offsets follow DOM ancestors and cross shadow roots at the host.
+    // An assigned node does not inherit offsets from its slot.
+    let mut level = base_level;
+    let mut current = Some(handle);
+    while let Some(node) = current.and_then(|id| host.node(id)) {
+        if let Some(element) = node.as_element()
+            && element.namespace() == "http://www.w3.org/1999/xhtml"
+        {
+            level = (level + element.heading_offset()).min(9);
+            if level == 9 || element.heading_reset() {
+                break;
+            }
+        }
+        current = node
+            .parent_node()
+            .map(|parent| host.shadow_root_host(parent).unwrap_or(parent));
+    }
+
+    ElementState::from_bits_retain(u64::from(level) << HEADING_LEVEL_OFFSET)
+}
+
+pub(crate) fn heading_descendants(
+    host: &DomHost,
+    root: NodeId,
+) -> impl Iterator<Item = NodeId> + '_ {
+    host.shadow_including_subtree(root).skip(1).filter(|&id| {
+        host.node(id)
+            .and_then(Node::as_element)
+            .and_then(heading_base_level)
+            .is_some()
+    })
+}
+
+fn heading_base_level(element: &Element) -> Option<u32> {
+    ["h1", "h2", "h3", "h4", "h5", "h6"]
+        .iter()
+        .position(|name| element.is_html_element(name))
+        .map(|index| index as u32 + 1)
 }
 
 fn default_submit_button_element(element: &Element) -> bool {
