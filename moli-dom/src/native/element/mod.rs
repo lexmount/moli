@@ -1535,6 +1535,14 @@ impl Element {
         if attribute_name == "selected" && self.is_html_option() && !presence_changed {
             return;
         }
+        let input_value_attribute = if self.namespace() == "http://www.w3.org/1999/xhtml"
+            && self.local_name() == "input"
+            && attribute_name == "type"
+        {
+            self.attribute("value").map(str::to_owned)
+        } else {
+            None
+        };
         let input_type = if self.namespace() == "http://www.w3.org/1999/xhtml"
             && self.local_name() == "input"
             && attribute_name == "type"
@@ -1566,7 +1574,7 @@ impl Element {
                 min: input_min.as_deref(),
                 max: input_max.as_deref(),
                 step: input_step.as_deref(),
-                value_attribute: input_value.as_deref(),
+                value_attribute: input_value_attribute.as_deref().or(input_value.as_deref()),
             },
             attribute_name,
             attribute_value,
