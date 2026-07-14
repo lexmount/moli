@@ -18,6 +18,31 @@ impl TimerId {
     }
 }
 
+/// A scheduling-sequence boundary from which an exact timer range can be
+/// recorded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimerScheduleSnapshot {
+    next_sequence: u64,
+}
+
+/// A half-open scheduling-sequence range for timers queued during one owner
+/// operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimerScheduleRange {
+    inclusive_sequence: u64,
+    exclusive_sequence: u64,
+}
+
+impl TimerScheduleRange {
+    pub fn is_empty(self) -> bool {
+        self.inclusive_sequence == self.exclusive_sequence
+    }
+
+    fn contains(self, sequence: u64) -> bool {
+        self.inclusive_sequence <= sequence && sequence < self.exclusive_sequence
+    }
+}
+
 #[derive(Debug)]
 pub struct ReadyTimer<T> {
     pub id: TimerId,
@@ -25,6 +50,7 @@ pub struct ReadyTimer<T> {
     pub payload: T,
     deadline: Instant,
     ready_at: Instant,
+    sequence: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,6 +177,19 @@ impl<T> TimerScheduler<T> {
         self.take_ready(head)
     }
 
+    /// Claim one due timer from the recorded defer-script scheduling ranges.
+    pub fn take_next_ready_from_schedule_ranges(
+        &mut self,
+        ranges: &[TimerScheduleRange],
+        now: Instant,
+    ) -> Option<ReadyTimer<T>> {
+        self.promote_due(now);
+        let head = self.ready_head_matching_timer(None, |timer| {
+            schedule_ranges_contain(ranges, timer.sequence)
+        })?;
+        self.take_ready(head)
+    }
+
     /// Claim the exact admission selected by the event loop.
     pub fn take_ready(&mut self, head: ReadyTimerHead) -> Option<ReadyTimer<T>> {
         let key = (head.kind, head.order);
@@ -170,10 +209,18 @@ impl<T> TimerScheduler<T> {
         kind: Option<TaskQueueKind>,
         mut predicate: impl FnMut(&T) -> bool,
     ) -> Option<ReadyTimerHead> {
+        self.ready_head_matching_timer(kind, |timer| predicate(&timer.payload))
+    }
+
+    fn ready_head_matching_timer(
+        &self,
+        kind: Option<TaskQueueKind>,
+        mut predicate: impl FnMut(&ReadyTimer<T>) -> bool,
+    ) -> Option<ReadyTimerHead> {
         let mut first_matching = |kind| {
             self.ready
                 .range((kind, 0)..=(kind, u64::MAX))
-                .find(|(_, timer)| predicate(&timer.payload))
+                .find(|(_, timer)| predicate(timer))
                 .map(|(&(_, order), timer)| ReadyTimerHead {
                     id: timer.id,
                     deadline: timer.deadline,
@@ -230,6 +277,31 @@ impl<T> TimerScheduler<T> {
         true
     }
 
+
+    pub fn has_ready_from_schedule_ranges(
+        &self,
+        ranges: &[TimerScheduleRange],
+        now: Instant,
+    ) -> bool {
+        self.ready.values().any(|timer| schedule_ranges_contain(ranges, timer.sequence))
+            || self.delayed.range(..=(now, u64::MAX)).any(|(_, timer)| {
+                schedule_ranges_contain(ranges, timer.sequence)
+            })
+    }
+
+    pub fn schedule_snapshot(&self) -> TimerScheduleSnapshot {
+        TimerScheduleSnapshot {
+            next_sequence: self.next_sequence,
+        }
+    }
+
+    pub fn schedule_range_since(&self, start: TimerScheduleSnapshot) -> TimerScheduleRange {
+        TimerScheduleRange {
+            inclusive_sequence: start.next_sequence,
+            exclusive_sequence: self.next_sequence,
+        }
+    }
+
     pub fn next_deadline(&self) -> Option<Instant> {
         self.pending_deadlines
             .first()
@@ -255,17 +327,20 @@ impl<T> TimerScheduler<T> {
     fn schedule_existing_after(&mut self, id: TimerId, payload: T, delay_ms: u64, now: Instant) {
         let deadline = now + Duration::from_millis(delay_ms);
         self.pending_deadlines.insert((deadline, id));
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
         let timer = ReadyTimer {
             id,
             delay_ms,
             payload,
             deadline,
             ready_at: deadline,
+            sequence,
         };
         if delay_ms == 0 {
             self.enqueue_ready(timer, now);
         } else {
-            let key = self.next_key(deadline);
+            let key = (deadline, sequence);
             self.pending.insert(id, TimerLocation::Delayed(key));
             self.delayed.insert(key, timer);
         }
@@ -283,12 +358,6 @@ impl<T> TimerScheduler<T> {
         self.ready.insert(key, timer);
     }
 
-    fn next_key(&mut self, time: Instant) -> DeadlineKey {
-        let sequence = self.next_sequence;
-        self.next_sequence += 1;
-        (time, sequence)
-    }
-
     fn allocate_id(&mut self) -> TimerId {
         loop {
             let id = TimerId(self.next_id.max(1));
@@ -298,6 +367,10 @@ impl<T> TimerScheduler<T> {
             }
         }
     }
+}
+
+fn schedule_ranges_contain(ranges: &[TimerScheduleRange], sequence: u64) -> bool {
+    ranges.iter().any(|range| range.contains(sequence))
 }
 
 #[cfg(test)]
@@ -661,5 +734,76 @@ mod tests {
             assert_eq!(ready.payload, "skipped");
             scheduler.finish_running(ready.id);
         }
+    }
+
+    #[test]
+    fn schedule_ranges_select_only_timers_queued_inside_owner_operations() {
+        let now = Instant::now();
+        let mut scheduler = TimerScheduler::default();
+        let earlier = scheduler.schedule_after("earlier", 0, now);
+        let first_start = scheduler.schedule_snapshot();
+        let first = scheduler.schedule_after("first", 0, now);
+        let first_range = scheduler.schedule_range_since(first_start);
+        let between = scheduler.schedule_after("between", 0, now);
+        let second_start = scheduler.schedule_snapshot();
+        let second = scheduler.schedule_after("second", 0, now);
+        let second_range = scheduler.schedule_range_since(second_start);
+        let later = scheduler.schedule_after("later", 0, now);
+        let ranges = [first_range, second_range];
+
+        assert!(scheduler.has_ready_from_schedule_ranges(&ranges, now));
+        for (expected_id, expected_payload) in [(first, "first"), (second, "second")] {
+            let ready = scheduler
+                .take_next_ready_from_schedule_ranges(&ranges, now)
+                .expect("timer scheduled inside an owner range should be ready");
+            assert_eq!(ready.id, expected_id);
+            assert_eq!(ready.payload, expected_payload);
+            scheduler.finish_running(ready.id);
+        }
+
+        assert!(!scheduler.has_ready_from_schedule_ranges(&ranges, now));
+        assert!(
+            scheduler
+                .take_next_ready_from_schedule_ranges(&ranges, now)
+                .is_none(),
+            "timers outside the owner ranges must remain for later task turns"
+        );
+        for (expected_id, expected_payload) in
+            [(earlier, "earlier"), (between, "between"), (later, "later")]
+        {
+            let ready = scheduler
+                .take_next_ready()
+                .expect("timer outside the ranges should remain in the ordinary queue");
+            assert_eq!(ready.id, expected_id);
+            assert_eq!(ready.payload, expected_payload);
+            scheduler.finish_running(ready.id);
+        }
+    }
+
+    #[test]
+    fn interval_rescheduled_after_range_is_not_drained_twice() {
+        let now = Instant::now();
+        let mut scheduler = TimerScheduler::default();
+        let start = scheduler.schedule_snapshot();
+        let interval = scheduler.schedule_after("tick", 0, now);
+        let range = scheduler.schedule_range_since(start);
+
+        let ready = scheduler
+            .take_next_ready_from_schedule_ranges(&[range], now)
+            .expect("initial interval task should belong to the range");
+        assert_eq!(ready.id, interval);
+        assert!(scheduler.reschedule_running_after(ready.id, ready.payload, 1, now));
+
+        assert!(
+            scheduler
+                .take_next_ready_from_schedule_ranges(&[range], now + Duration::from_millis(1),)
+                .is_none(),
+            "an interval's newly scheduled task must not re-enter the closed range"
+        );
+        let ready = scheduler
+            .take_next_ready()
+            .expect("rescheduled interval should remain in the ordinary queue");
+        assert_eq!(ready.id, interval);
+        scheduler.finish_running(ready.id);
     }
 }
