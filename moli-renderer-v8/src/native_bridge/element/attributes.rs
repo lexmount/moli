@@ -22,22 +22,22 @@ struct AttributeNamespaceNameArgs {
 
 #[derive(crate::webidl::WebIdlArgs)]
 #[webidl(prefix = "Element setAttribute")]
-pub(in crate::native_bridge) struct SetAttributeArgs {
+pub(in crate::native_bridge) struct SetAttributeArgs<'s> {
     #[webidl(required)]
     pub(in crate::native_bridge) name: String,
-    #[webidl(required)]
-    pub(in crate::native_bridge) value: String,
+    #[webidl(required, converter = "raw")]
+    pub(in crate::native_bridge) value: v8::Local<'s, v8::Value>,
 }
 
 #[derive(crate::webidl::WebIdlArgs)]
 #[webidl(prefix = "Element setAttributeNS")]
-pub(in crate::native_bridge) struct SetAttributeNsArgs {
+pub(in crate::native_bridge) struct SetAttributeNsArgs<'s> {
     #[webidl(required, nullable)]
     pub(in crate::native_bridge) namespace: Option<String>,
     #[webidl(required)]
     pub(in crate::native_bridge) qualified_name: String,
-    #[webidl(required)]
-    pub(in crate::native_bridge) value: String,
+    #[webidl(required, converter = "raw")]
+    pub(in crate::native_bridge) value: v8::Local<'s, v8::Value>,
 }
 
 #[derive(crate::webidl::WebIdlArgs)]
