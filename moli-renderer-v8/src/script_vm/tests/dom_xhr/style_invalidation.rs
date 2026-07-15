@@ -2909,3 +2909,39 @@ fn detached_input_and_textarea_track_dirty_state_for_form_reset() {
         "seed:seed:seed:true:true:true:initial:initial:initial|typed:new-default:new-default:false:true:true:dirty-bio:default-bio:default-bio|new-default:new-default:true:true:default-bio:default-bio|false:false:true"
     );
 }
+
+#[test]
+fn optgroup_disabled_invalidation_updates_nested_option_computed_style() {
+    let mut vm = new_storage_test_vm("https://nested-option-disabled-style.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const head = document.head || root.appendChild(document.createElement('head'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  const style = document.createElement('style');
+  style.textContent = 'option { color: black; } option:disabled { color: gray; }';
+  head.append(style);
+
+  const select = document.createElement('select');
+  const optgroup = document.createElement('optgroup');
+  const div = document.createElement('div');
+  const option = document.createElement('option');
+  div.append(option);
+  optgroup.append(div);
+  select.append(optgroup);
+  body.append(select);
+
+  const computed = getComputedStyle(option);
+  const before = computed.color;
+  optgroup.disabled = true;
+  return [before, computed.color, option.matches(':disabled')].join('|');
+})()
+"#,
+        )
+        .expect("nested option disabled style should evaluate");
+
+    assert_eq!(result, "rgb(0, 0, 0)|rgb(128, 128, 128)|true");
+}
