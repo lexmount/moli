@@ -620,7 +620,9 @@ pub(in crate::native_bridge) fn select_selected_index_setter_function<'s>(
             return;
         }
     };
-    unsafe { &mut *runtime_ptr }.set_select_selected_index(scope, runtime_ptr, handle, index);
+    let runtime = unsafe { &mut *runtime_ptr };
+    runtime.set_select_selected_index(scope, runtime_ptr, handle, index);
+    let _ = runtime.sync_selectedcontents_for_select_in_reaction_scope(scope, runtime_ptr, handle);
     rv.set_undefined();
 }
 
