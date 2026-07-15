@@ -219,3 +219,10 @@ impl NativeDom {
         false
     }
 }
+
+impl super::DomHost {
+    /// Returns the native disabled state for an option in a select control.
+    pub fn option_is_disabled(&self, node: NativeNodeId) -> bool {
+        self.dom().option_is_disabled(node)
+    }
+}
