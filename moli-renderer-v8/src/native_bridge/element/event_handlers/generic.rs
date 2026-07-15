@@ -1,9 +1,12 @@
 use crate::web_api_interfaces;
 use crate::{
-    document_runtime::{DomHandle, EventTargetHandle},
-    host::HandlerValue,
-    native_bridge::{OwnerDispatchScope, PageScriptHost, isolated_window_world_for_context},
-    util::{node_wrapper_from_handle, throw_type_error, v8_string, v8str},
+    context_bootstrap::is_window_event_handler_property,
+    document_runtime::EventTargetHandle,
+    native_bridge::OwnerDispatchScope,
+    util::{
+        context_host_ptr_from_global_bridge, get_private_value, node_wrapper_from_handle,
+        set_private_value, throw_type_error, v8_string, v8str,
+    },
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -193,6 +196,22 @@ const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onresume",
     "onvisibilitychange",
 ];
+
+const ELEMENT_SPECIFIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
+    "onencrypted",
+    "onwaitingforkey",
+    "onbegin",
+    "onend",
+    "onrepeat",
+];
+
+pub(in crate::native_bridge::element) fn is_element_event_handler_content_attribute_name(
+    name: &str,
+) -> bool {
+    GENERIC_EVENT_HANDLER_PROPERTIES.contains(&name)
+        || is_window_event_handler_property(name)
+        || ELEMENT_SPECIFIC_EVENT_HANDLER_PROPERTIES.contains(&name)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum GlobalEventHandlerOwner {

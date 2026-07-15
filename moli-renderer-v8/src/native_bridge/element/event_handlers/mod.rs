@@ -1,6 +1,17 @@
 mod generic;
 mod shared;
 
+pub(crate) use body_onload::compile_window_body_event_attribute;
+pub(crate) use body_onload::initialize_parser_inserted_body_window_event_handlers;
+pub(super) use body_onload::{
+    body_onerror_getter_function, body_onerror_setter_function, body_onload_getter_function,
+    body_onload_setter_function,
+};
+pub(crate) use body_window::compile_window_body_onmessageerror_attribute;
+pub(super) use body_window::{
+    body_onmessageerror_getter_function, body_onmessageerror_setter_function,
+};
+pub(super) use generic::is_element_event_handler_content_attribute_name;
 pub(crate) use generic::{
     GlobalEventHandlerOwner, compile_inline_handler, event_handler_value,
     inline_handler_event_type, install_global_event_handler_template_bindings,
