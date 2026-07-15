@@ -2519,6 +2519,7 @@ html/semantics/forms/form-submission-target/rel-button-target.html
 html/semantics/forms/form-submission-target/rel-form-target.html
 html/semantics/forms/form-submission-target/rel-input-target.html
 html/semantics/forms/textfieldselection/selection.html
+html/semantics/forms/the-input-element/input-type-change-value.html
 html/semantics/forms/the-select-element/customizable-select/base-appearance-inheritance.html
 html/semantics/forms/the-select-element/customizable-select/picker-icon-animation.html
 html/semantics/forms/the-select-element/customizable-select/select-base-appearance-computed-style.html
@@ -2583,6 +2584,7 @@ html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/parser-blocking.html
 html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-1.html
 html/semantics/scripting-1/the-script-element/text-module/service-worker-test.https.html
+html/semantics/sections/headingoffset-and-headingreset.html
 html/semantics/selectors/pseudo-classes/autofill.html
 html/semantics/selectors/pseudo-classes/valid-invalid.html
 html/semantics/text-level-semantics/historical.html
@@ -2595,6 +2597,7 @@ html/semantics/the-button-element/command-and-commandfor/on-popover-invalid-beha
 html/semantics/the-button-element/command-and-commandfor/source-attribute-retargeting.html
 html/semantics/the-button-element/command-and-commandfor/toggleevent-source-attribute-retargeting.html
 html/syntax/charset/inheritance-bogus-meta.html
+html/syntax/parsing/DOMContentLoaded-defer.html
 html/syntax/parsing/cdata-in-integration-point-fragment.html
 html/syntax/parsing/html5lib_webkit02.html?run_type=uri
 html/syntax/parsing/html5lib_webkit02.html?run_type=write
