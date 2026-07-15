@@ -30,6 +30,7 @@ impl DocumentRuntime {
             image_relevant_mutation_plan: Default::default(),
             media_relevant_mutation_plan: Default::default(),
             option_selectedness_before_insert: None,
+            post_connection_steps: Vec::new(),
         };
         if !plan.subtree_plan.details.is_empty() {
             crate::native_bridge::element::queue_parser_details_toggle_events_in_subtrees(
