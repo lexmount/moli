@@ -60,9 +60,9 @@ impl MoliStyleEngine {
                 continue;
             }
             world.document_state.note_style_input_change();
+            self.invalidate_auto_direction_subtrees(&world, host, &effects);
             let defer_cleanup = should_defer_structural_cleanup(&effects);
             if !defer_cleanup {
-                self.invalidate_auto_direction_subtrees(&world, host, &effects);
                 let detached_roots = effects
                     .iter()
                     .flat_map(StyleMutationEffect::detached_roots)
@@ -86,30 +86,28 @@ impl MoliStyleEngine {
         host: &DomHost,
         effects: &[StyleMutationEffect],
     ) {
-        let mut roots = effects
-            .iter()
-            .filter_map(|effect| match effect {
-                StyleMutationEffect::CharacterData { node } => {
-                    let node = host.node(*node)?;
-                    node.as_text()?;
-                    html_auto_directionality_root(host, node.parent_node()?)
-                }
-                StyleMutationEffect::ChildList { parent, .. } => {
-                    html_auto_directionality_root(host, *parent)
-                }
-                StyleMutationEffect::Attribute {
-                    element,
-                    namespace: None,
-                    name,
-                    ..
-                } if name == "dir" => {
-                    let parent = host.parent_node(*element)?;
-                    html_auto_directionality_root(host, parent)
-                }
-                _ => None,
-            })
-            .peekable();
-        if roots.peek().is_some() {
+        let roots = html_auto_directionality_roots_for_mutations(host, effects);
+        let direction_bits = StyloElementState::LTR | StyloElementState::RTL;
+        for &element in &roots {
+            // Mutation effects do not carry the previous direction. Invalidate
+            // both sides of :dir() dependencies by supplying the opposite state.
+            let old_state = self
+                .retained_current_element_state(host, element)
+                .map(synthetic_opposite_directionality_state);
+            if let Some(old_state) = old_state {
+                self.queue_state_snapshot(
+                    world,
+                    host,
+                    PendingStyleInvalidationCause::StateChange {
+                        element,
+                        state: direction_bits,
+                        old_state: Some(old_state),
+                    },
+                );
+            }
+        }
+
+        if !roots.is_empty() {
             // The direction of an ancestor can depend on this text or dir boundary.
             self.invalidation_cleanup_for_world(world)
                 .invalidate_subtrees(host, roots);
@@ -531,6 +529,54 @@ fn owner_document_for_mutation_effect(
         StyleMutationEffect::ConnectedSubtrees { .. }
         | StyleMutationEffect::DisconnectedSubtrees { .. } => None,
     }
+}
+
+fn html_auto_directionality_roots_for_mutations(
+    host: &DomHost,
+    effects: &[StyleMutationEffect],
+) -> IndexSet<DomHandle> {
+    let mut roots = IndexSet::new();
+    let mut record_root = |start| {
+        if let Some(root) = html_auto_directionality_root(host, start) {
+            roots.insert(root);
+        }
+    };
+    for effect in effects {
+        match effect {
+            StyleMutationEffect::ChildList { parent, .. } => record_root(*parent),
+            StyleMutationEffect::CharacterData { node } => {
+                if let Some(parent) = host
+                    .node(*node)
+                    .filter(|node| node.is_text())
+                    .and_then(|node| node.parent_node())
+                {
+                    record_root(parent);
+                }
+            }
+            StyleMutationEffect::SlotAssignment { slot, .. } => record_root(*slot),
+            StyleMutationEffect::Attribute { element, namespace: None, name, .. } if name == "dir" => {
+                record_root(*element);
+                if let Some(parent) = host.parent_node(*element) {
+                    record_root(parent);
+                }
+            }
+            StyleMutationEffect::Attribute { .. }
+            | StyleMutationEffect::ConnectedSubtrees { .. }
+            | StyleMutationEffect::DisconnectedSubtrees { .. } => {}
+        }
+    }
+    roots
+}
+
+fn synthetic_opposite_directionality_state(mut state: StyloElementState) -> StyloElementState {
+    let opposite = if state.contains(StyloElementState::RTL) {
+        StyloElementState::LTR
+    } else {
+        StyloElementState::RTL
+    };
+    state.remove(StyloElementState::LTR | StyloElementState::RTL);
+    state.insert(opposite);
+    state
 }
 
 fn owner_document_for_handle(host: &DomHost, handle: DomHandle) -> Option<DomHandle> {
