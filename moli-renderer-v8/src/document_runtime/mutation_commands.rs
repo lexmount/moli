@@ -14,6 +14,7 @@ use super::*;
 
 mod details;
 mod scriptless_parser;
+mod selectedcontent;
 mod tree;
 
 #[cfg(test)]
@@ -1953,8 +1954,15 @@ impl DocumentRuntime {
         changed
     }
 
-    pub(crate) fn set_select_value(&mut self, handle: DomHandle, value: &str) -> bool {
-        self.dom_host.set_select_value(handle, value)
+    pub(crate) fn set_select_value(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        value: &str,
+    ) -> bool {
+        let changed = self.dom_host.set_select_value(handle, value);
+        self.sync_selectedcontents_for_select_in_reaction_scope(scope, host_ptr, handle) || changed
     }
 
     pub(crate) fn set_script_async(
