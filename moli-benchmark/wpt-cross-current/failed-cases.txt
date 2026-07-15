@@ -2027,7 +2027,6 @@ css/cssom/getComputedStyle-insets-sticky-container-for-abspos.html
 css/cssom/getComputedStyle-insets-sticky.html
 css/cssom/idlharness.html
 css/cssom/serialize-values.html
-css/mediaqueries/display-mode.html
 css/mediaqueries/inverted-colors.html
 css/mediaqueries/overflow-media-features.html
 css/mediaqueries/test_media_queries.html
