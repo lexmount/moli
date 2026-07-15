@@ -82,6 +82,12 @@ struct TrustedTypePolicyFactoryInterfaceDeclaration {
         enumerable
     )]
     empty_script: (),
+    #[webapi(
+        accessor_property = "defaultPolicy",
+        getter = trusted_types_default_policy_getter_callback,
+        enumerable
+    )]
+    default_policy: (),
 }
 
 #[derive(WebApiObject)]
@@ -559,10 +565,21 @@ fn trusted_types_empty_value_getter_callback<'s>(
         return;
     };
     let Some(value) = get_private_value(scope, args.this(), slot) else {
-        throw_type_error(scope, "Illegal invocation");
         return;
     };
     rv.set(value);
+}
+
+fn trusted_types_default_policy_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let global = scope.get_current_context().global(scope);
+    rv.set(
+        get_private_value(scope, global, TRUSTED_TYPES_DEFAULT_POLICY_SLOT)
+            .unwrap_or_else(|| v8::null(scope).into()),
+    );
 }
 
 fn trusted_types_create_policy_callback<'s>(
