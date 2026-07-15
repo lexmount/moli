@@ -102,8 +102,6 @@ css/css-conditional/container-queries/scroll-state/at-container-stuck-serializat
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-computed.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-parsing.html
 css/css-conditional/container-queries/style-container-for-shadow-dom.html
-css/css-counter-styles/counter-style-at-rule/prefix-suffix-syntax.html
-css/css-counter-styles/counter-style-at-rule/symbols-syntax.html
 css/css-easing/cubic-bezier-timing-functions-output.html
 css/css-easing/linear-timing-functions-output.html
 css/css-easing/step-jump-both.html
