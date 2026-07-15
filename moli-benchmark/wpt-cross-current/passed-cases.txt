@@ -7640,7 +7640,6 @@ html/semantics/forms/the-input-element/input-submit-remove-jssubmit.html
 html/semantics/forms/the-input-element/input-type-button.html
 html/semantics/forms/the-input-element/input-type-change-empty-crash.html
 html/semantics/forms/the-input-element/input-type-change-submit.html
-html/semantics/forms/the-input-element/input-type-change-value.html
 html/semantics/forms/the-input-element/input-type-checkbox.html
 html/semantics/forms/the-input-element/input-type-number-rtl-invalid-crash.html
 html/semantics/forms/the-input-element/input-untrusted-key-event.html
@@ -8306,7 +8305,6 @@ html/syntax/parsing-html-fragments/the-input-byte-stream-034.html
 html/syntax/parsing-html-fragments/the-input-byte-stream-037.html
 html/syntax/parsing-html-fragments/the-input-byte-stream-038.html
 html/syntax/parsing-html-fragments/tokenizer-modes-001.html
-html/syntax/parsing/DOMContentLoaded-defer.html
 html/syntax/parsing/Document.getElementsByTagName-foreign-01.html
 html/syntax/parsing/Document.getElementsByTagName-foreign-02.html
 html/syntax/parsing/Element.getElementsByTagName-foreign-01.html
