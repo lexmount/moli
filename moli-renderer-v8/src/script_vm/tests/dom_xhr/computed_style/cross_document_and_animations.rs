@@ -2275,3 +2275,36 @@ fn computed_style_serializes_will_change() {
         "true|true|auto|color|color|auto|scroll-position, TRANSFORM|scroll-position, TRANSFORM"
     );
 }
+
+#[test]
+fn computed_direction_tracks_textarea_auto_value() {
+    let mut vm = new_storage_test_vm("https://textarea-auto-direction.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  if (!document.documentElement) {
+    document.appendChild(document.createElement('html'));
+  }
+  if (!document.body) {
+    document.documentElement.appendChild(document.createElement('body'));
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.dir = 'auto';
+  document.body.appendChild(textarea);
+  const empty = `${textarea.matches(':dir(ltr)')}:${getComputedStyle(textarea).direction}`;
+  textarea.value = '\u05ea';
+  const rtl = `${textarea.matches(':dir(rtl)')}:${getComputedStyle(textarea).direction}`;
+  textarea.value = 'A';
+  const ltr = `${textarea.matches(':dir(ltr)')}:${getComputedStyle(textarea).direction}`;
+
+  return `${empty}|${rtl}|${ltr}`;
+})()
+"#,
+        )
+        .expect("textarea dir=auto value direction should evaluate");
+
+    assert_eq!(result, "true:ltr|true:rtl|true:ltr");
+}
