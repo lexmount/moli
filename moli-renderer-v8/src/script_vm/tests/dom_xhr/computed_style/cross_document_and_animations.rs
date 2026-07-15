@@ -2537,3 +2537,46 @@ async fn animation_name_change_refires_animationstart_and_unchanged_does_not() {
         "a new animation-name must fire animationstart again"
     );
 }
+
+#[test]
+fn computed_direction_tracks_dir_auto_tree_mutations() {
+    let mut vm = new_storage_test_vm("https://dir-auto-tree-mutation.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  if (!document.documentElement) {
+    document.appendChild(document.createElement('html'));
+  }
+  if (!document.head) {
+    document.documentElement.appendChild(document.createElement('head'));
+  }
+  if (!document.body) {
+    document.documentElement.appendChild(document.createElement('body'));
+  }
+  document.head.appendChild(document.createElement('style')).textContent =
+    '#source:dir(rtl) + #target { display: none; }';
+
+  const source = document.createElement('div');
+  source.id = 'source';
+  source.dir = 'auto';
+  const target = document.createElement('div');
+  target.id = 'target';
+  document.body.append(source, target);
+
+  const before = `${getComputedStyle(source).direction}:${getComputedStyle(target).display}`;
+  const text = document.createTextNode('\u0627\u062e\u062a\u0628\u0631');
+  source.appendChild(text);
+  const afterAppend = `${getComputedStyle(source).direction}:${getComputedStyle(target).display}`;
+  text.data = 'A';
+  const afterText = `${getComputedStyle(source).direction}:${getComputedStyle(target).display}`;
+
+  return `${before}|${afterAppend}|${afterText}`;
+})()
+"#,
+        )
+        .expect("dir=auto tree mutation direction should evaluate");
+
+    assert_eq!(result, "ltr:block|rtl:none|ltr:block");
+}
