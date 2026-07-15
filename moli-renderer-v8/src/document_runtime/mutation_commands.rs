@@ -13,6 +13,7 @@ use super::*;
 
 mod details;
 mod scriptless_parser;
+mod selectedcontent;
 mod tree;
 
 #[cfg(test)]

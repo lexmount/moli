@@ -180,6 +180,25 @@ impl DomHost {
         self.dom.option_nearest_ancestor_select(handle)
     }
 
+    pub fn select_selectedcontent_elements(&self, select: DomHandle) -> Vec<DomHandle> {
+        if !self.is_html_element_named(select, "select") {
+            return Vec::new();
+        }
+        self.elements_by_tag_name_ns(
+            select,
+            Some("http://www.w3.org/1999/xhtml"),
+            "selectedcontent",
+            false,
+        )
+        .into_iter()
+        .filter(|&target| self.dom.selectedcontent_nearest_ancestor_select(target) == Some(select))
+        .collect()
+    }
+
+    pub fn selectedcontent_nearest_ancestor_select(&self, handle: DomHandle) -> Option<DomHandle> {
+        self.dom.selectedcontent_nearest_ancestor_select(handle)
+    }
+
     pub fn radio_group_members(&self, handle: DomHandle) -> Vec<DomHandle> {
         let Some(element) = self.node(handle).and_then(Node::as_element) else {
             return Vec::new();
