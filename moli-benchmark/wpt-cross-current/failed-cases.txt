@@ -1915,6 +1915,7 @@ css/cssom/getComputedStyle-insets-sticky-container-for-abspos.html
 css/cssom/getComputedStyle-insets-sticky.html
 css/cssom/idlharness.html
 css/cssom/serialize-values.html
+css/mediaqueries/display-mode.html
 css/mediaqueries/inverted-colors.html
 css/mediaqueries/overflow-media-features.html
 css/mediaqueries/test_media_queries.html
@@ -2268,6 +2269,8 @@ html/dom/documents/dom-tree-accessors/nameditem-02.html
 html/dom/documents/dom-tree-accessors/nameditem-names.html
 html/dom/elements/global-attributes/dir-slots-directionality.html
 html/dom/elements/the-innertext-and-outertext-properties/getter.html
+html/dom/elements/the-innertext-and-outertext-properties/innertext-setter.html
+html/dom/elements/the-innertext-and-outertext-properties/outertext-setter.html
 html/dom/partial-updates/tentative/processing-instruction-attributes.html
 html/dom/partial-updates/tentative/stream-append-has-invalidation.html
 html/dom/partial-updates/tentative/stream-append-positional-pseudo-class-invalidation.html
@@ -2411,8 +2414,10 @@ html/semantics/interactive-elements/the-dialog-element/dialog-focus-shadow.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-inert.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-prevent-autofocus.html
 html/semantics/interactive-elements/the-dialog-element/dialog-overlay.html
+html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-recurse.html
 html/semantics/interactive-elements/the-dialog-element/dialog-showModal.html
 html/semantics/interactive-elements/the-dialog-element/multiple-centered-dialogs.html
+html/semantics/interactive-elements/the-dialog-element/toggle-events.html
 html/semantics/links/links-created-by-a-and-area-elements/htmlanchorelement_noopener.html
 html/semantics/menu/tentative/checkable.html
 html/semantics/menu/tentative/menubar-invoke-menulist.html

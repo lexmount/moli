@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
     context_bootstrap::{
-        CHILD_BROWSING_CONTEXT_HANDLE_SLOT, clear_event_composed_path,
-        error_event_handler_arguments, event_target_dispatch::finish_dispatch, mark_event_trusted,
-        set_event_composed_path,
+        CHILD_BROWSING_CONTEXT_HANDLE_SLOT, EventHandlerType, apply_event_handler_return_value,
+        clear_event_composed_path, error_event_handler_arguments,
+        event_target_dispatch::finish_dispatch, mark_event_trusted, set_event_composed_path,
     },
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
     native_bridge::IsolatedWindowWorldId,
@@ -472,16 +472,12 @@ fn invoke_listener_phase<'s>(
             }
             if is_handler && let Some(returned) = returned {
                 let value = v8::Local::new(scope, returned);
-                let cancel = if error_arguments.is_some() {
-                    value.is_true()
+                let kind = if error_arguments.is_some() {
+                    EventHandlerType::OnErrorEventHandler
                 } else {
-                    value.is_false()
+                    EventHandlerType::EventHandler
                 };
-                if cancel
-                    && crate::context_bootstrap::event_bool_attribute(scope, event, "cancelable")
-                {
-                    crate::context_bootstrap::set_event_default_prevented(scope, event);
-                }
+                apply_event_handler_return_value(scope, event, value, kind);
             }
             if let (
                 Some(listener_started),
