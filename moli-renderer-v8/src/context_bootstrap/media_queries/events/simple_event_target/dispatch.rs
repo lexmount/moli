@@ -7,7 +7,9 @@ use crate::context_bootstrap::shared_event_targets::resolve_event_target;
 use crate::event_listener_args::{EventType, EventTypeKey};
 use crate::{
     callback_invocation::{CallbackInvocation, CallbackInvocationOutcome, CallbackInvoker},
-    context_bootstrap::events::{error_event_handler_arguments, set_event_default_prevented},
+    context_bootstrap::{
+        EventHandlerType, apply_event_handler_return_value, error_event_handler_arguments,
+    },
     exception_reporting::CallbackExceptionLogLevel,
     host::report_event_callback_exception,
     util::context_host_ptr_from_global_bridge,
@@ -423,13 +425,10 @@ fn apply_handler_return_value<'s>(
     returned: v8::Local<'s, v8::Value>,
     error_handler: bool,
 ) {
-    if (if error_handler {
-        returned.is_true()
+    let handler_type = if error_handler {
+        EventHandlerType::OnErrorEventHandler
     } else {
-        returned.is_false()
-    }) && state.boolean(scope, "cancelable")
-        && !state.flags(scope).passive()
-    {
-        set_event_default_prevented(scope, state.event);
-    }
+        EventHandlerType::EventHandler
+    };
+    apply_event_handler_return_value(scope, state.event, returned, handler_type);
 }
