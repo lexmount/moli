@@ -2126,7 +2126,15 @@ fn domparser_preserves_the_requested_xml_content_type() {
     "image/svg+xml"
   ].map(contentType => {
     const valid = parser.parseFromString("<root/>", contentType);
-    return [valid.contentType, parser.parseFromString('<span x:test="testing">1</span>', contentType).contentType];
+    const invalid = parser.parseFromString(
+      '<span x:test="testing">1</span>',
+      contentType
+    );
+    return [
+      valid.contentType,
+      invalid.contentType,
+      invalid.documentElement.localName
+    ];
   }));
 })()
 "#,
@@ -2135,6 +2143,6 @@ fn domparser_preserves_the_requested_xml_content_type() {
 
     assert_eq!(
         result,
-        r#"[["text/xml","text/xml"],["application/xml","application/xml"],["application/xhtml+xml","application/xhtml+xml"],["image/svg+xml","image/svg+xml"]]"#
+        r#"[["text/xml","text/xml","html"],["application/xml","application/xml","html"],["application/xhtml+xml","application/xhtml+xml","html"],["image/svg+xml","image/svg+xml","html"]]"#
     );
 }
