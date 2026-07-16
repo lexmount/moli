@@ -19,6 +19,41 @@ use crate::{
 };
 
 impl PageScriptHost {
+    pub(crate) fn plan_and_commit_current_main_runtime_script_start(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime: &mut DocumentRuntime,
+        node: crate::document_runtime::DomHandle,
+        host_script_handle: &str,
+    ) -> std::result::Result<Option<CommittedInlineClassicScript>, String> {
+        let requires_trusted_types = self.requires_trusted_types_for_script(scope);
+        let host_ptr: *mut PageScriptHost = self;
+        if requires_trusted_types {
+            let Some(reservation) =
+                runtime.begin_runtime_script_text_preparation(node, host_script_handle)
+            else {
+                return Ok(None);
+            };
+            let source = runtime
+                .dom_host()
+                .dom()
+                .direct_text_content(node)
+                .unwrap_or_default();
+            let prepared = crate::native_bridge::element::prepare_trusted_script_text(
+                scope, host_ptr, node, &source,
+            );
+            runtime.release_runtime_script_text_preparation(reservation);
+            if prepared.is_none() {
+                return Ok(None);
+            }
+        }
+
+        let Some(plan) = runtime.host_plan_script_start(node, host_script_handle) else {
+            return Ok(None);
+        };
+        self.commit_current_main_runtime_script_start(scope, runtime, plan)
+    }
+
     pub(crate) fn commit_current_main_runtime_script_start(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
