@@ -6803,12 +6803,6 @@ mod child_markup_insertion;
 #[path = "scripts/child_input_stream_readiness.rs"]
 mod child_input_stream_readiness;
 
-#[path = "scripts/document_close.rs"]
-mod document_close;
-
-#[path = "scripts/post_parse_async.rs"]
-mod post_parse_async;
-
 #[path = "scripts/text_modules.rs"]
 mod text_modules;
 
