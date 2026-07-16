@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
     context_bootstrap::{
-        CHILD_BROWSING_CONTEXT_HANDLE_SLOT, clear_event_composed_path,
-        error_event_handler_arguments, event_target_dispatch::finish_dispatch, mark_event_trusted,
-        set_event_composed_path,
+        CHILD_BROWSING_CONTEXT_HANDLE_SLOT, EventHandlerType, apply_event_handler_return_value,
+        clear_event_composed_path, error_event_handler_arguments,
+        event_target_dispatch::finish_dispatch, mark_event_trusted, set_event_composed_path,
     },
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
     native_bridge::IsolatedWindowWorldId,
@@ -270,56 +270,45 @@ impl ListenerDispatch {
                 new_node,
             });
         }
-    }
-
-    pub(crate) fn location(
-        &self,
-        target: EventTargetHandle,
-    ) -> (*mut PageScriptHost, EventTargetHandle) {
-        let EventTargetHandle::Node(mut node) = target else {
-            return (self.host, target);
-        };
-        let mut host = self.host;
-        for movement in &self.moves.entries.borrow()[self.start..] {
-            if movement.source == host && movement.old_node == node {
-                host = movement.destination.as_ptr();
-                node = movement.new_node;
-            }
+        if let Some(returned) = returned {
+            let returned = v8::Local::new(scope, returned);
+            apply_event_handler_return_value(
+                scope,
+                event,
+                returned,
+                EventHandlerType::OnErrorEventHandler,
+            );
         }
         (host, EventTargetHandle::Node(node))
     }
 
-    // A Node has a capture invocation and a bubble invocation, each taking
-    // its own snapshot. Direct Window dispatch takes one snapshot in list order.
-    pub(crate) fn invoke_at_target<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-        target: EventTargetHandle,
-        in_shadow_tree: bool,
-        event_type: &str,
-        event: v8::Local<'s, v8::Object>,
-    ) -> DispatchStatus {
-        let phases: &[ListenerFilter] = if target.is_window() {
-            &[ListenerFilter::All]
-        } else {
-            &[ListenerFilter::Capturing, ListenerFilter::Bubbling]
-        };
-        for &filter in phases {
-            let status = invoke_listener_phase(
-                scope,
-                self,
-                target,
-                in_shadow_tree,
-                event_type,
-                event,
-                filter,
-                true,
-            );
-            if status != DispatchStatus::Continue {
-                return status;
-            }
-        }
-        DispatchStatus::Continue
+    let returned = invoke_prepared_event_callback(
+        scope,
+        host_ptr,
+        invocation_target_in_shadow_tree,
+        event_type,
+        &handler_name,
+        prepared,
+        target,
+        event,
+        &[event.into()],
+    );
+    if temporary {
+        unsafe { &mut *host_ptr }.release_event_callback(callback_id);
+    }
+    if let Some(returned) = returned {
+        let returned = v8::Local::new(scope, returned);
+        apply_event_handler_return_value(scope, event, returned, EventHandlerType::EventHandler);
+    }
+    if let Some(timing_started) = timing_started {
+        tracing::info!(
+            target: "moli_cdp_nav_timing",
+            stage = "event_handler_property_invoked",
+            event_type,
+            handler_name,
+            ?target,
+            elapsed_ms = timing_started.elapsed().as_millis(),
+        );
     }
 }
 

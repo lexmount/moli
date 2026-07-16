@@ -4269,7 +4269,6 @@ css/geometry/structured-serialization.html
 css/mediaqueries/aspect-ratio-serialization.html
 css/mediaqueries/at-custom-media-cssom.html
 css/mediaqueries/at-custom-media-parsing.html
-css/mediaqueries/display-mode.html
 css/mediaqueries/duplicate-media-stylesheet-crash.html
 css/mediaqueries/dynamic-range.html
 css/mediaqueries/forced-colors.html
@@ -6941,7 +6940,6 @@ html/dom/elements/name-content-attribute-and-property.html
 html/dom/elements/the-innertext-and-outertext-properties/dynamic-getter.html
 html/dom/elements/the-innertext-and-outertext-properties/getter-first-letter-marker-multicol.html
 html/dom/elements/the-innertext-and-outertext-properties/innertext-domnoderemoved-crash.html
-html/dom/elements/the-innertext-and-outertext-properties/innertext-setter.html
 html/dom/elements/the-innertext-and-outertext-properties/innertext-whitespace-pre-line.html
 html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html?white-space=normal
 html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html?white-space=normal&contenteditable=plaintext-only
@@ -6955,7 +6953,6 @@ html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-sp
 html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html?white-space=pre-wrap
 html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html?white-space=pre-wrap&contenteditable=plaintext-only
 html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html?white-space=pre-wrap&contenteditable=true
-html/dom/elements/the-innertext-and-outertext-properties/outertext-setter.html
 html/dom/historical.html
 html/dom/partial-updates/tentative/template-for-innerHTML-outside.html
 html/dom/partial-updates/tentative/template-for-invalid.html
@@ -7689,7 +7686,6 @@ html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-3-cra
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-4-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-5-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-crash.html
-html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-recurse.html
 html/semantics/interactive-elements/the-dialog-element/dialog-return-value.html
 html/semantics/interactive-elements/the-dialog-element/dialog-setup-cleanup-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-showModal-inert-crash.html
@@ -7704,7 +7700,6 @@ html/semantics/interactive-elements/the-dialog-element/showmodal-in-shadow-crash
 html/semantics/interactive-elements/the-dialog-element/showmodal-shadow-sibling-frame-crash.html
 html/semantics/interactive-elements/the-dialog-element/submit-dialog-close-event.html
 html/semantics/interactive-elements/the-dialog-element/synthetic-click-inert.html
-html/semantics/interactive-elements/the-dialog-element/toggle-events.html
 html/semantics/interactive-elements/the-dialog-element/top-layer-position.html
 html/semantics/interactive-elements/the-summary-element/activation-behavior.html
 html/semantics/interactive-elements/the-summary-element/anchor-with-inline-element.html
