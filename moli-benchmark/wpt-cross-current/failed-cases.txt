@@ -2790,9 +2790,7 @@ trusted-types/trusted-types-reporting-for-Document-execCommand.html
 trusted-types/trusted-types-reporting-for-Element-setAttribute.html
 trusted-types/trusted-types-reporting-for-ServiceWorker-ServiceWorkerContainer-register.https.html
 trusted-types/trusted-types-reporting-for-SharedWorker-ServiceWorkerContainer-register.https.html
-trusted-types/trusted-types-reporting.html
 trusted-types/trusted-types-secondary-document.html
-trusted-types/trusted-types-svg-script-set-href.html
 url/a-element.html?exclude=(file|javascript|mailto)
 viewport/viewport-segments.html
 wasm/core/memory64/table64.wast.js.html
