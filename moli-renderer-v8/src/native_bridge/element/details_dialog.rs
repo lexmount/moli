@@ -14,7 +14,7 @@ use super::super::{
     PageScriptHost, node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
 };
 use super::focus::focus_dialog_autofocus_target;
-use super::popover::close_open_auto_popovers;
+use super::popover::{close_open_auto_popovers, popover_is_open};
 use super::reflection::set_dom_string_attribute_property_on_object;
 use super::toggle_event::queue_element_toggle_event;
 use super::{
@@ -272,6 +272,58 @@ fn dialog_set_open_state_for_handle(
     let _ = set_dialog_modal_state(runtime_ptr, handle, open && modal);
 }
 
+fn dispatch_dialog_toggle_events(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    opening: bool,
+    as_modal: bool,
+) -> bool {
+    let (old_state, new_state) = if opening {
+        (
+            RendererPageElementToggleEventState::Closed,
+            RendererPageElementToggleEventState::Open,
+        )
+    } else {
+        (
+            RendererPageElementToggleEventState::Open,
+            RendererPageElementToggleEventState::Closed,
+        )
+    };
+    if let Some(event) = super::events::construct_toggle_event(
+        scope,
+        "beforetoggle",
+        old_state.as_str(),
+        new_state.as_str(),
+        opening,
+        v8::null(scope).into(),
+    ) {
+        let outcome = dispatch_public_event(scope, runtime_ptr, handle, event);
+        if opening && !outcome.allows_default() {
+            return false;
+        }
+    }
+    if opening {
+        let runtime = unsafe { &*runtime_ptr };
+        if element_has_attribute(runtime, handle, "open")
+            || (as_modal
+                && (!runtime.dom_host().is_connected(handle) || popover_is_open(runtime, handle)))
+        {
+            return false;
+        }
+    }
+    queue_element_toggle_event(
+        scope,
+        runtime_ptr,
+        RendererPageElementToggleEventKind::Dialog,
+        handle,
+        old_state,
+        new_state,
+        None,
+    );
+    true
+}
+
 fn set_dialog_modal_state(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
@@ -495,6 +547,9 @@ pub(super) fn dialog_show_callback<'s>(
         }
         return;
     }
+    if !dispatch_dialog_toggle_events(scope, runtime_ptr, handle, true, false) {
+        return;
+    }
     dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, false);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
     focus_dialog_autofocus_target(scope, runtime_ptr, handle);
@@ -530,6 +585,18 @@ pub(super) fn dialog_show_modal_callback<'s>(
         );
         return;
     }
+    if popover_is_open(runtime, handle) {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "The dialog is already open as a popover.",
+        );
+        return;
+    }
+    if !dispatch_dialog_toggle_events(scope, runtime_ptr, handle, true, true) {
+        return;
+    }
     dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, true);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
     focus_dialog_autofocus_target(scope, runtime_ptr, handle);
@@ -563,6 +630,9 @@ pub(in crate::native_bridge::element) fn close_dialog_element(
         return false;
     }
 
+    if !dispatch_dialog_toggle_events(scope, runtime_ptr, handle, false, false) {
+        return false;
+    }
     dialog_set_open_state_for_handle(scope, runtime_ptr, handle, false, false);
     let runtime = unsafe { &mut *runtime_ptr };
     if let Some(return_value) = return_value {
