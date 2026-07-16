@@ -1,11 +1,38 @@
 use super::*;
 use moli_webapi::events::state::EventState;
 
+#[derive(Clone, Copy)]
+pub(crate) enum EventHandlerType {
+    EventHandler,
+    OnErrorEventHandler,
+}
+
 pub(crate) fn set_event_default_prevented(scope: &mut v8::PinScope<'_, '_>, state: EventState<'_>) {
     let event = state.backing();
     let key = v8str(scope, "defaultPrevented");
     let value = v8::Boolean::new(scope, true).into();
     let _ = event.define_own_property(scope, key.into(), value, Default::default());
+}
+
+fn prevent_event_default_if_allowed<'s>(scope: &mut v8::PinScope<'s, '_>, state: EventState<'s>) {
+    if state.boolean(scope, "cancelable") && !state.flags(scope).passive() {
+        set_event_default_prevented(scope, state);
+    }
+}
+
+pub(crate) fn apply_event_handler_return_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: EventState<'s>,
+    returned: v8::Local<'s, v8::Value>,
+    handler_type: EventHandlerType,
+) {
+    let cancels = match handler_type {
+        EventHandlerType::EventHandler => returned.is_boolean() && !returned.boolean_value(scope),
+        EventHandlerType::OnErrorEventHandler => returned.is_true(),
+    };
+    if cancels {
+        prevent_event_default_if_allowed(scope, state);
+    }
 }
 
 pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
@@ -14,9 +41,7 @@ pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let state = EventState::new(scope, args.this());
-    if state.boolean(scope, "cancelable") && !state.flags(scope).passive() {
-        set_event_default_prevented(scope, state);
-    }
+    prevent_event_default_if_allowed(scope, state);
 }
 
 pub(in crate::context_bootstrap) fn event_return_value_getter_function<'s>(
