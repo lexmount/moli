@@ -1225,6 +1225,14 @@ async fn dialog_request_close_ignores_recursive_cancel_and_queues_close() {
         "dialog requestClose must not create synthetic Page timers"
     );
     assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ElementToggle,
+            &loader,
+        )
+        .await
+        .expect("coalesced dialog toggle event should run")
+    );
+    assert!(
         vm.run_one_user_interaction_executor_turn(&loader)
             .await
             .expect("queued dialog close event should run")
