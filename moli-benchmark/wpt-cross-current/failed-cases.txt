@@ -3035,7 +3035,6 @@ svg/types/scripted/SVGLength-cap.html
 svg/types/scripted/SVGLength-lh.html
 svg/types/scripted/SVGLength-px.html
 trusted-types/Element-setAttribute-respects-Elements-node-documents-globals-CSP-after-adoption-from-non-TT-realm.html
-trusted-types/GlobalEventHandlers-onclick.html
 trusted-types/HTMLElement-generic.html
 trusted-types/ServiceWorkerContainer-register-from-DedicatedWorker.https.html
 trusted-types/ServiceWorkerContainer-register-from-ServiceWorker.https.html
