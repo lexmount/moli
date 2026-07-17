@@ -929,6 +929,37 @@ fn domparser_xml_preserves_content_type_and_document_interface_for_success_and_e
 }
 
 #[test]
+fn domparser_xml_reports_undeclared_prefixes_for_all_xml_content_types() {
+    let mut vm = new_storage_test_vm("https://domparser-xml-namespace.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  for (const contentType of ["text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml"]) {
+    const source = '<span x:test="testing">1</span>';
+    const invalid = parser.parseFromString(source, contentType);
+    const valid = parser.parseFromString(
+      source.replace("<span", '<span xmlns:x="urn:test"'), contentType
+    );
+    if (invalid.contentType !== contentType ||
+        Object.getPrototypeOf(invalid) !== Document.prototype ||
+        invalid.getElementsByTagName("parsererror").length !== 1 ||
+        valid.getElementsByTagName("parsererror").length !== 0 ||
+        valid.documentElement.getAttributeNS("urn:test", "test") !== "testing") {
+      return contentType;
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("DOMParser namespace probe should evaluate");
+
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn inert_iframes_do_not_create_windows_or_change_document_visibility() {
     let mut vm = new_storage_test_vm("https://detached-iframe-visibility.test/");
 
