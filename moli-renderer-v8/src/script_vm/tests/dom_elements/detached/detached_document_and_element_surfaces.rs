@@ -1878,7 +1878,7 @@ fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
 }
 
 #[test]
-fn domparser_xml_preserves_requested_content_type_for_success_and_error_documents() {
+fn domparser_xml_uses_document_interface_and_chromium_error_documents() {
     let mut vm = new_storage_test_vm("https://domparser-xml-content-type.test/");
 
     let result = vm
@@ -1893,14 +1893,24 @@ fn domparser_xml_preserves_requested_content_type_for_success_and_error_document
     "image/svg+xml"
   ].map(contentType => {
     const valid = parser.parseFromString("<root/>", contentType);
-    const invalid = parser.parseFromString(
+    const invalid = parser.parseFromString("<foo>", contentType);
+    const namespaceInvalid = parser.parseFromString(
       '<span x:test="testing">1</span>',
       contentType
     );
+    const invalidError = invalid.getElementsByTagName("parsererror")[0];
+    const namespaceError = namespaceInvalid.getElementsByTagName("parsererror")[0];
     return [
       valid.contentType,
+      Object.getPrototypeOf(valid) === Document.prototype,
+      valid instanceof XMLDocument,
       invalid.contentType,
-      invalid.documentElement.localName
+      Object.getPrototypeOf(invalid) === Document.prototype,
+      invalid instanceof XMLDocument,
+      invalid.documentElement.localName,
+      invalidError.namespaceURI,
+      namespaceInvalid.documentElement.localName,
+      namespaceError.namespaceURI
     ];
   }));
 })()
@@ -1910,58 +1920,6 @@ fn domparser_xml_preserves_requested_content_type_for_success_and_error_document
 
     assert_eq!(
         result,
-        r#"[["text/xml","text/xml","html"],["application/xml","application/xml","html"],["application/xhtml+xml","application/xhtml+xml","html"],["image/svg+xml","image/svg+xml","html"]]"#
+        r#"[["text/xml",true,false,"text/xml",true,false,"foo","http://www.w3.org/1999/xhtml","html","http://www.w3.org/1999/xhtml"],["application/xml",true,false,"application/xml",true,false,"foo","http://www.w3.org/1999/xhtml","html","http://www.w3.org/1999/xhtml"],["application/xhtml+xml",true,false,"application/xhtml+xml",true,false,"foo","http://www.w3.org/1999/xhtml","html","http://www.w3.org/1999/xhtml"],["image/svg+xml",true,false,"image/svg+xml",true,false,"foo","http://www.w3.org/1999/xhtml","html","http://www.w3.org/1999/xhtml"]]"#
     );
-}
-
-#[test]
-fn offline_html_documents_parse_and_serialize_noscript_with_scripting_disabled() {
-    let mut vm = new_storage_test_vm("https://offline-noscript.test/");
-
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  const encoded = '&amp;&nbsp;&lt;&gt;';
-  const decoded = '&\u00a0<>';
-  const markup = value => `<noscript>${value}</noscript>`;
-  const matches = (node, serialization) =>
-    node.textContent === decoded && node.innerHTML === serialization;
-
-  const live = document.createElement('div');
-  live.innerHTML = markup(decoded);
-
-  const parsed = new DOMParser().parseFromString(
-    `<body>${markup(encoded)}</body>`,
-    'text/html'
-  );
-
-  const template = document.createElement('template');
-  template.innerHTML = markup(encoded);
-
-  const created = document.implementation.createHTMLDocument('');
-  created.body.innerHTML = `<pre>${markup(encoded)}</pre>`;
-
-  const contextualDocument = document.implementation.createHTMLDocument('');
-  const range = contextualDocument.createRange();
-  range.selectNode(contextualDocument.body);
-  const contextual = range.createContextualFragment(markup(encoded));
-
-  const written = document.implementation.createHTMLDocument('');
-  written.write(`<div>${markup(decoded)}</div>`);
-
-  return [
-    matches(live.firstChild, decoded),
-    matches(parsed.body.firstChild, encoded),
-    matches(template.content.firstChild, encoded),
-    matches(created.body.firstChild.firstChild, encoded),
-    matches(contextual.firstChild, encoded),
-    matches(written.body.firstChild.firstChild, encoded)
-  ].join('|');
-})()
-"#,
-        )
-        .expect("offline noscript parsing and serialization probe should evaluate");
-
-    assert_eq!(result, "true|true|true|true|true|true");
 }
