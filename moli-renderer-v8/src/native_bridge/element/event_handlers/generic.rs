@@ -200,6 +200,8 @@ const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onbeforecut",
     "onbeforepaste",
     "onfreeze",
+    "onfullscreenchange",
+    "onfullscreenerror",
     "onpointerlockchange",
     "onpointerlockerror",
     "onprerenderingchange",
@@ -257,23 +259,47 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
         if matches!(owner, GlobalEventHandlerOwner::Document) && *name == "onstorage" {
             continue;
         }
-        match owner {
-            GlobalEventHandlerOwner::Document => set_event_handler_accessor_template(
+        install_event_handler_template_binding(scope, prototype, owner, name);
+    }
+}
+
+pub(crate) fn install_node_event_handler_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+    names: &[&'static str],
+) {
+    for name in names {
+        install_event_handler_template_binding(
+            scope,
+            prototype,
+            GlobalEventHandlerOwner::Element,
+            name,
+        );
+    }
+}
+
+fn install_event_handler_template_binding<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+    owner: GlobalEventHandlerOwner,
+    name: &'static str,
+) {
+    match owner {
+        GlobalEventHandlerOwner::Document => set_event_handler_accessor_template(
+            scope,
+            prototype,
+            name,
+            document_event_handler_getter_function,
+            document_event_handler_setter_function,
+        ),
+        GlobalEventHandlerOwner::Element | GlobalEventHandlerOwner::ShadowRoot => {
+            set_event_handler_accessor_template(
                 scope,
                 prototype,
                 name,
-                document_event_handler_getter_function,
-                document_event_handler_setter_function,
-            ),
-            GlobalEventHandlerOwner::Element | GlobalEventHandlerOwner::ShadowRoot => {
-                set_event_handler_accessor_template(
-                    scope,
-                    prototype,
-                    name,
-                    node_event_handler_getter_function,
-                    node_event_handler_setter_function,
-                )
-            }
+                node_event_handler_getter_function,
+                node_event_handler_setter_function,
+            )
         }
     }
 }
