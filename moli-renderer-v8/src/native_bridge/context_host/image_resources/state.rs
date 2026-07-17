@@ -38,7 +38,22 @@ pub(in crate::native_bridge::context_host) struct ImageResourceStore {
 struct ImageResourceSlot {
     identity: ImageResourceRequestIdentity,
     state: ImageResourceState,
+    retained_current: Option<(Arc<ReadyImageResource>, f64)>,
     scanned_preload: Option<SharedScannedImagePreloadLoad>,
+}
+
+impl ImageResourceSlot {
+    fn current_ready(&self) -> Option<(&Arc<ReadyImageResource>, f64)> {
+        match &self.state {
+            ImageResourceState::Ready(resource) => {
+                Some((resource, self.identity.request_key.density()))
+            }
+            _ => self
+                .retained_current
+                .as_ref()
+                .map(|(resource, density)| (resource, *density)),
+        }
+    }
 }
 
 enum ImageResourceState {
@@ -242,25 +257,44 @@ impl ImageResourceStore {
         }
     }
 
-    pub(super) fn begin(&mut self, identity: ImageResourceRequestIdentity) {
-        let state = self
+    pub(super) fn begin(
+        &mut self,
+        identity: ImageResourceRequestIdentity,
+        retain_current: bool,
+    ) -> bool {
+        let ready = self
             .ready_by_request
             .get(identity.document_handle, &identity.request_key)
             // A scanned response still needs an exact claim and the
             // element's own response and canvas checks.
-            .filter(|_| !self.scanned.contains(&identity))
-            .map(ImageResourceState::Ready)
-            .unwrap_or(ImageResourceState::Pending);
+            .filter(|_| !self.scanned.contains(&identity));
+        // The latest admission owns transport and decode. An available HTML
+        // image keeps its current response until the replacement settles.
+        let retained_current = if retain_current && ready.is_none() {
+            self.slots
+                .get(&identity.element)
+                .filter(|slot| {
+                    slot.identity.document_handle == identity.document_handle
+                        && slot.identity.document_owner == identity.document_owner
+                })
+                .and_then(ImageResourceSlot::current_ready)
+                .map(|(resource, density)| (Arc::clone(resource), density))
+        } else {
+            None
+        };
+        let has_retained_current = retained_current.is_some();
         let element = identity.element;
         self.slots.insert(
             element,
             ImageResourceSlot {
                 identity,
-                state,
+                state: ready.map_or(ImageResourceState::Pending, ImageResourceState::Ready),
+                retained_current,
                 scanned_preload: None,
             },
         );
         self.update_binding(element);
+        has_retained_current
     }
 
     /// The request can progress while detached. A pending request leaves a
@@ -440,6 +474,7 @@ impl ImageResourceStore {
             &resource,
         );
         slot.state = ImageResourceState::Ready(resource);
+        slot.retained_current = None;
         slot.scanned_preload = None;
         self.update_binding(identity.element);
         true
@@ -453,6 +488,7 @@ impl ImageResourceStore {
             return false;
         }
         slot.state = ImageResourceState::Failed;
+        slot.retained_current = None;
         slot.scanned_preload = None;
         self.update_binding(identity.element);
         true
@@ -579,11 +615,7 @@ impl ImageResourceStore {
     }
 
     pub(super) fn natural_dimensions(&self, element: DomHandle) -> Option<(u32, u32)> {
-        let slot = self.slots.get(&element)?;
-        let ImageResourceState::Ready(resource) = &slot.state else {
-            return None;
-        };
-        let density = slot.identity.request_key.density();
+        let (resource, density) = self.slots.get(&element)?.current_ready()?;
         let (width, height) = match resource.descriptor.decode_metadata {
             super::ImageDecodeMetadata::Raster(_) => intrinsic_dimensions(resource, density),
             super::ImageDecodeMetadata::Svg(metadata) => {
@@ -926,7 +958,7 @@ mod tests {
         let next = identity(11, 2, 10, 0, "https://example.test/next.png");
         let pixels = Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap());
         let weak = Arc::downgrade(&pixels);
-        store.begin(first.clone());
+        store.begin(first.clone(), false);
         store
             .mark_decode_queued(&first, one_pixel_descriptor())
             .unwrap();
@@ -958,7 +990,7 @@ mod tests {
         store.retire_request(first.element);
         assert!(!store.has_ready_request(first.document_handle, &first.request_key));
         check_display(&store);
-        store.begin(next.clone());
+        store.begin(next.clone(), false);
         check_display(&store);
         let route = store
             .mark_decode_queued(&next, one_pixel_descriptor())
@@ -984,7 +1016,7 @@ mod tests {
         store.retire_request(next.element);
         check_display(&store);
         let last = identity(11, 3, 10, 0, "https://example.test/last.png");
-        store.begin(last.clone());
+        store.begin(last.clone(), false);
         let generation = store.visual_generation();
         assert!(!store.service_budget_request(&next));
         assert!(matches!(
@@ -1009,13 +1041,13 @@ mod tests {
         let url = "http://localhost:8000/pixel?from=shared";
         let mut store = ImageResourceStore::default();
         let parent_image = identity(11, 1, 10, 0, url);
-        store.begin(parent_image.clone());
+        store.begin(parent_image.clone(), false);
         assert!(!store.is_ready(parent_image.element));
         assert!(store.complete_metadata(&parent_image, one_pixel_descriptor()));
         assert!(store.is_ready(parent_image.element));
 
         let frame_image = identity(21, 2, 20, 1, url);
-        store.begin(frame_image.clone());
+        store.begin(frame_image.clone(), false);
         assert!(
             !store.is_ready(frame_image.element),
             "another Document must fetch the URL itself"
@@ -1027,7 +1059,7 @@ mod tests {
         );
 
         let second_parent_image = identity(12, 3, 10, 0, url);
-        store.begin(second_parent_image.clone());
+        store.begin(second_parent_image.clone(), false);
         assert!(
             store.is_ready(second_parent_image.element),
             "the same Document reuses its list of available images"
