@@ -398,12 +398,11 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_register_callback<'
             return;
         }
     };
-    if script_url.scheme() == "file" || scope_url.scheme() == "file" {
-        reject_service_worker_promise_with_type_error(
-            scope,
-            resolver,
-            "The ServiceWorker script and scope URLs must use HTTP or HTTPS.",
-        );
+    if let Err(message) = crate::service_worker_runtime::verify_service_worker_registration_urls(
+        &scope_url,
+        &script_url,
+    ) {
+        reject_service_worker_promise_with_type_error(scope, resolver, &message);
         rv.set(promise.into());
         return;
     }
