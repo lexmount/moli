@@ -204,7 +204,7 @@ impl ImageResponseCompletion {
 }
 
 impl super::PendingImageLoadEvent {
-    fn document_task_owner(self) -> FrameDocumentTaskOwner {
+    fn document_task_owner(&self) -> FrameDocumentTaskOwner {
         match self.owner() {
             super::PendingImageLoadEventOwner::Main(binding) => binding.owner(),
             super::PendingImageLoadEventOwner::Child(binding) => binding.owner(),
@@ -268,22 +268,27 @@ impl super::PageScriptHost {
     pub(super) fn begin_pending_image_resource(
         &mut self,
         element: DomHandle,
-        pending: super::PendingImageLoadEvent,
+        pending: &super::PendingImageLoadEvent,
     ) {
         self.with_image_layout_input_change(element, |host| {
-            let Some(request_key) =
-                crate::native_bridge::element::image_selected_request_key(host, element)
-            else {
+            let Some(request_key) = pending.request_key().cloned() else {
                 host.image_resources.retire_element(element);
                 return;
             };
-            host.image_resources.begin(ImageResourceRequestIdentity {
-                element,
-                sequence: pending.id(),
-                document_handle: pending.owner_document_handle(),
-                document_owner: pending.document_task_owner(),
-                request_key,
-            });
+            let retain_current = host.dom_host().is_html_element_named(element, "img");
+            let retained_current = host.image_resources.begin(
+                ImageResourceRequestIdentity {
+                    element,
+                    sequence: pending.id(),
+                    document_handle: pending.owner_document_handle(),
+                    document_owner: pending.document_task_owner(),
+                    request_key: request_key.clone(),
+                },
+                retain_current,
+            );
+            if !retained_current {
+                host.set_current_image_request(element, Some(request_key));
+            }
         });
     }
 
@@ -355,10 +360,11 @@ impl super::PageScriptHost {
         self.with_image_layout_input_change(element, |host| {
             let has_candidate =
                 crate::native_bridge::element::image_selected_request_key(host, element).is_some();
-            if has_candidate && host.dom_host().is_html_element_named(element, "img") {
-                host.image_resources.retire_request(element);
-            } else {
+            if !has_candidate || !host.dom_host().is_html_element_named(element, "img") {
+                host.set_current_image_request(element, None);
                 host.image_resources.retire_element(element);
+            } else {
+                host.image_resources.cancel_queued_decode(element);
             }
             if let Some(image) = host
                 .dom_host_mut()
@@ -416,6 +422,24 @@ impl super::PageScriptHost {
         self.image_resources
             .scanned
             .admit(self.document_handle(), document_owner, request_key)
+    }
+
+    pub(crate) fn has_scanned_image_preload_for_element(&self, element: DomHandle) -> bool {
+        self.image_resources
+            .identity(element)
+            .is_some_and(|identity| self.image_resources.scanned.contains(identity))
+    }
+
+    pub(crate) fn has_scanned_image_preload_for_pending_request(
+        &self,
+        pending: &super::PendingImageLoadEvent,
+        request: &ImageRequestKey,
+    ) -> bool {
+        self.image_resources.scanned.contains_request(
+            pending.owner_document_handle(),
+            pending.document_task_owner(),
+            request,
+        )
     }
 
     pub(crate) fn claim_scanned_image_preload_for_element(
@@ -597,7 +621,7 @@ impl super::PageScriptHost {
     }
 
     pub(super) fn image_decode_target(&self, element: DomHandle) -> Option<ImageDecodeTarget> {
-        let (identity, resource) = self.image_resources.ready_request(element)?;
+        let (_, sequence, resource) = self.image_resources.ready_request(element)?;
         if matches!(
             resource.descriptor.decode_metadata,
             ImageDecodeMetadata::Svg(_)
@@ -608,7 +632,7 @@ impl super::PageScriptHost {
         else {
             return None;
         };
-        Some(ImageDecodeTarget::Raster(identity.sequence, source.clone()))
+        Some(ImageDecodeTarget::Raster(sequence, source.clone()))
     }
 
     pub(super) fn submit_decode_promise(
@@ -765,6 +789,23 @@ impl super::PageScriptHost {
         )
     }
 
+    fn update_current_image_request_after_response(
+        &mut self,
+        element: DomHandle,
+        completion: ImageResponseCompletion,
+    ) {
+        if !completion.accepted() {
+            return;
+        }
+        let Some(pending) = self
+            .pending_image_load_event(element)
+            .filter(|pending| pending.terminal_source().is_some())
+        else {
+            return;
+        };
+        self.set_current_image_request(element, pending.request_key().cloned());
+    }
+
     fn complete_pending_image_result_if_matches(
         &mut self,
         element: DomHandle,
@@ -774,13 +815,15 @@ impl super::PageScriptHost {
         response: Option<(ImageResponseDescriptor, EncodedImage)>,
     ) -> ImageResponseCompletion {
         self.with_image_layout_input_change(element, |host| {
-            host.apply_pending_image_result_if_matches(
+            let completion = host.apply_pending_image_result_if_matches(
                 element,
                 sequence,
                 internal_id,
                 source,
                 response,
-            )
+            );
+            host.update_current_image_request_after_response(element, completion);
+            completion
         })
     }
 
@@ -1020,18 +1063,22 @@ impl super::PageScriptHost {
                 false
             }
         };
-        let Some(pending) = self.pending_image_load_event_mut(task_id.element()) else {
-            return false;
+        let request_key = {
+            let Some(pending) = self.pending_image_load_event_mut(task_id.element()) else {
+                return false;
+            };
+            if pending.id != task_id.sequence() {
+                return false;
+            }
+            pending.network_state = if successful {
+                super::PendingImageLoadNetworkState::Ready(source)
+            } else {
+                super::PendingImageLoadNetworkState::Failed(source)
+            };
+            pending.terminal_followup_queued = true;
+            pending.request_key.clone()
         };
-        if pending.id != task_id.sequence() {
-            return false;
-        }
-        pending.network_state = if successful {
-            super::PendingImageLoadNetworkState::Ready(source)
-        } else {
-            super::PendingImageLoadNetworkState::Failed(source)
-        };
-        pending.terminal_followup_queued = true;
+        self.set_current_image_request(task_id.element(), request_key);
         true
     }
 }
