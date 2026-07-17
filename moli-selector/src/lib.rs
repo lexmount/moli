@@ -1004,6 +1004,8 @@ mod tests {
             "::cue",
             "::cue(.item, b)",
             "::target-text",
+            "span::-webkit-something-invalid",
+            "span::-webkit-something-invalid:active",
             "::before::marker",
             "::after::marker",
         ] {
@@ -1043,6 +1045,7 @@ mod tests {
             "::cue(x::before)",
             "::cue(:bad)",
             "::target-text()",
+            "span::-webkit-something-invalid::before",
             "::before::highlight(foo)",
             "::highlight(foo)::after",
             "::highlight(foo)::part(label)",
