@@ -492,6 +492,7 @@ impl PageScriptHost {
                 super::user_interaction_tasks::UserInteractionTaskState::default(),
             image_loaders: HashMap::new(),
             next_image_load_event_id: 1,
+            current_image_requests: HashMap::new(),
             pending_media_load_sequences: HashMap::new(),
             #[cfg(all(
                 feature = "media-ext",
@@ -1850,6 +1851,24 @@ impl PageScriptHost {
 
     pub(crate) fn lazy_media_load_candidates(&self) -> Vec<DomHandle> {
         self.lazy_media_load_candidates.iter().copied().collect()
+    }
+
+    pub(crate) fn set_current_image_request(
+        &mut self,
+        handle: DomHandle,
+        request_key: Option<crate::types::ImageRequestKey>,
+    ) {
+        if let Some(request_key) = request_key {
+            self.current_image_requests.insert(handle, request_key);
+        } else {
+            self.current_image_requests.remove(&handle);
+        }
+    }
+
+    pub(crate) fn current_image_request_url(&self, handle: DomHandle) -> Option<&str> {
+        self.current_image_requests
+            .get(&handle)
+            .map(crate::types::ImageRequestKey::url)
     }
 
     pub(crate) fn begin_form_data_construction(&mut self, form_handle: DomHandle) -> bool {

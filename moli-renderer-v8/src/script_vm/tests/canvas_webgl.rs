@@ -2714,6 +2714,7 @@ fn html_image_data_gif_exposes_intrinsic_dimensions() {
             r#"
 (() => {
   const img = new Image(4, 5);
+  globalThis.__lmDataGifImage = img;
   img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
   return [
     img.complete,
@@ -2727,7 +2728,16 @@ fn html_image_data_gif_exposes_intrinsic_dimensions() {
         )
         .expect("data image dimensions should be readable");
 
-    assert_eq!(result, "true|4|5|1|1");
+    assert_eq!(result, "true|4|5|0|0");
+    assert_eq!(
+        vm.eval(
+            "[__lmDataGifImage.complete, __lmDataGifImage.width, \
+             __lmDataGifImage.height, __lmDataGifImage.naturalWidth, \
+             __lmDataGifImage.naturalHeight].join('|')",
+        )
+        .expect("data image dimensions should settle at the task checkpoint"),
+        "true|4|5|1|1"
+    );
 }
 
 #[test]
@@ -2799,11 +2809,22 @@ fn html_image_data_svg_exposes_intrinsic_dimensions() {
     return image;
   });
 
+  globalThis.__lmDataSvgImages = images;
   return images.map(img => [img.naturalWidth, img.naturalHeight].join('x')).join('|');
 })()
 "#,
         )
         .expect("data SVG image dimensions should be readable");
+
+    assert_eq!(result, "0x0|0x0|0x0|0x0|0x0|0x0|0x0|0x0|0x0|0x0");
+
+    let result = vm
+        .eval(
+            r#"
+__lmDataSvgImages.map(img => [img.naturalWidth, img.naturalHeight].join('x')).join('|')
+"#,
+        )
+        .expect("data SVG dimensions should settle at the task checkpoint");
 
     // Blink resolves an external SVG with neither dimensions nor a viewBox
     // against the replaced-element default object size.
@@ -2863,6 +2884,8 @@ async fn html_image_load_runs_on_its_dom_task_not_window_load_dispatch() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://image-load-order.test/");
 
+    // Reading rendered dimensions here would publish the lazy layout snapshot
+    // before the image request has selected its resource.
     let before_load = vm
         .eval(
             r#"
@@ -2879,8 +2902,6 @@ async fn html_image_load_runs_on_its_dom_task_not_window_load_dispatch() {
     ].join('x');
   };
   return [
-    img.width,
-    img.height,
     img.naturalWidth,
     img.naturalHeight,
     globalThis.__lmImageLoadOrder || 'pending'
@@ -2890,7 +2911,7 @@ async fn html_image_load_runs_on_its_dom_task_not_window_load_dispatch() {
         )
         .expect("image setup should evaluate");
 
-    assert_eq!(before_load, "1|1|1|1|pending");
+    assert_eq!(before_load, "0|0|pending");
 
     vm.dispatch_window_load_event()
         .expect("window load should not dispatch pending image loads");
@@ -3041,8 +3062,8 @@ async fn html_image_complete_tracks_pending_src_and_srcset_loads() {
 
     assert_eq!(
         drain_canvas_image_load_event_tasks(&mut vm, &loader).await,
-        4,
-        "src, srcset, empty-src, and retired-source work must each settle one queued task"
+        3,
+        "src, srcset, and empty-src work must settle queued tasks; the retired source is cancelled before its update microtask can manufacture one"
     );
 
     let after_load = vm
@@ -3631,6 +3652,8 @@ async fn parser_image_load_honors_meta_img_src_csp() {
         .expect("parser EOF should prepare interactive");
     vm.apply_main_document_interactive_lifecycle_action(interactive)
         .expect("interactive transition should register the parser image");
+    vm.perform_script_task_checkpoint(None)
+        .expect("parser task-end checkpoint should select the image request");
     run_one_canvas_image_load_event_task(&mut vm, &loader).await;
     assert_eq!(
         drain_pre_domcontentloaded_non_script_page_tasks_for_test(&mut vm),
@@ -4227,6 +4250,8 @@ async fn html_image_lazy_detached_sources_wait_until_inserted() {
         vm.refresh_layout_snapshot_for_test(moli_layout::LayoutViewport::new(800, 600, 1.0,))
             .expect("inserted lazy-image layout refresh should succeed")
     );
+    vm.perform_owner_lane_task_microtask_checkpoints()
+        .expect("layout task should finish its image-update microtask checkpoint");
     assert!(
         drain_canvas_image_load_event_tasks(&mut vm, &loader).await > 0,
         "inserted lazy image events should dispatch"
@@ -4320,6 +4345,8 @@ async fn html_image_below_viewport_lazy_waits_until_scroll_reveal() {
         vm.refresh_layout_snapshot_for_test(moli_layout::LayoutViewport::new(800, 600, 1.0,))
             .expect("initial lazy-image layout refresh should succeed")
     );
+    vm.perform_owner_lane_task_microtask_checkpoints()
+        .expect("layout task should finish its image-update microtask checkpoint");
     assert!(
         drain_canvas_image_load_event_tasks(&mut vm, &loader).await > 0,
         "the near-viewport lazy image should be admitted"
