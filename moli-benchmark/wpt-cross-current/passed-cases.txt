@@ -651,6 +651,7 @@ content-security-policy/script-src/hash-always-converted-to-utf-8/iso-8859-9.htm
 content-security-policy/script-src/hash-always-converted-to-utf-8/utf-8-lone-surrogate.html
 content-security-policy/script-src/hash-always-converted-to-utf-8/utf-8.html
 content-security-policy/script-src/javascript-window-open-blocked.html
+content-security-policy/script-src/non-nonceable-elements.html
 content-security-policy/script-src/script-src-1_1.html
 content-security-policy/script-src/script-src-1_10_1.html
 content-security-policy/script-src/script-src-1_2.html
@@ -4911,6 +4912,7 @@ dom/traversal/TreeWalker.html
 dom/window-extends-event-target.html
 dom/xpath-result-single-node-value-nullable.html
 domparsing/DOMParser-parseFromString-encoding.html
+domparsing/DOMParser-parseFromString-html.html
 domparsing/DOMParser-parseFromString-stylesheets.html
 domparsing/DOMParser-parseFromString-xml-doctype.html
 domparsing/DOMParser-parseFromString-xml-parsererror.html
@@ -6580,6 +6582,7 @@ html/browsers/history/the-location-interface/assign-replace-from-iframe.html
 html/browsers/history/the-location-interface/assign-replace-from-top-to-nested-iframe.html
 html/browsers/history/the-location-interface/assign-with-nested-iframe.html
 html/browsers/history/the-location-interface/assign_after_load.html
+html/browsers/history/the-location-interface/document_location.html
 html/browsers/history/the-location-interface/location-non-configurable-toString-valueOf.html
 html/browsers/history/the-location-interface/location-pathname-setter-question-mark.html
 html/browsers/history/the-location-interface/location-prevent-extensions.html
@@ -6716,6 +6719,8 @@ html/cross-origin-embedder-policy/no-secure-context.html
 html/cross-origin-opener-policy/no-https.html
 html/dom/access-key-label.html
 html/dom/aria-attribute-reflection.html
+html/dom/aria-element-reflection-disconnected.html
+html/dom/aria-element-reflection.html
 html/dom/documents/dom-tree-accessors/Document.body.html
 html/dom/documents/dom-tree-accessors/Document.currentScript.html
 html/dom/documents/dom-tree-accessors/Document.getElementsByClassName-null-undef.html
@@ -7208,6 +7213,7 @@ html/semantics/forms/constraints/form-validation-validity-valueMissing-weekmonth
 html/semantics/forms/constraints/form-validation-validity-valueMissing.html
 html/semantics/forms/constraints/form-validation-willValidate-datalist.html
 html/semantics/forms/constraints/form-validation-willValidate.html
+html/semantics/forms/constraints/input-maxlength-emoji.html
 html/semantics/forms/constraints/input-number-validity-dynamic-value-no-change.html
 html/semantics/forms/constraints/input-pattern-dynamic-value.html
 html/semantics/forms/constraints/inputwillvalidate.html
@@ -7216,7 +7222,10 @@ html/semantics/forms/constraints/radio-group-valueMissing.html
 html/semantics/forms/constraints/radio-valueMissing.html
 html/semantics/forms/constraints/reportValidity-crash.html
 html/semantics/forms/form-control-infrastructure/form.html
+html/semantics/forms/form-control-infrastructure/form_attribute.html
+html/semantics/forms/form-control-infrastructure/form_owner_and_table.html
 html/semantics/forms/form-control-infrastructure/form_owner_and_table_2.html
+html/semantics/forms/form-control-infrastructure/form_owner_and_table_3.html
 html/semantics/forms/form-submission-0/action-encoding.html
 html/semantics/forms/form-submission-0/constructing-form-data-set.html
 html/semantics/forms/form-submission-0/form-data-set-usv.html
@@ -7257,6 +7266,7 @@ html/semantics/forms/textfieldselection/textfieldselection-setSelectionRange.htm
 html/semantics/forms/the-button-element/button-activate.html
 html/semantics/forms/the-button-element/button-checkvalidity.html
 html/semantics/forms/the-button-element/button-click-resets-with-commandfor.html
+html/semantics/forms/the-button-element/button-click-submits-with-commandfor.html
 html/semantics/forms/the-button-element/button-click-submits.html
 html/semantics/forms/the-button-element/button-events.html
 html/semantics/forms/the-button-element/button-labels.html
@@ -7376,6 +7386,8 @@ html/semantics/forms/the-input-element/radio-input-cancel.html
 html/semantics/forms/the-input-element/radio-morphed.html
 html/semantics/forms/the-input-element/radio-multiple-selected.html
 html/semantics/forms/the-input-element/radio.html
+html/semantics/forms/the-input-element/range-2.html
+html/semantics/forms/the-input-element/range.html
 html/semantics/forms/the-input-element/required_attribute.html
 html/semantics/forms/the-input-element/reset.html
 html/semantics/forms/the-input-element/search_input.html
@@ -7429,6 +7441,8 @@ html/semantics/forms/the-select-element/common-HTMLOptionsCollection.html
 html/semantics/forms/the-select-element/customizable-select/nested-select-crash.html
 html/semantics/forms/the-select-element/customizable-select/option-color-inheritance.html
 html/semantics/forms/the-select-element/customizable-select/option-disabled-invalid-nesting.html
+html/semantics/forms/the-select-element/customizable-select/option-form-ancestor-select.html
+html/semantics/forms/the-select-element/customizable-select/option-list.html
 html/semantics/forms/the-select-element/customizable-select/select-highlight-crash.html
 html/semantics/forms/the-select-element/customizable-select/select-optgroup-crash.html
 html/semantics/forms/the-select-element/customizable-select/select-options-id.html
@@ -8347,11 +8361,14 @@ html/webappapis/scripting/event-loops/microtask_after_script.html
 html/webappapis/scripting/event-loops/task_microtask_ordering.html
 html/webappapis/scripting/event-loops/update-the-rendering-resize-autofocus.html
 html/webappapis/scripting/events/body-onload.html
+html/webappapis/scripting/events/compile-event-handler-lexical-scopes-form-owner.html
 html/webappapis/scripting/events/compile-event-handler-lexical-scopes.html
 html/webappapis/scripting/events/compile-event-handler-symbol-unscopables.html
 html/webappapis/scripting/events/event-handler-handleEvent-ignored.html
 html/webappapis/scripting/events/event-handler-javascript.html
 html/webappapis/scripting/events/event-handler-non-content-document-idl-attributes.html
+html/webappapis/scripting/events/event-handler-onresize.html
+html/webappapis/scripting/events/event-handler-processing-algorithm-error/body-element-synthetic-errorevent.html
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/body-element-synthetic-event.html
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/document-synthetic-errorevent.html
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/document-synthetic-event.html
@@ -8944,6 +8961,7 @@ old-tests/submission/Microsoft/selection/removeAllRanges.htm
 old-tests/submission/Microsoft/selection/removeRange.htm
 old-tests/submission/Microsoft/selection/selectAllChildren.htm
 orientation-sensor/OrientationSensor_insecure_context.html
+page-lifecycle/idlharness.html
 page-visibility/test_attributes_exist.html
 page-visibility/test_child_document.html
 page-visibility/test_default_view.html
@@ -9772,6 +9790,7 @@ trusted-types/DedicatedWorker-eval.html
 trusted-types/DedicatedWorker-importScripts.html
 trusted-types/DedicatedWorker-setTimeout-setInterval.html
 trusted-types/Document-execCommand.html
+trusted-types/Document-write-appending-line-feed.html
 trusted-types/Document-write.html
 trusted-types/Element-insertAdjacentHTML.html
 trusted-types/Element-outerHTML.html
@@ -9837,6 +9856,7 @@ trusted-types/eval-csp-tt-default-policy.html
 trusted-types/eval-csp-tt-no-default-policy.html
 trusted-types/eval-function-constructor-untrusted-arguments-and-applying-default-policy.html
 trusted-types/eval-function-constructor-untrusted-arguments-and-default-policy-throwing.html
+trusted-types/eval-function-constructor.html
 trusted-types/eval-no-csp-no-tt-default-policy.html
 trusted-types/eval-no-csp-no-tt.html
 trusted-types/eval-with-non-trusted-script-object.html
