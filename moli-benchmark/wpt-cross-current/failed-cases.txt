@@ -25,6 +25,7 @@ content-security-policy/resource-hints/prefetch-allowed-with-conflicting-permiss
 content-security-policy/resource-hints/prefetch-generate-directives.html
 content-security-policy/resource-hints/prefetch-no-csp.html
 content-security-policy/sandbox/autoplay-disabled-by-csp.html
+content-security-policy/script-src/non-nonceable-elements.html
 content-security-policy/securitypolicyviolation/blockeduri-inline.html
 content-security-policy/securitypolicyviolation/blockeduri-ws-wss-scheme.html
 content-security-policy/webrtc/webrtc-allowed-default-src-none.html
@@ -1297,6 +1298,7 @@ dom/ranges/tentative/OpaqueRange-geometry-basic.html
 dom/ranges/tentative/OpaqueRange-geometry-complexity-and-visibility.html
 dom/ranges/tentative/OpaqueRange-geometry-multiline-and-mutations.html
 dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html
+domparsing/DOMParser-parseFromString-html.html
 domparsing/DOMParser-parseFromString-xml-internal-subset.html
 domparsing/DOMParser-parseFromString-xml.html
 domparsing/XMLSerializer-serializeToString.html
@@ -2065,7 +2067,10 @@ trusted-types/block-Document-execCommand.html
 trusted-types/block-string-assignment-to-Element-setAttribute.html
 trusted-types/block-string-assignment-to-Element-setAttributeNS.html
 trusted-types/block-string-assignment-to-attribute-via-attribute-node.html
+trusted-types/legacy-trusted-script-urls.html
 trusted-types/modify-attributes-in-callback.html
+trusted-types/script-enforcement-010.html
+trusted-types/script-enforcement-011.html
 trusted-types/set-attributes-require-trusted-types-default-policy.html
 trusted-types/set-attributes-require-trusted-types-no-default-policy-error-cases.html
 trusted-types/set-attributes-require-trusted-types-no-default-policy.html
