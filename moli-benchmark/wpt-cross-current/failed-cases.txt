@@ -1300,7 +1300,6 @@ dom/ranges/tentative/OpaqueRange-geometry-multiline-and-mutations.html
 dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html
 domparsing/DOMParser-parseFromString-html.html
 domparsing/DOMParser-parseFromString-xml-internal-subset.html
-domparsing/DOMParser-parseFromString-xml.html
 domparsing/XMLSerializer-serializeToString.html
 domparsing/insert_adjacent_html.html
 domparsing/tentative/all-stream-methods-with-trusted-types-no-policy.html
