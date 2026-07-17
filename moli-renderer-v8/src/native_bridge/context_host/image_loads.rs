@@ -82,7 +82,7 @@ impl PageScriptHost {
         handle: DomHandle,
     ) -> Option<PendingImageLoadEvent> {
         match self.image_loader(handle)? {
-            ImageLoader::Admitted(pending) => Some(*pending),
+            ImageLoader::Admitted(pending) => Some(pending.clone()),
             _ => None,
         }
     }
@@ -105,12 +105,13 @@ impl PageScriptHost {
         let Entry::Occupied(entry) = self.image_loaders.entry(handle) else {
             return None;
         };
-        let ImageLoader::Admitted(pending) = *entry.get() else {
+        let ImageLoader::Admitted(pending) = entry.get() else {
             return None;
         };
         if pending.id() != id {
             return None;
         }
+        let pending = pending.clone();
         entry.remove();
         Some(pending)
     }
@@ -177,8 +178,7 @@ impl PageScriptHost {
             resource_timing_initiator_type,
         );
         self.image_loaders
-            .insert(image_handle, ImageLoader::Admitted(pending));
-        self.begin_pending_image_resource(image_handle, pending);
+            .insert(image_handle, ImageLoader::Admitted(pending.clone()));
         match pending.owner() {
             PendingImageLoadEventOwner::Main(binding) => tracing::debug!(
                 image = image_handle.index(),
@@ -236,7 +236,7 @@ impl PageScriptHost {
     pub(crate) fn pending_image_load_event_is_current(
         &self,
         image_handle: DomHandle,
-        pending: PendingImageLoadEvent,
+        pending: &PendingImageLoadEvent,
     ) -> bool {
         if self.dom_host().owner_document_handle(image_handle)
             != Some(pending.owner_document_handle())
@@ -256,6 +256,34 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn prepare_pending_image_load_request_if_matches(
+        &mut self,
+        image_handle: DomHandle,
+        id: ImageLoadEventId,
+        request_key: crate::types::ImageRequestKey,
+    ) -> bool {
+        let pending = {
+            let Some(pending) = self.pending_image_load_event_mut(image_handle) else {
+                return false;
+            };
+            if pending.id != id
+                || pending.request_key.is_some()
+                || pending.network_state != PendingImageLoadNetworkState::Unbound
+            {
+                return false;
+            }
+            pending.request_key = Some(request_key);
+            pending.clone()
+        };
+        self.begin_pending_image_resource(image_handle, &pending);
+        tracing::debug!(
+            image = image_handle.index(),
+            sequence = id.get(),
+            "selected image request identity"
+        );
+        true
+    }
+
     pub(crate) fn bind_pending_image_load_network_request_if_matches(
         &mut self,
         image_handle: DomHandle,
@@ -265,7 +293,10 @@ impl PageScriptHost {
         let Some(pending) = self.pending_image_load_event_mut(image_handle) else {
             return false;
         };
-        if pending.id != id || pending.network_state != PendingImageLoadNetworkState::Unbound {
+        if pending.id != id
+            || pending.request_key.is_none()
+            || pending.network_state != PendingImageLoadNetworkState::Unbound
+        {
             return false;
         }
         pending.network_state = PendingImageLoadNetworkState::Pending(internal_id);
@@ -294,12 +325,15 @@ impl PageScriptHost {
         let pending = self.pending_image_load_event_mut(image_handle)?;
         pending.network_state =
             PendingImageLoadNetworkState::Ready(PendingImageLoadTerminalSource::Local);
+        let followup = pending_image_load_terminal_followup(pending);
+        let current_request = pending.request_key.clone();
+        self.set_current_image_request(image_handle, current_request);
         tracing::debug!(
             image = image_handle.index(),
             sequence = id.get(),
             "completed policy-skipped image resource"
         );
-        pending_image_load_terminal_followup(pending)
+        followup
     }
 
     pub(crate) fn complete_pending_image_load_reused_resource_if_matches(
@@ -310,18 +344,25 @@ impl PageScriptHost {
         if !self.image_resource_is_ready(image_handle) {
             return None;
         }
-        let pending = self.pending_image_load_event_mut(image_handle)?;
-        if pending.id != id || pending.network_state != PendingImageLoadNetworkState::Unbound {
-            return None;
-        }
-        pending.network_state =
-            PendingImageLoadNetworkState::Ready(PendingImageLoadTerminalSource::Reused);
+        let (followup, current_request) = {
+            let pending = self.pending_image_load_event_mut(image_handle)?;
+            if pending.id != id || pending.network_state != PendingImageLoadNetworkState::Unbound {
+                return None;
+            }
+            pending.network_state =
+                PendingImageLoadNetworkState::Ready(PendingImageLoadTerminalSource::Reused);
+            (
+                pending_image_load_terminal_followup(pending),
+                pending.request_key.clone(),
+            )
+        };
+        self.set_current_image_request(image_handle, current_request);
         tracing::debug!(
             image = image_handle.index(),
             sequence = id.get(),
             "reused active decoded image resource without another fetch or decode"
         );
-        pending_image_load_terminal_followup(pending)
+        followup
     }
 
     pub(crate) fn pending_image_load_terminal_followup_if_ready(
@@ -343,7 +384,7 @@ impl PageScriptHost {
         let pending = self
             .pending_image_load_event(task_id.element())
             .filter(|pending| pending.id() == task_id.sequence())?;
-        if !self.pending_image_load_event_is_current(task_id.element(), pending) {
+        if !self.pending_image_load_event_is_current(task_id.element(), &pending) {
             return None;
         }
         let kind = pending
