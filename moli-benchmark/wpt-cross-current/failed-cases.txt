@@ -25,7 +25,6 @@ content-security-policy/resource-hints/prefetch-allowed-with-conflicting-permiss
 content-security-policy/resource-hints/prefetch-generate-directives.html
 content-security-policy/resource-hints/prefetch-no-csp.html
 content-security-policy/sandbox/autoplay-disabled-by-csp.html
-content-security-policy/script-src/non-nonceable-elements.html
 content-security-policy/securitypolicyviolation/blockeduri-inline.html
 content-security-policy/securitypolicyviolation/blockeduri-ws-wss-scheme.html
 content-security-policy/webrtc/webrtc-allowed-default-src-none.html
@@ -1298,7 +1297,6 @@ dom/ranges/tentative/OpaqueRange-geometry-basic.html
 dom/ranges/tentative/OpaqueRange-geometry-complexity-and-visibility.html
 dom/ranges/tentative/OpaqueRange-geometry-multiline-and-mutations.html
 dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html
-domparsing/DOMParser-parseFromString-html.html
 domparsing/DOMParser-parseFromString-xml-internal-subset.html
 domparsing/DOMParser-parseFromString-xml.html
 domparsing/XMLSerializer-serializeToString.html
@@ -1556,7 +1554,6 @@ html/browsers/history/the-history-interface/traverse_the_history_3.html
 html/browsers/history/the-history-interface/traverse_the_history_4.html
 html/browsers/history/the-history-interface/traverse_the_history_5.html
 html/browsers/history/the-location-interface/assign_before_load.html
-html/browsers/history/the-location-interface/document_location.html
 html/browsers/history/the-location-interface/location-ancestor-origins-new-object.html
 html/browsers/history/the-location-interface/location-ancestor-origins-referrerpolicy-snapshot.html
 html/browsers/history/the-location-interface/location_search.html
@@ -1895,7 +1892,6 @@ old-tests/submission/Microsoft/foreigncontent/foreign_content_015.html
 old-tests/submission/Microsoft/selection/select.htm
 old-tests/submission/Microsoft/selection/selectionStartEnd.htm
 old-tests/submission/Microsoft/selection/setSelectionRange.htm
-page-lifecycle/idlharness.html
 page-visibility/iframe-session-history.html
 permissions-policy/experimental-features/focus-without-user-activation-disabled.html
 permissions-policy/experimental-features/focus-without-user-activation-focused-frame-descendant.html
@@ -2049,7 +2045,6 @@ svg/types/scripted/SVGGraphicsElement.getScreenCTM.html
 svg/types/scripted/SVGLength-cap.html
 svg/types/scripted/SVGLength-px.html
 touch-events/touch-globaleventhandler-interface.html
-trusted-types/Document-write-appending-line-feed.html
 trusted-types/Element-setAttribute-respects-Elements-node-documents-globals-CSP-after-adoption-from-non-TT-realm.html
 trusted-types/GlobalEventHandlers-onclick.html
 trusted-types/HTMLElement-generic.html
