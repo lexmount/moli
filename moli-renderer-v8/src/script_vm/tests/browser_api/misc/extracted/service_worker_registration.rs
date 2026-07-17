@@ -3926,14 +3926,22 @@ async fn service_worker_global_scope_top_level_update_succeeds_after_worker_rest
 }
 
 #[tokio::test]
-async fn navigator_service_worker_register_validates_urls_before_scheduling_jobs() {
+async fn navigator_service_worker_register_validates_urls_and_refreshes_cached_workers() {
     let worker_body = "self.addEventListener('install', () => {});";
-    let (base_url, server) = spawn_service_worker_response_server_with_headers(vec![(
-        "/app/worker.js",
-        "text/javascript; charset=utf-8",
-        vec![("Cache-Control", "no-store")],
-        worker_body,
-    )])
+    let (base_url, server) = spawn_service_worker_response_server_with_headers(vec![
+        (
+            "/app/worker.js",
+            "text/javascript; charset=utf-8",
+            vec![("Cache-Control", "no-store")],
+            worker_body,
+        ),
+        (
+            "/app/worker.js",
+            "text/javascript; charset=utf-8",
+            vec![("Cache-Control", "no-store")],
+            worker_body,
+        ),
+    ])
     .await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let (mut vm, browser_context_runtime) =
@@ -3968,11 +3976,20 @@ async fn navigator_service_worker_register_validates_urls_before_scheduling_jobs
                   registration.installing || registration.waiting || registration.active;
                 const first = await sw.register("././worker.js", { scope: "./scope/" });
                 const firstScriptURL = newest(first) && newest(first).scriptURL;
+                const unregistered = await first.unregister();
+                const cleared =
+                  first.installing === null && first.waiting === null && first.active === null;
+                const second = await sw.register("../app/worker.js", { scope: "./scope/" });
+                const secondScriptURL = newest(second) && newest(second).scriptURL;
+
                 globalThis.__serviceWorkerRegistrationUrlProbe = JSON.stringify({
                   encodedSlash,
                   dataScript,
                   dataScope,
-                  firstScriptURL
+                  firstScriptURL,
+                  unregistered,
+                  cleared,
+                  secondScriptURL
                 });
               })().catch((error) => {
                 globalThis.__serviceWorkerRegistrationUrlProbe =
@@ -3984,7 +4001,7 @@ async fn navigator_service_worker_register_validates_urls_before_scheduling_jobs
     .expect("service worker registration URL probe should evaluate");
 
     let expected = format!(
-        r#"{{"encodedSlash":"TypeError|true|false","dataScript":"TypeError|true|false","dataScope":"TypeError|true|false","firstScriptURL":"{base_url}/app/worker.js"}}"#
+        r#"{{"encodedSlash":"TypeError|true|false","dataScript":"TypeError|true|false","dataScope":"TypeError|true|false","firstScriptURL":"{base_url}/app/worker.js","unregistered":true,"cleared":true,"secondScriptURL":"{base_url}/app/worker.js"}}"#
     );
     drain_service_worker_test_until_eval_equals(
         &mut vm,
