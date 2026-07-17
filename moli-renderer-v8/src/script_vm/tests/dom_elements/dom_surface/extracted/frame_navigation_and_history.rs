@@ -3872,3 +3872,48 @@ fn no_src_iframe_initial_about_blank_has_a_quirks_empty_document() {
         r#"{"compatMode":"BackCompat","contentType":"text/html","readyState":"complete","documentURI":"about:blank","url":"about:blank","doctypeIsNull":true,"characterSet":"UTF-8","documentChildCount":1,"documentElement":"HTML","documentElementChildCount":2,"head":"HEAD","headChildCount":0,"body":"BODY","bodyChildCount":0}"#
     );
 }
+
+#[test]
+fn document_named_item_does_not_shadow_legacy_unforgeable_location() {
+    let mut vm = new_storage_test_vm("https://example.com/current/path");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              if (!document.documentElement) {
+                document.appendChild(document.createElement("html"));
+              }
+              if (!document.body) {
+                document.documentElement.appendChild(document.createElement("body"));
+              }
+
+              const originalLocation = document.location;
+              const originalPathname = originalLocation.pathname;
+              const locationForm = document.createElement("form");
+              locationForm.name = "location";
+              const ordinaryForm = document.createElement("form");
+              ordinaryForm.name = "namedProbe";
+              document.body.append(locationForm, ordinaryForm);
+
+              const whileConnected = [
+                document.location === originalLocation,
+                document.location.pathname === originalPathname,
+                document.namedProbe === ordinaryForm,
+              ];
+              locationForm.remove();
+
+              return JSON.stringify({
+                whileConnected,
+                afterRemoval: document.location === originalLocation,
+              });
+            })()
+            "#,
+        )
+        .expect("legacy-unforgeable document location probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"whileConnected":[true,true,true],"afterRemoval":true}"#
+    );
+}
