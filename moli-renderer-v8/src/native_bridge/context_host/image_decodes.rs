@@ -1,7 +1,7 @@
 use super::{
     ImageDecodeRequestId, ImageDecodeRetirementOutcome, ImageDecodeSource, OwnerDispatchScope,
     PageScriptHost, PendingImageDecodeRequest, PendingImageDecodeRequestState,
-    PendingImageLoadNetworkState, RuntimeObservableContextToken,
+    RuntimeObservableContextToken,
 };
 use crate::{
     document_runtime::DomHandle,
@@ -142,15 +142,29 @@ impl PageScriptHost {
             self.settle_image_decode_request(scope, request, result);
             return;
         }
-        let waits_for_current_load =
-            self.pending_image_load_event(element)
-                .is_some_and(|pending| {
-                    self.pending_image_load_event_is_current(element, pending)
-                        && !matches!(
-                            pending.network_state,
-                            PendingImageLoadNetworkState::Failed(_)
-                        )
-                });
+        let waits_for_current_load = match self.pending_image_load_event(element) {
+            Some(pending)
+                if self.pending_image_load_event_is_current(element, &pending)
+                    && !pending.is_failed() =>
+            {
+                match pending.request_key() {
+                    Some(key) => key == &source.request_key,
+                    // Source selection can still reuse an in-flight image.
+                    None => self
+                        .image_loaders
+                        .iter()
+                        .any(|(element, loader)| {
+                            let super::ImageLoader::Admitted(candidate) = loader else {
+                                return false;
+                            };
+                            self.pending_image_load_event_is_current(*element, candidate)
+                                && candidate.request_key() == Some(&source.request_key)
+                                && !candidate.is_failed()
+                        }),
+                }
+            }
+            _ => false,
+        };
         if waits_for_current_load {
             request.state = PendingImageDecodeRequestState::PendingLoad;
             self.pending_image_decode_requests.insert(id, request);
