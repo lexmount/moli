@@ -33,7 +33,7 @@ mod security_policy;
 mod stylesheet_runtime;
 mod svg_use;
 mod timing;
-pub(crate) use timing::{DocumentLifecycleTiming, DocumentTimingSnapshot};
+pub(crate) use timing::{DocumentLifecycleTiming, DocumentTiming, DocumentTimingSnapshot};
 
 #[cfg(test)]
 pub(crate) use mutation_commands::ParserPostStepRuntimeWorkForTest;
