@@ -345,6 +345,17 @@ impl DomHost {
         self.set_attribute_effects(handle, name, value).did_change()
     }
 
+    pub fn set_attribute_utf16_units(
+        &mut self,
+        handle: DomHandle,
+        name: &str,
+        value: &str,
+        units: Vec<u16>,
+    ) -> bool {
+        self.set_attribute_utf16_units_effects(handle, name, value, units)
+            .did_change()
+    }
+
     pub fn set_attribute_ns(
         &mut self,
         handle: DomHandle,
@@ -373,7 +384,28 @@ impl DomHost {
         name: &str,
         value: &str,
     ) -> DomAttributeMutationOutcome {
-        self.mutate_qualified_attribute(handle, name, Some(value))
+        self.mutate_qualified_attribute(handle, name, Some(value), None)
+    }
+
+    pub fn set_attribute_utf16_units_effects(
+        &mut self,
+        handle: DomHandle,
+        name: &str,
+        value: &str,
+        units: Vec<u16>,
+    ) -> DomMutationEffects {
+        self.set_attribute_utf16_units_mutation_outcome(handle, name, value, units)
+            .into_effects()
+    }
+
+    pub fn set_attribute_utf16_units_mutation_outcome(
+        &mut self,
+        handle: DomHandle,
+        name: &str,
+        value: &str,
+        units: Vec<u16>,
+    ) -> DomAttributeMutationOutcome {
+        self.mutate_qualified_attribute(handle, name, Some(value), Some(units))
     }
 
     fn mutate_qualified_attribute(
@@ -381,6 +413,7 @@ impl DomHost {
         handle: DomHandle,
         name: &str,
         value: Option<&str>,
+        units: Option<Vec<u16>>,
     ) -> DomAttributeMutationOutcome {
         let Some(AttributeBeforeMutation {
             local_name,
@@ -396,9 +429,12 @@ impl DomHost {
             &local_name,
             prior_value,
             value,
-            |dom| match value {
-                Some(value) => dom.set_attribute(handle, name, value),
-                None => dom.remove_attribute(handle, name),
+            |dom| match (value, units) {
+                (Some(value), Some(units)) => {
+                    dom.set_attribute_utf16_units(handle, name, value, units)
+                }
+                (Some(value), None) => dom.set_attribute(handle, name, value),
+                (None, _) => dom.remove_attribute(handle, name),
             },
         )
     }
@@ -767,7 +803,7 @@ impl DomHost {
         handle: DomHandle,
         name: &str,
     ) -> DomAttributeMutationOutcome {
-        self.mutate_qualified_attribute(handle, name, None)
+        self.mutate_qualified_attribute(handle, name, None, None)
     }
 
     pub fn remove_attribute_ns_effects(

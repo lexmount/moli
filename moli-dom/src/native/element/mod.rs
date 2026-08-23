@@ -309,6 +309,15 @@ impl Element {
             .map(Attribute::value)
     }
 
+    pub fn attribute_utf16_units(&self, name: &str) -> Option<&[u16]> {
+        let qualified_name = self
+            .attributes
+            .iter()
+            .find(|attribute| attribute.name_matches(name))
+            .map(Attribute::name)?;
+        self.rare_data.attribute_utf16_units(&qualified_name)
+    }
+
     pub fn attribute_ns(&self, namespace: &str, local_name: &str) -> Option<&str> {
         self.find_attribute_ns(namespace, local_name)
             .map(Attribute::value)
@@ -1588,13 +1597,20 @@ impl Element {
             // insertion paths). Once an attribute is matched by its existing qualified name, we
             // preserve its current namespace/prefix and only update the value. Callers that need
             // namespace/local-name replacement semantics must go through `set_attribute_ns()`.
-            if self.attributes[index].value() == value {
-                // The previous SVG value may have come from a numeric setter.
+            let qualified_name = self.attributes[index].name();
+            if self.attributes[index].value() == value
+                && self
+                    .rare_data
+                    .attribute_utf16_units(&qualified_name)
+                    .is_none()
+            {
                 self.invalidate_svg_attribute_at(index);
                 return false;
             }
             self.attributes[index].set_value(value);
             self.invalidate_svg_attribute_at(index);
+            self.rare_data
+                .set_attribute_utf16_units(qualified_name, None);
             if !self.attributes[index].namespace().is_empty() {
                 return true;
             }
@@ -1618,6 +1634,63 @@ impl Element {
         if let Some(name) = attribute_local_name {
             self.sync_control_state_from_attribute(name.as_ref(), Some(&next_value), true);
         }
+        true
+    }
+
+    pub fn set_attribute_utf16_units(
+        &mut self,
+        local_name: String,
+        namespace: String,
+        prefix: Option<String>,
+        value: String,
+        units: Vec<u16>,
+    ) -> bool {
+        let next_value = value.clone();
+        let value_utf16_units =
+            utf16_units_contain_unpaired_surrogate(&units).then(|| units.into_boxed_slice());
+        if let Some(index) = self
+            .attributes
+            .iter()
+            .position(|attribute| attribute.name_matches(&local_name))
+        {
+            let qualified_name = self.attributes[index].name();
+            if self.attributes[index].value() == value
+                && self.rare_data.attribute_utf16_units(&qualified_name)
+                    == value_utf16_units.as_deref()
+            {
+                self.invalidate_svg_attribute_at(index);
+                return false;
+            }
+            self.attributes[index].set_value(value);
+            self.invalidate_svg_attribute_at(index);
+            self.rare_data
+                .set_attribute_utf16_units(qualified_name, value_utf16_units);
+            let attribute_local_name = self.attributes[index].local_name.clone();
+            self.sync_control_state_from_attribute(
+                attribute_local_name.as_ref(),
+                Some(&next_value),
+                false,
+            );
+            return true;
+        }
+
+        let attribute = Attribute::new(local_name, namespace, prefix, value);
+        let attribute_local_name = attribute.local_name.clone();
+        self.rare_data
+            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
+        self.attributes.push(attribute);
+        let qualified_name = self
+            .attributes
+            .last()
+            .expect("new attribute must be present")
+            .name();
+        self.rare_data
+            .set_attribute_utf16_units(qualified_name, value_utf16_units);
+        self.sync_control_state_from_attribute(
+            attribute_local_name.as_ref(),
+            Some(&next_value),
+            true,
+        );
         true
     }
 
@@ -1646,7 +1719,13 @@ impl Element {
         }) {
             let attribute = &mut self.attributes[index];
             let prefix_changed = replace_existing_prefix && attribute.prefix() != prefix.as_deref();
-            if !prefix_changed && attribute.value() == value {
+            let qualified_name = attribute.name();
+            if !prefix_changed && attribute.value() == value
+                && self
+                    .rare_data
+                    .attribute_utf16_units(&qualified_name)
+                    .is_none()
+            {
                 self.invalidate_svg_attribute_at(index);
                 return false;
             }
@@ -1655,6 +1734,8 @@ impl Element {
             }
             attribute.set_value(value);
             self.invalidate_svg_attribute_at(index);
+            self.rare_data
+                .set_attribute_utf16_units(qualified_name, None);
             if namespace.is_empty() {
                 self.sync_control_state_from_attribute(&local_name, Some(&next_value), false);
             }
@@ -1678,6 +1759,8 @@ impl Element {
     fn did_remove_attribute(&mut self, attribute: &Attribute) {
         self.rare_data
             .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
+        self.rare_data
+            .set_attribute_utf16_units(attribute.name(), None);
         if self.is_html_element("dialog")
             && self.dialog_modal()
             && attribute.namespace().is_empty()
@@ -1759,4 +1842,26 @@ pub(super) fn parse_html_non_negative_integer(value: &str) -> Option<u32> {
     }
 
     (had_digit && (!negative || value == 0)).then_some(value)
+}
+
+fn utf16_units_contain_unpaired_surrogate(units: &[u16]) -> bool {
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        if (0xD800..=0xDBFF).contains(&unit) {
+            if units
+                .get(index + 1)
+                .is_some_and(|next| (0xDC00..=0xDFFF).contains(next))
+            {
+                index += 2;
+                continue;
+            }
+            return true;
+        }
+        if (0xDC00..=0xDFFF).contains(&unit) {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }
