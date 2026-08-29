@@ -24,6 +24,7 @@ compat/webkit-box-vertically-centered.html
 content-security-policy/generic/image-document-applies-csp.html
 content-security-policy/inheritance/window.html
 content-security-policy/inside-worker/dedicatedworker-report-only.html
+content-security-policy/inside-worker/dedicatedworker-worker-src.html
 content-security-policy/inside-worker/serviceworker-report-only.https.sub.html
 content-security-policy/meta/sandbox-iframe.html
 content-security-policy/object-src/object-src-url-blocked.html
@@ -34,6 +35,7 @@ content-security-policy/resource-hints/prefetch-generate-directives.html
 content-security-policy/resource-hints/prefetch-no-csp.html
 content-security-policy/sandbox/autoplay-disabled-by-csp.html
 content-security-policy/script-src/non-nonceable-elements.html
+content-security-policy/script-src/script-src-trusted_types_eval_DedicatedWorker.html
 content-security-policy/securitypolicyviolation/blockeduri-inline.html
 content-security-policy/webrtc/webrtc-allowed-default-src-none.html
 content-security-policy/webrtc/webrtc-allowed-explicit.html
