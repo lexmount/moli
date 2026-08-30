@@ -1,11 +1,23 @@
 use super::PageScriptHost;
 use crate::{
-    context_bootstrap::event_target_dispatch::{begin_at_target_dispatch, finish_dispatch},
-    document_runtime::{DomHandle, EventTargetHandle},
-    frame_owner_model::FrameDocumentTaskOwner,
-    host::{ChildWindowEventTarget, ListenerDispatch, ListenerTarget, create_host_event},
-    native_bridge::ACTIVE_CHILD_WINDOW_HANDLE_SLOT,
-    util::{get_private_value, set_private_value},
+    context_bootstrap::{
+        error_event_handler_arguments, event_is_error_event,
+        event_target_dispatch::{begin_at_target_dispatch, finish_dispatch},
+    },
+    document_runtime::DomHandle,
+    document_runtime::EventTargetHandle,
+    exception_reporting::invoke_event_handler,
+    frame_owner_model::{FrameDocumentTaskOwner, LocalWindowId},
+    host::{
+        ChildWindowEventTarget, DispatchStatus, create_host_event, event_dispatch_status,
+        invoke_prepared_before_unload_event_handler, invoke_prepared_event_callback,
+    },
+    native_bridge::{
+        ACTIVE_CHILD_WINDOW_HANDLE_SLOT, EventCallbackId, PreparedEventCallback,
+        element::EventAttributeHandlerScope, element::compile_event_attribute_handler_for_owner,
+    },
+    util::{get_private_value, set_private_value, v8_string, v8str},
+    v8_execution_watchdog::V8ExecutionWatchdog,
 };
 
 impl PageScriptHost {
@@ -135,6 +147,113 @@ impl PageScriptHost {
             );
         }
         finish_dispatch(scope, event);
+        self.pop_child_subresource_request_scope();
+        restore_child_window_event_dispatch(scope, previous_active_child_window);
+    }
+
+    fn child_window_event_dispatch_slots(
+        &self,
+        handle: DomHandle,
+        event_type: &str,
+        registration_kind: Option<ChildWindowEventRegistrationKind>,
+        capture: Option<bool>,
+    ) -> Vec<ChildWindowEventDispatchSlot> {
+        self.child_window_event_listeners
+            .get(&handle)
+            .and_then(|target_map| target_map.get(event_type))
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        registration_kind.is_none_or(|registration_kind| {
+                            entry.registration_kind == registration_kind
+                        })
+                    })
+                    .filter(|entry| capture.is_none_or(|capture| entry.capture == capture))
+                    .map(|entry| ChildWindowEventDispatchSlot {
+                        registration_id: entry.registration_id,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn prepare_child_window_event_listener_invocation(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+        event_type: &str,
+        slot: ChildWindowEventDispatchSlot,
+    ) -> Option<ReadyChildWindowEventListenerInvocation> {
+        let entry = self
+            .child_window_event_listeners
+            .get(&handle)
+            .and_then(|target_map| target_map.get(event_type))?
+            .iter()
+            .find(|entry| entry.registration_id == slot.registration_id)?;
+        let snapshot = ChildWindowEventListenerSnapshot {
+            callback_id: entry.callback_id,
+            registration_kind: entry.registration_kind,
+            local_window_id: entry.local_window_id,
+            once: entry.once,
+        };
+        let target = self.current_child_window_event_target(handle)?;
+        if snapshot.local_window_id != Some(target.owner().local_window_id) {
+            return None;
+        }
+        let callback = self.prepare_event_callback(scope, snapshot.callback_id)?;
+        Some(ReadyChildWindowEventListenerInvocation {
+            registration_id: entry.registration_id,
+            registration_kind: snapshot.registration_kind,
+            once: snapshot.once,
+            target,
+            callback,
+        })
+    }
+
+    fn invoke_ready_child_window_event_listener<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        ready: ReadyChildWindowEventListenerInvocation,
+        event_type: &str,
+        event: v8::Local<'s, v8::Object>,
+    ) -> (bool, Option<v8::Global<v8::Value>>) {
+        if !self.child_window_event_target_is_current(ready.target) {
+            return (false, None);
+        }
+        if ready.registration_kind == ChildWindowEventRegistrationKind::EventHandlerProperty
+            && event_type == "beforeunload"
+        {
+            invoke_prepared_before_unload_event_handler(
+                scope,
+                self as *mut PageScriptHost,
+                EventTargetHandle::ChildWindow(ready.target),
+                false,
+                event_type,
+                &format!("child window {event_type} listener"),
+                ready.callback,
+                event,
+            );
+            return (true, None);
+        }
+        let arguments = child_window_event_callback_arguments(
+            scope,
+            ready.registration_kind,
+            event_type,
+            event,
+        );
+        let returned = invoke_prepared_event_callback(
+            scope,
+            self as *mut PageScriptHost,
+            false,
+            event_type,
+            &format!("child window {event_type} listener"),
+            ready.callback,
+            EventTargetHandle::ChildWindow(ready.target),
+            event,
+            &arguments,
+        );
+        (true, returned)
     }
 
     pub(crate) fn with_child_window_event_dispatch<'s, 'i, R>(
