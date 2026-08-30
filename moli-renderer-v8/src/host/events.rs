@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     context_bootstrap::{
-        CHILD_BROWSING_CONTEXT_HANDLE_SLOT, EventHandlerType, apply_event_handler_return_value,
+        CHILD_BROWSING_CONTEXT_HANDLE_SLOT, EventHandlerType,
+        apply_before_unload_event_handler_return_value, apply_event_handler_return_value,
         clear_event_composed_path, error_event_handler_arguments,
         event_target_dispatch::finish_dispatch, mark_event_trusted, set_event_composed_path,
     },
@@ -202,34 +203,232 @@ fn invoke_prepared_event_callback_with_receiver<'s>(
     })
 }
 
-// All worlds and related Pages on this isolate see the same native moves.
-// Keep only moves made during an active dispatch or inspection. A nested
-// invocation starts at its own position in the log.
-struct NodeMove {
-    source: *const PageScriptHost,
-    old_node: DomHandle,
-    destination: Rc<RefCell<PageScriptHost>>,
-    new_node: DomHandle,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn invoke_prepared_before_unload_event_handler<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    target: EventTargetHandle,
+    invocation_target_in_shadow_tree: bool,
+    event_type: &str,
+    callback_name: &str,
+    callback: crate::native_bridge::PreparedEventCallback,
+    event: v8::Local<'s, v8::Object>,
+) {
+    let receiver = event_target_receiver(scope, host_ptr, target, event);
+    let _dom_debugger_pause = unsafe { &*host_ptr }
+        .schedule_dom_debugger_event_listener_pause_for_target(event_type, target);
+    let relevant_identity = callback.relevant_identity();
+    let arguments = [event.into()];
+    let invocation = CallbackInvocation::new(
+        callback.callback(scope),
+        receiver,
+        callback.relevant_context(scope),
+        callback.incumbent_context(scope),
+        callback.is_callable(),
+        "handleEvent",
+        &arguments,
+        (!invocation_target_in_shadow_tree).then_some(event),
+    )
+    .with_execution_context_currentness(host_ptr, relevant_identity);
+    CallbackInvoker::invoke_event_and_then(
+        scope,
+        "event listener",
+        "host event listener threw",
+        crate::exception_reporting::CallbackExceptionLogLevel::Debug,
+        callback_name,
+        invocation,
+        |scope, outcome| match outcome {
+            CallbackInvocationOutcome::Returned(value) => {
+                let value = v8::Local::new(scope, value);
+                if value.is_null_or_undefined() {
+                    return;
+                }
+                let conversion_report = {
+                    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
+                    let mut conversion_scope = try_catch.init();
+                    match value.to_string(&conversion_scope) {
+                        Some(value) => {
+                            apply_before_unload_event_handler_return_value(
+                                &mut conversion_scope,
+                                event,
+                                value,
+                            );
+                            None
+                        }
+                        None if conversion_scope.has_caught() => {
+                            let exception = conversion_scope.exception();
+                            let message = conversion_scope.message();
+                            let stack_trace = conversion_scope.stack_trace();
+                            Some(build_event_handler_exception_report(
+                                &mut conversion_scope,
+                                exception,
+                                message,
+                                stack_trace,
+                            ))
+                        }
+                        None => None,
+                    }
+                };
+                if let Some(report) = conversion_report {
+                    report_event_callback_exception(
+                        scope,
+                        host_ptr,
+                        event_type,
+                        relevant_identity,
+                        None,
+                        &report,
+                    );
+                }
+            }
+            CallbackInvocationOutcome::Threw(report) => {
+                report_event_callback_exception(
+                    scope,
+                    host_ptr,
+                    event_type,
+                    relevant_identity,
+                    None,
+                    &report,
+                );
+            }
+            CallbackInvocationOutcome::Retired => {}
+        },
+    );
 }
 
-#[derive(Default)]
-struct ListenerMoves {
-    depth: Cell<usize>,
-    entries: RefCell<Vec<NodeMove>>,
-}
-
-pub(crate) struct ListenerDispatch {
-    host: *mut PageScriptHost,
-    moves: Rc<ListenerMoves>,
-    start: usize,
-}
-
-impl Drop for ListenerDispatch {
-    fn drop(&mut self) {
-        let depth = self.moves.depth.get() - 1;
-        self.moves.depth.set(depth);
-        if depth == 0 && !self.moves.entries.borrow().is_empty() {
-            self.moves.entries.take();
+fn invoke_event_handler_property<'s>(
+    registry: &mut HostEventTargetRegistry,
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    target: EventTargetHandle,
+    invocation_target_in_shadow_tree: bool,
+    target_object: v8::Local<'s, v8::Object>,
+    event_type: &str,
+    event: v8::Local<'s, v8::Object>,
+) {
+    let Some(handler_name) =
+        crate::native_bridge::element::event_handler_content_attribute_name(event_type)
+    else {
+        return;
+    };
+    let (callback_id, temporary) = match registry.event_handler_property_value(target, event_type) {
+        Some(EventHandlerPropertyValue::Callback(callback_id)) => (callback_id, false),
+        Some(EventHandlerPropertyValue::Null) => {
+            return;
+        }
+        None => {
+            if !crate::context_bootstrap::event_handler_property_is_exposed(
+                scope,
+                target_object,
+                &handler_name,
+            ) {
+                return;
+            }
+            let wrapper_handler = matches!(target, EventTargetHandle::Node(_))
+                .then(|| {
+                    crate::native_bridge::element::node_event_handler_value_from_wrapper(
+                        scope,
+                        target_object,
+                        &handler_name,
+                    )
+                })
+                .flatten();
+            let native_inline = if wrapper_handler.is_some() {
+                None
+            } else {
+                match target {
+                EventTargetHandle::Window if matches!(event_type, "load" | "pageshow") => Some(
+                    crate::native_bridge::element::compile_window_body_event_attribute(
+                        scope, host_ptr, event_type,
+                    ),
+                ),
+                EventTargetHandle::Node(handle)
+                    if crate::native_bridge::element::is_global_event_handler_attribute(
+                        &handler_name,
+                    ) && unsafe { &*host_ptr }
+                        .dom_host()
+                        .node(handle)
+                        .and_then(|node| node.as_element())
+                        .is_some_and(|element| {
+                            element.namespace() == "http://www.w3.org/1999/xhtml"
+                        }) =>
+                {
+                    Some(
+                        crate::native_bridge::element::compile_node_content_attribute_for_dispatch(
+                            scope, host_ptr, handle, event_type,
+                        ),
+                    )
+                }
+                _ => None,
+            }
+            };
+            let (handler, persistent) = if let Some(value) = wrapper_handler {
+                let Ok(handler) = v8::Local::<v8::Function>::try_from(value) else {
+                    return;
+                };
+                // A foreign wrapper can still be updated in its producer realm.
+                // Do not cache a second registration in its new document.
+                (handler, false)
+            } else if let Some(handler) = native_inline {
+                let Some(handler) = handler else {
+                    return;
+                };
+                (handler, true)
+            } else {
+                let Some(key) = v8_string(scope, &handler_name) else {
+                    return;
+                };
+                let handler = target_object
+                    .get(scope, key.into())
+                    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok());
+                match handler {
+                    Some(handler) => (handler, false),
+                    None if target == EventTargetHandle::Window && event_type == "messageerror" => {
+                        let Some(handler) = crate::native_bridge::element::compile_window_body_onmessageerror_attribute(
+                            scope, host_ptr,
+                        ) else { return; };
+                        (handler, true)
+                    }
+                    None => return,
+                }
+            };
+            // Native inline compilation already installed its exact callback
+            // and realm. Reuse that identity rather than registering a second
+            // temporary callback for the same function.
+            if persistent
+                && let Some(EventHandlerPropertyValue::Callback(callback_id)) =
+                    registry.event_handler_property_value(target, event_type)
+            {
+                (callback_id, false)
+            } else {
+                let callback = v8::Local::<v8::Object>::from(handler);
+                let relevant_context = callback
+                    .get_creation_context(scope)
+                    .unwrap_or_else(|| scope.get_current_context());
+                let incumbent_context = scope
+                    .get_incumbent_context()
+                    .unwrap_or_else(|| scope.get_current_context());
+                let callback_id = unsafe { &mut *host_ptr }.register_event_callback(
+                    scope,
+                    callback,
+                    relevant_context,
+                    incumbent_context,
+                );
+                if persistent {
+                    if let Some(previous) =
+                        registry.set_event_handler_property(target, event_type, Some(callback_id))
+                    {
+                        unsafe { &mut *host_ptr }.release_event_callback(previous);
+                    }
+                    (callback_id, false)
+                } else {
+                    (callback_id, true)
+                }
+            }
+        }
+    };
+    let Some(prepared) = unsafe { &*host_ptr }.prepare_event_callback(scope, callback_id) else {
+        if temporary {
+            unsafe { &mut *host_ptr }.release_event_callback(callback_id);
         }
     }
 }
@@ -282,17 +481,31 @@ impl ListenerDispatch {
         (host, EventTargetHandle::Node(node))
     }
 
-    let returned = invoke_prepared_event_callback(
-        scope,
-        host_ptr,
-        invocation_target_in_shadow_tree,
-        event_type,
-        &handler_name,
-        prepared,
-        target,
-        event,
-        &[event.into()],
-    );
+    let returned = if target == EventTargetHandle::Window && event_type == "beforeunload" {
+        invoke_prepared_before_unload_event_handler(
+            scope,
+            host_ptr,
+            target,
+            invocation_target_in_shadow_tree,
+            event_type,
+            &handler_name,
+            prepared,
+            event,
+        );
+        None
+    } else {
+        invoke_prepared_event_callback(
+            scope,
+            host_ptr,
+            invocation_target_in_shadow_tree,
+            event_type,
+            &handler_name,
+            prepared,
+            target,
+            event,
+            &[event.into()],
+        )
+    };
     if temporary {
         unsafe { &mut *host_ptr }.release_event_callback(callback_id);
     }
