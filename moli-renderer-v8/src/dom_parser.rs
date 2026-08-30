@@ -4,21 +4,29 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 use url::Url;
 
 use crate::{
+    document_runtime::DomHandle,
     dom::native::{DomHost, NativeNodeId},
     parser::{HtmlParser, XmlParser},
     webidl,
 };
 
 use super::{
-    native_bridge::WindowEnvironmentSettings,
-    native_bridge::document::{
-        build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
+    native_bridge::{
+        OwnerDispatchScope,
+        document::{
+            build_inert_document,
+            build_detached_document_object_from_dom_host_with_content_type,
+        },
     },
-    util::{context_host_ptr_from_global_bridge, get_private_object, throw_type_error},
+    util::{
+        context_host_ptr_from_global_bridge, get_private_object, get_private_value,
+        set_private_value, throw_type_error,
+    },
 };
 
 use moli_v8_util::CachedPrivateSlot;
 use moli_webapi::dom_parser_values::{DOM_PARSER_CONSTRUCTION_REALM_SLOT, DomParserSupportedType};
+const DOM_PARSER_DOCUMENT_HANDLE_SLOT: &str = "__moliDomParserDocumentHandle";
 const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 const PARSER_ERROR_STYLE: &str = "display: block; white-space: pre; border: 2px solid #c77; padding: 0 1em 0 1em; margin: 1em; background-color: #fdd; color: black";
 const PARSER_ERROR_DETAIL_STYLE: &str = "font-family:monospace;font-size:12px";
@@ -85,13 +93,45 @@ struct DomParserPrototypeMethodsDeclaration {
     parse_from_string: (),
 }
 
-pub(super) use moli_webapi::dom_parser_values::dom_parser_constructor_callback;
+pub(super) fn dom_parser_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !args.is_construct_call() {
+        throw_type_error(scope, "DOMParser constructor must be called with new");
+        return;
+    }
+    let parser = args.this();
+    moli_webapi::dom_parser_values::initialize_dom_parser_object(scope, parser);
+    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        throw_type_error(scope, "DOMParser constructor has no associated Document");
+        return;
+    };
+    let runtime = unsafe { &*host_ptr };
+    let document_handle = dom_parser_constructor_document_handle(scope, runtime);
+    let handle_value = v8::BigInt::new_from_u64(scope, document_handle.index() as u64);
+    set_private_value(
+        scope,
+        parser,
+        DOM_PARSER_DOCUMENT_HANDLE_SLOT,
+        handle_value.into(),
+    );
+    rv.set(parser.into());
+}
 
 pub(super) fn dom_parser_parse_from_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(document_handle) = dom_parser_document_handle(scope, args.this()) else {
+        throw_type_error(
+            scope,
+            "Failed to execute 'parseFromString' on 'DOMParser': Illegal invocation.",
+        );
+        return;
+    };
     let Some(parsed) = webidl::parse_args::<DomParserParseFromStringArgs>(scope, &args) else {
         return;
     };
@@ -129,9 +169,7 @@ pub(super) fn dom_parser_parse_from_string_callback<'s>(
     let execution_context = host.current_realm_window_for_inert_document(scope);
     // Read the associated Document's URL at parse time. A retained child
     // Window keeps its own Document even if the frame is later reused.
-    let url = WindowEnvironmentSettings::for_current_realm(scope)
-        .map(|settings| host.document_url_for_handle(settings.document_handle()))
-        .unwrap_or_else(|| host.document_url().clone());
+    let url = host.document_url_for_handle(document_handle);
     let document = match parsed.mime {
         DomParserSupportedType::Html => {
             parse_detached_html_document_from_source(scope, url, &source, false)
@@ -155,6 +193,36 @@ pub(super) fn dom_parser_parse_from_string_callback<'s>(
             .set_inert_document_execution_context(handle, execution_context);
     }
     rv.set(obj.into());
+}
+
+fn dom_parser_constructor_document_handle(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &super::native_bridge::PageScriptHost,
+) -> DomHandle {
+    let context = scope.get_current_context();
+    let Some(identity) = runtime.window_execution_context_identity_for_v8_context(scope, context)
+    else {
+        return runtime.document_handle();
+    };
+    match identity.dispatch_scope() {
+        OwnerDispatchScope::Top => runtime.document_handle(),
+        OwnerDispatchScope::Child(handle) => runtime
+            .child_browsing_context_document_handle(handle)
+            .unwrap_or_else(|| runtime.document_handle()),
+        OwnerDispatchScope::LightweightPopup(popup_id) => runtime
+            .lightweight_popup_document_handle(popup_id)
+            .unwrap_or_else(|| runtime.document_handle()),
+    }
+}
+
+fn dom_parser_document_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    parser: v8::Local<'s, v8::Object>,
+) -> Option<DomHandle> {
+    let value = get_private_value(scope, parser, DOM_PARSER_DOCUMENT_HANDLE_SLOT)?;
+    let value = v8::Local::<v8::BigInt>::try_from(value).ok()?;
+    let (index, lossless) = value.u64_value();
+    lossless.then(|| DomHandle::new(index as usize))
 }
 
 pub(crate) fn install_dom_parser_template_bindings<'s>(
