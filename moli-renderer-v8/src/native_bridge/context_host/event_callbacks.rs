@@ -41,6 +41,55 @@ pub(crate) struct PreparedEventCallback {
     relevant_identity: Option<WindowExecutionContextIdentity>,
 }
 
+pub(crate) struct WindowErrorReportingScope {
+    host_ptr: *mut PageScriptHost,
+    owner: WindowExecutionContextOwner,
+}
+
+pub(crate) struct ExplicitEventDispatchScope {
+    host_ptr: *mut PageScriptHost,
+}
+
+pub(crate) struct EventCallbackInvocationScope {
+    host_ptr: *mut PageScriptHost,
+    outermost: bool,
+}
+
+impl EventCallbackInvocationScope {
+    pub(crate) fn is_outermost(&self) -> bool {
+        self.outermost
+    }
+}
+
+impl Drop for EventCallbackInvocationScope {
+    fn drop(&mut self) {
+        let host = unsafe { &mut *self.host_ptr };
+        host.event_callback_invocation_depth = host
+            .event_callback_invocation_depth
+            .checked_sub(1)
+            .expect("event callback invocation scope must be active");
+    }
+}
+
+impl Drop for ExplicitEventDispatchScope {
+    fn drop(&mut self) {
+        let host = unsafe { &mut *self.host_ptr };
+        host.explicit_event_dispatch_depth = host
+            .explicit_event_dispatch_depth
+            .checked_sub(1)
+            .expect("explicit EventTarget dispatch scope must be active");
+    }
+}
+
+impl Drop for WindowErrorReportingScope {
+    fn drop(&mut self) {
+        let removed = unsafe { &mut *self.host_ptr }
+            .active_window_error_report_owners
+            .remove(&self.owner);
+        debug_assert!(removed, "Window error reporting scope must be active");
+    }
+}
+
 impl PreparedEventCallback {
     pub(crate) fn callback<'s>(
         &self,
@@ -110,43 +159,34 @@ impl EventCallbackRegistry {
 }
 
 impl PageScriptHost {
-    pub(crate) fn adopt_node_listeners(
+    pub(crate) fn enter_event_callback_invocation_scope(&mut self) -> EventCallbackInvocationScope {
+        let outermost = self.event_callback_invocation_depth == 0;
+        self.event_callback_invocation_depth += 1;
+        EventCallbackInvocationScope {
+            host_ptr: self,
+            outermost,
+        }
+    }
+
+    pub(crate) fn enter_explicit_event_dispatch_scope(&mut self) -> ExplicitEventDispatchScope {
+        self.explicit_event_dispatch_depth += 1;
+        ExplicitEventDispatchScope { host_ptr: self }
+    }
+
+    pub(crate) fn explicit_event_dispatch_is_active(&self) -> bool {
+        self.explicit_event_dispatch_depth != 0
+    }
+
+    pub(crate) fn enter_window_error_reporting_scope(
         &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        source: &mut Self,
-        old_node: crate::document_runtime::DomHandle,
-        new_node: crate::document_runtime::DomHandle,
-        wrapper: v8::Local<'_, v8::Object>,
-    ) {
-        crate::host::ListenerDispatch::node_adopted(scope, source, old_node, self, new_node);
-        let Some(mut registrations) = self.events.take_node_from(&mut source.events, old_node)
-        else {
-            return;
-        };
-        registrations.move_callbacks(|old_id| {
-            let mut record = source
-                .event_callbacks
-                .records
-                .remove(&old_id)
-                .expect("live listener owns a callback");
-            // Only the callback storage key changes. Never look up the source
-            // realm's token in the destination Page's context table.
-            record.foreign =
-                context_host_ptr_from_context_slot(record.callback.relevant_context(scope))
-                    .is_none_or(|owner| !std::ptr::eq(owner, self));
-            let new_id = self.event_callbacks.allocate_id();
-            self.event_callbacks.records.insert(new_id, record);
-            self.bridge.abort.adopt_target_listener(
-                scope,
-                &mut source.bridge.abort,
-                old_id,
-                new_id,
-                new_node,
-                wrapper,
-            );
-            new_id
-        });
-        self.events.install_adopted_node(new_node, registrations);
+        owner: WindowExecutionContextOwner,
+    ) -> Option<WindowErrorReportingScope> {
+        self.active_window_error_report_owners
+            .insert(owner)
+            .then(|| WindowErrorReportingScope {
+                host_ptr: self,
+                owner,
+            })
     }
 
     pub(crate) fn register_target_event_listener<'s>(
