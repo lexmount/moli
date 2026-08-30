@@ -2164,12 +2164,6 @@ pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
     )]
     image_sizes: (),
     #[webapi(
-        accessor_property,
-        getter = link_sizes_getter_function,
-        setter = link_sizes_setter_function
-    )]
-    sizes: (),
-    #[webapi(
         accessor_property = "imageSrcset",
         getter = link_image_srcset_getter_function,
         setter = usv_string_reflection_setter_function,
@@ -2223,6 +2217,12 @@ pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
         setter_data = DomStringReflection::LinkHreflang
     )]
     hreflang: (),
+    #[webapi(
+        accessor_property,
+        getter = link_sizes_getter_function,
+        setter = link_sizes_setter_function
+    )]
+    sizes: (),
     #[webapi(
         accessor_property,
         getter = html_charset_getter_function,

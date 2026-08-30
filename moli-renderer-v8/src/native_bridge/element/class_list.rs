@@ -18,6 +18,6 @@ pub(in crate::native_bridge) use self::accessors::{
     html_rel_list_getter_function, html_rel_list_setter_function, iframe_sandbox_getter_function,
     iframe_sandbox_setter_function, link_sizes_getter_function, link_sizes_setter_function,
     media_controls_list_getter_function, media_controls_list_setter_function,
-    output_html_for_getter_function, output_html_for_setter_function,
+    output_html_for_getter_function, output_html_for_setter_function, svg_rel_list_setter_function,
 };
 pub(crate) use self::template::install_dom_token_list_template_bindings;
