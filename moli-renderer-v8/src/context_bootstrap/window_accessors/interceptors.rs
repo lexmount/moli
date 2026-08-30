@@ -1,9 +1,7 @@
-use super::helpers::{window_current_dispatch_scope, window_host_ptr};
-use crate::document_runtime::DomHandle;
+use super::helpers::{window_current_dispatch_scope, window_document_handle, window_host_ptr};
 use crate::native_bridge::named_access::{
     build_window_named_items_collection, window_named_item_handles,
 };
-use crate::native_bridge::{OwnerDispatchScope, PageScriptHost};
 use crate::util::serialize_v8_iter_array;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
@@ -13,20 +11,18 @@ fn is_reserved_window_name(name: &str) -> bool {
 
 fn window_indexed_child_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    holder: v8::Local<'s, v8::Object>,
+    receiver: v8::Local<'s, v8::Object>,
     index: u32,
-) -> Option<(*mut PageScriptHost, DomHandle, OwnerDispatchScope)> {
-    let host_ptr = window_host_ptr(scope, holder)?;
+) -> Option<(
+    *mut crate::native_bridge::PageScriptHost,
+    crate::document_runtime::DomHandle,
+)> {
+    let host_ptr = window_host_ptr(scope, receiver)?;
     let host = unsafe { &*host_ptr };
-    let owner = window_current_dispatch_scope(scope, holder, host)?;
-    // Insertion admits children in order. A lookup in an earlier frame's
-    // load handler must only observe the contexts admitted so far.
-    let handle = if let Some(parent) = owner.child_window() {
-        host.child_browsing_context_child_frame_handle_by_index(parent, index as usize)
-    } else {
-        host.child_browsing_context_handle_by_index(index as usize)
-    }?;
-    Some((host_ptr, handle, owner))
+    let document = window_document_handle(scope, receiver, host)?;
+    let handle =
+        host.child_browsing_context_handle_by_index_for_document(document, index as usize)?;
+    Some((host_ptr, handle))
 }
 
 pub(in crate::context_bootstrap) fn window_indexed_property_getter<'s>(
@@ -35,16 +31,11 @@ pub(in crate::context_bootstrap) fn window_indexed_property_getter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let holder = args.holder();
-    let Some((host_ptr, handle, owner)) = window_indexed_child_handle(scope, holder, index) else {
+    let Some((host_ptr, handle)) = window_indexed_child_handle(scope, args.holder(), index) else {
         return v8::Intercepted::kNo;
     };
     let host = unsafe { &mut *host_ptr };
-    let window = if owner.child_window().is_none() {
-        host.child_browsing_context_window_proxy_for_accessing_context(scope, handle)
-    } else {
-        host.child_browsing_context_window_wrapper(scope, handle)
-    };
+    let window = host.child_browsing_context_window_proxy_for_accessing_context(scope, handle);
     let Some(window) = window else {
         return v8::Intercepted::kNo;
     };
@@ -108,22 +99,15 @@ pub(in crate::context_bootstrap) fn window_indexed_property_enumerator<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
-    let holder = args.holder();
-    let Some(host_ptr) = window_host_ptr(scope, holder) else {
+    let receiver = args.holder();
+    let Some(host_ptr) = window_host_ptr(scope, receiver) else {
         rv.set(v8::Array::new(scope, 0));
         return;
     };
     let host = unsafe { &*host_ptr };
-    let Some(owner) = window_current_dispatch_scope(scope, holder, host) else {
-        rv.set(v8::Array::new(scope, 0));
-        return;
-    };
-    let count = if let Some(parent) = owner.child_window() {
-        host.child_browsing_context_child_frame_handles(parent)
-            .len()
-    } else {
-        host.child_browsing_context_count()
-    };
+    let count = window_document_handle(scope, receiver, host)
+        .map(|document| host.child_browsing_context_count_for_document(document))
+        .unwrap_or(0);
     let array = serialize_v8_iter_array(scope, (0..count).map(|index| index as u32))
         .unwrap_or_else(|| v8::Array::new(scope, 0));
     rv.set(array);
@@ -135,16 +119,11 @@ pub(in crate::context_bootstrap) fn window_indexed_property_descriptor<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Some((host_ptr, handle, owner)) = window_indexed_child_handle(scope, args.holder(), index)
-    else {
+    let Some((host_ptr, handle)) = window_indexed_child_handle(scope, args.holder(), index) else {
         return v8::Intercepted::kNo;
     };
     let host = unsafe { &mut *host_ptr };
-    let window = if owner.child_window().is_none() {
-        host.child_browsing_context_window_proxy_for_accessing_context(scope, handle)
-    } else {
-        host.child_browsing_context_window_wrapper(scope, handle)
-    };
+    let window = host.child_browsing_context_window_proxy_for_accessing_context(scope, handle);
     let Some(window) = window else {
         return v8::Intercepted::kNo;
     };
