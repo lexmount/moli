@@ -381,11 +381,11 @@ pub(crate) fn build_encoded_chunk_from_clone_payload<'s>(
 }
 
 pub(crate) use self::events::{
-    EventHandlerType, apply_event_handler_return_value, clear_event_composed_path,
-    construct_original_error_event, construct_original_message_event,
-    error_event_handler_arguments, event_attribute, event_backing, event_bool_attribute,
-    event_callback_values, event_is_error_event, event_is_mouse_event, event_private_value,
-    initialize_event_object,
+    EventHandlerType, apply_before_unload_event_handler_return_value,
+    apply_event_handler_return_value, clear_event_composed_path, construct_original_error_event,
+    construct_original_message_event, error_event_handler_arguments, event_attribute,
+    event_backing, event_bool_attribute, event_callback_values, event_is_error_event,
+    event_is_mouse_event, event_private_value, initialize_event_object,
     initialize_native_security_policy_violation_event, mark_agent_submit_event, mark_event_trusted,
     new_event_state, new_event_wrapper, node_event_callback_values, set_event_private_value,
     set_event_trusted, submit_event_submitter_value,
