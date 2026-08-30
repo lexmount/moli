@@ -36,6 +36,25 @@ fn token_list_getter<'s>(
     }
 }
 
+fn set_token_list_for_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    value: v8::Local<'s, v8::Value>,
+    owner: &'static str,
+    property: &'static str,
+    attribute: &'static str,
+) {
+    let Ok((runtime_ptr, handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, receiver)
+    else {
+        return;
+    };
+    let Some(value) = property_dom_string_value(scope, value, owner, property) else {
+        return;
+    };
+    set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value);
+}
+
 pub(in crate::native_bridge) fn html_rel_list_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -52,6 +71,22 @@ pub(in crate::native_bridge) fn html_rel_list_setter_function<'s>(
     super::super::forward_token_list_value(scope, args.this(), "relList", args.get(0));
 }
 
+pub(in crate::native_bridge) fn svg_rel_list_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_token_list_for_receiver(
+        scope,
+        args.this(),
+        args.get(0),
+        "SVGAElement",
+        "relList",
+        "rel",
+    );
+    rv.set_undefined();
+}
+
 pub(in crate::native_bridge) fn output_html_for_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -66,6 +101,30 @@ pub(in crate::native_bridge) fn output_html_for_setter_function<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     super::super::forward_token_list_value(scope, args.this(), "htmlFor", args.get(0));
+}
+
+pub(in crate::native_bridge) fn iframe_sandbox_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    token_list_getter(scope, args, rv, DomTokenListKind::Sandbox);
+}
+
+pub(in crate::native_bridge) fn iframe_sandbox_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_token_list_for_receiver(
+        scope,
+        args.this(),
+        args.get(0),
+        "HTMLIFrameElement",
+        "sandbox",
+        "sandbox",
+    );
+    rv.set_undefined();
 }
 
 pub(in crate::native_bridge) fn link_sizes_getter_function<'s>(

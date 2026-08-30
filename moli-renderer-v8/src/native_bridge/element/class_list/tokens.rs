@@ -58,6 +58,7 @@ pub(super) fn token_list_attribute_name(kind: DomTokenListKind) -> &'static str 
         DomTokenListKind::Part => "part",
         DomTokenListKind::Rel => "rel",
         DomTokenListKind::HtmlFor => "for",
+        DomTokenListKind::Sandbox => "sandbox",
         DomTokenListKind::Sizes => "sizes",
         DomTokenListKind::Controls => "controlslist",
     }

@@ -176,11 +176,7 @@ impl NativeDomBridge {
         runtime_ptr: *mut PageScriptHost,
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.wrap_bridge_handle(
-            scope,
-            runtime_ptr,
-            BridgeHandle::ClassList(handle, DomTokenListKind::Class),
-        )
+        self.wrap_dom_token_list(scope, runtime_ptr, handle, DomTokenListKind::Class)
     }
 
     pub(crate) fn wrap_part_list<'s, 'i>(
@@ -189,11 +185,7 @@ impl NativeDomBridge {
         runtime_ptr: *mut PageScriptHost,
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.wrap_bridge_handle(
-            scope,
-            runtime_ptr,
-            BridgeHandle::ClassList(handle, DomTokenListKind::Part),
-        )
+        self.wrap_dom_token_list(scope, runtime_ptr, handle, DomTokenListKind::Part)
     }
 
     pub(in crate::native_bridge) fn wrap_dom_token_list<'s, 'i>(

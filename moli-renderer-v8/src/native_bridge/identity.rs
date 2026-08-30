@@ -83,6 +83,7 @@ pub(super) enum DomTokenListKind {
     Part,
     Rel,
     HtmlFor,
+    Sandbox,
     Sizes,
     Controls,
 }
