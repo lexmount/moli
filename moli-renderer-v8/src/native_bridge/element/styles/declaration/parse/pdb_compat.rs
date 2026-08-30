@@ -1,7 +1,7 @@
 use super::declaration_parser::{
-    css_color_value_property_requires_stylo_parser, css_math_value_property_requires_stylo_parser,
-    cssom_style_entry_requires_structured_parser, parse_animation_numeric_property_entries,
-    parse_transition_numeric_property_entries,
+    canonical_unresolved_legacy_color_function, css_color_value_property_requires_stylo_parser,
+    css_math_value_property_requires_stylo_parser, cssom_style_entry_requires_structured_parser,
+    parse_animation_numeric_property_entries, parse_transition_numeric_property_entries,
 };
 use super::inline_state::style_entries_equal;
 use super::*;
@@ -704,22 +704,31 @@ fn stylo_pdb_style_property(
     } else {
         native.entries()?
     };
+    let canonical_unresolved_color = css_color_value_property_requires_stylo_parser(name)
+        .then(|| canonical_unresolved_legacy_color_function(value))
+        .flatten();
     let mut entries = Vec::with_capacity(block_entries.len());
     for entry in block_entries {
         let entry_name = canonical_style_property_name(&entry.name);
+        let mut entry_value = entry.value;
         let is_declared_empty_custom_property =
-            entry.value.is_empty() && moli_css_parse::is_cssom_custom_property_name(&entry_name);
+            entry_value.is_empty() && moli_css_parse::is_cssom_custom_property_name(&entry_name);
         let renamed = entry_name != entry.name && entry_name != name;
         if entry_name.is_empty()
-            || entry.value.is_empty() && !is_declared_empty_custom_property
+            || entry_value.is_empty() && !is_declared_empty_custom_property
             || entry.priority != priority
             || renamed && (unresolved || !native.contains_entry_name(&entry_name))
         {
             return None;
         }
+        if entry_name == name
+            && let Some(canonical) = canonical_unresolved_color.as_ref()
+        {
+            entry_value.clone_from(canonical);
+        }
         entries.push(StyleEntry {
             name: entry_name,
-            value: entry.value,
+            value: entry_value,
             priority: entry.priority,
         });
     }
