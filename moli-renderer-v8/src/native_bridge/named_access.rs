@@ -4,6 +4,7 @@ use moli_dom::native::{DomHost, Element};
 
 use super::{
     PageScriptHost, collections,
+    element::live_frame_owner_content_window_for_handle,
     identity::{CollectionKind, LiveCollectionQueryKind},
     node::node_runtime_and_handle_from_object_or_detached,
     wrapped_handle_value,
@@ -216,7 +217,17 @@ fn document_named_access_value<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let (runtime_ptr, document_handle, name, handles) = context;
     match handles.as_slice() {
-        [handle] => wrapped_handle_value(scope, runtime_ptr, *handle),
+        [handle] => {
+            if unsafe { &*runtime_ptr }
+                .dom_host()
+                .is_html_element_named(*handle, "iframe")
+                && let Some(window) =
+                    live_frame_owner_content_window_for_handle(scope, runtime_ptr, *handle)
+            {
+                return Some(window.into());
+            }
+            wrapped_handle_value(scope, runtime_ptr, *handle)
+        }
         _ => build_document_named_items_collection(scope, runtime_ptr, document_handle, &name)
             .map(Into::into),
     }
