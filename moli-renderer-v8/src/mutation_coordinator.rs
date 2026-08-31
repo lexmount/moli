@@ -46,6 +46,7 @@ pub(crate) struct RuntimeMutationOptions {
     pub(crate) hide_nonce_content_attributes: bool,
     pub(crate) state_preserving_move: bool,
     pub(crate) parser_created: bool,
+    pub(crate) defer_document_followups_to_parser_owner: bool,
 }
 
 impl RuntimeMutationOptions {
@@ -56,6 +57,7 @@ impl RuntimeMutationOptions {
             hide_nonce_content_attributes: true,
             state_preserving_move: false,
             parser_created: false,
+            defer_document_followups_to_parser_owner: false,
         }
     }
 
@@ -66,6 +68,7 @@ impl RuntimeMutationOptions {
             hide_nonce_content_attributes: false,
             state_preserving_move: false,
             parser_created: true,
+            defer_document_followups_to_parser_owner: false,
         }
     }
 
