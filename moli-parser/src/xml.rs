@@ -20,7 +20,8 @@ use xmlparser::{
 };
 
 use super::{
-    dom_host::ParserDomHost, html_chunks, xml_tree_viewer::transform_document_to_xml_tree_view,
+    dom_host::ParserDomHost, html_chunks, xml_preprocess::prepare_xml_for_xml5ever,
+    xml_tree_viewer::transform_document_to_xml_tree_view,
 };
 use moli_dom::native::{
     Attribute as NativeAttribute, DomHost, NativeDom, NativeNodeId, Node, ParserConstruction,
@@ -113,8 +114,7 @@ impl XmlParser {
         (target.dom_host.into_owned(), lexical_error)
     }
 
-    /// Use the same recovery and doctype handling as parse_dom_host. The SVG
-    /// resource entry point additionally expands internal DTD entities.
+    /// Use the same recovery and doctype handling as parse_dom_host.
     pub fn parse_raw_into_document(
         &self,
         host: &mut DomHost,
@@ -131,6 +131,8 @@ impl XmlParser {
         target: XmlLiveTreeSinkTarget<'host>,
         xml: &str,
     ) -> (XmlLiveTreeSinkTarget<'host>, bool) {
+        let prepared = prepare_xml_for_xml5ever(xml);
+        let xml = prepared.as_ref();
         let prepass_error = xml_element_stack_error(xml);
         let sink = XmlDocumentSink::new(target);
         if sink.note_lexical_errors(xml).is_break() {
@@ -189,7 +191,7 @@ impl XmlParser {
             sink.finish();
             return Some(());
         }
-        sink.parse_tokens(xml);
+        sink.parse_tokens(&prepare_xml_for_xml5ever(xml));
         Some(())
     }
 }

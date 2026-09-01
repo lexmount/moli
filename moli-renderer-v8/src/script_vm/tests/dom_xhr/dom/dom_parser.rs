@@ -75,8 +75,9 @@ fn dom_parser_keeps_xml_errors_local_and_preserves_doctype_recovery() {
   if (invalid.documentElement.localName !== 'html' || invalid.doctype ||
       invalid.querySelector('parsererror')?.parentNode.localName !== 'body') return 'bad DTD';
   const subset = xml('<!DOCTYPE root [<!ENTITY value "decoded">]><root>&value;</root>');
-  if (!subset.querySelector('parsererror') || !subset.documentElement.textContent.endsWith('&value;'))
-    return 'entity recovery';
+  if (subset.querySelector('parsererror') || subset.documentElement.localName !== 'root' ||
+      subset.documentElement.textContent !== 'decoded' || subset.doctype.ownerDocument !== subset)
+    return 'entity expansion';
   const valid = xml('<!DOCTYPE root PUBLIC "pub" "sys"><root/>');
   if (valid.querySelector('parsererror') || valid.doctype.publicId !== 'pub' ||
       valid.doctype.systemId !== 'sys' || valid.doctype.ownerDocument !== valid) return 'doctype';
