@@ -19,6 +19,64 @@ fn serialized_stylesheet_text(stylesheet: &LiveStylesheetRef) -> StdArc<str> {
         .serialized_css_text()
 }
 
+fn style_rule_declaration_text(stylesheet: &LiveStylesheet, path: &[usize]) -> String {
+    let binding = stylesheet.rule_binding_at_path(path.to_vec()).unwrap();
+    binding
+        .source_declaration_override()
+        .unwrap_or_else(|| binding.declarations().unwrap().css_text())
+}
+
+#[test]
+fn eof_open_var_cssom_override_is_shared_and_cleared_by_native_mutation() {
+    let registry = LiveStylesheetRegistry::default();
+    let shared_lock = SharedRwLock::new();
+    let base_url = url::Url::parse("https://example.test/styles/open-var.css").unwrap();
+    let source = ".target { color: red; width: var(--prop";
+    let first = registry.create_inline_with_shared_initial_contents(
+        source,
+        base_url.clone(),
+        QuirksMode::NoQuirks,
+        shared_lock.clone(),
+    );
+    let second = registry.create_inline_with_shared_initial_contents(
+        source,
+        base_url,
+        QuirksMode::NoQuirks,
+        shared_lock,
+    );
+
+    assert_eq!(
+        style_rule_declaration_text(&first, &[0]),
+        "color: red; width: var(--prop;"
+    );
+    assert_eq!(
+        style_rule_declaration_text(&second, &[0]),
+        "color: red; width: var(--prop;"
+    );
+    assert_eq!(
+        native_rule_css_text(&first, &[0]),
+        ".target { color: red; width: var(--prop); }"
+    );
+
+    first
+        .set_style_rule_declarations(&[0], "width: var(--updated);")
+        .unwrap();
+    assert_eq!(
+        style_rule_declaration_text(&first, &[0]),
+        "width: var(--updated);"
+    );
+    assert_eq!(
+        style_rule_declaration_text(&second, &[0]),
+        "color: red; width: var(--prop;"
+    );
+
+    first.replace_from_text(".replacement { height: var(--replacement");
+    assert_eq!(
+        style_rule_declaration_text(&first, &[0]),
+        "height: var(--replacement;"
+    );
+}
+
 #[test]
 fn css_lifecycle_classification_follows_live_revisions_without_serialization() {
     reset_live_stylesheet_css_text_projection_count_for_test();

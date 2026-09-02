@@ -28,7 +28,9 @@ pub use color::{
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
 pub use cssom_property::parse_typed_property;
-pub use declaration::{CssDeclaration, parse_inspector_declarations};
+pub use declaration::{
+    CssDeclaration, parse_inspector_declarations, recover_stylesheet_eof_open_var_declaration_text,
+};
 pub use font_face::{
     CssFontFamily, CssFontSource, FontLoadQuery, absolute_font_size_px, font_family_name_key,
     parse_font_face_sources, parse_font_load_query,
