@@ -217,6 +217,7 @@ impl LiveStylesheetRegistry {
             allow_import_rules,
             LiveStylesheetRuntimeStateKind::Cascade,
             None,
+            None,
         ));
         self.entries
             .borrow_mut()

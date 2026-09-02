@@ -33,7 +33,7 @@ pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
 pub use cssom_property::{parse_cssom_property, parse_cssom_property_without_document};
 pub use declaration::{
     CssDeclaration, DeclarationParseOptions, parse_declaration_list,
-    parse_declaration_list_with_source_check,
+    parse_declaration_list_with_source_check, recover_stylesheet_eof_open_var_declaration_text,
 };
 pub use device::create_device as create_media_query_device;
 pub use font_face::{
@@ -106,10 +106,10 @@ pub use util::{
     unescape_top_level_semicolons, unquote_css_string,
 };
 pub use value::{
-    css_declaration_value_has_valid_env_functions, css_value_may_contain_env_function,
-    css_value_may_contain_var_function, normalize_css_variable_specified_value,
-    normalize_cssom_component_value_serialization, normalize_custom_property_specified_value,
-    serialize_component_values_single_line,
+    css_declaration_value_has_valid_env_functions, css_value_is_eof_open_var_function,
+    css_value_may_contain_env_function, css_value_may_contain_var_function,
+    normalize_css_variable_specified_value, normalize_cssom_component_value_serialization,
+    normalize_custom_property_specified_value, serialize_component_values_single_line,
 };
 
 /// Returns the public non-custom CSS properties that Stylo currently enables
