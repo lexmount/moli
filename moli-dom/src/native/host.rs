@@ -24,6 +24,7 @@ mod layout_tracking;
 mod mutation;
 mod parser;
 mod query_index;
+mod retarget;
 mod stylesheet_candidates;
 mod subtree;
 mod svg_use;
