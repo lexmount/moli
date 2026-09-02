@@ -885,11 +885,14 @@ where
             && !layout_box
                 .element_semantics()
                 .is_some_and(LayoutElementSemantics::is_image_input)
-            && layout_box
-                .style
-                .overflow_modes()
-                .into_iter()
-                .any(LayoutOverflowMode::creates_scroll_container)
+            && (layout_box
+                .element_semantics()
+                .is_some_and(LayoutElementSemantics::has_internal_text_control_scroller)
+                || layout_box
+                    .style
+                    .overflow_modes()
+                    .into_iter()
+                    .any(LayoutOverflowMode::creates_scroll_container))
     }
 
     pub(crate) fn inline_content_origin(&self, id: LayoutBoxId) -> LayoutPoint {
