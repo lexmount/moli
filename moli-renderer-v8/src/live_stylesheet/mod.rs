@@ -420,6 +420,8 @@ pub(crate) struct StylesheetRuleWrapperBinding {
     url_data: UrlExtraData,
     quirks_mode: QuirksMode,
     isolated: bool,
+    source_declaration_override: LiveStylesheetSourceDeclarationOverrideState,
+    detached_source_declaration_override: Option<String>,
 }
 
 impl StylesheetRuleWrapperBinding {
@@ -534,6 +536,11 @@ impl StylesheetRuleWrapperBinding {
     pub(crate) fn css_text(&self) -> String {
         #[cfg(test)]
         note_rule_serialization_for_test();
+        if let Some(declaration_text) = self.source_declaration_override()
+            && let Some(selector_text) = self.rule.style_selector_text(&self.shared_lock)
+        {
+            return format!("{selector_text} {{ {declaration_text} }}");
+        }
         self.rule.css_text(&self.shared_lock)
     }
 
@@ -542,6 +549,17 @@ impl StylesheetRuleWrapperBinding {
             self.rule.declaration_block(&self.shared_lock)?,
             self.shared_lock.clone(),
         ))
+    }
+
+    pub(crate) fn source_declaration_override(&self) -> Option<String> {
+        if self.stylesheet_id.is_none() {
+            return self.detached_source_declaration_override.clone();
+        }
+        let source_override = self.source_declaration_override.borrow();
+        source_override
+            .as_ref()
+            .filter(|source_override| source_override.rule_path == self.path)
+            .map(|source_override| source_override.declaration_text.clone())
     }
 
     pub(crate) fn style_selector_text(&self) -> Option<String> {
@@ -639,6 +657,7 @@ impl StylesheetRuleWrapperBinding {
     }
 
     fn mark_detached(&mut self) {
+        self.detached_source_declaration_override = self.source_declaration_override();
         self.stylesheet_id = None;
         self.path.clear();
     }
@@ -934,6 +953,15 @@ struct StylesheetContentsCacheKey {
     allow_import_rules: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LiveStylesheetSourceDeclarationOverride {
+    rule_path: Vec<usize>,
+    declaration_text: String,
+}
+
+type LiveStylesheetSourceDeclarationOverrideState =
+    Rc<RefCell<Option<LiveStylesheetSourceDeclarationOverride>>>;
+
 impl StylesheetContentsCacheKey {
     fn new(
         css_text: &str,
@@ -960,6 +988,7 @@ pub(crate) struct SharedStylesheetContents {
     base_url: url::Url,
     quirks_mode: QuirksMode,
     allow_import_rules: AllowImportRules,
+    source_declaration_override: Option<LiveStylesheetSourceDeclarationOverride>,
 }
 
 /// Renderer-owned identity for one authoritative parsed stylesheet.
@@ -991,6 +1020,7 @@ pub(crate) struct LiveStylesheet {
         )>,
     >,
     shared_initial_contents: RefCell<Option<StdArc<SharedStylesheetContents>>>,
+    source_declaration_override: LiveStylesheetSourceDeclarationOverrideState,
     rule_wrapper_leases: RefCell<
         HashMap<
             StylesheetRuleWrapperLeaseId,
@@ -1262,6 +1292,8 @@ impl LiveStylesheet {
                 allow_import_rules,
             )
         };
+        let source_declaration_override =
+            stylesheet_eof_open_var_declaration_override(&stylesheet, css_text);
         Self::from_stylesheet(
             id,
             ServoArc::new(stylesheet),
@@ -1270,6 +1302,7 @@ impl LiveStylesheet {
             allow_import_rules,
             runtime_state_kind,
             None,
+            source_declaration_override,
         )
     }
 
@@ -1280,6 +1313,7 @@ impl LiveStylesheet {
         media: ServoArc<Locked<MediaList>>,
         runtime_state_kind: LiveStylesheetRuntimeStateKind,
     ) -> Self {
+        let source_declaration_override = shared_contents.source_declaration_override.clone();
         // The retained contents belong to this PageScriptHost's author lock.
         {
             let guard = shared_lock.read();
@@ -1299,6 +1333,7 @@ impl LiveStylesheet {
             shared_contents.allow_import_rules,
             runtime_state_kind,
             Some(shared_contents),
+            source_declaration_override,
         )
     }
 
@@ -1310,6 +1345,7 @@ impl LiveStylesheet {
         allow_import_rules: AllowImportRules,
         runtime_state_kind: LiveStylesheetRuntimeStateKind,
         shared_initial_contents: Option<StdArc<SharedStylesheetContents>>,
+        source_declaration_override: Option<LiveStylesheetSourceDeclarationOverride>,
     ) -> Self {
         let cssom_runtime_state = match runtime_state_kind {
             LiveStylesheetRuntimeStateKind::Cascade => LiveStylesheetCssomRuntimeState::Cascade,
@@ -1338,6 +1374,7 @@ impl LiveStylesheet {
             derived_state: StdArc::new(LiveStylesheetDerivedState::default()),
             font_face_cache: RefCell::new(None),
             shared_initial_contents: RefCell::new(shared_initial_contents),
+            source_declaration_override: Rc::new(RefCell::new(source_declaration_override)),
             rule_wrapper_leases: RefCell::new(HashMap::new()),
         };
         stylesheet.reconcile_import_edges();
@@ -1365,6 +1402,7 @@ impl LiveStylesheet {
             base_url: self.base_url.clone(),
             quirks_mode: self.quirks_mode,
             allow_import_rules: self.allow_import_rules,
+            source_declaration_override: self.source_declaration_override.borrow().clone(),
         });
         *self.shared_initial_contents.borrow_mut() = Some(StdArc::clone(&shared_contents));
         shared_contents
@@ -1542,6 +1580,8 @@ impl LiveStylesheet {
             url_data: contents.url_data.clone(),
             quirks_mode: contents.quirks_mode,
             isolated: false,
+            source_declaration_override: Rc::clone(&self.source_declaration_override),
+            detached_source_declaration_override: None,
         })
     }
 
@@ -1805,6 +1845,42 @@ impl LiveStylesheet {
             }
         }
     }
+}
+
+fn stylesheet_eof_open_var_declaration_override(
+    stylesheet: &Stylesheet,
+    css_text: &str,
+) -> Option<LiveStylesheetSourceDeclarationOverride> {
+    let guard = stylesheet.shared_lock.read();
+    let contents = stylesheet.contents.read_with(&guard);
+    let rules = contents.rules.read_with(&guard);
+    let mut rule_path = vec![rules.0.len().checked_sub(1)?];
+    let mut rule = rules.0.last()?.clone();
+
+    loop {
+        let children = rule.children(&guard);
+        let Some(child_index) = children.len().checked_sub(1) else {
+            break;
+        };
+        rule_path.push(child_index);
+        rule = children[child_index].clone();
+    }
+
+    let CssRule::Style(rule) = rule else {
+        return None;
+    };
+    let serialized_declaration_text = {
+        let rule = rule.read_with(&guard);
+        serialize_declaration_block(&rule.block, &guard)
+    };
+    let declaration_text = moli_css_parse::recover_stylesheet_eof_open_var_declaration_text(
+        css_text,
+        &serialized_declaration_text,
+    )?;
+    Some(LiveStylesheetSourceDeclarationOverride {
+        rule_path,
+        declaration_text,
+    })
 }
 
 mod import_graph;
