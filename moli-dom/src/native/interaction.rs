@@ -171,7 +171,14 @@ impl NativeDom {
                 (element.namespace(), element.local_name()),
                 (
                     HTML_NS,
-                    "body" | "button" | "input" | "select" | "textarea" | "frame" | "iframe"
+                    "body"
+                        | "button"
+                        | "input"
+                        | "select"
+                        | "textarea"
+                        | "frame"
+                        | "iframe"
+                        | "dialog"
                 )
             )
             || self.details_for_main_summary(node_id).is_some()
