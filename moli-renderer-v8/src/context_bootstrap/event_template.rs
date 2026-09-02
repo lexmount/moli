@@ -135,6 +135,27 @@ struct DragEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CommandEvent, enumerable, signature)]
+struct CommandEventTemplateAccessorsDeclaration {
+    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
+    source: (),
+
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "command"))]
+    command: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::ToggleEvent, enumerable, signature)]
+struct ToggleEventTemplateAccessorsDeclaration {
+    #[webapi(accessor_property = "oldState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "oldState"))]
+    old_state: (),
+    #[webapi(accessor_property = "newState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "newState"))]
+    new_state: (),
+    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
+    source: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::UIEvent, enumerable, signature)]
 struct UiEventTemplateMethodsDeclaration {
     #[webapi(accessor_property, getter = event_platform_attribute_getter, data = crate::util::v8str(scope, "sourceCapabilities"))]
@@ -440,27 +461,6 @@ struct DocumentEventTemplateMethodsDeclaration {
 
 // Installation and wrapper placement share the same native declarations. Public
 // prototype mutations cannot change which fields are exposed as own properties.
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CommandEvent, enumerable, signature)]
-struct CommandEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
-    source: (),
-
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "command"))]
-    command: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ToggleEvent, enumerable, signature)]
-struct ToggleEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "oldState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "oldState"))]
-    old_state: (),
-    #[webapi(accessor_property = "newState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "newState"))]
-    new_state: (),
-    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
-    source: (),
-}
-
 fn event_template_declaration(interface: &str) -> Option<EventTemplateDeclaration> {
     // Native source accessors retarget against currentTarget and project into
     // the receiver's world. Keep those declarations when the shared value
