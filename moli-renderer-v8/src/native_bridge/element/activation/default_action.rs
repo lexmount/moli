@@ -1755,6 +1755,13 @@ fn anchor_click_default_action(
                 .element(handle)
                 .and_then(|element| element.attribute("target"))
                 .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    let document = runtime.dom_host().owner_document_handle(handle)?;
+                    runtime
+                        .dom_host()
+                        .document_base_target_for_handle(document)
+                        .filter(|target| !target.is_empty())
+                })
                 .map(str::to_owned);
             (target, RendererPopupDisposition::Foreground)
         }
