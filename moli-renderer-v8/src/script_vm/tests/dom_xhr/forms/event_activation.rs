@@ -182,12 +182,19 @@ fn button_command_activation_dispatches_normalized_commands() {
         (() => {
           const button = document.createElement('button');
           const target = document.createElement('dialog');
+          const other = document.createElement('div');
           button.type = 'button';
           target.id = 'receiver';
+          other.id = 'other';
           button.setAttribute('commandfor', target.id);
-          document.body.append(target, button);
+          document.body.append(target, other, button);
           const seen = [];
-          target.addEventListener('command', event => seen.push(event.command));
+          for (const element of [target, other]) {
+            element.addEventListener('command', event => {
+              seen.push(element.localName + '/' + event.command);
+              event.preventDefault();
+            });
+          }
           button.setAttributeNS('urn:other', 'command', '--foreign');
           button.click();
           const initial = button.command;
@@ -195,7 +202,12 @@ fn button_command_activation_dispatches_normalized_commands() {
             button.setAttributeNS(null, 'command', name);
             button.click();
           }
-          return initial === '' && seen.join('|') === '--MiXeD|show-modal';
+          button.setAttribute('commandfor', other.id);
+          for (const name of ['SHOW-MODAL', '--MiXeD']) {
+            button.setAttributeNS(null, 'command', name);
+            button.click();
+          }
+          return initial === '' && seen.join('|') === 'dialog/--MiXeD|dialog/show-modal|div/--MiXeD';
         })()
     "#,
         )
@@ -337,6 +349,131 @@ fn command_interfaces_apply_reflection_and_webidl_conversion() {
     assert_eq!(
         result,
         r#"{"initial":"","builtin":"toggle-popover","custom":"--Preserve-Me","invalid":["1,2,3",""],"event":["",null,"null",true],"descriptors":[true,true,true,true],"rejected":[true,true,true,true]}"#
+    );
+}
+
+#[test]
+fn button_commands_validate_targets_and_apply_popover_actions_once() {
+    let mut vm = new_storage_test_vm("https://button-command-activation.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.body || document.documentElement || document;
+  const container = document.createElement('div');
+  const popover = document.createElement('div');
+  popover.id = 'command-popover';
+  popover.setAttribute('popover', '');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.setAttribute('commandfor', popover.id);
+  container.append(popover, button);
+  host.appendChild(container);
+
+  const states = [];
+  button.command = 'toggle-popover';
+  button.click();
+  states.push(popover.matches(':popover-open'));
+  button.click();
+  states.push(popover.matches(':popover-open'));
+
+  button.command = 'show-popover';
+  button.click();
+  states.push(popover.matches(':popover-open'));
+  button.click();
+  states.push(popover.matches(':popover-open'));
+  popover.hidePopover();
+
+  popover.addEventListener('command', event => event.preventDefault(), { once: true });
+  button.click();
+  states.push(popover.matches(':popover-open'));
+
+  popover.addEventListener('command', () => {
+    button.command = 'hide-popover';
+  }, { once: true });
+  button.command = 'show-popover';
+  button.click();
+  states.push(popover.matches(':popover-open'));
+
+  popover.addEventListener('command', event => event.preventDefault(), { once: true });
+  button.command = 'hide-popover';
+  button.click();
+  states.push(popover.matches(':popover-open'));
+  button.click();
+  states.push(popover.matches(':popover-open'));
+
+  let invalidEvents = 0;
+  const recordInvalidEvent = () => invalidEvents++;
+  popover.addEventListener('command', recordInvalidEvent);
+  button.setAttribute('command', 'not-a-command');
+  button.click();
+  const invalidCommandIgnored = invalidEvents === 0;
+  popover.removeEventListener('command', recordInvalidEvent);
+
+  const plainTarget = document.createElement('div');
+  plainTarget.id = 'plain-command-target';
+  container.appendChild(plainTarget);
+  let plainEvent = null;
+  plainTarget.addEventListener('command', event => plainEvent = event);
+  button.setAttribute('commandfor', plainTarget.id);
+  button.command = 'show-popover';
+  button.click();
+
+  const svgTarget = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svgTarget.id = 'svg-command-target';
+  container.appendChild(svgTarget);
+  const svgCommands = [];
+  svgTarget.addEventListener('command', event => svgCommands.push(event.command));
+  button.setAttribute('commandfor', svgTarget.id);
+  button.command = '--MiXeD';
+  button.click();
+  button.command = 'show-popover';
+  button.click();
+
+  button.setAttribute('commandfor', popover.id);
+  button.command = 'show-popover';
+  let disconnectedSafe = true;
+  popover.addEventListener('command', () => popover.remove(), { once: true });
+  try {
+    button.click();
+  } catch {
+    disconnectedSafe = false;
+  }
+
+  const targetActionPopover = document.createElement('div');
+  targetActionPopover.id = 'target-action-popover';
+  targetActionPopover.setAttribute('popover', '');
+  const targetActionButton = document.createElement('button');
+  targetActionButton.setAttribute('popovertarget', targetActionPopover.id);
+  targetActionButton.setAttribute('popovertargetaction', 'show');
+  container.append(targetActionPopover, targetActionButton);
+  targetActionButton.click();
+  const targetActionStates = [targetActionPopover.matches(':popover-open')];
+  targetActionButton.click();
+  targetActionStates.push(targetActionPopover.matches(':popover-open'));
+  targetActionButton.setAttribute('popovertargetaction', 'hide');
+  targetActionButton.click();
+  targetActionStates.push(targetActionPopover.matches(':popover-open'));
+
+  return JSON.stringify({
+    states,
+    invalidCommandIgnored,
+    plainEvent: [plainEvent instanceof CommandEvent, plainEvent.command,
+                 plainEvent.source === button],
+    svgCommands,
+    disconnectedSafe,
+    disconnectedOpen: popover.matches(':popover-open'),
+    targetActionStates,
+  });
+})()
+"#,
+        )
+        .expect("button command activation probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"states":[true,false,true,true,false,true,true,false],"invalidCommandIgnored":true,"plainEvent":[true,"show-popover",true],"svgCommands":["--MiXeD"],"disconnectedSafe":true,"disconnectedOpen":false,"targetActionStates":[true,true,false]}"#
     );
 }
 

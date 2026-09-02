@@ -29,8 +29,7 @@ use moli_page_types::NavigationHistoryMutation;
 
 use super::super::super::PageScriptHost;
 use super::super::forms::{
-    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, is_dialog_command,
-    normalized_button_command, popover_command_action, reset_form_default_action,
+    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, normalized_button_command, reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -1318,7 +1317,7 @@ fn perform_click_default_action(
     {
         return None;
     }
-    if dispatch_button_command_event_if_needed(scope, runtime_ptr, handle) {
+    if perform_button_command_default_action(scope, runtime_ptr, handle) {
         return None;
     }
     if apply_button_popover_action_if_needed(scope, runtime_ptr, handle) {
@@ -1388,54 +1387,72 @@ fn element_is_anchor_with_href(runtime: &PageScriptHost, handle: DomHandle) -> b
         .is_some()
 }
 
-fn dispatch_button_command_event_if_needed(
+fn perform_button_command_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_html_element_named(handle, "button") {
-        return false;
-    }
-    let command = normalized_button_command(runtime.dom_host().get_attribute(handle, "command"));
-    if command.is_empty() {
-        return false;
+    let (command, target) = {
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime.dom_host().is_html_element_named(handle, "button") {
+            return false;
+        }
+        let command =
+            normalized_button_command(runtime.dom_host().get_attribute_ns(handle, None, "command"));
+        if command.is_empty() {
+            return false;
+        }
+        let Some(target) = command_for_element_target(runtime_ptr, handle) else {
+            return false;
+        };
+        let Some(target_element) = runtime.dom_host().node(target).and_then(Node::as_element)
+        else {
+            return false;
+        };
+        let compatible = if command.starts_with("--") {
+            true
+        } else {
+            match command.as_str() {
+                "show-popover" | "hide-popover" | "toggle-popover" => {
+                    target_element.namespace() == "http://www.w3.org/1999/xhtml"
+                }
+                "show-modal" | "close" | "request-close" => {
+                    target_element.is_html_element("dialog")
+                }
+                _ => false,
+            }
+        };
+        if !compatible {
+            return false;
+        }
+        (command, target)
     };
-    let Some(target) = command_for_element_target(runtime_ptr, handle) else {
-        return false;
-    };
-    if is_dialog_command(&command) && !runtime.dom_host().is_html_element_named(target, "dialog") {
-        return true;
-    }
-    let popover_action = popover_command_action(&command);
-    if popover_action.is_some()
-        && super::super::popover::effective_popover_state(runtime, target).is_none()
-    {
-        return true;
-    }
     let Some(source) = node_wrapper_from_handle(scope, handle) else {
-        return popover_action.is_some();
+        return false;
     };
     let Some(event) = construct_command_event(scope, &command, source.into()) else {
-        return popover_action.is_some();
+        return false;
     };
-    if dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
-        && let Some(action) = popover_action
-    {
-        let runtime = unsafe { &*runtime_ptr };
-        if runtime.dom_host().is_connected(target)
-            && super::super::popover::effective_popover_state(runtime, target).is_some()
-        {
-            super::super::popover::apply_popover_invoker_action(
-                scope,
-                runtime_ptr,
-                handle,
-                target,
-                action,
-            );
-        }
+    let outcome = dispatch_public_event(scope, runtime_ptr, target, event);
+    if !outcome.allows_default() {
+        return true;
     }
-    popover_action.is_some()
+    let runtime = unsafe { &*runtime_ptr };
+    if !runtime.dom_host().is_connected(target)
+        || super::super::popover::effective_popover_state(runtime, target).is_none()
+    {
+        return true;
+    }
+    let action = match command.as_str() {
+        "show-popover" => "show",
+        "hide-popover" => "hide",
+        "toggle-popover" => "toggle",
+        _ => return true,
+    };
+    super::super::popover::apply_popover_invoker_action(
+        scope, runtime_ptr, handle, target, action,
+    );
+    true
 }
 
 fn apply_button_popover_action_if_needed(
