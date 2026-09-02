@@ -46,7 +46,7 @@ pub(super) struct ToggleInit<'s> {
     new_state: webidl::DomString16,
     #[webidl(default = webidl::DomString16(Vec::new()), converter = "raw", snapshot_order = 0)]
     old_state: webidl::DomString16,
-    #[webidl(nullable, interface = web_api_interfaces::Element, snapshot_order = 2)]
+    #[webidl(nullable, interface = web_api_interfaces::Element, snapshot_order = 2, snapshot_slot = TOGGLE_EVENT_SOURCE_SLOT)]
     source: Option<v8::Local<'s, v8::Object>>,
 }
 
