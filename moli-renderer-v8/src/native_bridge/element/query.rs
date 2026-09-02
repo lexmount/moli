@@ -1,5 +1,6 @@
 use super::super::{
-    CollectionKind, LiveCollectionQueryKind, collections, encode_tag_name_ns_query,
+    CollectionKind, DomHandle, LiveCollectionQueryKind, PageScriptHost, collections,
+    encode_tag_name_ns_query,
     node::{
         node_is_document, node_runtime_and_handle_from_args,
         node_runtime_and_handle_from_args_or_detached,
@@ -8,9 +9,11 @@ use super::super::{
         throw_incompatible_method_receiver, throw_native_selector_error_for_selector,
     },
 };
-use super::forms::control_matches_validity_pseudo;
+use std::collections::HashMap;
+
+use super::forms::{control_matches_validity_pseudo, control_validity_pseudo_state};
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
-use crate::webidl;
+use crate::{dom::native::Node, webidl};
 
 pub(super) fn map_areas_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -143,7 +146,16 @@ pub(in crate::native_bridge) fn node_query_selector_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementQuerySelectorArgs>(scope, &args) else {
         return;
     };
-    match unsafe { &*runtime_ptr }.query_selector(Some(handle), &parsed.selectors) {
+    let validity_states = selector_validity_states(scope, runtime_ptr, &parsed.selectors);
+    let result = match validity_states.as_ref() {
+        Some(states) => unsafe { &*runtime_ptr }.query_selector_with_validity_states(
+            Some(handle),
+            &parsed.selectors,
+            states,
+        ),
+        None => unsafe { &*runtime_ptr }.query_selector(Some(handle), &parsed.selectors),
+    };
+    match result {
         Ok(handle) => set_wrapped_handle_or_null_for_receiver(
             scope,
             &mut rv,
@@ -199,7 +211,16 @@ pub(in crate::native_bridge) fn node_query_selector_all_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementQuerySelectorAllArgs>(scope, &args) else {
         return;
     };
-    match unsafe { &*runtime_ptr }.query_selector_all(Some(handle), &parsed.selectors) {
+    let validity_states = selector_validity_states(scope, runtime_ptr, &parsed.selectors);
+    let result = match validity_states.as_ref() {
+        Some(states) => unsafe { &*runtime_ptr }.query_selector_all_with_validity_states(
+            Some(handle),
+            &parsed.selectors,
+            states,
+        ),
+        None => unsafe { &*runtime_ptr }.query_selector_all(Some(handle), &parsed.selectors),
+    };
+    match result {
         Ok(handles) => {
             let Some(context) = args.this().get_creation_context(scope) else {
                 rv.set_null();
@@ -261,7 +282,13 @@ pub(in crate::native_bridge) fn node_matches_callback<'s>(
     // The selector engine uses the receiver's native element and its document,
     // including for borrowed methods. A document query would change :scope
     // and invoke author-supplied JS on a negative match.
-    match unsafe { &*runtime_ptr }.matches(handle, &parsed.selectors) {
+    let validity_states = selector_validity_states(scope, runtime_ptr, &parsed.selectors);
+    let runtime = unsafe { &*runtime_ptr };
+    let result = match validity_states.as_ref() {
+        Some(states) => runtime.matches_with_validity_states(handle, &parsed.selectors, states),
+        None => runtime.matches(handle, &parsed.selectors),
+    };
+    match result {
         Ok(matches) => rv.set_bool(matches),
         Err(error) => throw_native_selector_error_for_selector(scope, &parsed.selectors, &error),
     }
@@ -287,7 +314,14 @@ pub(in crate::native_bridge) fn node_closest_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementClosestArgs>(scope, &args) else {
         return;
     };
-    match unsafe { &*runtime_ptr }.closest(handle, &parsed.selectors) {
+    let validity_states = selector_validity_states(scope, runtime_ptr, &parsed.selectors);
+    let result = match validity_states.as_ref() {
+        Some(states) => {
+            unsafe { &*runtime_ptr }.closest_with_validity_states(handle, &parsed.selectors, states)
+        }
+        None => unsafe { &*runtime_ptr }.closest(handle, &parsed.selectors),
+    };
+    match result {
         Ok(Some(handle)) if receiver_is_detached => {
             match super::super::document::detached_native_object_for_handle(
                 scope,
@@ -307,6 +341,32 @@ pub(in crate::native_bridge) fn node_closest_callback<'s>(
         ),
         Err(error) => throw_native_selector_error_for_selector(scope, &parsed.selectors, &error),
     }
+}
+
+fn selector_validity_states(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    selector: &str,
+) -> Option<HashMap<DomHandle, bool>> {
+    if !crate::selector::dom_api_selector_uses_validity_pseudo(selector) {
+        return None;
+    }
+    let handles = unsafe { &*runtime_ptr }
+        .dom_host()
+        .dom()
+        .nodes()
+        .filter(|node| node.is_element())
+        .map(Node::id)
+        .collect::<Vec<_>>();
+    Some(
+        handles
+            .into_iter()
+            .filter_map(|handle| {
+                control_validity_pseudo_state(scope, runtime_ptr, handle)
+                    .map(|invalid| (handle, invalid))
+            })
+            .collect(),
+    )
 }
 
 pub(in crate::native_bridge) fn node_get_elements_by_tag_name_callback<'s>(

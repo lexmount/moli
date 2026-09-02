@@ -1,9 +1,17 @@
-use selectors::{Element as SelectorsElement, matching::MatchingContext};
+use std::collections::HashMap;
+
+use selectors::{
+    Element as SelectorsElement,
+    matching::MatchingContext,
+    parser::{Component, RelativeSelector},
+    visitor::SelectorVisitor,
+};
 use style::{
     dom_apis::{
         MayUseInvalidation, QueryAll, QueryFirst, QuerySelectorAllResult, SelectorQuery,
         element_closest, element_matches, query_selector,
     },
+    selector_parser::{NonTSPseudoClass, SelectorImpl},
     shared_lock::SharedRwLock,
 };
 
@@ -19,6 +27,43 @@ pub fn stylo_heading_descendants(
     root: NodeId,
 ) -> impl Iterator<Item = NodeId> + '_ {
     query::heading_descendants(host, root)
+}
+
+/// Reports whether a DOM API selector contains `:valid` or `:invalid`,
+/// including escaped names and pseudos nested inside functional selectors.
+pub fn dom_api_selector_uses_validity_pseudo(selector: &str) -> bool {
+    let Ok(Some(selectors)) = parse_dom_api_selector_list(selector) else {
+        return false;
+    };
+    let mut visitor = ValidityPseudoVisitor { found: false };
+    for selector in selectors.slice() {
+        if !selector.visit(&mut visitor) {
+            break;
+        }
+    }
+    visitor.found
+}
+
+struct ValidityPseudoVisitor {
+    found: bool,
+}
+
+impl SelectorVisitor for ValidityPseudoVisitor {
+    type Impl = SelectorImpl;
+
+    fn visit_simple_selector(&mut self, component: &Component<Self::Impl>) -> bool {
+        self.found = matches!(
+            component,
+            Component::NonTSPseudoClass(NonTSPseudoClass::Valid | NonTSPseudoClass::Invalid)
+        );
+        !self.found
+    }
+
+    fn visit_relative_selector_list(&mut self, selectors: &[RelativeSelector<Self::Impl>]) -> bool {
+        selectors
+            .iter()
+            .all(|selector| selector.selector.visit(self))
+    }
 }
 
 mod atoms;
@@ -55,6 +100,7 @@ pub(super) struct DomQuery<'a> {
     host: &'a DomHost,
     shared_lock: SharedRwLock,
     atom_cache: QueryAtomCache,
+    validity_states: Option<&'a HashMap<NodeId, bool>>,
 }
 
 impl<'a> DomQuery<'a> {
@@ -63,7 +109,13 @@ impl<'a> DomQuery<'a> {
             host,
             shared_lock: SharedRwLock::read_only(),
             atom_cache: QueryAtomCache::default(),
+            validity_states: None,
         }
+    }
+
+    pub(super) fn with_validity_states(mut self, states: &'a HashMap<NodeId, bool>) -> Self {
+        self.validity_states = Some(states);
+        self
     }
 
     fn node(&self, handle: NodeId) -> Option<QueryNode<'_>> {
@@ -74,6 +126,7 @@ impl<'a> DomQuery<'a> {
             &self.shared_lock,
             None,
             &self.atom_cache,
+            self.validity_states,
         ))
     }
 
