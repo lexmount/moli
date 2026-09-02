@@ -30,7 +30,7 @@ use moli_page_types::NavigationHistoryMutation;
 use super::super::super::PageScriptHost;
 use super::super::forms::{
     FormAssociatedResetCallbackTiming, apply_input_step, dispatch_form_reset_event,
-    is_dialog_command, normalized_button_command, number_step_direction, popover_command_action,
+    normalized_button_command, number_step_direction,
     reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
@@ -1357,7 +1357,7 @@ fn perform_click_default_action(
     {
         return None;
     }
-    if dispatch_button_command_event_if_needed(scope, runtime_ptr, handle) {
+    if perform_button_command_default_action(scope, runtime_ptr, handle) {
         return None;
     }
     if apply_form_control_popover_action_if_needed(scope, runtime_ptr, handle) {
@@ -1447,102 +1447,91 @@ fn element_is_anchor_with_href(runtime: &PageScriptHost, handle: DomHandle) -> b
         .is_some()
 }
 
-fn dispatch_button_command_event_if_needed(
+fn perform_button_command_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_html_element_named(handle, "button") {
-        return false;
-    }
-    let command = normalized_button_command(runtime, handle);
-    if command.is_empty() {
-        return false;
+    let (command, target) = {
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime.dom_host().is_html_element_named(handle, "button") {
+            return false;
+        }
+        let command = normalized_button_command(runtime, handle);
+        if command.is_empty() {
+            return false;
+        }
+        let Some(target) = command_for_element_target(runtime_ptr, handle) else {
+            return false;
+        };
+        let Some(target_element) = runtime.dom_host().node(target).and_then(Node::as_element)
+        else {
+            return false;
+        };
+        let compatible = if super::super::media::MediaCommand::from_keyword(&command).is_some() {
+            target_element.is_html_media()
+        } else if number_step_direction(&command).is_some() {
+            target_element.is_html_input() && target_element.input_type() == InputType::Number
+        } else if command.starts_with("--") {
+            true
+        } else {
+            match command.as_str() {
+                "show-popover" | "hide-popover" | "toggle-popover" => {
+                    target_element.namespace() == "http://www.w3.org/1999/xhtml"
+                }
+                "show-modal" | "close" | "request-close" => {
+                    target_element.is_html_element("dialog")
+                }
+                _ => false,
+            }
+        };
+        if !compatible {
+            return false;
+        }
+        (command, target)
     };
-    let Some(target) = command_for_element_target(runtime_ptr, handle) else {
-        return false;
-    };
-    if is_dialog_command(&command) && !runtime.dom_host().is_html_element_named(target, "dialog") {
-        return true;
-    }
-    let media = super::super::media::MediaCommand::from_keyword(&command);
-    if media.is_some()
-        && !runtime
-            .dom_host()
-            .element(target)
-            .is_some_and(Element::is_html_media)
-    {
-        return true;
-    }
-    let step = number_step_direction(&command);
-    let is_number = |runtime: &PageScriptHost| {
-        runtime
-            .dom_host()
-            .node(target)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.is_html_input() && element.input_type() == InputType::Number
-            })
-    };
-    if step.is_some() && !is_number(runtime) {
-        return true;
-    }
-    let popover_action = popover_command_action(&command);
-    // A listener can add or remove the popover attribute during dispatch.
-    // Only the default action needs a live popover.
-    if popover_action.is_some()
-        && !runtime
-            .dom_host()
-            .node(target)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.namespace() == "http://www.w3.org/1999/xhtml")
-    {
-        return true;
-    }
     let Some(source) = node_wrapper_from_handle(scope, handle) else {
-        return popover_action.is_some();
+        return false;
     };
     let Some(event) = construct_command_event(scope, &command, source.into()) else {
-        return popover_action.is_some();
+        return false;
     };
-    if !dispatch_public_event(scope, runtime_ptr, target, event).allows_default() {
+    let outcome = dispatch_public_event(scope, runtime_ptr, target, event);
+    if !outcome.allows_default() {
         return true;
     }
-    if let Some(direction) = step {
-        // Command listeners can change the target type, mutability, or step.
+    if let Some(action) = super::super::media::MediaCommand::from_keyword(&command) {
+        if unsafe { &*runtime_ptr }.dom_host().is_connected(target) {
+            action.invoke(scope, runtime_ptr, target);
+        }
+        return true;
+    }
+    if let Some(direction) = number_step_direction(&command) {
         let runtime = unsafe { &mut *runtime_ptr };
         if runtime.dom_host().is_connected(target)
-            && is_number(runtime)
-            && runtime
-                .dom_host()
-                .get_attribute(target, "readonly")
-                .is_none()
+            && runtime.dom_host().node(target).and_then(Node::as_element).is_some_and(|element| {
+                element.is_html_input() && element.input_type() == InputType::Number
+                    && !element.has_attribute("readonly")
+            })
             && !is_disabled_form_control(runtime, target)
         {
-            // No allowed step means no default action.
             let _ = apply_input_step(runtime, target, direction, 1.0);
         }
-    } else if let Some(command) = media {
-        if unsafe { &*runtime_ptr }.dom_host().is_connected(target) {
-            command.invoke(scope, runtime_ptr, target);
-        }
-    } else if let Some(action) = popover_action {
-        let runtime = unsafe { &*runtime_ptr };
-        if runtime.dom_host().is_connected(target)
-            && super::super::popover::effective_popover_state(runtime, target).is_some()
-        {
-            super::super::popover::apply_popover_invoker_action(
-                scope,
-                runtime_ptr,
-                handle,
-                target,
-                action,
-            );
-        }
+        return true;
     }
-    // Dispatch consumed this activation even when the command was custom
-    // or canceled. Do not run a second action through popovertarget.
+    let runtime = unsafe { &*runtime_ptr };
+    if !runtime.dom_host().is_connected(target)
+        || super::super::popover::effective_popover_state(runtime, target).is_none()
+    {
+        return true;
+    }
+    let action = match command.as_str() {
+        "show-popover" => "show",
+        "hide-popover" => "hide",
+        "toggle-popover" => "toggle",
+        _ => return true,
+    };
+    super::super::popover::apply_popover_invoker_action(scope, runtime_ptr, handle, target, action);
     true
 }
 
