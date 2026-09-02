@@ -448,23 +448,6 @@ pub(crate) fn process_post_parse_autofocus(
     true
 }
 
-pub(super) fn apply_inert_modal_dialog_focus_fixup(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    dialog: DomHandle,
-) {
-    let should_clear_focus = {
-        let runtime = unsafe { &*runtime_ptr };
-        runtime.dom_host().is_inert_in_document(dialog)
-            && runtime
-                .active_element_handle()
-                .is_some_and(|active| !shadow_including_contains(runtime, dialog, active))
-    };
-    if should_clear_focus {
-        update_focus(scope, runtime_ptr, None);
-    }
-}
-
 pub(super) fn run_dialog_focusing_steps(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -494,6 +477,22 @@ pub(super) fn run_dialog_focusing_steps(
     };
     if should_mark_top_document_processed {
         unsafe { &mut *runtime_ptr }.mark_autofocus_processed();
+    }
+}
+
+pub(super) fn apply_modal_dialog_focus_fixup(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    dialog: DomHandle,
+) {
+    let should_clear_focus = {
+        let runtime = unsafe { &*runtime_ptr };
+        runtime
+            .active_element_handle()
+            .is_some_and(|active| !shadow_including_contains(runtime, dialog, active))
+    };
+    if should_clear_focus {
+        update_focus(scope, runtime_ptr, None);
     }
 }
 
