@@ -423,9 +423,7 @@ impl DocumentRuntime {
         // composed event dispatched by script follows the ordinary path.
         if let Some(source_target) =
             source_target_for_reference_event(scope, host_ptr, state, event_type)
-            && (event_type != Some("submit")
-                || !state.boolean(scope, "composed")
-                || state.trusted(scope))
+            && (!state.boolean(scope, "composed") || state.trusted(scope))
         {
             path = DispatchTargets::from_vec(
                 self.build_source_scoped_propagation_path(dispatch_target, source_target),
@@ -700,7 +698,8 @@ fn source_target_for_reference_event<'s>(
 ) -> Option<EventTargetHandle> {
     let source = match event_type? {
         "beforetoggle" | "command" | "interest" | "loseinterest" | "toggle" => {
-            state.get(scope, "source")?
+            // CommandEvent and ToggleEvent keep the original source in a private slot.
+            crate::context_bootstrap::event_attribute(scope, state.event, "source")?
         }
         "submit" => crate::context_bootstrap::submit_event_submitter_value(scope, state.event)?,
         _ => return None,
