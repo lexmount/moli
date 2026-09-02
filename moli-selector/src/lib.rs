@@ -24,13 +24,13 @@ pub use stylo::{
     InlineStyleSnapshot, QueryContainerSizes, StyleMutationSnapshots, StyloDocument,
     StyloDomHostBinding, StyloDomStyleAdapter, StyloElement, StyloLayoutThreadGuard, StyloNode,
     StyloShadowRoot, attribute_affects_presentational_hints, computed_style_references_attribute,
-    layout_style_context, stylo_flat_tree_heading_descendants,
-    stylo_shadow_root_host_participates_in_style_scope,
+    dom_api_selector_uses_validity_pseudo, layout_style_context,
+    stylo_flat_tree_heading_descendants, stylo_shadow_root_host_participates_in_style_scope,
 };
 
 use moli_dom::native::DomHost;
 use moli_dom::{NodeId, native::NativeDom};
-use std::sync::OnceLock;
+use std::{collections::HashMap, sync::OnceLock};
 
 // Temporary self-alias so the extracted module tree can keep compiling while
 // `moli` keeps its historical `crate::selector::*` references.
@@ -93,7 +93,17 @@ impl QueryEngine {
         host: &DomHost,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
-        self.adapter().query_selector(host, selector)
+        self.adapter().query_selector(host, selector, None)
+    }
+
+    pub fn query_selector_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<Option<NodeId>, SelectorError> {
+        self.adapter()
+            .query_selector(host, selector, Some(validity_states))
     }
 
     pub fn query_selector_all_host(
@@ -101,7 +111,17 @@ impl QueryEngine {
         host: &DomHost,
         selector: &str,
     ) -> Result<Vec<NodeId>, SelectorError> {
-        self.adapter().query_selector_all(host, selector)
+        self.adapter().query_selector_all(host, selector, None)
+    }
+
+    pub fn query_selector_all_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<Vec<NodeId>, SelectorError> {
+        self.adapter()
+            .query_selector_all(host, selector, Some(validity_states))
     }
 
     pub fn query_selector_in_host(
@@ -110,7 +130,18 @@ impl QueryEngine {
         root: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
-        self.adapter().query_selector_in(host, root, selector)
+        self.adapter().query_selector_in(host, root, selector, None)
+    }
+
+    pub fn query_selector_in_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        root: NodeId,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<Option<NodeId>, SelectorError> {
+        self.adapter()
+            .query_selector_in(host, root, selector, Some(validity_states))
     }
 
     pub fn query_selector_all_in_host(
@@ -119,7 +150,19 @@ impl QueryEngine {
         root: NodeId,
         selector: &str,
     ) -> Result<Vec<NodeId>, SelectorError> {
-        self.adapter().query_selector_all_in(host, root, selector)
+        self.adapter()
+            .query_selector_all_in(host, root, selector, None)
+    }
+
+    pub fn query_selector_all_in_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        root: NodeId,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<Vec<NodeId>, SelectorError> {
+        self.adapter()
+            .query_selector_all_in(host, root, selector, Some(validity_states))
     }
 
     pub fn matches_host(
@@ -128,7 +171,18 @@ impl QueryEngine {
         node_id: NodeId,
         selector: &str,
     ) -> Result<bool, SelectorError> {
-        self.adapter().matches(host, node_id, selector)
+        self.adapter().matches(host, node_id, selector, None)
+    }
+
+    pub fn matches_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        node_id: NodeId,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<bool, SelectorError> {
+        self.adapter()
+            .matches(host, node_id, selector, Some(validity_states))
     }
 
     pub fn matches_with_scope_host(
@@ -139,7 +193,7 @@ impl QueryEngine {
         scope_root: NodeId,
     ) -> Result<bool, SelectorError> {
         self.adapter()
-            .matches_with_scope(host, node_id, selector, scope_root)
+            .matches_with_scope(host, node_id, selector, scope_root, None)
     }
 
     pub fn closest_host(
@@ -148,7 +202,18 @@ impl QueryEngine {
         start: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
-        self.adapter().closest(host, start, selector)
+        self.adapter().closest(host, start, selector, None)
+    }
+
+    pub fn closest_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        start: NodeId,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<Option<NodeId>, SelectorError> {
+        self.adapter()
+            .closest(host, start, selector, Some(validity_states))
     }
 
     pub fn query_selector(
