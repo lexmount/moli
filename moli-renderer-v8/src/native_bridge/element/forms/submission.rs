@@ -606,6 +606,9 @@ pub(in crate::native_bridge) fn submit_form_default_action(
     else {
         return false;
     };
+    if !form_is_connected_or_in_detached_document(unsafe { &*runtime_ptr }, form_handle) {
+        return false;
+    }
     if sandbox_blocks_navigation {
         return true;
     }
