@@ -367,42 +367,7 @@ fn showing_popover_throws_when_force_close_removes_opening_popover() {
 
     assert_eq!(result, "InvalidStateError:true|false|false");
 }
-#[test]
-fn show_and_hide_popover_throw_on_redundant_state_changes() {
-    let mut vm = new_storage_test_vm("https://popover-redundant-state.test/");
 
-    let result = vm
-        .eval(
-            r#"
-            (() => {
-              const html = document.appendChild(document.createElement("html"));
-              const body = html.appendChild(document.createElement("body"));
-              const popover = document.createElement("div");
-              popover.popover = "auto";
-              body.append(popover);
-              const probe = callback => {
-                try {
-                  callback();
-                  return "ok";
-                } catch (error) {
-                  return `${error.name}:${error instanceof DOMException}`;
-                }
-              };
-              const hiddenHide = probe(() => popover.hidePopover());
-              popover.showPopover();
-              const shownShow = probe(() => popover.showPopover());
-              popover.hidePopover();
-              return [hiddenHide, shownShow, popover.matches(":popover-open")].join("|");
-            })()
-            "#,
-        )
-        .expect("redundant popover state probe should evaluate");
-
-    assert_eq!(
-        result,
-        "InvalidStateError:true|InvalidStateError:true|false"
-    );
-}
 #[test]
 fn opening_auto_popovers_preserves_flat_tree_ancestors() {
     let mut vm = new_storage_test_vm("https://popover-flat-tree-ancestors.test/");
@@ -1394,4 +1359,38 @@ fn popover_target_action_uses_the_declared_show_and_hide_states() {
         )
         .expect("popover actions should evaluate");
     assert_eq!(result, "[true,true,false,false,true,false]");
+}
+
+#[test]
+fn show_and_hide_popover_are_no_ops_for_redundant_state_changes() {
+    let mut vm = new_storage_test_vm("https://popover-redundant-state.test/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const html = document.appendChild(document.createElement("html"));
+              const body = html.appendChild(document.createElement("body"));
+              const popover = document.createElement("div");
+              popover.popover = "auto";
+              body.append(popover);
+              const probe = callback => {
+                try {
+                  callback();
+                  return "ok";
+                } catch (error) {
+                  return `${error.name}:${error instanceof DOMException}`;
+                }
+              };
+              const hiddenHide = probe(() => popover.hidePopover());
+              popover.showPopover();
+              const shownShow = probe(() => popover.showPopover());
+              popover.hidePopover();
+              return [hiddenHide, shownShow, popover.matches(":popover-open")].join("|");
+            })()
+            "#,
+        )
+        .expect("redundant popover state probe should evaluate");
+
+    assert_eq!(result, "ok|ok|false");
 }
