@@ -24,12 +24,14 @@ pub use stylo::{
     InlineStyleSnapshot, QueryContainerSizes, ShadowCascadeMap, StyleMutationSnapshots,
     StyloDocument, StyloDomHostBinding, StyloDomStyleAdapter, StyloElement, StyloLayoutThreadGuard,
     StyloNode, StyloShadowRoot, attribute_affects_presentational_hints,
-    computed_style_references_attribute, layout_style_context, stylo_heading_descendants,
+    computed_style_references_attribute, dom_api_selector_uses_validity_pseudo,
+    layout_style_context, stylo_heading_descendants,
     stylo_shadow_root_host_participates_in_style_scope,
 };
 
 use moli_dom::native::DomHost;
 use moli_dom::{NodeId, native::NativeDom};
+use std::collections::HashMap;
 use stylo::DomQuery;
 
 #[derive(Debug, Clone, Default)]
@@ -65,6 +67,18 @@ impl QueryEngine {
         DomQuery::new(host).query_selector(root, selector)
     }
 
+    pub fn query_selector_in_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        root: NodeId,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<Option<NodeId>, SelectorError> {
+        DomQuery::new(host)
+            .with_validity_states(validity_states)
+            .query_selector(root, selector)
+    }
+
     pub fn query_selector_all_in_host(
         &self,
         host: &DomHost,
@@ -74,6 +88,18 @@ impl QueryEngine {
         DomQuery::new(host).query_selector_all(root, selector)
     }
 
+    pub fn query_selector_all_in_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        root: NodeId,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<Vec<NodeId>, SelectorError> {
+        DomQuery::new(host)
+            .with_validity_states(validity_states)
+            .query_selector_all(root, selector)
+    }
+
     pub fn matches_host(
         &self,
         host: &DomHost,
@@ -81,6 +107,18 @@ impl QueryEngine {
         selector: &str,
     ) -> Result<bool, SelectorError> {
         DomQuery::new(host).matches(node_id, selector)
+    }
+
+    pub fn matches_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        node_id: NodeId,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<bool, SelectorError> {
+        DomQuery::new(host)
+            .with_validity_states(validity_states)
+            .matches(node_id, selector)
     }
 
     pub fn matches_with_scope_host(
@@ -100,6 +138,18 @@ impl QueryEngine {
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
         DomQuery::new(host).closest(start, selector)
+    }
+
+    pub fn closest_host_with_validity_states(
+        &self,
+        host: &DomHost,
+        start: NodeId,
+        selector: &str,
+        validity_states: &HashMap<NodeId, bool>,
+    ) -> Result<Option<NodeId>, SelectorError> {
+        DomQuery::new(host)
+            .with_validity_states(validity_states)
+            .closest(start, selector)
     }
 
     pub fn query_selector(
