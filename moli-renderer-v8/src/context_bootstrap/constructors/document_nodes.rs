@@ -71,6 +71,15 @@ fn construct_node<'s>(
     }
 }
 
+fn current_document_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let global = scope.get_current_context().global(scope);
+    global
+        .get(scope, v8str(scope, "document").into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+}
+
 fn create_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     create: impl FnOnce(&mut PageScriptHost, DomHandle) -> DomHandle,
@@ -100,7 +109,16 @@ pub(in crate::context_bootstrap) fn document_constructor_callback<'s>(
     rv: v8::ReturnValue<'s>,
 ) {
     construct_node(scope, args, rv, "Document", |scope, _| {
-        crate::native_bridge::document::new_plain_document(scope)
+        let origin_document = current_document_object(scope);
+        let document = crate::native_bridge::document::new_plain_document(scope)?;
+        if let Some(origin_document) = origin_document {
+            crate::native_bridge::document::inherit_detached_document_origin(
+                scope,
+                document,
+                origin_document,
+            );
+        }
+        Some(document)
     });
 }
 
