@@ -1,7 +1,8 @@
 use super::PageScriptHost;
 use crate::{
     context_bootstrap::{
-        error_event_handler_arguments, event_is_error_event,
+        EventHandlerType, apply_event_handler_return_value, error_event_handler_arguments,
+        event_is_error_event,
         event_target_dispatch::{begin_at_target_dispatch, finish_dispatch},
     },
     document_runtime::DomHandle,
@@ -307,6 +308,89 @@ impl PageScriptHost {
             .filter_map(|id| self.event_callback_identities_for_test(id))
             .collect()
     }
+}
+
+fn child_window_event_type_from_handler_name(name: &str) -> Option<&str> {
+    name.strip_prefix("on")
+        .filter(|event_type| !event_type.is_empty())
+}
+
+fn child_window_event_callback_arguments<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    registration_kind: ChildWindowEventRegistrationKind,
+    event_type: &str,
+    event: v8::Local<'s, v8::Object>,
+) -> Vec<v8::Local<'s, v8::Value>> {
+    if registration_kind == ChildWindowEventRegistrationKind::EventHandlerProperty
+        && event_type == "error"
+        && let Some(arguments) = error_event_handler_arguments(scope, event)
+    {
+        arguments.to_vec()
+    } else {
+        vec![event.into()]
+    }
+}
+
+fn apply_child_window_event_handler_return<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_type: &str,
+    event: v8::Local<'s, v8::Object>,
+    returned: Option<v8::Global<v8::Value>>,
+) {
+    let Some(returned) = returned else {
+        return;
+    };
+    let returned = v8::Local::new(scope, returned);
+    let handler_type = if event_type == "error" && event_is_error_event(scope, event) {
+        EventHandlerType::OnErrorEventHandler
+    } else {
+        EventHandlerType::EventHandler
+    };
+    apply_event_handler_return_value(scope, event, returned, handler_type);
+}
+
+fn install_child_body_load_attribute_handler_if_needed<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host: &mut PageScriptHost,
+    handle: DomHandle,
+) {
+    let Some(source) = host
+        .child_browsing_context_document_handle(handle)
+        .and_then(|document| {
+            host.dom_host()
+                .elements_by_tag_name(document, "body", false)
+                .into_iter()
+                .next()
+        })
+        .and_then(|body| host.dom_host().get_attribute(body, "onload"))
+        .filter(|source| !source.trim().is_empty())
+    else {
+        return;
+    };
+    let Ok(context) = host.ensure_prebootstrapped_child_default_context(scope, handle) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(window) = host.child_window_proxy_records.live_window(scope, handle) else {
+        return;
+    };
+    if let Some(current) = window.get(scope, v8str(scope, "onload").into())
+        && !current.is_null_or_undefined()
+    {
+        return;
+    }
+    let host_ptr: *mut PageScriptHost = host;
+    let Some(handler) = compile_event_attribute_handler_for_owner(
+        scope,
+        host_ptr,
+        OwnerDispatchScope::Child(handle),
+        source.as_ref(),
+        EventAttributeHandlerScope::ChildWindow,
+    ) else {
+        let _ = window.set(scope, v8str(scope, "onload").into(), v8::null(scope).into());
+        return;
+    };
+    let _ = window.set(scope, v8str(scope, "onload").into(), handler.into());
 }
 
 fn enter_child_window_event_dispatch<'s>(
