@@ -7,7 +7,10 @@ pub(crate) enum EventHandlerType {
     OnErrorEventHandler,
 }
 
-pub(crate) fn set_event_default_prevented(scope: &mut v8::PinScope<'_, '_>, state: EventState<'_>) {
+pub(in crate::context_bootstrap) fn set_event_default_prevented(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: EventState<'_>,
+) {
     let event = state.backing();
     let key = v8str(scope, "defaultPrevented");
     let value = v8::Boolean::new(scope, true).into();
