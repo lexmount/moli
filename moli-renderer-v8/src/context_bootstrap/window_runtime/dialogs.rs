@@ -6,12 +6,13 @@ use crate::{
     context_bootstrap::{CHILD_BROWSING_CONTEXT_HANDLE_SLOT, is_window_receiver},
     document_runtime::{DocumentPolicyContainer, DomHandle},
     native_bridge::{
-        InputNavigationPolicy, OwnerDispatchScope, child_window_handle_from_marker_data,
+        InputNavigationPolicy, OwnerDispatchScope, PendingWindowMessageEndpoint,
+        child_window_handle_from_marker_data,
         element::{
             SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
             navigate_iframe_target,
         },
-        entered_child_window_handle,
+        entered_child_window_handle, lightweight_popup_id_from_window,
     },
     runtime::{
         RendererPendingJavaScriptDialog, RendererPendingPopupActivation,
@@ -174,9 +175,9 @@ pub(in crate::context_bootstrap) fn window_prompt_callback<'s>(
     rv.set(v8::null(scope).into());
 }
 
-pub(crate) fn window_const_false_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
+pub(crate) fn window_const_false_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     rv.set(v8::Boolean::new(scope, false).into());
@@ -325,11 +326,27 @@ pub(crate) fn open_window<'s>(
             receiver_scope,
             &parsed.target_name,
         )
-        && (parsed.raw_url.is_empty()
-            || navigate_iframe_target(scope, host_ptr, target_handle, &url, None, None))
     {
-        rv.set(target_window.into());
-        return;
+        let opener_child_handle = window_receiver_child_handle(scope, entered_window);
+        let opener_endpoint = opener_child_handle
+            .map(PendingWindowMessageEndpoint::ChildWindow)
+            .or_else(|| {
+                lightweight_popup_id_from_window(scope, entered_window)
+                    .map(PendingWindowMessageEndpoint::LightweightPopup)
+            })
+            .unwrap_or(PendingWindowMessageEndpoint::TopWindow);
+        unsafe { &mut *host_ptr }.set_child_browsing_context_opener(
+            scope,
+            target_handle,
+            opener_endpoint,
+            entered_window,
+        );
+        if parsed.raw_url.is_empty()
+            || navigate_iframe_target(scope, host_ptr, target_handle, &url, None, None)
+        {
+            rv.set(target_window.into());
+            return;
+        }
     }
     let host = unsafe { &mut *host_ptr };
     let source_scope = entered_window_dispatch_scope(scope, host);
