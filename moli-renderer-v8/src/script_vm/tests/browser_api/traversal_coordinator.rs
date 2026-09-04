@@ -65,6 +65,11 @@ async fn history_traversal_retirement_reentry_preserves_reattached_frame_and_sib
         const container = document.body || document.documentElement || document;
         container.appendChild(frame); container.appendChild(sibling);
         globalThis.oldChild = frame.contentWindow;
+        // The retiring child and the sibling pushing during cancellation both
+        // need non-initial documents for pushState to add steps.
+        for (const doc of [oldChild.document, sibling.contentDocument]) {
+            doc.open(); doc.write('<body>child'); doc.close();
+        }
         history.replaceState(0, ''); oldChild.history.replaceState(0, '');
         history.pushState(1, ''); oldChild.history.pushState(1, '');
         globalThis.log = [];
@@ -137,6 +142,7 @@ async fn history_traversal_retirement_error_can_start_successor_admission() {
         r#"
         globalThis.frame = document.createElement('iframe');
         (document.body || document.documentElement || document).appendChild(frame);
+        frame.contentDocument.open(); frame.contentDocument.write('<body>child'); frame.contentDocument.close();
         history.replaceState(0, ''); frame.contentWindow.history.replaceState(0, '');
         history.pushState(1, ''); frame.contentWindow.history.pushState(1, '');
         globalThis.gates = []; globalThis.log = [];
@@ -306,6 +312,7 @@ async fn history_traversal_detach_releases_pending_admission_and_ignores_late_ca
         globalThis.frame = document.createElement('iframe');
         (document.body || document.documentElement || document).appendChild(frame);
         globalThis.child = frame.contentWindow;
+        child.document.open(); child.document.write('<body>child'); child.document.close();
     "#,
     )
     .unwrap();

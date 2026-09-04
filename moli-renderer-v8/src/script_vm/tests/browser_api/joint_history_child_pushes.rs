@@ -10,6 +10,9 @@ fn joint_history_refresh_and_resync_prune_disconnected_frames_only() {
                     r#"
                 const frame = document.createElement('iframe');
                 document.appendChild(frame);
+                // pushState replaces the entry of an initial about:blank document.
+                const doc = frame.contentDocument;
+                doc.open(); doc.write('<body>child'); doc.close();
                 frame.contentWindow.history.pushState('child', '');
                 history.length
             "#
@@ -97,7 +100,9 @@ async fn joint_history_removal_rebases_a_queued_back_to_the_surviving_step() {
         "#
             )
             .unwrap(),
-            "5|3|3"
+            // Initial about:blank pushes replace their entries. Only the top
+            // window adds a step, which the surviving sibling also sees.
+            if load_documents { "5|3|3" } else { "2|2|2" }
         );
         vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
             .await
@@ -114,7 +119,11 @@ async fn joint_history_removal_rebases_a_queued_back_to_the_surviving_step() {
         assert_eq!(
             vm.eval("[history.state, history.length, pops].join('|')")
                 .unwrap(),
-            "end|3|start,end"
+            if load_documents {
+                "end|3|start,end"
+            } else {
+                "end|2|start,end"
+            }
         );
     }
 }
@@ -146,7 +155,14 @@ fn joint_history_popup_child_removal_leaves_opener_untouched() {
     "#,
             )
             .unwrap();
-        assert_eq!(result, "2|2|2|1|opener");
+        assert_eq!(
+            result,
+            if load_documents {
+                "2|2|2|1|opener"
+            } else {
+                "2|1|2|1|opener"
+            }
+        );
     }
 }
 
