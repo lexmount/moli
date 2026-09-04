@@ -10,6 +10,9 @@ fn joint_history_refresh_and_resync_prune_disconnected_frames_only() {
                     r#"
                 const frame = document.createElement('iframe');
                 document.appendChild(frame);
+                // pushState replaces the entry of an initial about:blank document.
+                const doc = frame.contentDocument;
+                doc.open(); doc.write('<body>child'); doc.close();
                 frame.contentWindow.history.pushState('child', '');
                 history.length
             "#
@@ -69,8 +72,15 @@ async fn joint_history_removal_rebases_a_queued_back_to_the_surviving_step() {
             const sibling = document.createElement('iframe');
             container.append(frame);
             (document.body || document.documentElement || document).append(container, sibling);
+            function loadChild(child) {
+                const doc = child.contentDocument;
+                doc.open(); doc.write('<body>child'); doc.close();
+            }
+            loadChild(frame);
+            loadChild(sibling);
             const nested = frame.contentDocument.createElement('iframe');
             frame.contentDocument.body.append(nested);
+            loadChild(nested);
             history.replaceState('start', '');
             frame.contentWindow.history.pushState('child', '');
             sibling.contentWindow.history.pushState('sibling', '');
@@ -114,8 +124,13 @@ fn joint_history_popup_child_removal_leaves_opener_untouched() {
             r#"
         history.pushState('opener', '');
         const popup = window.open('about:blank');
+        function loadDocument(doc) {
+            doc.open(); doc.write('<body>'); doc.close();
+        }
+        loadDocument(popup.document);
         const frame = popup.document.createElement('iframe');
         popup.document.body.append(frame);
+        loadDocument(frame.contentDocument);
         frame.contentWindow.history.pushState('popup-child', '');
         const before = [history.length, popup.history.length];
         frame.remove();
