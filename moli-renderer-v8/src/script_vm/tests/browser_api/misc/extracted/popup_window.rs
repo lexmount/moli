@@ -3791,3 +3791,29 @@ async fn named_popup_broadcast_precedes_its_queued_close() {
     )
     .await;
 }
+
+#[test]
+fn window_open_initial_empty_history_push_is_a_replacement() {
+    let mut vm = new_storage_test_vm("https://initial-popup-history.test/page.html");
+
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const popup = open();
+  popup.history.pushState({ step: 1 }, '', 'about:blank#pushed');
+  popup.history.replaceState({ step: 2 }, '', 'about:blank#replaced');
+  const result = [
+    popup.location.href,
+    popup.history.state.step,
+    popup.history.length,
+  ].join('|');
+  popup.close();
+  return result;
+})()
+"#,
+        )
+        .expect("initial empty popup history mutation should evaluate"),
+        "about:blank#replaced|2|1"
+    );
+}
