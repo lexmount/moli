@@ -43,7 +43,7 @@ impl ScriptVm {
             self._context_host
                 .borrow_mut()
                 .start_pending_websocket_connection(
-                    connection,
+                    *connection,
                     pending.info.url,
                     pending.info.request_headers,
                     headers_overridden,
@@ -573,7 +573,7 @@ impl ScriptVm {
         if let PendingSubresourceContinuation::WebSocket(connection) = pending.continuation {
             self._context_host
                 .borrow_mut()
-                .fail_pending_websocket_connection(connection, error_text)
+                .fail_pending_websocket_connection(*connection, error_text)
                 .map_err(|error| anyhow!(error))?;
             return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
         }
@@ -615,7 +615,7 @@ impl ScriptVm {
             let mut host = self._context_host.borrow_mut();
             let result = if response_code == 101 {
                 host.fulfill_pending_websocket_connection(
-                    connection,
+                    *connection,
                     pending.info.url,
                     pending.info.request_headers,
                     response_code,
@@ -623,7 +623,7 @@ impl ScriptVm {
                 )
             } else {
                 host.fail_pending_websocket_connection(
-                    connection,
+                    *connection,
                     format!(
                         "Fetch.fulfillRequest WebSocket response must use status 101, got {response_code}"
                     ),
