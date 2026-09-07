@@ -12,7 +12,9 @@ use tokio::sync::Notify;
 
 use crate::{
     network::{RendererResourceTaskRunner, ResourceRequestClient},
-    types::{ScriptKind, ScriptMode, SharedNavigationResponseResult},
+    types::{
+        AsyncSubresourceFetchResponseFilter, ScriptKind, ScriptMode, SharedNavigationResponseResult,
+    },
 };
 
 pub(crate) use moli_parser::{
@@ -172,6 +174,7 @@ impl SharedScriptSourceLoad {
             source_result: Ok(source.into()),
             source_bytes: None,
             network_result: None,
+            muted_errors: false,
         });
         load
     }
@@ -183,6 +186,7 @@ impl SharedScriptSourceLoad {
             source_result: Err(error.into()),
             source_bytes: None,
             network_result: None,
+            muted_errors: false,
         });
         load
     }
@@ -197,6 +201,7 @@ impl SharedScriptSourceLoad {
             source_result,
             source_bytes: None,
             network_result,
+            muted_errors: false,
         });
         load
     }
@@ -213,6 +218,7 @@ impl SharedScriptSourceLoad {
                 source_result: task.await,
                 source_bytes: None,
                 network_result: None,
+                muted_errors: false,
             });
         });
         load
@@ -220,10 +226,21 @@ impl SharedScriptSourceLoad {
 }
 
 pub(crate) fn prepared_script_with_loaded_source(
-    script: PreparedScript,
+    mut script: PreparedScript,
     source: String,
     source_bytes: Option<Vec<u8>>,
+    muted_errors: bool,
 ) -> PreparedScript {
+    debug_assert!(
+        !muted_errors
+            || (script.kind == ScriptKind::Classic
+                && script.source_kind == crate::types::ScriptSourceKind::External),
+        "only external classic scripts can carry muted errors"
+    );
+    script.fetch_metadata.muted_errors = muted_errors;
+    if muted_errors {
+        script.base_url = Url::parse("about:blank").expect("about:blank should be a valid URL");
+    }
     if script.kind == ScriptKind::Module
         && is_webassembly_module_script_url(&script.url)
         && let Some(bytes) = source_bytes
@@ -242,6 +259,7 @@ pub(crate) struct PreparedScriptSourceLoadOutcome {
     pub(crate) source_result: std::result::Result<String, String>,
     pub(crate) source_bytes: Option<Vec<u8>>,
     pub(crate) network_result: Option<SharedNavigationResponseResult>,
+    pub(crate) muted_errors: bool,
 }
 
 pub(crate) fn script_preload_network_result(
@@ -282,12 +300,14 @@ async fn load_prepared_script_source_outcome_with_optional_load(
                 source_result: Ok(source.clone()),
                 source_bytes: None,
                 network_result: None,
+                muted_errors: false,
             }
         }
         ScriptSource::LoadedBinary { source, bytes } => PreparedScriptSourceLoadOutcome {
             source_result: Ok(source.clone()),
             source_bytes: Some(bytes.clone()),
             network_result: None,
+            muted_errors: false,
         },
         ScriptSource::External => {
             let request = external_script_request(script, request_origin, request_resource_type);
@@ -442,6 +462,7 @@ fn local_or_unsupported_external_script_source_load_outcome(
                 .map_err(|error| error.to_string()),
             source_bytes: None,
             network_result: None,
+            muted_errors: false,
         }),
         "http" | "https" | "file" | "blob" => None,
         scheme => Some(failed_external_script_source_load_outcome(format!(
@@ -465,6 +486,7 @@ fn failed_external_script_source_load_outcome(message: String) -> PreparedScript
         source_result: Err(message.clone()),
         source_bytes: None,
         network_result: Some(Arc::new(Err(message))),
+        muted_errors: false,
     }
 }
 
@@ -494,6 +516,52 @@ pub(crate) fn spawn_service_worker_aware_external_script_source_load(
         task_runner,
         owner_wake,
     )
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ClassicScriptResponseProvenance {
+    Network,
+    ServiceWorker {
+        filter: Option<AsyncSubresourceFetchResponseFilter>,
+    },
+}
+
+fn classic_script_errors_are_muted(
+    script: &PreparedScript,
+    response: &crate::protocol_types::NavigationResponse,
+    provenance: ClassicScriptResponseProvenance,
+) -> bool {
+    if script.kind != ScriptKind::Classic
+        || script.source_kind != crate::types::ScriptSourceKind::External
+        || external_script_request_mode(script.kind, &script.fetch_metadata) != RequestMode::NoCors
+    {
+        return false;
+    }
+
+    match provenance {
+        ClassicScriptResponseProvenance::Network => {
+            !classic_script_response_url_chain_is_same_origin(script, response)
+        }
+        ClassicScriptResponseProvenance::ServiceWorker { filter } => filter.is_some_and(|filter| {
+            matches!(
+                filter.response_type(),
+                moli_fetch_types::FetchResponseType::Opaque
+                    | moli_fetch_types::FetchResponseType::OpaqueRedirect
+            )
+        }),
+    }
+}
+
+fn classic_script_response_url_chain_is_same_origin(
+    script: &PreparedScript,
+    response: &crate::protocol_types::NavigationResponse,
+) -> bool {
+    moli_url::same_origin(&script.initiator_url, &script.url)
+        && response.redirect_chain.iter().all(|redirect| {
+            moli_url::same_origin(&script.initiator_url, &redirect.from_url)
+                && moli_url::same_origin(&script.initiator_url, &redirect.to_url)
+        })
+        && moli_url::same_origin(&script.initiator_url, &response.final_url)
 }
 
 pub(crate) fn external_script_source_load_outcome_from_response(
@@ -528,6 +596,7 @@ pub(crate) fn external_script_source_load_outcome_from_response(
         document_character_set,
         response_filter,
         cors_error,
+        ClassicScriptResponseProvenance::Network,
     )
 }
 
@@ -556,7 +625,9 @@ fn external_script_source_load_outcome_from_response_inner(
     document_character_set: Option<&str>,
     response_filter: Option<crate::types::AsyncSubresourceFetchResponseFilter>,
     cors_error: Option<String>,
+    provenance: ClassicScriptResponseProvenance,
 ) -> PreparedScriptSourceLoadOutcome {
+    let muted_errors = classic_script_errors_are_muted(script, &response, provenance);
     let response_bytes = response.body_bytes().to_vec();
     let opaque_status_zero = response_filter
         .as_ref()
@@ -596,6 +667,7 @@ fn external_script_source_load_outcome_from_response_inner(
         source_result,
         source_bytes: Some(response_bytes),
         network_result: Some(Arc::new(Ok(response))),
+        muted_errors,
     }
 }
 
@@ -753,6 +825,7 @@ mod tests {
                     source_result: Ok("window.ready = true;".to_owned()),
                     source_bytes: None,
                     network_result: None,
+                    muted_errors: false,
                 }
             },
             RendererResourceTaskRunner::from_current_tokio()
@@ -848,6 +921,25 @@ mod tests {
         head.status = status;
         let body = String::from_utf8_lossy(&body_bytes).into_owned();
         crate::protocol_types::NavigationResponse::from_head_and_body(head, body, body_bytes)
+    }
+
+    fn script_redirect(from_url: &Url, to_url: &Url) -> crate::types::NavigationRedirect {
+        crate::types::NavigationRedirect {
+            source: moli_fetch::RedirectSource::Network,
+            from_url: from_url.clone(),
+            to_url: to_url.clone(),
+            status: 302,
+            headers: Vec::new(),
+            network_extra_info_available: true,
+            request_extra_info: None,
+            response_extra_info: None,
+            redirect_has_extra_info: true,
+            request_cookie_report: None,
+            cookie_set_reports: Vec::new(),
+            from_cache: false,
+            negotiated_http_version: None,
+            dispatched_request: None,
+        }
     }
 
     fn prepared_external_script(url: &str, kind: ScriptKind) -> PreparedScript {
@@ -1135,6 +1227,109 @@ mod tests {
     }
 
     #[test]
+    fn classic_script_network_response_taint_controls_muted_errors() {
+        let document_url = Url::parse("https://document.test/page.html").unwrap();
+        let same_origin_url = Url::parse("https://document.test/script.js").unwrap();
+        let cross_origin_url = Url::parse("https://cdn.test/script.js").unwrap();
+
+        let same_origin_script = prepared_external_script_with_initiator(
+            same_origin_url.clone(),
+            ScriptKind::Classic,
+            document_url.clone(),
+        );
+        let same_origin_response = script_response(&same_origin_url, Vec::new());
+        assert!(!classic_script_errors_are_muted(
+            &same_origin_script,
+            &same_origin_response,
+            ClassicScriptResponseProvenance::Network,
+        ));
+
+        let mut cross_origin_script = prepared_external_script_with_initiator(
+            cross_origin_url.clone(),
+            ScriptKind::Classic,
+            document_url.clone(),
+        );
+        let cross_origin_response = script_response(&cross_origin_url, Vec::new());
+        assert!(classic_script_errors_are_muted(
+            &cross_origin_script,
+            &cross_origin_response,
+            ClassicScriptResponseProvenance::Network,
+        ));
+
+        cross_origin_script.fetch_metadata.cross_origin = Some("anonymous".to_owned());
+        assert!(!classic_script_errors_are_muted(
+            &cross_origin_script,
+            &cross_origin_response,
+            ClassicScriptResponseProvenance::Network,
+        ));
+
+        let mut through_cross_origin_response = script_response(&same_origin_url, Vec::new());
+        through_cross_origin_response.redirected = true;
+        through_cross_origin_response.redirect_chain = vec![
+            script_redirect(&same_origin_url, &cross_origin_url),
+            script_redirect(&cross_origin_url, &same_origin_url),
+        ];
+        assert!(classic_script_errors_are_muted(
+            &same_origin_script,
+            &through_cross_origin_response,
+            ClassicScriptResponseProvenance::Network,
+        ));
+    }
+
+    #[test]
+    fn classic_script_service_worker_response_filter_controls_muted_errors() {
+        let document_url = Url::parse("https://document.test/page.html").unwrap();
+        let script_url = Url::parse("https://cdn.test/script.js").unwrap();
+        let script = prepared_external_script_with_initiator(
+            script_url.clone(),
+            ScriptKind::Classic,
+            document_url,
+        );
+        let response = script_response(&script_url, Vec::new());
+
+        assert!(classic_script_errors_are_muted(
+            &script,
+            &response,
+            ClassicScriptResponseProvenance::ServiceWorker {
+                filter: Some(AsyncSubresourceFetchResponseFilter::service_worker(
+                    moli_fetch_types::FetchResponseMetadata {
+                        response_type: moli_fetch_types::FetchResponseType::Opaque,
+                        ..Default::default()
+                    }
+                )),
+            },
+        ));
+        assert!(!classic_script_errors_are_muted(
+            &script,
+            &response,
+            ClassicScriptResponseProvenance::ServiceWorker { filter: None },
+        ));
+        assert!(classic_script_errors_are_muted(
+            &script,
+            &response,
+            ClassicScriptResponseProvenance::Network,
+        ));
+    }
+
+    #[test]
+    fn loaded_muted_classic_script_sanitizes_its_base_url() {
+        let document_url = Url::parse("https://document.test/page.html").unwrap();
+        let script_url = Url::parse("https://cdn.test/script.js").unwrap();
+        let script =
+            prepared_external_script_with_initiator(script_url, ScriptKind::Classic, document_url);
+
+        let loaded = prepared_script_with_loaded_source(
+            script,
+            "throw new Error('secret')".to_owned(),
+            None,
+            true,
+        );
+
+        assert!(loaded.fetch_metadata.muted_errors);
+        assert_eq!(loaded.base_url.as_str(), "about:blank");
+    }
+
+    #[test]
     fn classic_script_modes_map_to_chromium_resource_priorities() {
         let normal = prepared_external_classic_with_mode(ScriptMode::Normal);
         assert_eq!(
@@ -1325,9 +1520,18 @@ mod tests {
             None,
             Some(crate::types::FetchResponseType::Opaque.into()),
             None,
+            ClassicScriptResponseProvenance::ServiceWorker {
+                filter: Some(AsyncSubresourceFetchResponseFilter::service_worker(
+                    moli_fetch_types::FetchResponseMetadata {
+                        response_type: moli_fetch_types::FetchResponseType::Opaque,
+                        ..Default::default()
+                    },
+                )),
+            },
         );
 
         assert_eq!(outcome.source_result.expect("opaque script source"), source);
+        assert!(outcome.muted_errors);
         assert_eq!(
             outcome.source_bytes.expect("opaque script source bytes"),
             source.as_bytes()
