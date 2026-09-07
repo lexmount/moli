@@ -2025,6 +2025,7 @@ impl DynamicScriptOwner {
                     entry.script.clone(),
                     source,
                     outcome.source_bytes,
+                    outcome.muted_errors,
                 );
                 DynamicScriptReadyState::Ready {
                     order,
@@ -2280,6 +2281,7 @@ mod tests {
                 source_result: Ok(source.into()),
                 source_bytes: None,
                 network_result: None,
+                muted_errors: false,
             },
         }
     }
@@ -2291,6 +2293,7 @@ mod tests {
                 source_result: Err(error.into()),
                 source_bytes: None,
                 network_result: None,
+                muted_errors: false,
             },
         }
     }
