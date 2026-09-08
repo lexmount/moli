@@ -8,6 +8,8 @@
 /node_modules
 /tmp
 /vendor/*
+!/vendor/url-2.5.8/
+!/vendor/url-2.5.8/**
 /.moli
 __pycache__
 *.pyc
