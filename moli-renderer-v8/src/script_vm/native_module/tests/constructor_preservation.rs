@@ -201,7 +201,7 @@ globalThis.WebAssembly = { get CompileError() { throw new Error('author getter')
         Ok(())
     })
     .unwrap();
-    vm.report_window_error_body(error.message(), None, error.error_constructor(), None)
+    vm.report_window_error_body(error.message(), None, error.error_value(), None)
         .unwrap();
     assert_eq!(
         vm.eval("String(__rejected.constructor === __originalCompileError && __reported.constructor === __originalCompileError)")
