@@ -56,6 +56,9 @@ impl PageVm {
                     PageTaskCompletion::NoCompletion
                 }
             }
+            PageDomManipulationTurnAction::ScriptPreparationError(action) => {
+                action.into_page_task_completion()
+            }
             PageDomManipulationTurnAction::ImageLoadEvent(action) => {
                 action.into_page_task_completion()
             }
