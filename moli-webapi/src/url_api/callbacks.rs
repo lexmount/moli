@@ -1,6 +1,4 @@
-use super::helpers::{
-    can_parse_url_input, constructor_url_href, resolve_url_constructor_input, url_href_slot,
-};
+use super::helpers::{can_parse_url_input, resolve_url_constructor_input, url_href_slot};
 use super::*;
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::get_private_value;
@@ -66,7 +64,7 @@ pub(super) fn url_constructor_callback<'s>(
     };
 
     let this = args.this();
-    let href = constructor_url_href(&parsed.input, &url);
+    let href = url.as_str().to_owned();
     let has_search_params = get_private_value(scope, this, URL_SEARCH_PARAMS_SLOT)
         .is_some_and(|value| !value.is_undefined());
     let search_params = if has_search_params {
