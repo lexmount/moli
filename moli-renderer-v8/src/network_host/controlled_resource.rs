@@ -757,6 +757,7 @@ impl ControlledResourceLoad {
                     &mut self.request,
                     response.head.clone(),
                     network_response_extra_info,
+                    moli_fetch::RedirectSource::Network,
                     self.load.request_client().web_security_disabled(),
                 )?
             } else {
@@ -764,6 +765,7 @@ impl ControlledResourceLoad {
                     &mut self.request,
                     response.head.clone(),
                     network_response_extra_info,
+                    moli_fetch::RedirectSource::Network,
                     self.load.request_client().web_security_disabled(),
                 )?
             };
