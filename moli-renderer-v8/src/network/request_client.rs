@@ -40,6 +40,7 @@ pub struct ResourceRequestClient {
     page_network_policy: PageNetworkPolicy,
     browser_site_context: Option<Arc<BrowserCookieFacadeContext>>,
     context: RequestClientContext,
+    script_request_origin: Option<Arc<moli_url::WebOrigin>>,
 }
 
 #[derive(Clone, Default)]
@@ -139,6 +140,22 @@ impl ResourceRequestClient {
             page_network_policy,
             browser_site_context: None,
             context: RequestClientContext::Standalone,
+            script_request_origin: None,
+        }
+    }
+
+    pub(crate) fn with_script_request_origin(mut self, origin: moli_url::WebOrigin) -> Self {
+        self.script_request_origin = Some(Arc::new(origin));
+        self
+    }
+
+    fn script_request_with_client_origin(&self, request: Request) -> Request {
+        if request.request_origin().is_none()
+            && let Some(origin) = &self.script_request_origin
+        {
+            request.with_request_origin(origin.as_ref().clone())
+        } else {
+            request
         }
     }
 
@@ -296,6 +313,7 @@ impl ResourceRequestClient {
         );
         client.browser_site_context = self.browser_site_context.clone();
         client.context = self.context.clone();
+        client.script_request_origin = self.script_request_origin.clone();
         client
     }
 
@@ -518,7 +536,7 @@ impl ResourceRequestClient {
         request
             .browser_request_metadata
             .get_or_insert(moli_fetch::BrowserRequestMetadata::Script);
-        let request = self.apply_network_policy(request)?;
+        let request = self.apply_network_policy(self.script_request_with_client_origin(request))?;
         if let Some(result) = self.local_text_response(&request) {
             return result;
         }
@@ -536,7 +554,10 @@ impl ResourceRequestClient {
                 );
             }
             let result = self
-                .fetch_text_stream_with_cancel_after_policy(request, FetchCancelHandle::new())
+                .fetch_script_text_stream_with_cancel_after_policy(
+                    request,
+                    FetchCancelHandle::new(),
+                )
                 .await;
             if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
                 let status = result.as_ref().ok().map(|response| response.status);
@@ -617,7 +638,7 @@ impl ResourceRequestClient {
         }
         let cache_request = request.clone();
         let result = self
-            .fetch_text_stream_with_cancel_after_policy(request, FetchCancelHandle::new())
+            .fetch_script_text_stream_with_cancel_after_policy(request, FetchCancelHandle::new())
             .await
             .map_err(|error| format!("{error:#}"));
         if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
@@ -667,7 +688,7 @@ impl ResourceRequestClient {
         request
             .browser_request_metadata
             .get_or_insert(moli_fetch::BrowserRequestMetadata::Script);
-        let request = self.apply_network_policy(request)?;
+        let request = self.apply_network_policy(self.script_request_with_client_origin(request))?;
         if let Some(result) = self.local_text_response(&request) {
             let task_runner = resource_load.task_runner();
             task_runner.spawn(async move {
@@ -693,7 +714,7 @@ impl ResourceRequestClient {
             let client = self.clone();
             resource_load.task_runner().spawn(async move {
                 let result = client
-                    .fetch_text_stream_with_cancel_after_policy(request, cancel_handle)
+                    .fetch_script_text_stream_with_cancel_after_policy(request, cancel_handle)
                     .await;
                 if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
                     let status = result.as_ref().ok().map(|response| response.status);
@@ -797,7 +818,7 @@ impl ResourceRequestClient {
         // lease. The shared script cache itself is scoped to one Page.
         resource_load.task_runner().spawn(async move {
             let result = client
-                .fetch_text_stream_with_cancel_after_policy(request, cancel_handle)
+                .fetch_script_text_stream_with_cancel_after_policy(request, cancel_handle)
                 .await
                 .map_err(|error| format!("{error:#}"));
             client.complete_cached_script_text_load(&key, &load, &cache_request, result);
@@ -845,6 +866,48 @@ impl ResourceRequestClient {
             .complete_script_text(key, load, request, &result);
         // Callbacks may reenter this cache. Its mutex must be released first.
         load.finish(result);
+    }
+
+    async fn fetch_script_text_stream_with_cancel_after_policy(
+        &self,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+    ) -> Result<Response> {
+        if request.request_mode == moli_fetch::RequestMode::Cors
+            && request.request_origin().is_some()
+        {
+            return crate::network_host::fetch_cors_script_text(self, request, cancel_handle)
+                .await
+                .map_err(anyhow::Error::msg);
+        }
+        self.fetch_text_stream_with_cancel_after_policy(request, cancel_handle)
+            .await
+    }
+
+    fn fetch_script_text_callback_with_cancel_after_policy<F>(
+        &self,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+        task_runner: super::RendererResourceTaskRunner,
+        callback: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(Result<Response>) + Send + 'static,
+    {
+        if request.request_mode == moli_fetch::RequestMode::Cors
+            && request.request_origin().is_some()
+        {
+            let client = self.clone();
+            task_runner.spawn(async move {
+                callback(
+                    client
+                        .fetch_script_text_stream_with_cancel_after_policy(request, cancel_handle)
+                        .await,
+                );
+            });
+            return Ok(());
+        }
+        self.fetch_text_callback_with_cancel_after_policy(request, cancel_handle, callback)
     }
 
     async fn fetch_text_stream_with_cancel_after_policy(
