@@ -107,6 +107,31 @@ globalThis.late = Promise.reject("slow");
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn rejection_notification_rechecks_handlers_added_by_an_earlier_notification() {
+    let (mut vm, loader) =
+        new_promise_rejection_test_page("https://promise-notification-batch.test/");
+    vm.eval(
+        r#"
+        globalThis.__notifications = [];
+        const first = Promise.reject('first');
+        const second = Promise.reject('second');
+        onunhandledrejection = event => {
+            __notifications.push(event.reason);
+            event.preventDefault();
+            if (event.promise === first) second.catch(() => {});
+        };
+        onrejectionhandled = () => __notifications.push('rejectionhandled');
+    "#,
+    )
+    .unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert_eq!(
+        vm.eval("JSON.stringify(__notifications)").unwrap(),
+        r#"["first"]"#
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn main_window_unhandled_rejection_dispatches_to_main_window() {
     let (mut vm, loader) = new_promise_rejection_test_page("https://main-promise-rejection.test/");
 

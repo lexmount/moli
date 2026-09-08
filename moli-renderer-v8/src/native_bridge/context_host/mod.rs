@@ -37,8 +37,7 @@ use crate::{
             BroadcastChannelId, DedicatedWorkerId, ImageRequestKey, MessagePortId,
             NetworkBodySourceId, PendingSubresourceAuthState, PendingSubresourceFetchState,
             PendingSubresourceResponseState, PendingWebSocketResponseState,
-            RunningSubresourceFetchState, ScriptErrorConstructorKind,
-            StreamingSubresourceFetchState,
+            RunningSubresourceFetchState, StreamingSubresourceFetchState,
         },
         util::{
             string_from_utf16_units_lossy, utf16_units, utf16_units_contain_unpaired_surrogate,
