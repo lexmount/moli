@@ -494,6 +494,51 @@ fn css_namespace_and_highlights_materialize_in_independent_shared_cohorts() {
 }
 
 #[test]
+fn trusted_types_getter_materializes_intrinsics_without_replacing_public_overrides() {
+    let mut vm = new_storage_test_vm("https://lazy-trusted-types-overrides.test/");
+    vm.eval(
+        r#"
+        const replacement = function Replacement() {};
+        globalThis.TrustedHTML = replacement;
+        globalThis.TrustedScript = replacement;
+        globalThis.TrustedScriptURL = replacement;
+        globalThis.TrustedTypePolicy = replacement;
+        globalThis.TrustedTypePolicyFactory = replacement;
+        "#,
+    )
+    .expect("overriding public constructor names should not materialize Trusted Types");
+    assert!(!default_trusted_types_materialized(&mut vm));
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+              const factory = trustedTypes;
+              const policy = factory.createPolicy('private-intrinsics', {
+                createHTML: value => value,
+                createScript: value => value,
+                createScriptURL: value => value,
+              });
+              const values = [policy.createHTML('html'), policy.createScript('script'),
+                policy.createScriptURL('/app.js')];
+              return String(
+                [TrustedHTML, TrustedScript, TrustedScriptURL, TrustedTypePolicy,
+                  TrustedTypePolicyFactory].every(value => value === replacement) &&
+                !(factory instanceof replacement) && !(policy instanceof replacement) &&
+                values.every(value => !(value instanceof replacement)) &&
+                factory.isHTML(values[0]) && factory.isScript(values[1]) &&
+                factory.isScriptURL(values[2]) &&
+                values.map(String).join('|') === 'html|script|/app.js'
+              );
+            })()
+            "#,
+        )
+        .expect("lazy Trusted Types materialization should use private intrinsic identities"),
+        "true"
+    );
+    assert!(default_trusted_types_materialized(&mut vm));
+}
+
+#[test]
 fn borrowed_trusted_types_getter_uses_the_receiver_realm() {
     let mut vm = new_storage_test_vm("https://borrowed-trusted-types.test/");
     assert_eq!(
