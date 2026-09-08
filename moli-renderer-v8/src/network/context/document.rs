@@ -228,6 +228,11 @@ impl DocumentResourceLoader {
             && !request_client.local_file_policy().blocks_host_file_access()
             && (!context.has_sandboxed_origin() || request_client.web_security_disabled());
         let loads = ResourceLoadRegistry::new(task_runner);
+        // The Fetch client origin is independent of a script's referrer/base
+        // URL, including cross-origin dependencies and inherited/sandboxed Documents.
+        let request_client = request_client.with_script_request_origin(
+            moli_url::WebOrigin::from_ascii_serialization(context.origin()),
+        );
         let authority = Arc::new(DocumentResourceLoaderAuthority {
             id: NEXT_DOCUMENT_RESOURCE_LOADER_ID
                 .fetch_add(1, Ordering::Relaxed)
@@ -313,6 +318,11 @@ impl DocumentResourceLoader {
         if let Some(browser_site_context) = self.request_client.shared_browser_site_context() {
             request_client = request_client.with_shared_browser_site_context(browser_site_context);
         }
+        request_client = request_client.with_script_request_origin(
+            moli_url::WebOrigin::from_ascii_serialization(
+                self.authority.lifecycle.lock().context.origin(),
+            ),
+        );
         Self {
             request_client: request_client.with_document_authority(&self.authority),
             authority: Arc::clone(&self.authority),
