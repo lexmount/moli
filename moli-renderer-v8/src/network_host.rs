@@ -41,7 +41,7 @@ use crate::network::ResourceRequestClient;
 pub(crate) use self::async_fetch::deliver_document_body;
 pub(crate) use self::async_fetch::{
     collect_image_response_into_parkable, fetch_browser_subresource_with_preflight_headers,
-    spawn_async_subresource_fetch,
+    fetch_cors_script_text, spawn_async_subresource_fetch,
 };
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use self::async_fetch::{
@@ -252,9 +252,17 @@ fn cross_origin_request_modes(
     }
 }
 
-pub(crate) use response::{fetch_response_metadata, set_response_metadata};
+pub(crate) use response::fetch_response_metadata;
 
 #[cfg(test)]
 pub(crate) use response::build_fetch_response_object_from_stream_for_request_mode;
 
 pub(crate) mod controlled_resource;
+
+#[cfg(test)]
+pub(crate) use response::build_fetch_response_object_for_request_mode;
+
+#[cfg(test)]
+pub(crate) use response::materialize_response_object_head;
+
+pub(crate) use response::set_cached_response_head;

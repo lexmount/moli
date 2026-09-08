@@ -1626,6 +1626,7 @@ fn service_worker_storage_apis_use_explicit_registration_storage_key() {
 // ─── Basic tests ────────────────────────────────────────────────────
 
 mod abort_signal_statics;
+mod cors_redirects;
 mod font_loading;
 mod indexed_db;
 mod lazy_storage;

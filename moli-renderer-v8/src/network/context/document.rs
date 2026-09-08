@@ -237,6 +237,11 @@ impl DocumentResourceLoader {
             && !request_client.local_file_policy().blocks_host_file_access()
             && (!context.has_sandboxed_origin() || request_client.web_security_disabled());
         let loads = ResourceLoadRegistry::new(task_runner);
+        // The Fetch client origin is independent of a script's referrer/base
+        // URL, including cross-origin dependencies and inherited/sandboxed Documents.
+        let request_client = request_client.with_script_request_origin(
+            moli_url::WebOrigin::from_ascii_serialization(context.origin()),
+        );
         let authority = Arc::new(DocumentResourceLoaderAuthority {
             creation_url: context.document_url().clone(),
             id: NEXT_DOCUMENT_RESOURCE_LOADER_ID
