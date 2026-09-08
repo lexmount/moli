@@ -15,6 +15,8 @@ const VALUE_DEBUG_OBJECT_SUMMARY_MAX_BYTES: usize = 240 * 4;
 
 #[derive(Clone)]
 pub(super) struct V8ExceptionReport {
+    /// Script-origin taint supplied by V8, retained until web-facing reporting.
+    pub(super) muted_errors: bool,
     pub(super) summary: String,
     pub(super) source: Option<String>,
     pub(super) line: Option<usize>,
@@ -251,6 +253,7 @@ pub(super) fn build_exception_report_without_stack<'s>(
         .map(|line| line.to_rust_string_lossy(scope))
         .filter(|line| !line.is_empty());
     V8ExceptionReport {
+        muted_errors: message.is_some_and(|message| message.is_opaque()),
         summary,
         source,
         line,
