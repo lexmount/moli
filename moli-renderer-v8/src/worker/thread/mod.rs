@@ -14,6 +14,8 @@ use std::sync::{
 };
 use std::time::Instant;
 
+pub(crate) use dispatch::perform_callback_cleanup_checkpoint_if_worker;
+
 #[cfg(test)]
 use crate::broadcast_channel_runtime::new_broadcast_channel_registry;
 use crate::broadcast_channel_runtime::{
@@ -1900,6 +1902,7 @@ async fn worker_main(
             let referrer_policy = { state.borrow().referrer_policy.clone() };
 
             // ── Evaluate the worker script ─────────────────────────────────────
+            let execution_scope = crate::script_cleanup::ScriptExecutionScope::enter(scope);
             let start = evaluate_worker_bootstrap_script(
                 scope,
                 &script_source,
@@ -1940,6 +1943,7 @@ async fn worker_main(
                         && parent_event_kind == WorkerParentErrorEventKind::Event;
                 }
             }
+            drop(execution_scope);
             true
         })
     };
