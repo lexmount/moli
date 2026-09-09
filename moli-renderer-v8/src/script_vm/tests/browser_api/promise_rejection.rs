@@ -496,3 +496,40 @@ onrejectionhandled = event => {
         r#"[["unhandledrejection",true,"preserved"],["rejectionhandled",true,"preserved"]]"#
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn handler_added_by_an_earlier_dom_task_suppresses_rejection_notification() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://promise-late-task.test/");
+    vm.eval(
+        r#"
+      globalThis.events = [];
+      globalThis.receiver = new BroadcastChannel('promise-handler-task');
+      globalThis.sender = new BroadcastChannel('promise-handler-task');
+      receiver.onmessage = () => {
+        events.push('task');
+        rejected.catch(() => events.push('handler'));
+      };
+      onunhandledrejection = event => { events.push(event.type); event.preventDefault(); };
+      onrejectionhandled = event => events.push(event.type);
+      globalThis.rejected = Promise.reject('handled before notification');
+      sender.postMessage('attach');
+    "#,
+    )
+    .unwrap();
+    assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::BroadcastChannel,
+            &loader,
+        )
+        .await
+        .unwrap()
+    );
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"["task","handler"]"#
+    );
+    assert!(!vm.has_ready_dom_manipulation_family_for_test(
+        PageDomManipulationTestFamily::PromiseRejection
+    ));
+}
