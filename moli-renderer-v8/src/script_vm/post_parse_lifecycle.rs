@@ -880,6 +880,32 @@ impl ScriptVm {
         Some(ParserFinishDomContentLoadedWork::new(owner, *work))
     }
 
+    pub(crate) fn main_document_window_load_task_is_ready(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<bool> {
+        let has_runtime_delay = self.has_post_domcontentloaded_load_delaying_runtime_work();
+        self._context_host
+            .borrow()
+            .current_main_document_complete_transition_is_ready(owner)
+            .map(|ready| ready && !has_runtime_delay)
+    }
+
+    pub(crate) fn queue_main_document_lifecycle_dom_task(
+        &self,
+        body: super::MainDocumentLifecycleBody,
+        completion: Option<
+            tokio::sync::oneshot::Sender<
+                crate::page_task_queue::RendererPageMainDocumentLifecycleCompletion,
+            >,
+        >,
+    ) -> anyhow::Result<()> {
+        self._context_host
+            .borrow()
+            .page_main_document_lifecycle_sender()
+            .send(body, completion)
+    }
+
     /// Consume the completed parser task and claim only its exact, already
     /// queued DOMContentLoaded successor.
     ///
@@ -1791,12 +1817,6 @@ impl ScriptVm {
     ) -> PostParseProcessingStep {
         let action = PostParseProcessingAction::from_document_processing_action(action);
         if action.work.is_domcontentloaded_task()
-            && self.document_runtime.has_ready_timeout_queued_by_classic_defer_script()
-        {
-            page_task_queue.enqueue_front_post_parse_work_preserving_order([action.work]);
-            return PostParseProcessingStep::TimerQueuedByClassicDeferBeforeDomContentLoaded;
-        }
-        if action.work.is_domcontentloaded_task()
             && let Some(owner) = action.work.main_document_lifecycle_owner()
             && self
                 ._context_host
@@ -1873,11 +1893,6 @@ impl ScriptVm {
                     return Ok(PostParseLifecycleAdvance::PageOwnedTask(Box::new(
                         execution.into_page_owned_task(),
                     )));
-                }
-                PostParseProcessingStep::TimerQueuedByClassicDeferBeforeDomContentLoaded => {
-                    return Ok(
-                        PostParseLifecycleAdvance::TimerQueuedByClassicDeferBeforeDomContentLoaded,
-                    );
                 }
                 PostParseProcessingStep::NeedsContinuation => {
                     return Ok(PostParseLifecycleAdvance::NeedsContinuation);
