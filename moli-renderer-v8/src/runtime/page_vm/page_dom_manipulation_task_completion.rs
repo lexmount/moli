@@ -31,6 +31,9 @@ impl PageVm {
             PageDomManipulationTurnAction::CheckedDocumentCompletion => {
                 PageTaskCompletion::NoCompletion
             }
+            PageDomManipulationTurnAction::ChildHostLoad(action) => {
+                action.into_page_task_completion()
+            }
             PageDomManipulationTurnAction::ChildDocumentLifecycle(action) => {
                 action.into_page_task_completion()
             }
