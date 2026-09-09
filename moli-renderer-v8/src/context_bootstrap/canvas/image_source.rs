@@ -1,11 +1,11 @@
 //! Native CanvasImageSource pixel snapshots.
 use super::backing_store::{canvas_like_origin_clean, canvas_like_pixels_copy};
+use super::image_bitmap::image_bitmap_pixels_copy;
 use crate::{
     context_bootstrap::throw_dom_exception_value, native_bridge::CanvasImageSize,
     web_api_interfaces,
 };
 use moli_image::RgbaImage;
-use moli_webapi::image_bitmap::image_bitmap_pixels_copy;
 use std::sync::Arc;
 
 pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
