@@ -1517,9 +1517,10 @@ async fn font_face_rejects_malformed_string_and_magic_prefixed_payloads() {
     );
 }
 
-#[test]
-fn invalid_font_face_defers_loaded_rejection_until_promise_is_observed() {
-    let mut vm = new_storage_test_vm("https://font-face-lazy-loaded-promise.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn invalid_font_face_defers_loaded_rejection_until_promise_is_observed() {
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://font-face-lazy-loaded-promise.test/");
 
     let initial = vm
         .eval(
