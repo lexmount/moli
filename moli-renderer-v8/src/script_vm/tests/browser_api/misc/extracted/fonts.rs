@@ -1660,12 +1660,14 @@ async fn font_face_invalid_data_url_uses_later_sources_without_eager_loading() {
   const loaded = face.loaded;
   const before = face.status;
   const returned = face.load();
+  const afterLoad = face.status;
   let reactionRan = false;
   returned.then(() => {{ reactionRan = true; }});
   const reactionRanBeforeAwait = reactionRan;
   const value = await returned;
   return JSON.stringify({{
     before,
+    afterLoad,
     reactionRanBeforeAwait,
     reactionRanAfterAwait: reactionRan,
     returnedLoaded: returned === loaded,
@@ -1680,7 +1682,7 @@ async fn font_face_invalid_data_url_uses_later_sources_without_eager_loading() {
         eval_owned_font_loading_fixture("https://font-face-data-url-fallback.test/", &script).await;
     assert_eq!(
         result,
-        r#"{"before":"unloaded","reactionRanBeforeAwait":false,"reactionRanAfterAwait":true,"returnedLoaded":true,"resolvedSelf":true,"stableLoaded":true,"final":"loaded"}"#
+        r#"{"before":"unloaded","afterLoad":"loading","reactionRanBeforeAwait":false,"reactionRanAfterAwait":true,"returnedLoaded":true,"resolvedSelf":true,"stableLoaded":true,"final":"loaded"}"#
     );
 }
 
