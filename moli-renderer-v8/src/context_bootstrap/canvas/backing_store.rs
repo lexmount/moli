@@ -304,6 +304,13 @@ pub(super) fn canvas_like_dimensions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<(u32, u32)> {
+    if html_canvas_identity(scope, canvas).is_some() {
+        let width =
+            crate::native_bridge::element::canvas_dimension_value(scope, canvas, "width", 300);
+        let height =
+            crate::native_bridge::element::canvas_dimension_value(scope, canvas, "height", 150);
+        return Some((width, height));
+    }
     let width = canvas_like_dimension(scope, canvas, OFFSCREEN_CANVAS_WIDTH_SLOT, "width")?;
     let height = canvas_like_dimension(scope, canvas, OFFSCREEN_CANVAS_HEIGHT_SLOT, "height")?;
     Some((width, height))
