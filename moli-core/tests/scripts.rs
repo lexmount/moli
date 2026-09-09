@@ -20,6 +20,9 @@ use tokio::time::Duration;
 #[path = "scripts/child_synthetic_modules.rs"]
 mod child_synthetic_modules;
 
+#[path = "scripts/child_error_insertion.rs"]
+mod child_error_insertion;
+
 fn diagnostic_global<'a>(
     page: &'a moli_core::page::Page,
     name: &str,
