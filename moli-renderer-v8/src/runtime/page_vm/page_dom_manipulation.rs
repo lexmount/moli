@@ -23,6 +23,15 @@ impl PageVm {
                     PageDomManipulationTurnAction::CheckedDocumentCompletion,
                 ))
             }
+            RendererPageDomManipulationTask::ChildDocumentLifecycle(task) => Ok(self
+                .apply_selected_page_child_document_lifecycle_turn(task)
+                .map_action(PageDomManipulationTurnAction::ChildDocumentLifecycle)),
+            RendererPageDomManipulationTask::MainDocumentLifecycle(task) => self
+                .apply_selected_page_main_document_lifecycle_turn(task)
+                .await
+                .map(|outcome| {
+                    outcome.map_action(PageDomManipulationTurnAction::MainDocumentLifecycle)
+                }),
             RendererPageDomManipulationTask::BroadcastChannel(task) => self
                 .apply_selected_page_broadcast_channel_delivery_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::BroadcastChannel)),

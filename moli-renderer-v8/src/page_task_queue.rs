@@ -20,6 +20,7 @@ mod image_load_event;
 mod indexed_db_task;
 mod internal_loading;
 mod intersection_observer;
+mod main_document_lifecycle;
 mod main_document_post_parse;
 mod main_document_runtime;
 mod main_document_task_owner;
@@ -223,11 +224,10 @@ pub(crate) use self::dedicated_worker_client_event::{
     RendererPageDedicatedWorkerClientEventProducer, RendererPageDedicatedWorkerClientEventSender,
     RendererPageDedicatedWorkerClientEventTask,
 };
-#[cfg(test)]
-pub(crate) use self::dom_manipulation::RendererPageDomManipulationOwner;
 pub(crate) use self::dom_manipulation::{
     PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
-    RendererPageDocumentCompletionSender, RendererPageDomManipulationRoute,
+    RendererPageDocumentCompletionSender, RendererPageDomManipulationOwner,
+    RendererPageDomManipulationRoute,
     RendererPageDomManipulationSender, RendererPageDomManipulationTask,
     RendererPagePromiseRejectionTask, RendererPagePromiseRejectionTaskId, RendererPageSvgUseEvent,
 };
@@ -294,6 +294,11 @@ pub(crate) use self::intersection_observer::{
     PageIntersectionObserverTurnOutcome, RendererPageIntersectionObserverOwner,
     RendererPageIntersectionObserverSender, RendererPageIntersectionObserverTask,
     RendererPageIntersectionObserverTaskId, RendererPageIntersectionObserverTaskKind,
+};
+pub(crate) use self::main_document_lifecycle::{
+    PageMainDocumentLifecycleTurnAction, PageMainDocumentLifecycleTurnOutcome,
+    RendererPageMainDocumentLifecycleCompletion, RendererPageMainDocumentLifecycleOwner,
+    RendererPageMainDocumentLifecycleSender, RendererPageMainDocumentLifecycleTask,
 };
 pub(crate) use self::main_document_post_parse::{
     MainDocumentPostParseCallbackExecution, MainDocumentPostParseCallbackSettlement,
