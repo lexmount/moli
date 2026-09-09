@@ -143,8 +143,9 @@ fn canvas_declarations_check_setters_before_conversion_and_keep_foreign_backing_
         assert(bitmap.width === 0 && bitmap.height === 0, 'foreign bitmap close updates receiver');
         const data = new other.ImageData(2, 3);
         getters(realm, 'ImageData', data, ['width', 'height', 'colorSpace', 'pixelFormat', 'data']);
-        let error;
-        try {realm.createImageBitmap(new Proxy(canvas, {}));} catch (caught) {error = caught;}
+        const error = await realm.createImageBitmap(new Proxy(canvas, {})).then(
+          () => null, caught => caught,
+        );
         assert(Object.getPrototypeOf(error) === realm.TypeError.prototype, 'image source parameter keeps native interface check');
       }
       return 'ok';
