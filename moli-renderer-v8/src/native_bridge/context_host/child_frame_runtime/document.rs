@@ -327,7 +327,7 @@ impl PageScriptHost {
                     }
                 }
             } else {
-                if host.ignores_destructive_writes(document) {
+                if host.has_ignore_destructive_writes_counter(document) {
                     return;
                 }
                 let Some(context) =

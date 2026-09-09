@@ -4,6 +4,8 @@ mod child_readiness;
 mod child_script_text;
 #[path = "scripts/integrity.rs"]
 mod integrity;
+#[path = "scripts/module_document_write.rs"]
+mod module_document_write;
 #[path = "scripts/worker_fetch_metadata.rs"]
 mod worker_fetch_metadata;
 
