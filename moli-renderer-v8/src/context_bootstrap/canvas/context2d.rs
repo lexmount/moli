@@ -697,9 +697,9 @@ fn canvas_context_global_composite_operation_assign<'s>(
     value: v8::Local<'s, v8::Value>,
 ) {
     // Per HTML spec: setting an unrecognised value for globalCompositeOperation
-    // (legacy aliases like `darker`/`clear`/`highlight`, capitalised variants,
+    // (legacy aliases like `darker`/`highlight`, capitalised variants,
     // unknown strings) must leave the property unchanged. Only the canonical
-    // lowercase tokens listed in VALID_GLOBAL_COMPOSITE_OPERATIONS are accepted.
+    // lowercase tokens in the shared native compositor are accepted.
     let Some(string) = canvas_context_dom_string_value(
         scope,
         value,
@@ -1747,6 +1747,19 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         None
     };
+    let bitmap_pixels = if super::image_bitmap::image_bitmap_receiver_branded(scope, source) {
+        let Some(pixels) = super::image_bitmap::image_bitmap_pixels_copy(scope, source) else {
+            crate::context_bootstrap::throw_dom_exception_value(
+                scope,
+                "The ImageBitmap is detached.",
+                "InvalidStateError",
+            );
+            return;
+        };
+        Some(pixels)
+    } else {
+        None
+    };
     let image = image_element_for_draw(scope, args.this(), source, canvas);
     let owned_pixels;
     let canvas_pixels;
@@ -1770,7 +1783,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 *origin_clean,
             )
         } else if let Some((pixels, width, height)) =
-            moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, source)
+            bitmap_pixels.or_else(|| html_image_pixels_copy(scope, source))
         {
             canvas_pixels = None;
             owned_pixels = pixels;

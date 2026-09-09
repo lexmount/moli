@@ -428,6 +428,7 @@ mod tests {
         },
         page_resource_completion::RendererPageResourceCompletionOwner,
         page_task_queue::{
+            RendererPageBitmapTaskId, RendererPageBitmapTaskOwner,
             RendererPageBroadcastChannelDeliveryOwner, RendererPageChildFrameTaskOwner,
             RendererPageChildFrameTaskTarget, RendererPageChildModuleDependencyFetchStartOwner,
             RendererPageChildModuleScriptTerminalOwner,
@@ -759,6 +760,22 @@ mod tests {
                 ),
             ),
             task_id: RendererPageWindowMessageTaskId::from_raw(order),
+        }
+    }
+
+    fn bitmap_descriptor(ready_at: Instant, order: u64) -> RendererPageReadyDescriptor {
+        RendererPageReadyDescriptor::BitmapTask {
+            ready: ready_metadata(ready_at, order),
+            owner: RendererPageBitmapTaskOwner::new(
+                RendererDocumentToken::new_for_testing(crate::PageId::new_for_testing(1), 1),
+                WindowExecutionContextIdentity::new(
+                    WindowExecutionContextOwner::Frame(LocalWindowId(7)),
+                    OwnerDispatchScope::Top,
+                    RuntimeObservableContextToken::from_raw(11),
+                    WindowExecutionContextAccessPolicy::EnforceWebOrigin,
+                ),
+                RendererPageBitmapTaskId::new(order),
+            ),
         }
     }
 
@@ -1347,6 +1364,7 @@ mod tests {
             shared_worker_client_event_descriptor,
             service_worker_internal_descriptor,
             service_worker_client_message_descriptor,
+            bitmap_descriptor,
             webcrypto_descriptor,
             indexed_db_descriptor,
             opfs_descriptor,

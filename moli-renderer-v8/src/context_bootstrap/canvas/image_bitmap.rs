@@ -1,20 +1,32 @@
-use super::backing_store::canvas_like_has_context;
+use super::backing_store::canvas_like_pixels_copy;
 use crate::{
-    context_bootstrap::new_dom_exception_value, native_bridge::CanvasImageSize,
-    util::throw_type_error, web_api_interfaces, webidl,
-};
-pub(super) use moli_webapi::image_bitmap::{
-    build_image_bitmap_object, install_image_bitmap_template_bindings,
+    context_bootstrap::new_dom_exception_value,
+    native_bridge::CanvasImageSize,
+    util::{context_host_ptr_from_global_bridge, get_private_value, set_private_value, throw_type_error},
+    web_api_interfaces, webidl,
 };
 
-#[derive(Default, webidl::WebIdlDictionary)]
-#[webidl(prefix = "ImageBitmapOptions")]
-struct ImageBitmapResizeOptions {
-    #[webidl(converter = "enforce_range_unsigned_long")]
-    resize_width: Option<u32>,
-    #[webidl(converter = "enforce_range_unsigned_long")]
-    resize_height: Option<u32>,
+mod options;
+use options::{BitmapOptions, BitmapParameters};
+
+#[derive(Debug)]
+pub(crate) struct BitmapTaskResult {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    premultiplied: bool,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BitmapRejection {
+    InvalidState,
+}
+
+pub(super) use moli_webapi::image_bitmap::{
+    IMAGE_BITMAP_WIDTH_SLOT, IMAGE_BITMAP_HEIGHT_SLOT, IMAGE_BITMAP_PIXELS_SLOT,
+    IMAGE_BITMAP_PREMULTIPLIED_SLOT, build_image_bitmap_object,
+    install_image_bitmap_template_bindings,
+};
 
 pub(crate) fn window_create_image_bitmap_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -31,122 +43,302 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
     };
     let promise = resolver.get_promise(scope);
     rv.set(promise.into());
-    if args.length() == 0 {
-        reject_bitmap_type_error(
-            scope,
-            resolver,
-            "Failed to execute 'createImageBitmap' on 'Window': 1 argument required, but only 0 present.",
-        );
-        return;
-    }
-    let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        reject_bitmap_type_error(
-            scope,
-            resolver,
-            "Failed to execute 'createImageBitmap' on 'Window': The provided value is not a valid image source.",
-        );
-        return;
-    };
-    if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
-        match moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source) {
-            Some(bitmap) => resolver.resolve(scope, bitmap.into()),
-            None => {
-                let error = new_dom_exception_value(
-                    scope,
-                    "The source ImageBitmap is closed.",
-                    "InvalidStateError",
-                );
-                resolver.reject(scope, error)
-            }
-        };
-        return;
-    }
-    let video_frame = web_api_interfaces::VideoFrame::is_instance(scope, source);
-    let image_data = web_api_interfaces::ImageData::is_instance(scope, source);
-    let html_canvas = web_api_interfaces::HTMLCanvasElement::is_instance(scope, source);
-    let offscreen_canvas = web_api_interfaces::OffscreenCanvas::is_instance(scope, source);
-    let image_element = web_api_interfaces::HTMLImageElement::is_instance(scope, source)
-        || web_api_interfaces::SVGImageElement::is_instance(scope, source);
-    if !video_frame && !image_data && !html_canvas && !image_element && !offscreen_canvas {
-        reject_bitmap_type_error(
-            scope,
-            resolver,
-            "Failed to execute 'createImageBitmap' on 'Window': The provided value is not a valid image source.",
-        );
-        return;
-    }
 
-    if offscreen_canvas && !canvas_like_has_context(scope, source) {
-        let error = new_dom_exception_value(
-            scope,
-            "Failed to execute 'createImageBitmap' on 'Window': The ImageBitmap could not be allocated.",
-            "InvalidStateError",
-        );
+    // Promise-returning Web IDL operations turn conversion failures (including
+    // arbitrary getter exceptions) into rejections of the returned Promise.
+    let parsed = {
+        let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
+        let mut conversion_scope = try_catch.init();
+        match parse_bitmap_arguments(&mut conversion_scope, &args) {
+            Ok(parsed) => Ok(parsed),
+            Err(error) => {
+                webidl::throw_error(&mut conversion_scope, &error);
+                let exception = conversion_scope
+                    .exception()
+                    .unwrap_or_else(|| v8::undefined(&conversion_scope).into());
+                conversion_scope.reset();
+                Err(exception)
+            }
+        }
+    };
+    let (source, parameters) = match parsed {
+        Ok(parsed) => parsed,
+        Err(exception) => {
+            let _ = resolver.reject(scope, exception);
+            return;
+        }
+    };
+    if parameters
+        .crop
+        .is_some_and(|[_, _, width, height]| width == 0 || height == 0)
+    {
+        let message = crate::util::v8str(scope, "The crop rectangle has a zero dimension.");
+        let error = v8::Exception::range_error(scope, message);
         let _ = resolver.reject(scope, error);
         return;
     }
-
-    let result = {
+    if parameters.options.resize_width == Some(0) || parameters.options.resize_height == Some(0) {
+        reject_bitmap(scope, resolver);
+        return;
+    }
+    // Snapshot only after all observable conversions, which may mutate or
+    // detach the source. No V8 handles or live DOM state cross the task boundary.
+    let input = {
         v8::tc_scope!(let tc, scope);
-        let pixels = if video_frame {
-            super::super::video_frame::rendered_pixels(tc, source)
-        } else if image_data {
-            moli_webapi::image_data::image_data_clone_payload_from_object(tc, source)
-                .map(|data| (data.bytes, data.width, data.height))
-        } else {
-            let size = if image_element {
-                let index = if args.length() >= 5 { 5 } else { 1 };
-                let options = webidl::parse_dictionary::<ImageBitmapResizeOptions>(
-                    tc,
-                    args.get(index),
-                    webidl::Context::argument("createImageBitmap", index as usize + 1),
-                );
-                match options {
-                    Ok(options) => {
-                        let options = options.unwrap_or_default();
-                        (options.resize_width != Some(0) && options.resize_height != Some(0))
-                            .then_some(CanvasImageSize::Bitmap {
-                                resize_width: options.resize_width,
-                                resize_height: options.resize_height,
-                            })
-                    }
-                    Err(error) => {
-                        webidl::throw_error(tc, &error);
-                        None
-                    }
-                }
-            } else {
-                Some(CanvasImageSize::NaturalPixels)
+        source.snapshot(tc, &parameters).ok_or_else(|| tc.exception())
+    };
+    let input = match input {
+        Ok(input) => input,
+        Err(Some(exception)) => {
+            let _ = resolver.reject(scope, exception);
+            return;
+        }
+        Err(None) => {
+            reject_bitmap(scope, resolver);
+            return;
+        }
+    };
+    let producer = context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
+        // SAFETY: the bridge points at this callback's live Window host.
+        unsafe { &mut *host_ptr }.register_pending_bitmap_task(scope, resolver)
+    });
+    let Some(producer) = producer else {
+        reject_bitmap(scope, resolver);
+        return;
+    };
+    match input {
+        BitmapInput::Pixels(image) => {
+            let _ = producer.send(parameters.apply(image));
+        }
+        BitmapInput::Blob(bytes) => {
+            let decode = move || {
+                let result = moli_image::decode_raster_image(&bytes)
+                    .map_err(|_| BitmapRejection::InvalidState)
+                    .and_then(|decoded| parameters.apply(decoded.image));
+                let _ = producer.send(result);
             };
-            size.and_then(|size| super::image_source::image_source_pixels(tc, source, size))
-                .filter(|&(_, width, height)| width > 0 && height > 0)
-        };
-        let bitmap = pixels.and_then(|(pixels, width, height)| {
-            let data = crate::blob::array_buffer_from_bytes(tc, pixels)?;
-            moli_webapi::image_bitmap::build_image_bitmap_from_rgba(tc, width, height, data)
-        });
-        bitmap.ok_or_else(|| {
-            tc.exception().unwrap_or_else(|| {
-                new_dom_exception_value(
-                    tc,
-                    "The source could not be converted to an ImageBitmap.",
-                    "InvalidStateError",
-                )
-            })
-        })
-    };
-    match result {
-        Ok(bitmap) => resolver.resolve(scope, bitmap.into()),
-        Err(error) => resolver.reject(scope, error),
-    };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(decode);
+            } else {
+                std::thread::spawn(decode);
+            }
+        }
+    }
 }
 
-fn reject_bitmap_type_error<'s>(
+#[derive(Clone, Copy)]
+enum BitmapSourceKind {
+    Blob,
+    Canvas,
+    ImageData,
+    ImageBitmap,
+    ImageElement,
+    VideoFrame,
+}
+
+struct BitmapSource<'s> {
+    object: v8::Local<'s, v8::Object>,
+    kind: BitmapSourceKind,
+}
+
+impl<'s> webidl::WebIdlConverter<'s> for BitmapSource<'s> {
+    type Options = ();
+
+    fn convert(
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        context: webidl::Context,
+        _options: &(),
+    ) -> Result<Self, webidl::WebIdlError> {
+        let object = webidl::convert::<v8::Local<'s, v8::Object>>(scope, value, context)?;
+        let kind = if crate::blob::blob_id_from_object(scope, object).is_some() {
+            BitmapSourceKind::Blob
+        } else if web_api_interfaces::OffscreenCanvas::is_instance(scope, object)
+            || web_api_interfaces::HTMLCanvasElement::is_instance(scope, object)
+        {
+            BitmapSourceKind::Canvas
+        } else if web_api_interfaces::ImageData::is_instance(scope, object) {
+            BitmapSourceKind::ImageData
+        } else if image_bitmap_receiver_branded(scope, object) {
+            BitmapSourceKind::ImageBitmap
+        } else if web_api_interfaces::HTMLImageElement::is_instance(scope, object)
+            || web_api_interfaces::SVGImageElement::is_instance(scope, object)
+        {
+            BitmapSourceKind::ImageElement
+        } else if web_api_interfaces::VideoFrame::is_instance(scope, object) {
+            BitmapSourceKind::VideoFrame
+        } else {
+            return Err(webidl::WebIdlError::custom_message(
+                "The value is not a supported ImageBitmapSource.",
+            ));
+        };
+        Ok(Self { object, kind })
+    }
+}
+
+enum BitmapInput {
+    Blob(Vec<u8>),
+    Pixels(moli_image::RgbaImage),
+}
+
+impl<'s> BitmapSource<'s> {
+    fn snapshot(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        parameters: &BitmapParameters,
+    ) -> Option<BitmapInput> {
+        let (pixels, width, height) = match self.kind {
+            BitmapSourceKind::Blob => {
+                return crate::blob::blob_bytes_from_object(scope, self.object)
+                    .map(BitmapInput::Blob);
+            }
+            BitmapSourceKind::Canvas => canvas_like_pixels_copy(scope, self.object)?,
+            BitmapSourceKind::ImageData => {
+                let data =
+                    crate::context_bootstrap::image_data::image_data_clone_payload_from_object(
+                        scope,
+                        self.object,
+                    )?;
+                (data.bytes, data.width, data.height)
+            }
+            BitmapSourceKind::ImageBitmap => image_bitmap_pixels_copy(scope, self.object)?,
+            BitmapSourceKind::ImageElement => {
+                let size = if parameters.crop.is_some() {
+                    CanvasImageSize::NaturalPixels
+                } else {
+                    CanvasImageSize::Bitmap {
+                        resize_width: parameters.options.resize_width,
+                        resize_height: parameters.options.resize_height,
+                    }
+                };
+                super::image_source::image_source_pixels(scope, self.object, size)?
+            }
+            BitmapSourceKind::VideoFrame => {
+                super::super::video_frame::rendered_pixels(scope, self.object)?
+            }
+        };
+        if width == 0 || height == 0 {
+            return None;
+        }
+        moli_image::RgbaImage::try_new(width, height, pixels)
+            .ok()
+            .map(BitmapInput::Pixels)
+    }
+}
+
+fn parse_bitmap_arguments<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Result<(BitmapSource<'s>, BitmapParameters), webidl::WebIdlError> {
+    let context = |index| webidl::Context::argument("createImageBitmap", index);
+    if args.length() == 0 {
+        return Err(webidl::WebIdlError::missing_required(context(1)));
+    }
+    if matches!(args.length(), 3 | 4) {
+        return Err(webidl::WebIdlError::custom_message(
+            "The crop overload requires five arguments.",
+        ));
+    }
+    let source = webidl::argument::<BitmapSource>(scope, args, 0, context(1))?;
+    let crop = if args.length() >= 5 {
+        let mut crop = [0; 4];
+        for (index, coordinate) in crop.iter_mut().enumerate() {
+            *coordinate = webidl::argument::<webidl::Long>(
+                scope,
+                args,
+                index as i32 + 1,
+                context(index + 2),
+            )?
+            .0;
+        }
+        Some(crop)
+    } else {
+        None
+    };
+    let options_index = if crop.is_some() { 5 } else { 1 };
+    let options = webidl::parse_dictionary::<BitmapOptions>(
+        scope,
+        args.get(options_index),
+        context(options_index as usize + 1),
+    )?
+    .unwrap_or_default();
+    Ok((source, BitmapParameters { crop, options }))
+}
+
+pub(crate) fn settle_bitmap_task_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
-    message: &str,
+    result: Result<BitmapTaskResult, BitmapRejection>,
 ) {
-    let message = v8::String::new(scope, message).expect("ImageBitmap type error message");
-    let error = v8::Exception::type_error(scope, message);
+    let bitmap = result.ok().and_then(|result| {
+        let bitmap = build_image_bitmap_object(scope, result.width, result.height)?;
+        let pixels =
+            super::super::image_data::new_uint8_clamped_array_from_bytes(scope, result.pixels)?;
+        set_private_value(scope, bitmap, IMAGE_BITMAP_PIXELS_SLOT, pixels.into());
+        set_private_value(
+            scope,
+            bitmap,
+            IMAGE_BITMAP_PREMULTIPLIED_SLOT,
+            v8::Boolean::new(scope, result.premultiplied).into(),
+        );
+        Some(bitmap)
+    });
+    match bitmap {
+        Some(bitmap) => {
+            let _ = resolver.resolve(scope, bitmap.into());
+        }
+        None => reject_bitmap(scope, resolver),
+    }
+}
+
+fn reject_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+) {
+    let error = new_dom_exception_value(
+        scope,
+        "The image source could not be decoded or allocated.",
+        "InvalidStateError",
+    );
     let _ = resolver.reject(scope, error);
+}
+
+pub(super) fn image_bitmap_pixels_copy<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bitmap: v8::Local<'s, v8::Object>,
+) -> Option<(Vec<u8>, u32, u32)> {
+    if !image_bitmap_receiver_branded(scope, bitmap) {
+        return None;
+    }
+    let width = get_private_value(scope, bitmap, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
+    let height = get_private_value(scope, bitmap, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
+    let view = v8::Local::<v8::Uint8ClampedArray>::try_from(get_private_value(
+        scope,
+        bitmap,
+        IMAGE_BITMAP_PIXELS_SLOT,
+    )?)
+    .ok()?;
+    let mut pixels = vec![0; view.byte_length()];
+    view.copy_contents(&mut pixels);
+    if get_private_value(scope, bitmap, IMAGE_BITMAP_PREMULTIPLIED_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+    {
+        for pixel in pixels.chunks_exact_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = (u32::from(*channel) * 255 + alpha / 2)
+                    .checked_div(alpha)
+                    .unwrap_or(0)
+                    .min(255) as u8;
+            }
+        }
+    }
+    Some((pixels, width, height))
+}
+
+pub(super) fn image_bitmap_receiver_branded<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> bool {
+    web_api_interfaces::ImageBitmap::is_instance(scope, receiver)
 }
