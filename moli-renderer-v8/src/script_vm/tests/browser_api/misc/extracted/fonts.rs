@@ -1555,6 +1555,12 @@ async fn invalid_font_face_defers_loaded_rejection_until_promise_is_observed() {
         "[]",
     );
 
+    assert!(
+        !vm.has_ready_dom_manipulation_family_for_test(
+            PageDomManipulationTestFamily::PromiseRejection,
+        ),
+        "no rejection notification may remain queued"
+    );
     let observed = vm
         .eval(
             r#"
@@ -1597,9 +1603,14 @@ async fn font_face_invalid_data_url_uses_later_sources_without_eager_loading() {
   const loaded = face.loaded;
   const before = face.status;
   const returned = face.load();
+  let reactionRan = false;
+  returned.then(() => {{ reactionRan = true; }});
+  const reactionRanBeforeAwait = reactionRan;
   const value = await returned;
   return JSON.stringify({{
     before,
+    reactionRanBeforeAwait,
+    reactionRanAfterAwait: reactionRan,
     returnedLoaded: returned === loaded,
     resolvedSelf: value === face,
     stableLoaded: face.loaded === loaded,
@@ -1612,6 +1623,6 @@ async fn font_face_invalid_data_url_uses_later_sources_without_eager_loading() {
         eval_owned_font_loading_fixture("https://font-face-data-url-fallback.test/", &script).await;
     assert_eq!(
         result,
-        r#"{"before":"unloaded","returnedLoaded":true,"resolvedSelf":true,"stableLoaded":true,"final":"loaded"}"#
+        r#"{"before":"unloaded","reactionRanBeforeAwait":false,"reactionRanAfterAwait":true,"returnedLoaded":true,"resolvedSelf":true,"stableLoaded":true,"final":"loaded"}"#
     );
 }
