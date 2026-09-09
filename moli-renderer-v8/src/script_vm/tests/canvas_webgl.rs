@@ -111,6 +111,35 @@ fn create_image_bitmap_matches_chromium_offscreen_canvas_and_close_contract() {
 }
 
 #[test]
+fn create_image_bitmap_captures_html_canvas_pixels_at_call_time() {
+    let mut vm = new_storage_test_vm("https://html-canvas-bitmap.test/");
+    vm.exec(
+        r#"
+(async () => {
+    const source = document.createElement('canvas');
+    source.width = source.height = 1;
+    const ctx = source.getContext('2d');
+    ctx.fillStyle = '#010203';
+    ctx.fillRect(0, 0, 1, 1);
+    const snapshot = createImageBitmap(source);
+    source.width = 0;
+    const bitmap = await snapshot;
+    const target = new OffscreenCanvas(1, 1).getContext('2d');
+    target.drawImage(bitmap, 0, 0);
+    globalThis.htmlCanvasBitmap = [...target.getImageData(0, 0, 1, 1).data,
+        await createImageBitmap(source).then(() => 'resolved', error => error.name)];
+})()
+"#,
+        None,
+    )
+    .expect("HTMLCanvasElement bitmap should be created");
+    assert_eq!(
+        vm.eval("JSON.stringify(htmlCanvasBitmap)").unwrap(),
+        r#"[1,2,3,255,"InvalidStateError"]"#
+    );
+}
+
+#[test]
 fn canvas_html_and_offscreen_draw_with_modern_fill_and_stroke_colors() {
     let mut vm = new_storage_test_vm("https://canvas-css-colors.test/");
     let result = vm
