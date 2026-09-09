@@ -23,6 +23,7 @@ pub(crate) enum PageDomManipulationTestFamily {
     ElementToggle,
     FileEntryFileCallback,
     ScriptPreparationError,
+    MainDocumentLifecycle,
     ImageLoadEvent,
     ImageDecode,
     PopupLoadEvent,
@@ -39,6 +40,9 @@ impl PageDomManipulationTestFamily {
             (
                 Self::DocumentCompletion,
                 RendererPageDomManipulationOwner::CheckDocumentCompletion(_)
+            ) | (
+                Self::MainDocumentLifecycle,
+                RendererPageDomManipulationOwner::MainDocumentLifecycle(_)
             ) | (
                 Self::BroadcastChannel,
                 RendererPageDomManipulationOwner::BroadcastChannel(_)

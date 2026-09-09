@@ -2,10 +2,8 @@
 //!
 //! This component reconciles an already-claimed lifecycle body. Typed checkpoint
 //! continuations, milestone journal visibility, body settlement, and lifecycle
-//! priming stay in one order. A Document completion task enters here once the
-//! Document has settled its load blockers.
-//! The parser calls this component after its task-end checkpoint to run its
-//! exact DOMContentLoaded successor before the next ordinary Page task.
+//! priming stay in one order. DCL and load may arrive through the DOM task
+//! source, including Document completion checks after load blockers settle.
 
 use anyhow::Result;
 use std::time::Instant;
@@ -74,17 +72,6 @@ pub(super) async fn execute_main_document_lifecycle_on_owner_local_task(
     body: MainDocumentLifecycleBody,
 ) -> Result<MainDocumentLifecycleTaskRun> {
     execute_main_document_lifecycle_body_on_owner_local_task(page_vm, body).await
-}
-
-pub(super) async fn execute_parser_exact_domcontentloaded_on_owner_local_task(
-    page_vm: &mut PageVm,
-    owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-) -> Result<MainDocumentLifecycleTaskRun> {
-    execute_main_document_lifecycle_body_on_owner_local_task(
-        page_vm,
-        MainDocumentLifecycleBody::DomContentLoaded { owner },
-    )
-    .await
 }
 
 async fn execute_main_document_lifecycle_body_on_owner_local_task(
