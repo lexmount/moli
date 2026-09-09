@@ -1184,8 +1184,6 @@ pub(crate) struct PageScriptHost {
         Vec<crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot>,
     active_child_subresource_request_scopes: Vec<DomHandle>,
     event_callbacks: event_callbacks::EventCallbackRegistry,
-    explicit_event_dispatch_depth: usize,
-    event_callback_invocation_depth: usize,
     active_window_error_report_owners: HashSet<WindowExecutionContextOwner>,
     browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
     window_identity: crate::runtime::RendererPageWindowIdentity,
