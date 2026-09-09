@@ -570,7 +570,13 @@ impl DomHost {
                     .is_script_element(handle)
                     .then_some(ScriptPrepareTriggerKind::AsyncAttributeAdded);
             }
-            "src" => self.is_html_element_named(handle, "script"),
+            // Every HTML src assignment invokes preparation, including
+            // an empty value. The loader owns the already-started guard.
+            "src" => {
+                return self
+                    .is_html_element_named(handle, "script")
+                    .then_some(ScriptPrepareTriggerKind::SourceAttributeAdded);
+            }
             "href" => self.element(handle)?.is_svg_element("script"),
             _ => return None,
         };
