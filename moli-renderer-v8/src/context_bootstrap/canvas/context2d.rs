@@ -1913,6 +1913,19 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         None
     };
+    let bitmap_pixels = if super::image_bitmap::image_bitmap_receiver_branded(scope, source) {
+        let Some(pixels) = super::image_bitmap::image_bitmap_pixels_copy(scope, source) else {
+            crate::context_bootstrap::throw_dom_exception_value(
+                scope,
+                "The ImageBitmap is detached.",
+                "InvalidStateError",
+            );
+            return;
+        };
+        Some(pixels)
+    } else {
+        None
+    };
     let image = if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
         || web_api_interfaces::SVGImageElement::is_instance(scope, source)
     {
@@ -1945,7 +1958,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 *origin_clean,
             )
         } else if let Some((pixels, width, height)) =
-            moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, source)
+            bitmap_pixels.or_else(|| html_image_pixels_copy(scope, source))
         {
             canvas_pixels = None;
             owned_pixels = pixels;

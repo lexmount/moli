@@ -107,8 +107,12 @@ pub(crate) use context2d::{
     canvas_path_quadratic_curve_to_callback, canvas_path_rect_callback,
     install_canvas_rect_bindings,
 };
+pub(crate) use image_bitmap::create_image_bitmap_from_blob;
 pub(super) use image_bitmap::settle_blob_bitmap;
-pub(crate) use image_bitmap::{create_image_bitmap_from_blob, window_create_image_bitmap_callback};
+pub(crate) use image_bitmap::{
+    BitmapRejection, BitmapTaskResult, settle_bitmap_task_result,
+    window_create_image_bitmap_callback,
+};
 pub(crate) use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
 pub(crate) use offscreen::{
     offscreen_canvas_convert_to_blob_callback, offscreen_canvas_get_context_callback,
@@ -142,7 +146,7 @@ pub(super) fn present_offscreen_bitmap<'s>(
     if let Some(gl) = webgl::for_canvas(scope, canvas) {
         return gl.display();
     }
-    Some(backing_store::canvas_like_pixels(scope, canvas)?.pixels_copy())
+    canvas_like_pixels_copy(scope, canvas).map(|(pixels, _, _)| pixels)
 }
 
 pub(crate) fn native_webgl_enabled() -> bool {
