@@ -474,6 +474,14 @@ impl ScriptVm {
             })?;
         self.document_runtime
             .mark_native_module_evaluating(root_entry);
+        // currentScript is null for modules. The execute-script-element guard
+        // belongs to its Document and lasts through the cleanup checkpoint,
+        // not the lifetime of the module's evaluation promise.
+        let _ignore_destructive_writes =
+            (owner == NativeModuleEvaluationOwner::Script).then(|| {
+                self.document_runtime
+                    .enter_ignore_destructive_writes(self.document_runtime.document_handle())
+            });
         let promise =
             self.evaluate_compiled_native_module_in_context(context_ptr, &root_module, owner)?;
         if promise.is_none()
