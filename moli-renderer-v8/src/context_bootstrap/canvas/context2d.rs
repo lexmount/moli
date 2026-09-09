@@ -1892,9 +1892,8 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         None
     };
-    let bitmap_pixels = if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
-        let Some(pixels) = moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, source)
-        else {
+    let bitmap_pixels = if super::image_bitmap::image_bitmap_receiver_branded(scope, source) {
+        let Some(pixels) = super::image_bitmap::image_bitmap_pixels_copy(scope, source) else {
             crate::context_bootstrap::throw_dom_exception_value(
                 scope,
                 "The ImageBitmap is detached.",
@@ -1916,6 +1915,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         None
     };
+    let owned_pixels;
     let canvas_pixels;
     let (source_pixels, source_width, source_height, presentation_size, origin_clean) =
         if let Some((pixels, width, height)) = &frame_pixels {
@@ -1936,14 +1936,17 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 *presentation_size,
                 *origin_clean,
             )
-        } else if let Some((pixels, width, height, origin_clean)) = &bitmap_pixels {
+        } else if let Some((pixels, width, height)) =
+            bitmap_pixels.or_else(|| html_image_pixels_copy(scope, source))
+        {
             canvas_pixels = None;
+            owned_pixels = pixels;
             (
-                pixels.as_slice(),
-                *width,
-                *height,
-                (f64::from(*width), f64::from(*height)),
-                *origin_clean,
+                owned_pixels.as_slice(),
+                width,
+                height,
+                (f64::from(width), f64::from(height)),
+                true,
             )
         } else {
             let Some(storage) = canvas_like_pixels(scope, source) else {

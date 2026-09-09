@@ -164,7 +164,6 @@ fn bind_frame<'s>(
                 frame.width,
                 frame.height,
                 frame.buffer,
-                true,
             )
         });
     if let Some(bitmap) = bitmap {
