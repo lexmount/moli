@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn create_image_bitmap_preserves_signed_crop_bounds_and_transparent_edges() {
+    let mut vm = new_storage_test_vm("https://bitmap-crop.test/");
+    vm.exec(
+        r#"
+(async () => {
+    const source = new ImageData(new Uint8ClampedArray([10, 20, 30, 255, 40, 50, 60, 255]), 2, 1);
+    const bitmap = await createImageBitmap(source, 1, 0, -2, 1);
+    const ctx = new OffscreenCanvas(2, 1).getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    globalThis.croppedBitmap = [bitmap.width, bitmap.height, ...ctx.getImageData(0, 0, 2, 1).data,
+        await createImageBitmap(source, 0, 0, 0, 1).then(() => 'resolved', error => error.name)];
+})()
+"#,
+        None,
+    )
+    .expect("cropped ImageBitmap probe should run");
+    assert_eq!(
+        vm.eval("JSON.stringify(croppedBitmap)").unwrap(),
+        r#"[2,1,0,0,0,0,10,20,30,255,"RangeError"]"#
+    );
+}
+
 async fn drain_canvas_image_load_event_tasks(
     page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
     loader: &ResourceRequestClient,
