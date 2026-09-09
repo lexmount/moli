@@ -13,13 +13,12 @@ use crate::document_script_scheduler::{
 };
 use crate::frame_owner_model::{
     FrameDocumentRealmBoundScriptWork, FrameDocumentScriptReadyTaskWork,
-    PendingChildDocumentScriptExecutionWork, ScriptEventKind,
+    PendingChildDocumentScriptExecutionWork,
 };
 use crate::parser_module_evaluation::ParserModuleEvaluationContinuation;
 use crate::script_vm::{
     ChildDocumentScriptActivity, ChildDocumentScriptReadyRunOutcome, ChildDocumentScriptRunOutcome,
     child_classic_document_script::ScriptVmChildClassicExecutionHooks,
-    child_document_event::ChildDocumentEventOwner,
     child_dynamic_document_script::ChildDocumentScriptExecutionOwner,
 };
 use crate::{
@@ -50,29 +49,6 @@ impl<'vm> ChildReadyDocumentScriptOwner<'vm> {
             match work {
                 FrameDocumentScriptReadyTaskWork::Scheduler(work) => {
                     self.run_ready_work(work).await
-                }
-                FrameDocumentScriptReadyTaskWork::PreparationError {
-                    owner,
-                    realm_id,
-                    script_handle,
-                    ..
-                } => {
-                    let dispatched = ChildDocumentEventOwner::new(self.vm)
-                        .dispatch_script_element_event_for_parts_selected_task_body(
-                            owner,
-                            realm_id,
-                            script_handle,
-                            ScriptEventKind::Error,
-                        )
-                        .is_ok();
-                    ChildDocumentScriptReadyRunOutcome::Applied(ChildDocumentScriptRunOutcome::new(
-                        DocumentScriptExecutionOutcome::Progressed,
-                        if dispatched {
-                            ChildDocumentScriptActivity::ScriptOrEvent
-                        } else {
-                            ChildDocumentScriptActivity::NoScriptOrEvent
-                        },
-                    ))
                 }
                 FrameDocumentScriptReadyTaskWork::DocumentScriptExecution(work) => {
                     let work = match *work {

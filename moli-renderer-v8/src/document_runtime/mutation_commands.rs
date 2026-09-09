@@ -2453,11 +2453,12 @@ fn start_connected_child_document_script(
             // Preparation is terminal even if src is changed again before the
             // queued error event runs.
             let _ = runtime.dom_host.set_script_already_started(node, true);
-            let host = unsafe { &mut *host_ptr };
-            if let Some(child) =
-                host.child_browsing_context_handle_by_document_handle(scope, owner_document_handle)
-            {
-                host.queue_child_script_preparation_error(child, node);
+            if !unsafe { &mut *host_ptr }.queue_script_preparation_error(scope, node) {
+                tracing::debug!(
+                    node = ?node,
+                    owner_document_handle = ?owner_document_handle,
+                    "child script preparation error route rejected the element task"
+                );
             }
         }
         RuntimeScriptStartDecision::RegisterImportMap { source } => {
