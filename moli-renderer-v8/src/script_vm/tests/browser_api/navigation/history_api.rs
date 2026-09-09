@@ -641,8 +641,14 @@ fn same_document_history_changes_keep_a_pending_location_navigation() {
         ),
     ] {
         let mut vm = new_storage_test_vm("https://pending-address.test/page");
-        // Before that, a new fragment replaces the history entry.
-        vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        // A fragment replaces the current entry until load delivery completes,
+        // including while readyState is already "complete" in a load handler.
+        let owner = vm.current_main_document_task_owner().unwrap();
+        let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
+        vm.apply_main_document_interactive_lifecycle_action(interactive)
+            .unwrap();
+        vm.dispatch_main_document_domcontentloaded_lifecycle(owner);
+        vm.dispatch_main_document_window_load_lifecycle(owner)
             .unwrap();
         let result = vm
             .eval(&format!(
