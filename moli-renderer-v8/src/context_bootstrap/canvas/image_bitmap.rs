@@ -36,6 +36,20 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
         );
         return;
     };
+    if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
+        match moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source) {
+            Some(bitmap) => resolver.resolve(scope, bitmap.into()),
+            None => {
+                let error = new_dom_exception_value(
+                    scope,
+                    "The source ImageBitmap is closed.",
+                    "InvalidStateError",
+                );
+                resolver.reject(scope, error)
+            }
+        };
+        return;
+    }
     let video_frame = web_api_interfaces::VideoFrame::is_instance(scope, source);
     let image_data = web_api_interfaces::ImageData::is_instance(scope, source);
     let html_canvas = web_api_interfaces::HTMLCanvasElement::is_instance(scope, source);
