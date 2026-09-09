@@ -326,8 +326,6 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let _explicit_dispatch_scope = context_host_ptr_from_global_bridge(scope)
-        .map(|host_ptr| unsafe { &mut *host_ptr }.enter_explicit_event_dispatch_scope());
     // The member binding already excluded non-EventTargets such as IDBFactory.
     // Only IndexedDB wrappers need the transaction owner's dispatch scope.
     if crate::context_bootstrap::has_indexed_db_wrapper_state(scope, args.this()) {

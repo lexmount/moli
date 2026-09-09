@@ -766,7 +766,15 @@ async fn child_inline_style_attributes_use_the_child_document_csp() -> Result<()
         const container = doc.createElement('div');
         container.innerHTML = '<p id="dynamic" style="margin-left: 7px">styled</p>';
         const target = container.firstChild;
-        const reported = new Promise(resolve => target.addEventListener('securitypolicyviolation', resolve, {{once:true}}));
+        // A microtask can run between the target listener and the document's
+        // recorder. Wait for this target's event after the recorder runs.
+        const reported = new Promise(resolve => {{
+          doc.addEventListener('securitypolicyviolation', function recorded(event) {{
+            if (event.target !== target) return;
+            doc.removeEventListener('securitypolicyviolation', recorded);
+            resolve();
+          }});
+        }});
         doc.body.append(target);
         await reported;
         return JSON.stringify({{margin:child.getComputedStyle(target).marginLeft,

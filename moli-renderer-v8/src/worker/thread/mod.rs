@@ -15,6 +15,8 @@ use std::sync::{
 };
 use std::time::Instant;
 
+pub(crate) use dispatch::perform_callback_cleanup_checkpoint_if_worker;
+
 #[cfg(test)]
 use crate::broadcast_channel_runtime::new_broadcast_channel_registry;
 use crate::broadcast_channel_runtime::{
@@ -1701,10 +1703,6 @@ async fn worker_main(
             crate::structured_clone::RuntimeMessageAgentCluster::ServiceWorker
         }
     };
-    let module_static_import_origin = creator_message_security
-        .as_ref()
-        .and_then(|security| security.serialized_origin())
-        .map(moli_url::WebOrigin::from_serialized);
     let message_source_security = crate::context_bootstrap::RuntimeMessageSourceSecurity::worker(
         current_script_url.as_ref(),
         creator_message_security,
@@ -1968,6 +1966,7 @@ async fn worker_main(
             let referrer_policy = { state.borrow().referrer_policy.clone() };
 
             // ── Evaluate the worker script ─────────────────────────────────────
+            let execution_scope = crate::script_cleanup::ScriptExecutionScope::enter(scope);
             let start = evaluate_worker_bootstrap_script(
                 scope,
                 &script_source,
@@ -2007,6 +2006,7 @@ async fn worker_main(
                         && parent_event_kind == WorkerParentErrorEventKind::Event;
                 }
             }
+            drop(execution_scope);
             true
         });
         let terminating = moli_v8_util::js::is_stopping(scope)

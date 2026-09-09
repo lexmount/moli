@@ -57,7 +57,12 @@ async fn child_host_load_runs_listener_reactions_before_pageshow() {
         install_child_host_load_completion_fixture(&mut page_vm, "host-load-body").await?;
         page_vm.vm_mut().eval(
             r#"
-document.getElementById("host-load-body").contentWindow.addEventListener("pageshow", () => {
+const frame = document.getElementById("host-load-body");
+frame.addEventListener("load", async event => {
+  await Promise.resolve();
+  window.loadEventStillCurrent = window.event === event && event.currentTarget === frame;
+});
+frame.contentWindow.addEventListener("pageshow", () => {
   __lmChildHostLoadTaskBoundary.push("pageshow");
 });
 "installed"
@@ -79,6 +84,15 @@ document.getElementById("host-load-body").contentWindow.addEventListener("pagesh
                 )?,
             "callback|microtask|pageshow",
             "the frame's load reactions must run before pageshow"
+        );
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .eval_without_microtask_checkpoint_for_test(
+                    "String(window.loadEventStillCurrent && window.event === undefined)"
+                )?,
+            "true",
+            "load reactions see the current event until listener cleanup finishes"
         );
         Ok::<_, anyhow::Error>(())
     })
@@ -161,7 +175,7 @@ async fn selected_child_host_load_completes_reactions_and_runtime_followup() {
                     "__lmChildHostLoadTaskBoundary.join('|')"
                 )?,
             "callback|microtask",
-            "selected HostLoad completion must own the listener-reaction checkpoint"
+            "the selected HostLoad task must include listener cleanup"
         );
         assert!(
             has_ready_runtime_script_continuation_for_test(&page_vm),
