@@ -10,6 +10,7 @@ use std::{
 use url::Url;
 
 mod cookies;
+pub(crate) mod destructive_writes;
 mod devtools_mutations;
 mod document_write;
 mod dom_facade;
@@ -587,28 +588,6 @@ struct ParserReentryState {
     pause_depth: usize,
     insertion_session_depth: usize,
     dynamic_markup_insertion_counters: HashMap<DomHandle, usize>,
-    ignore_destructive_writes: Rc<RefCell<HashMap<DomHandle, usize>>>,
-}
-
-/// HTML's ignore-destructive-writes counter belongs to the executing script's
-/// document. Nested script can change currentScript, move the element or throw.
-#[must_use]
-pub(crate) struct IgnoreDestructiveWritesGuard {
-    counters: Rc<RefCell<HashMap<DomHandle, usize>>>,
-    document: DomHandle,
-}
-
-impl Drop for IgnoreDestructiveWritesGuard {
-    fn drop(&mut self) {
-        let mut counters = self.counters.borrow_mut();
-        let count = counters
-            .get_mut(&self.document)
-            .expect("active script guard");
-        *count -= 1;
-        if *count == 0 {
-            counters.remove(&self.document);
-        }
-    }
 }
 
 pub(crate) struct ParserScriptNestingGuard {
@@ -785,6 +764,7 @@ pub(super) struct DocumentRuntime {
     processed_meta_content_security_policy_handles: RefCell<HashSet<(DomHandle, DomHandle)>>,
     resource_loader_binding: Option<DocumentResourceLoaderBinding>,
     script_context_stack: Vec<CurrentScriptContext>,
+    destructive_write_counters: destructive_writes::DocumentWriteCounters,
     root_document_parser: Option<DocumentParserSession>,
     detached_document_write_streams: HashMap<DomHandle, DocumentStream>,
     post_parse_schedule_invalidated: bool,
@@ -1011,22 +991,6 @@ impl DocumentRuntime {
             "parser insertion session guard exited without matching enter"
         );
         self.parser_reentry.insertion_session_depth -= 1;
-    }
-
-    pub(crate) fn ignore_destructive_writes(
-        &self,
-        document: DomHandle,
-    ) -> IgnoreDestructiveWritesGuard {
-        let counters = self.parser_reentry.ignore_destructive_writes.clone();
-        *counters.borrow_mut().entry(document).or_default() += 1;
-        IgnoreDestructiveWritesGuard { counters, document }
-    }
-
-    pub(crate) fn ignores_destructive_writes(&self, document: DomHandle) -> bool {
-        self.parser_reentry
-            .ignore_destructive_writes
-            .borrow()
-            .contains_key(&document)
     }
 
     pub(crate) fn enter_throw_on_dynamic_markup_insertion(&mut self, document: DomHandle) {

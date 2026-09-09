@@ -511,7 +511,7 @@ impl ScriptVm {
                         .and_then(|target| {
                             host.window_document_handle_for_dispatch_scope(target.dispatch_scope())
                         })
-                        .map(|document| host.ignore_destructive_writes(document))
+                        .map(|document| host.enter_ignore_destructive_writes(document))
                 } else {
                     None
                 };

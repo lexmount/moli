@@ -587,7 +587,7 @@ impl ScriptVm {
             ScriptKind::Classic => {
                 let _ignore_writes = (source_kind == ScriptSourceKind::External).then(|| {
                     self.document_runtime
-                        .ignore_destructive_writes(self.document_runtime.document_handle())
+                        .enter_ignore_destructive_writes(self.document_runtime.document_handle())
                 });
                 let provenance =
                     CompiledStringProvenance::new(script_url.clone(), script_base_url.clone());
