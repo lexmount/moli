@@ -38,8 +38,10 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
     };
     let video_frame = web_api_interfaces::VideoFrame::is_instance(scope, source);
     let image_data = web_api_interfaces::ImageData::is_instance(scope, source);
+    let html_canvas = web_api_interfaces::HTMLCanvasElement::is_instance(scope, source);
     if !video_frame
         && !image_data
+        && !html_canvas
         && !web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
     {
         reject_bitmap_type_error(
@@ -50,11 +52,14 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
         return;
     }
 
-    if video_frame || image_data {
+    if video_frame || image_data || html_canvas {
         let result = {
             v8::tc_scope!(let tc, scope);
             let pixels = if video_frame {
                 super::super::video_frame::rendered_pixels(tc, source)
+            } else if html_canvas {
+                super::image_source::image_source_pixels(tc, source)
+                    .filter(|&(_, width, height)| width > 0 && height > 0)
             } else {
                 moli_webapi::image_data::image_data_clone_payload_from_object(tc, source)
                     .map(|data| (data.bytes, data.width, data.height))
