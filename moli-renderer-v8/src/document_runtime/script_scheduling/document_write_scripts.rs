@@ -19,7 +19,9 @@ pub(in crate::document_runtime) enum DocumentWriteCurrentScriptEventBehavior {
 }
 
 fn perform_document_write_microtask_checkpoints(scope: &mut v8::PinScope<'_, '_>) {
-    perform_window_microtask_checkpoint(scope);
+    if crate::script_cleanup::can_perform_script_cleanup_checkpoint(scope) {
+        perform_window_microtask_checkpoint(scope);
+    }
 }
 
 impl DocumentRuntime {
