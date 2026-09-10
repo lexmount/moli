@@ -1716,9 +1716,10 @@ fn reused_isolated_proxy_recovers_after_bootstrap_fails_after_attachment() {
                 .then_some((id, world.runtime_observable_context_token))
         })
         .unwrap();
+    let resource_owner_id = vm.resource_owner_id;
     vm._context_host
         .borrow_mut()
-        .retire_isolated_window_execution_context(token);
+        .retire_isolated_window_execution_context(token, resource_owner_id);
     vm._context_host
         .borrow()
         .fail_next_reused_isolated_proxy_bootstrap_for_test();
