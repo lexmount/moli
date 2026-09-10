@@ -159,7 +159,7 @@ impl PageScriptHost {
     pub(crate) fn ignore_destructive_writes_for_frame_script(
         &self,
         job: &FrameScriptJob,
-    ) -> Option<crate::document_runtime::destructive_writes::IgnoreDestructiveWritesGuard> {
+    ) -> Option<crate::document_runtime::destructive_writes::DocumentWriteCounterGuard> {
         if job.kind != crate::frame_owner_model::FrameScriptJobKind::ExternalClassic {
             return None;
         }

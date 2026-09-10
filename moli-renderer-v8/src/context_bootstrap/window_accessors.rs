@@ -28,7 +28,7 @@ pub(crate) use document::{
 };
 pub(super) use helpers::{observable_window_scroll_axis, realtime_scroll_root};
 pub(super) use helpers::{
-    window_child_context_handle, window_current_dispatch_scope,
+    window_child_context_handle, window_current_dispatch_scope, window_document_handle,
     window_has_discarded_child_browsing_context,
 };
 pub(crate) use helpers::{window_host_ptr, window_scroll_position};
