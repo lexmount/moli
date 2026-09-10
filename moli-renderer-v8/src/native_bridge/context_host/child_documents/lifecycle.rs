@@ -983,10 +983,43 @@ impl PageScriptHost {
         true
     }
 
-    /// Dispatches `pagehide` and `visibilitychange` when `Document::open()`
-    /// removes a descendant frame while the parent document's listeners
-    /// are still installed.
-    fn dispatch_child_browsing_context_document_open_unload_lifecycle_if_needed(
+    pub(in crate::native_bridge::context_host) fn dispatch_child_javascript_url_unload_lifecycle(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        handle: DomHandle,
+    ) {
+        let Some(document) = unsafe { &*host_ptr }.child_browsing_context_document_handle(handle)
+        else {
+            return;
+        };
+        let mut handles = vec![handle];
+        unsafe { &*host_ptr }
+            .collect_child_browsing_context_handles_in_document_order_from_document(
+                document,
+                &mut handles,
+            );
+        // Snapshot the documents before a lifecycle callback can remove or
+        // replace a descendant.
+        let documents: Vec<_> = handles
+            .into_iter()
+            .filter_map(|handle| {
+                unsafe { &*host_ptr }
+                    .child_browsing_context_document_handle(handle)
+                    .map(|document| (handle, document))
+            })
+            .collect();
+        for (handle, document) in documents {
+            if unsafe { &*host_ptr }.child_browsing_context_document_handle(handle)
+                == Some(document)
+            {
+                Self::dispatch_child_document_unload_without_beforeunload(scope, host_ptr, handle);
+            }
+        }
+    }
+
+    /// Dispatches `pagehide` and `visibilitychange` and cancels timers during
+    /// JavaScript URL replacement and descendant removal by `Document::open()`.
+    fn dispatch_child_document_unload_without_beforeunload(
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut Self,
         handle: DomHandle,
@@ -1035,9 +1068,7 @@ impl PageScriptHost {
             {
                 continue;
             }
-            Self::dispatch_child_browsing_context_document_open_unload_lifecycle_if_needed(
-                scope, host_ptr, handle,
-            );
+            Self::dispatch_child_document_unload_without_beforeunload(scope, host_ptr, handle);
         }
     }
 }
