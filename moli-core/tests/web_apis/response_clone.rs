@@ -36,6 +36,6 @@ async fn response_clone_preserves_stream_lifecycle_and_cancellation_errors() -> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn response_clone_preserves_immutable_headers_and_body_state() -> Result<()> {
-    assert_response_clone("immutable").await
+async fn response_clone_preserves_metadata_header_guards_and_relevant_realm() -> Result<()> {
+    assert_response_clone("surface").await
 }

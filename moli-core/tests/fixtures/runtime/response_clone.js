@@ -97,16 +97,21 @@ async function runResponseCloneProbe(scenario, url) {
     const reader = onlyOriginal.body.getReader();
     check((await reader.read()).value === callable && (await reader.read()).done, 'cancelled second branch needs no chunk clone');
     await cancellation;
-  } else if (scenario === 'immutable') {
+  } else if (scenario === 'surface') {
     const NativeResponse = Response;
     const NativeHeaders = Headers;
     const descriptors = ['Response', 'Headers'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
     const factories = [
-      ['network', () => fetch(url)],
-      ['head', () => fetch(url, {method: 'HEAD'})],
-      ['error', () => NativeResponse.error()],
+      ['buffered', () => new NativeResponse('buffered', {status: 201, statusText: 'Created', headers: {'X-Value': 'original'}}), false],
+      ['stream', () => new NativeResponse(makeStream('stream'), {headers: {'X-Value': 'original'}}), false],
+      ['null', () => new NativeResponse(null), false],
+      ['error', () => NativeResponse.error(), true],
+      ['redirect', () => NativeResponse.redirect(url), true],
+      ['network', () => fetch(url), true],
+      ['head', () => fetch(url, {method: 'HEAD'}), true],
+      ['opaque', () => { const target = new URL(url); target.hostname = 'localhost'; return fetch(target, {mode: 'no-cors'}); }, true],
     ];
-    for (const [name, make] of factories) {
+    for (const [name, make, immutable] of factories) {
       const response = await make();
       const headers = response.headers;
       const body = response.body;
@@ -120,8 +125,16 @@ async function runResponseCloneProbe(scenario, url) {
       check(Object.getPrototypeOf(clone.headers) === NativeHeaders.prototype, name + ': intrinsic Headers prototype');
       check(keys.every((key, i) => clone[key] === expected[i]), name + ': metadata');
       check(clone.headers !== headers && JSON.stringify([...clone.headers]) === JSON.stringify([...headers]), name + ': independent headers');
-      throwsTypeError(() => headers.set('X-Value', 'changed'), name + ': immutable original headers');
-      throwsTypeError(() => clone.headers.set('X-Value', 'changed'), name + ': immutable cloned headers');
+      if (immutable) {
+        throwsTypeError(() => headers.set('X-Value', 'changed'), name + ': immutable original headers');
+        throwsTypeError(() => clone.headers.set('X-Value', 'changed'), name + ': immutable cloned headers');
+      }
+      else {
+        clone.headers.set('X-Value', 'changed');
+        check(headers.get('X-Value') !== 'changed', name + ': header mutation isolation');
+        clone.headers.set('Set-Cookie', 'hidden=1');
+        check(!clone.headers.has('Set-Cookie'), name + ': response header guard');
+      }
       check((body === null) === (clone.body === null), name + ': body presence');
       check(await response.text() === await clone.text(), name + ': body data');
       check(response.bodyUsed === (body !== null) && clone.bodyUsed === (body !== null), name + ': consumption state');
