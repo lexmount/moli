@@ -240,7 +240,9 @@ fn apply_document_stream_operation(
         },
         Some(OwnerDispatchScope::Top) => match operation {
             Open => {
-                if !runtime.has_active_parser_write_insertion_point() {
+                if !runtime.has_document_unload_counter(document)
+                    && !runtime.has_active_parser_write_insertion_point()
+                {
                     PageScriptHost::prepare_root_document_replacement(scope, runtime_ptr);
                 }
             }
@@ -248,7 +250,9 @@ fn apply_document_stream_operation(
                 if !runtime.has_active_parser_write_insertion_point()
                     && !runtime.document_write_stream_is_open()
                 {
-                    if runtime.has_ignore_destructive_writes_counter(document) {
+                    if runtime.has_document_unload_counter(document)
+                        || runtime.has_ignore_destructive_writes_counter(document)
+                    {
                         return;
                     }
                     PageScriptHost::prepare_root_document_replacement(scope, runtime_ptr);
