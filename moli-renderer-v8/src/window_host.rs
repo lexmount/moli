@@ -7,6 +7,7 @@ use super::{
     context_bootstrap::increment_performance_event_count,
     context_bootstrap::mark_event_trusted,
     context_bootstrap::resolve_event_target,
+    context_bootstrap::set_event_trusted,
     context_bootstrap::trusted_script_string_or_type_error,
     context_bootstrap::window_scroll_position,
     document_runtime::{DocumentContentSecurityPolicyViolation, DomHandle, EventTargetHandle},
@@ -39,7 +40,6 @@ use super::{
 use crate::event_listener_args::{
     AddEventListenerArgs, RemoveEventListenerArgs, parse_listener_args,
 };
-use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::animation::css::queue_animation_start_for_listener_target;
 use crate::web_api_interfaces;
 use moli_selector::GetComputedStylePseudoElement;
@@ -403,6 +403,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     }
 
+    set_event_trusted(scope, event, false);
     let event_type = event_type_string(scope, event);
     if let Some(handle) = child_window_target {
         let event_type = event_type.as_deref().unwrap_or_default();
