@@ -744,6 +744,7 @@ pub(super) struct DocumentRuntime {
     resource_loader_binding: Option<DocumentResourceLoaderBinding>,
     script_context_stack: Vec<CurrentScriptContext>,
     destructive_write_counters: destructive_writes::DocumentWriteCounters,
+    document_unload_counters: destructive_writes::DocumentWriteCounters,
     root_document_parser: Option<DocumentParserSession>,
     detached_document_write_streams: HashMap<DomHandle, DocumentStream>,
     post_parse_schedule_invalidated: bool,

@@ -434,6 +434,9 @@ impl DocumentRuntime {
         input: &str,
     ) {
         if !self.detached_document_write_streams.contains_key(&document) {
+            if self.has_document_unload_counter(document) {
+                return;
+            }
             self.open_detached_document_write_stream(scope, host_ptr, document);
         }
         let Some(stream) = self.detached_document_write_streams.remove(&document) else {
