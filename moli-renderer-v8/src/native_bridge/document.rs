@@ -1462,6 +1462,20 @@ fn document_is_hidden(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     !runtime.document_activity().visible || !runtime.document_has_browsing_context(handle)
 }
 
+fn document_has_browsing_context(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    runtime.document_has_browsing_context(handle)
+}
+
+fn document_is_hidden(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    !runtime.document_activity().visible
+        || runtime
+            .dom_host()
+            .node(handle)
+            .and_then(Node::as_document)
+            .is_some_and(|document| document.visibility_hidden())
+        || !document_has_browsing_context(runtime, handle)
+}
+
 fn document_hidden_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
