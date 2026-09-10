@@ -583,6 +583,7 @@ pub(in crate::worker) struct ResolvedWorkerFetchInput<'s> {
     resolved_url: Url,
     method: String,
     body: Option<moli_fetch::RequestBody>,
+    body_stream: Option<v8::Global<v8::Object>>,
     headers: Vec<(String, String)>,
     request_mode: moli_fetch::RequestMode,
     credentials_mode: RequestCredentialsMode,
@@ -619,12 +620,14 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
         base_url,
         Some("DedicatedWorkerGlobalScope"),
     )?;
+    let body_stream = input.body_stream.clone();
     let (resolved_url, request) = input.into_request(scope);
     let cache = request.cache_label().to_owned();
     Ok(ResolvedWorkerFetchInput {
         resolved_url,
         method: request.method,
         body: request.body,
+        body_stream,
         headers: request.headers,
         request_mode: request.mode,
         credentials_mode: request.credentials,
@@ -714,6 +717,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
         resolved_url,
         method,
         body,
+        body_stream,
         headers: request_headers,
         request_mode,
         credentials_mode,
@@ -733,7 +737,12 @@ pub(super) fn start_worker_resource_fetch<'s>(
     {
         let reason = worker_abort_signal_reason(scope, signal)
             .unwrap_or_else(|| worker_abort_error_value(scope));
-        return Some(make_rejected_promise_with_value(scope, reason));
+        let promise = make_rejected_promise_with_value(scope, reason);
+        if let Some(stream) = body_stream {
+            let stream = v8::Local::new(scope, stream);
+            crate::context_bootstrap::cancel_readable_stream_for_fetch(scope, stream, reason);
+        }
+        return Some(promise);
     }
 
     dispatch_worker_content_security_policy_report_only_violation_for_state(

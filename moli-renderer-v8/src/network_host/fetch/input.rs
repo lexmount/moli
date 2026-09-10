@@ -90,16 +90,20 @@ impl<'s> FetchInput<'s> {
         request.validate_body_method(
             body.is_some() || body_owner.is_some() || request.body.is_some(),
         )?;
+        let mut body_stream = None;
         if let Some(body) = body {
             append_default_body_content_type(&mut request.headers, body.content_type.as_deref());
             request.body = Some(match body.source {
-                PreparedBodySource::Stream(_) => {
+                PreparedBodySource::Stream(stream) => {
+                    body_stream = Some(stream);
                     request.validate_stream_body(duplex_present)?;
                     bytes::Bytes::new().into()
                 }
                 source => source.into_request_body(scope)?,
             });
-        } else if body_owner.is_some() {
+        } else if let Some(owner) = body_owner {
+            body_stream =
+                body_stream_object(scope, owner).map(|stream| v8::Global::new(scope, stream));
             if request.body.is_none() {
                 request.validate_stream_mode()?;
             }
@@ -112,6 +116,7 @@ impl<'s> FetchInput<'s> {
             resolved_url,
             request,
             body_owner,
+            body_stream,
         })
     }
 }
@@ -120,6 +125,7 @@ pub(crate) struct ResolvedFetchInput<'s> {
     resolved_url: url::Url,
     request: RequestInputSnapshot,
     body_owner: Option<v8::Local<'s, v8::Object>>,
+    pub(crate) body_stream: Option<v8::Global<v8::Object>>,
 }
 
 impl<'s> ResolvedFetchInput<'s> {
