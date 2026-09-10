@@ -119,7 +119,20 @@ impl PageScriptHost {
         event_type: &str,
         event: v8::Local<'s, v8::Object>,
     ) {
-        let Some(dispatch_target) = self.current_child_window_event_target(handle) else {
+        self.dispatch_child_window_event_with_target_override(
+            scope, handle, event_type, event, false,
+        );
+    }
+
+    pub(crate) fn dispatch_child_window_event_with_target_override<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+        event_type: &str,
+        event: v8::Local<'s, v8::Object>,
+        legacy_target_override: bool,
+    ) {
+        if !self.child_window_event_requires_runtime_dispatch(handle, event_type) {
             return;
         };
         let dispatch_target = EventTargetHandle::ChildWindow(dispatch_target);
@@ -132,7 +145,14 @@ impl PageScriptHost {
         let Some(window) = self.child_browsing_context_window_wrapper(scope, handle) else {
             return;
         };
-        let target = if event_type == "unload" {
+        let Some(dispatch_target) = self.current_child_window_event_target(handle) else {
+            return;
+        };
+        let previous_active_child_window = enter_child_window_event_dispatch(scope, handle);
+        self.push_child_subresource_request_scope(handle);
+        // The legacy flag changes event.target, while dispatch still takes
+        // place at Window. Script dispatch never sets this flag.
+        let target = if legacy_target_override {
             self.child_browsing_context_document_wrapper(scope, handle)
                 .unwrap_or(window)
         } else {
