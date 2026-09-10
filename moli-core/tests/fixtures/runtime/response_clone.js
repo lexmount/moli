@@ -1,4 +1,4 @@
-async function runResponseCloneProbe(scenario) {
+async function runResponseCloneProbe(scenario, url) {
   const errors = [];
   const check = (value, label) => { if (!value) errors.push(label); };
   const throwsTypeError = (callback, label) => {
@@ -97,8 +97,64 @@ async function runResponseCloneProbe(scenario) {
     const reader = onlyOriginal.body.getReader();
     check((await reader.read()).value === callable && (await reader.read()).done, 'cancelled second branch needs no chunk clone');
     await cancellation;
-  } else {
-    throw new Error('unknown clone scenario ' + scenario);
+  } else if (scenario === 'surface') {
+    const NativeResponse = Response;
+    const NativeHeaders = Headers;
+    const descriptors = ['Response', 'Headers'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+    const factories = [
+      ['buffered', () => new NativeResponse('buffered', {status: 201, statusText: 'Created', headers: {'X-Value': 'original'}}), false],
+      ['stream', () => new NativeResponse(makeStream('stream'), {headers: {'X-Value': 'original'}}), false],
+      ['null', () => new NativeResponse(null), false],
+      ['error', () => NativeResponse.error(), true],
+      ['redirect', () => NativeResponse.redirect(url), true],
+      ['network', () => fetch(url), true],
+      ['head', () => fetch(url, {method: 'HEAD'}), true],
+      ['opaque', () => { const target = new URL(url); target.hostname = 'localhost'; return fetch(target, {mode: 'no-cors'}); }, true],
+    ];
+    for (const [name, make, immutable] of factories) {
+      const response = await make();
+      const headers = response.headers;
+      const body = response.body;
+      const keys = ['status', 'statusText', 'type', 'url', 'ok', 'redirected'];
+      const expected = keys.map(key => response[key]);
+      let clone;
+      for (const [name] of descriptors) Object.defineProperty(globalThis, name, {configurable: true, get() { throw new Error('public ' + name + ' accessed'); }});
+      try { clone = response.clone(); }
+      finally { for (const [name, descriptor] of descriptors) Object.defineProperty(globalThis, name, descriptor); }
+      check(Object.getPrototypeOf(clone) === NativeResponse.prototype, name + ': intrinsic Response prototype');
+      check(Object.getPrototypeOf(clone.headers) === NativeHeaders.prototype, name + ': intrinsic Headers prototype');
+      check(keys.every((key, i) => clone[key] === expected[i]), name + ': metadata');
+      check(clone.headers !== headers && JSON.stringify([...clone.headers]) === JSON.stringify([...headers]), name + ': independent headers');
+      if (immutable) {
+        throwsTypeError(() => headers.set('X-Value', 'changed'), name + ': immutable original headers');
+        throwsTypeError(() => clone.headers.set('X-Value', 'changed'), name + ': immutable cloned headers');
+      }
+      else {
+        clone.headers.set('X-Value', 'changed');
+        check(headers.get('X-Value') !== 'changed', name + ': header mutation isolation');
+        clone.headers.set('Set-Cookie', 'hidden=1');
+        check(!clone.headers.has('Set-Cookie'), name + ': response header guard');
+      }
+      check((body === null) === (clone.body === null), name + ': body presence');
+      check(await response.text() === await clone.text(), name + ': body data');
+      check(response.bodyUsed === (body !== null) && clone.bodyUsed === (body !== null), name + ': consumption state');
+    }
+    class DerivedResponse extends NativeResponse {}
+    check(Object.getPrototypeOf(new DerivedResponse('subclass').clone()) === NativeResponse.prototype, 'clone is a base Response');
+    if (typeof document === 'object') {
+      const iframe = document.createElement('iframe');
+      const loaded = new Promise(resolve => { iframe.onload = resolve; });
+      iframe.srcdoc = '<!doctype html><script>self.response = new Response(new ReadableStream({start(c) { c.enqueue(new Uint8Array([65,66])); c.close(); }}));<\/script>';
+      document.body.appendChild(iframe);
+      await loaded;
+      const foreign = iframe.contentWindow;
+      const clone = NativeResponse.prototype.clone.call(foreign.response);
+      check(Object.getPrototypeOf(clone) === foreign.Response.prototype, 'borrowed clone uses response realm');
+      check(clone.headers instanceof foreign.Headers, 'clone headers use response realm');
+      check(clone.body instanceof foreign.ReadableStream, 'clone body uses response realm');
+      check(await clone.text() === 'AB' && await foreign.response.text() === 'AB', 'cross-realm clone bytes');
+      iframe.remove();
+    }
   }
   return {errors};
 }
