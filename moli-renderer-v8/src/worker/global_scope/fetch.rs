@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU64;
 
 use crate::network::interception_output::ResourceInterceptionContext;
 use crate::network_host::{FetchArgumentError, combined_headers_entries, convert_fetch_arguments};
-use crate::network_host::HeadersGuard;
+use crate::network_host::{HeadersGuard, validate_fetch_response_headers};
 use crate::service_worker_runtime::ServiceWorkerFetchRequestMetadata;
 use crate::types::{
     ScriptNetworkOutputItem, SubresourcePolicyContext, WebSocketLifecycleEvent,
