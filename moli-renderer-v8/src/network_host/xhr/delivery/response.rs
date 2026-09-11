@@ -628,9 +628,14 @@ fn parse_xhr_response_document<'s>(
     if (!is_xml && !is_html) || (is_html && response_type != XmlHttpRequestResponseType::Document) {
         return v8::null(scope).into();
     }
-    let Some(document) =
-        build_xhr_response_document(scope, xhr, xhr_response_url(head).clone(), body_text, &mime)
-    else {
+    let Some(document) = build_xhr_response_document(
+        scope,
+        xhr,
+        xhr_response_url(head).clone(),
+        body_text,
+        &mime,
+        character_set,
+    ) else {
         return v8::null(scope).into();
     };
     let Ok((runtime_ptr, document_handle)) =
@@ -655,6 +660,7 @@ fn build_xhr_response_document<'s>(
     response_url: url::Url,
     body_text: &str,
     mime: &str,
+    character_set: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let xhr = v8::Global::new(scope, xhr);
     let xhr = v8::Local::new(scope, xhr);
@@ -678,7 +684,12 @@ fn build_xhr_response_document<'s>(
         origin_document_handle,
     )?;
     let document = if is_html_document_mime(mime) {
-        dom_parser::parse_detached_html_document_from_source(scope, response_url, body_text)
+        dom_parser::parse_detached_html_document_from_source_with_encoding(
+            scope,
+            response_url,
+            body_text,
+            Some(character_set),
+        )
     } else {
         dom_parser::parse_detached_xml_document_from_source(
             scope,
