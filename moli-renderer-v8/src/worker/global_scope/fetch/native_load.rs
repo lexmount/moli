@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct NativeWorkerFetchRequest<'s> {
     pub(super) request: Request,
+    pub(super) blob_url_entry: Option<CapturedBlobUrl>,
     pub(super) kind: WorkerFetchKind,
     pub(super) font_face: Option<v8::Local<'s, v8::Object>>,
 }
@@ -17,6 +18,7 @@ pub(super) fn start<'s>(
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let NativeWorkerFetchRequest {
         request,
+        blob_url_entry,
         kind,
         font_face,
     } = request;
@@ -91,6 +93,7 @@ pub(super) fn start<'s>(
     task_runner.spawn(async move {
         control
             .fetch_load(request, info, load, cancel, policy_context)
+            .with_blob_url_entry(blob_url_entry)
             .with_service_worker(service_worker, service_worker_client, metadata)
             .run_fetch(completion, fetch_id, resource_timing)
             .await;
