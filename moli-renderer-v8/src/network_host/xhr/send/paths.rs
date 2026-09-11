@@ -29,6 +29,7 @@ pub(super) fn record_compatibility_intercepted_xhr(
         prepared.credentials_mode,
         prepared.network_partition_key,
         prepared.policy_context,
+        prepared.blob_url_entry,
         PendingSubresourceFetchInfo {
             load_metadata: None,
             internal_id: 0,

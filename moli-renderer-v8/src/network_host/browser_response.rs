@@ -120,6 +120,38 @@ fn local_response(
     )
 }
 
+pub(super) fn blob_response(url: &url::Url, body_bytes: Vec<u8>, mime_type: String) -> Response {
+    let headers = moli_fetch::headers_from_byte_strings(&[
+        ("Content-Length".to_owned(), body_bytes.len().to_string()),
+        ("Content-Type".to_owned(), mime_type),
+    ])
+    .expect("Blob response headers contain ByteStrings");
+    local_response(url, headers, body_bytes)
+}
+
+pub(crate) fn local_url_response_with_blob_entry(
+    url: &url::Url,
+    method: &str,
+    entry: Option<&CapturedBlobUrl>,
+) -> Option<Result<Response, LocalUrlError>> {
+    match url.scheme() {
+        "blob" if method != "GET" => Some(Err(LocalUrlError::BlobMethod {
+            method: method.to_owned(),
+        })),
+        "blob" => {
+            let response = match entry.filter(|entry| entry.matches(url)) {
+                Some(entry) => entry.response(url),
+                None => LocalUrlAccess::Resource(None).blob_url_response(url),
+            };
+            Some(response.ok_or_else(|| LocalUrlError::BlobUnavailable { url: url.clone() }))
+        }
+        "data" => Some(
+            data_url_response(url).ok_or_else(|| LocalUrlError::InvalidData { url: url.clone() }),
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

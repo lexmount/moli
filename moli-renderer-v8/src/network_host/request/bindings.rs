@@ -89,6 +89,15 @@ pub(crate) fn request_constructor_callback<'s>(
                 return;
             }
         };
+    let cache = request.cache_label().to_owned();
+    // Resolve new URLs after RequestInit conversion. Keep the entry of
+    // an input Request even if a getter revoked the URL.
+    let blob_url_entry = request.blob_url_entry.or_else(|| {
+        url::Url::parse(&url)
+            .ok()
+            .and_then(|url| CapturedBlobUrl::capture(&url))
+    });
+    set_blob_url_entry(scope, obj, blob_url_entry);
     let headers_obj = build_headers_object_with_state(
         scope,
         &request.headers,
@@ -114,7 +123,6 @@ pub(crate) fn request_constructor_callback<'s>(
         }
         None => v8::null(scope).into(),
     };
-    let cache = request.cache_label().to_owned();
     RequestInstanceDeclaration::new(
         request.method,
         url,
@@ -199,6 +207,7 @@ pub(crate) fn build_service_worker_request_object<'s>(
         source.method.clone(),
         source.url.to_string(),
         headers,
+        source.destination.as_str().to_owned(),
         source.metadata.referrer.clone(),
         source.metadata.referrer_policy.clone(),
         mode.to_owned(),
@@ -210,6 +219,8 @@ pub(crate) fn build_service_worker_request_object<'s>(
         priority.to_owned(),
         signal,
         "half".to_owned(),
+        false,
+        source.is_reload,
         v8::null(scope).into(),
     )
     .bind(scope)

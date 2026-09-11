@@ -4,7 +4,8 @@ use std::sync::atomic::AtomicU64;
 
 use crate::network::interception_output::ResourceInterceptionContext;
 use crate::network_host::{
-    FetchArgumentError, FetchInput, combined_headers_entries, convert_fetch_arguments,
+    CapturedBlobUrl, FetchArgumentError, FetchInput, combined_headers_entries,
+    convert_fetch_arguments,
 };
 use crate::network_host::{HeadersGuard, validate_fetch_response_headers};
 use crate::service_worker_runtime::ServiceWorkerFetchRequestMetadata;
@@ -581,6 +582,7 @@ pub(in crate::worker) fn make_rejected_promise_with_value<'s>(
 
 pub(in crate::worker) struct ResolvedWorkerFetchInput<'s> {
     resolved_url: Url,
+    blob_url_entry: Option<CapturedBlobUrl>,
     method: String,
     body: Option<moli_fetch::RequestBody>,
     body_stream: Option<v8::Global<v8::Object>>,
@@ -624,6 +626,9 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
     let (resolved_url, request) = input.into_request(scope);
     let cache = request.cache_label().to_owned();
     Ok(ResolvedWorkerFetchInput {
+        blob_url_entry: request
+            .blob_url_entry
+            .or_else(|| CapturedBlobUrl::capture(&resolved_url)),
         resolved_url,
         method: request.method,
         body: request.body,
@@ -715,6 +720,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
 
     let ResolvedWorkerFetchInput {
         resolved_url,
+        blob_url_entry,
         method,
         body,
         body_stream,
@@ -900,6 +906,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             &state,
             native_load::NativeWorkerFetchRequest {
                 request,
+                blob_url_entry,
                 kind,
                 font_face,
             },

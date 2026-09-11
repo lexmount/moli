@@ -146,6 +146,7 @@ impl<'s> RequestInfo<'s> {
 
 pub(crate) struct RequestInputSnapshot {
     pub url: RequestInputUrl,
+    pub blob_url_entry: Option<CapturedBlobUrl>,
     pub method: String,
     pub mode: RequestMode,
     pub cache: RequestCacheWebIdl,
@@ -167,6 +168,7 @@ impl RequestInputSnapshot {
     fn from_url(url: String) -> Self {
         Self {
             url: RequestInputUrl::Converted(url),
+            blob_url_entry: None,
             method: "GET".to_owned(),
             mode: RequestMode::Cors,
             cache: RequestCacheWebIdl::default(),
@@ -309,6 +311,7 @@ fn request_input_snapshot_from_private_slots<'s>(
         .flatten();
     Ok(RequestInputSnapshot {
         url,
+        blob_url_entry: blob_url_entry(scope, object),
         method,
         mode,
         cache,

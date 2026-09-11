@@ -198,6 +198,10 @@ pub(super) fn top_level_navigation_blob_bytes(url: &str) -> Option<(Vec<u8>, Str
     blob_store().object_url_bytes_and_type(url)
 }
 
+pub(super) fn object_url_shared_bytes_and_type(url: &str) -> Option<(Arc<[u8]>, String)> {
+    blob_store().object_url_shared_bytes_and_type(url)
+}
+
 #[cfg(feature = "devtools")]
 fn blob_uuid(blob_id: BlobId) -> Option<String> {
     blob_store().blob_uuid(blob_id)
