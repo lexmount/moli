@@ -384,12 +384,34 @@ pub(crate) fn parse_detached_html_document_from_source<'s>(
     source: &str,
     allow_declarative_shadow_roots: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    parse_detached_html_document(scope, document_url, source, allow_declarative_shadow_roots, None)
+}
+
+pub(crate) fn parse_detached_html_document_from_source_with_encoding<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document_url: Url,
+    source: &str,
+    character_set: Option<&str>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    parse_detached_html_document(scope, document_url, source, false, character_set)
+}
+
+fn parse_detached_html_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document_url: Url,
+    source: &str,
+    allow_declarative_shadow_roots: bool,
+    character_set: Option<&str>,
+) -> Option<v8::Local<'s, v8::Object>> {
     build_inert_document(
         scope,
         DetachedDocumentKind::Html.bridge_kind(),
         document_url,
         "text/html",
         |host, document| {
+            if let Some(encoding) = character_set {
+                host.set_document_character_set_for_handle(document, encoding);
+            }
             HtmlParser::with_scripting_enabled(false).parse_inert_tree_into_document(
                 host,
                 document,
