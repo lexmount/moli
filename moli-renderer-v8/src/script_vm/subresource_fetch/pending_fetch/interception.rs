@@ -1010,12 +1010,20 @@ impl ScriptVm {
         if intercepted_window {
             state.pending.update_request_snapshot(request.clone());
         }
+        let local_response = crate::network_host::local_url_response_with_blob_entry(
+            &request.url,
+            &request.method,
+            state.pending.blob_url_entry.as_ref(),
+        );
         let request = self
             ._context_host
             .borrow()
             .resource_completion_sender()
             .observe_subresource_request(request, state.pending.info.internal_id);
         let response = async move {
+            if let Some(result) = local_response {
+                return result.map(crate::protocol_types::NavigationResponse::from);
+            }
             if intercepted_window {
                 crate::network_host::fetch_intercepted_window_hop(
                     request_client,
