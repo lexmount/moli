@@ -142,9 +142,9 @@ pub(crate) use self::media::{
     start_media_element_resource_fetch,
 };
 pub(in crate::network_host) use self::preflight_events::CorsPreflightNetworkObserver;
-pub(in crate::network_host) use self::request::normalize_request_method;
 pub(crate) use self::request::request_constructor_callback;
 pub(crate) use self::request::{FetchArgumentError, convert_fetch_arguments};
+pub(in crate::network_host) use self::request::{RequestMethodError, normalize_request_method};
 pub(crate) use self::request::{build_cached_request_object, build_service_worker_request_object};
 pub(crate) use self::request::{
     mark_request_input_body_used_for_fetch, try_resolve_request_constructor_url,
