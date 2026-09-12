@@ -110,6 +110,7 @@ pub struct Request {
     browser_identity: Option<std::sync::Arc<moli_browser_profile::BrowserIdentityProfile>>,
     pub(crate) prefers_dark_color_scheme: bool,
     redirect_policy: Option<RequestRedirectPolicy>,
+    upload_observer: Option<crate::UploadObserver>,
 }
 
 /// Request-owned admission check, run before following each redirect target.
@@ -685,6 +686,7 @@ impl Request {
             browser_identity: None,
             prefers_dark_color_scheme: false,
             redirect_policy: None,
+            upload_observer: None,
         })
     }
 
@@ -729,6 +731,7 @@ impl Request {
             browser_identity: None,
             prefers_dark_color_scheme: false,
             redirect_policy: None,
+            upload_observer: None,
         }
     }
 
@@ -806,6 +809,7 @@ impl Request {
             browser_identity: None,
             prefers_dark_color_scheme: false,
             redirect_policy: None,
+            upload_observer: None,
         }
     }
 
@@ -1101,6 +1105,15 @@ impl Request {
     pub fn with_network_observation(mut self, mode: NetworkObservationMode) -> Self {
         self.network_observation = mode;
         self
+    }
+
+    pub fn with_upload_observer(mut self, observer: crate::UploadObserver) -> Self {
+        self.upload_observer = Some(observer);
+        self
+    }
+
+    pub fn upload_observer(&self) -> Option<&crate::UploadObserver> {
+        self.upload_observer.as_ref()
     }
 
     pub(crate) fn with_network_observation_recorder(
