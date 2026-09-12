@@ -73,11 +73,10 @@ use runtime_inspector::WorkerRuntimeInspector;
 
 use super::global_scope::{
     WorkerFetchEvent, WorkerGlobalState, WorkerIsolateTimerQueues, WorkerOpfsCompletion,
-    WorkerTimerId, WorkerWebCryptoCompletion, WorkerXhrCompletion,
-    close_worker_owned_broadcast_channels, close_worker_owned_message_ports,
-    close_worker_owned_nested_workers, dispatch_nested_worker_event,
-    dispatch_worker_csp_violation_event, dispatch_worker_csp_violation_event_for_state,
-    dispatch_worker_websocket_event,
+    WorkerTimerId, WorkerWebCryptoCompletion, WorkerXhrEvent, close_worker_owned_broadcast_channels,
+    close_worker_owned_message_ports, close_worker_owned_nested_workers,
+    dispatch_nested_worker_event, dispatch_worker_csp_violation_event,
+    dispatch_worker_csp_violation_event_for_state, dispatch_worker_websocket_event,
     drain_service_worker_client_focus_result, drain_service_worker_client_navigate_result,
     drain_service_worker_client_query_result, drain_service_worker_clients_open_window_result,
     drain_service_worker_get_notifications_result,
@@ -88,7 +87,7 @@ use super::global_scope::{
     drain_service_worker_push_unsubscribe_result, drain_service_worker_registration_update_result,
     drain_service_worker_show_notification_result, drain_service_worker_sync_get_tags_result,
     drain_service_worker_sync_registration_result, drain_worker_fetch_completion,
-    drain_worker_opfs_completion, drain_worker_webcrypto_completion, drain_worker_xhr_completion,
+    drain_worker_opfs_completion, drain_worker_webcrypto_completion, drain_worker_xhr_event,
     install_worker_global_scope, prepare_worker_global_scope_templates,
     service_worker_fetch_handler_type,
 };
@@ -1660,8 +1659,7 @@ async fn worker_main(
     // Worker global state (accessible from JS callbacks).
     let (fetch_completion_tx, mut fetch_completion_rx) =
         mpsc::unbounded_channel::<WorkerFetchEvent>();
-    let (xhr_completion_tx, mut xhr_completion_rx) =
-        mpsc::unbounded_channel::<WorkerXhrCompletion>();
+    let (xhr_completion_tx, mut xhr_completion_rx) = mpsc::unbounded_channel::<WorkerXhrEvent>();
     let (module_graph_fetch_tx, mut module_graph_fetch_rx) =
         mpsc::unbounded_channel::<WorkerModuleGraphFetchCompletion>();
     let (module_evaluation_tx, mut module_evaluation_rx) =
@@ -2041,7 +2039,7 @@ async fn worker_main(
             FileReading,
             Message(Option<WorkerMessage>),
             Fetch(Option<WorkerFetchEvent>),
-            Xhr(Option<WorkerXhrCompletion>),
+            Xhr(Option<WorkerXhrEvent>),
             ModuleCompletion(Option<WorkerModuleCompletion>),
             ModuleRuntime,
             IndexedDb,
@@ -2941,7 +2939,7 @@ async fn worker_main(
                     &context,
                     &state,
                     completion,
-                    drain_worker_xhr_completion,
+                    drain_worker_xhr_event,
                 );
             }
             WorkerLoopWake::Xhr(None)
