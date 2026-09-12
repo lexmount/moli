@@ -940,6 +940,9 @@ pub(super) struct AsyncSubresourceStreamingFinished {
 /// another kind of resident.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AsyncSubresourceFetchEventTarget {
+    Upload {
+        internal_id: u64,
+    },
     Completion {
         internal_id: u64,
     },
@@ -968,6 +971,10 @@ pub(super) enum AsyncSubresourceFetchEvent {
         started: Box<AsyncSubresourceStreamingStarted>,
         body: crate::network::ResourceInterceptionBody,
     },
+    Upload {
+        internal_id: u64,
+        event: moli_fetch::UploadEvent,
+    },
     Completion(Box<AsyncSubresourceFetchCompletion>),
     ObservedNetworkRecord(Box<SubresourceNetworkRecord>),
     RequestExtraInfo {
@@ -988,6 +995,9 @@ impl AsyncSubresourceFetchEvent {
                     internal_id: completed.info.internal_id,
                 }
             }
+            Self::Upload { internal_id, .. } => AsyncSubresourceFetchEventTarget::Upload {
+                internal_id: *internal_id,
+            },
             Self::Completion(completion) => AsyncSubresourceFetchEventTarget::Completion {
                 internal_id: completion.internal_id,
             },
