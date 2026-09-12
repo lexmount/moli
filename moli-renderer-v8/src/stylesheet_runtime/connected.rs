@@ -2498,6 +2498,7 @@ async fn fetch_connected_link_readiness_resource(
                 &request_origin,
                 &response.head(),
                 options.request_mode,
+                moli_fetch::RequestRedirectMode::Follow,
                 loader.web_security_disabled(),
             )
         }
