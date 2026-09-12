@@ -180,3 +180,11 @@ mod body_ready_tests {
         assert!(rx.is_empty());
     }
 }
+
+pub(in crate::worker) enum WorkerXhrEvent {
+    Upload {
+        xhr_id: u32,
+        event: moli_fetch::UploadEvent,
+    },
+    Completion(Box<WorkerXhrCompletion>),
+}

@@ -26,6 +26,7 @@ mod shadow_dom;
 mod streaming_failure;
 mod style_invalidation;
 mod upload_preflight;
+mod upload_transport;
 mod xhr;
 
 mod response_type;
