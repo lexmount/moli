@@ -1704,6 +1704,10 @@ impl PageScriptHost {
         let PendingSubresourceContinuation::Xhr { xhr, .. } = &state.pending.continuation else {
             return None;
         };
+        if crate::network_host::response_has_null_body(&state.request_method, state.head.status) {
+            // A null response body has no chunks to retain, decode or publish.
+            return None;
+        }
         Some(crate::types::XhrStreamingChunkTarget {
             context: v8::Local::new(scope, state.pending.execution_context.context_global()?),
             xhr: v8::Local::new(scope, xhr),
