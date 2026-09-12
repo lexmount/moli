@@ -529,6 +529,7 @@ impl NativeModuleGraphFetchRequest {
                                 &request_origin,
                                 &head,
                                 request_mode,
+                                moli_fetch::RequestRedirectMode::Follow,
                                 web_security_disabled,
                             ).is_none()
                         }
