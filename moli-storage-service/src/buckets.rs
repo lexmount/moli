@@ -1777,7 +1777,8 @@ mod tests {
                                     .parse()
                                     .expect("valid response URL")
                             ],
-                            redirected: false
+                            redirected: false,
+                            cors_exposed_header_names: None,
                         },
                         status: 200,
                         status_text: "OK".to_owned(),
@@ -1865,7 +1866,8 @@ mod tests {
                                     .parse()
                                     .expect("valid response URL")
                             ],
-                            redirected: false
+                            redirected: false,
+                            cors_exposed_header_names: None,
                         },
                         status: 200,
                         status_text: "OK".to_owned(),
@@ -2095,6 +2097,7 @@ mod tests {
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
+                    cors_exposed_header_names: None,
                 },
                 status: 201,
                 status_text: "Created".to_owned(),
@@ -2145,6 +2148,7 @@ mod tests {
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
+                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -2206,6 +2210,7 @@ mod tests {
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
+                    cors_exposed_header_names: None,
                 },
                 status: 201,
                 status_text: "Created".to_owned(),
@@ -2265,6 +2270,7 @@ mod tests {
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
+                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -2620,6 +2626,7 @@ mod tests {
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
+                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -2634,6 +2641,7 @@ mod tests {
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
+                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -2892,7 +2900,8 @@ mod tests {
                                     response_type: moli_fetch_types::FetchResponseType::Default,
                                     timing_allow_passed: true,
                                     url_list: Vec::new(),
-                                    redirected: false
+                                    redirected: false,
+                                    cors_exposed_header_names: None,
                                 },
                                 status: 200,
                                 status_text: "OK".to_owned(),
@@ -3000,6 +3009,7 @@ mod tests {
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
+                    cors_exposed_header_names: None,
                 },
                 status: 202,
                 status_text: "Accepted".to_owned(),
@@ -3135,6 +3145,7 @@ mod tests {
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
+                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
