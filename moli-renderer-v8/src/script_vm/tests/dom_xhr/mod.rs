@@ -5,6 +5,7 @@ mod attribute_namespaces;
 mod blob_mime;
 mod computed_style;
 mod cors_preflight;
+mod cors_redirect;
 mod cors_response;
 mod cssom;
 mod data_response;
