@@ -846,6 +846,13 @@ pub(super) fn select_entries(
 }
 
 fn vary_matches(entry: &StoredCacheEntry, query: &StorageBucketCacheQuery) -> bool {
+    if matches!(
+        entry.head.metadata.response_type,
+        moli_fetch_types::FetchResponseType::Opaque
+            | moli_fetch_types::FetchResponseType::OpaqueRedirect,
+    ) {
+        return true;
+    }
     entry
         .head
         .headers

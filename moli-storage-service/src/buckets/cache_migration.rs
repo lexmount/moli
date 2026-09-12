@@ -353,6 +353,7 @@ fn legacy_cache_entry_parts(
             .map(|url| url.parse())
             .collect::<std::result::Result<_, _>>()?,
         redirected: entry.redirected,
+        cors_exposed_header_names: None,
     };
     let request = StorageBucketCachedRequest {
         method: entry.request_method,
