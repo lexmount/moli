@@ -54,7 +54,7 @@ pub(in crate::network_host) fn new_response_with_init<'s>(
     bind_response(scope, None, init, body, &FetchResponseMetadata::default())
 }
 
-pub(in crate::network_host) fn new_error_response<'s>(
+pub(crate) fn build_error_response_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let init = ParsedResponseInit {
