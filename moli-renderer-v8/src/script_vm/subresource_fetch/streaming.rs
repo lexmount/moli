@@ -947,10 +947,7 @@ impl ScriptVm {
                 return Ok(AsyncSubresourceFetchBodyActivity::WindowRealmEntered);
             }
 
-            let observable_head = if matches!(
-                pending.info.resource_type,
-                SubresourceResourceType::Fetch | SubresourceResourceType::Xhr
-            ) && !started.response_filter.as_ref().is_some_and(|filter| filter.is_readable()) {
+            let observable_head = if pending.info.resource_type == SubresourceResourceType::Xhr && !started.response_filter.as_ref().is_some_and(|filter| filter.is_readable()) {
                 crate::network_host::cors_response_head(
                     &pending.request_origin,
                     &started.head,
