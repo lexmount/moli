@@ -12,6 +12,8 @@ mod form_data_brands;
 mod live_document;
 mod mathml_anchor;
 mod text_controls;
+#[cfg(feature = "devtools")]
+mod viewport_input;
 mod wrapper_identity;
 mod zhihu_probe;
 
