@@ -473,6 +473,7 @@ impl PageScriptHost {
             range_record_registry: range_records::RangeRecordRegistry::new(),
             value_ranges: Default::default(),
             selection_record_registry: selection_records::SelectionRecordRegistry::new(),
+            executing_editing_commands: Default::default(),
             custom_elements: CustomElementStore::default(),
             custom_element_reactions: CustomElementReactionCoordinator::default(),
             child_custom_elements: HashMap::new(),

@@ -17,6 +17,7 @@ mod cache_query_init;
 #[cfg(feature = "devtools")]
 mod capture_click_targets;
 mod chrome;
+mod clipboard_exec_copy;
 #[cfg(feature = "devtools")]
 mod clipboard_input;
 mod clipboard_storage;

@@ -197,6 +197,7 @@ mod runtime_bindings;
 mod runtime_observable;
 mod security_policy;
 
+mod document_editing;
 mod selection_records;
 mod service_workers;
 pub(crate) use service_workers::ServiceWorkerWindowRequestContext;
@@ -997,6 +998,7 @@ pub(crate) struct PageScriptHost {
     range_record_registry: range_records::RangeRecordRegistry,
     value_ranges: value_ranges::ValueRanges,
     selection_record_registry: selection_records::SelectionRecordRegistry,
+    executing_editing_commands: std::collections::HashSet<DomHandle>,
     custom_elements: CustomElementStore,
     custom_element_reactions: CustomElementReactionCoordinator,
     child_custom_elements: HashMap<DomHandle, CustomElementStore>,

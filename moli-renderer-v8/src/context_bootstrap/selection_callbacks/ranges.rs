@@ -403,11 +403,11 @@ pub(in crate::context_bootstrap) fn selection_remove_all_ranges_callback<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let selection = instance.target();
-    if !selection_has_range(scope, selection) {
-        return;
-    }
+    let had_range = selection_has_range(scope, selection);
     selection_clear(scope, selection);
-    selection_dispatch_change(scope);
+    if had_range {
+        selection_dispatch_change(scope);
+    }
 }
 
 pub(in crate::context_bootstrap) fn selection_contains_node_callback<'s>(
