@@ -1554,7 +1554,11 @@ impl ScriptVm {
             return Ok(outcome);
         }
 
-        let hit_handle = surface_hit.target;
+        let hit_handle = if event_name == "wheel" {
+            surface_hit.document_or_element()
+        } else {
+            surface_hit.target
+        };
         let pointer_event_name = pointer_event_name_for_mouse_event(event_name);
         let routed_target = self.mouse_routed_target(hit_handle, position, event_name, &prepared);
         if self.mouse_routed_frame.is_none()
@@ -1578,11 +1582,7 @@ impl ScriptVm {
                     .pending_pointer_capture_target(pointer_id)
                     .or(routed_target)
             } else {
-                hit_handle.or_else(|| {
-                    (event_name == "wheel")
-                        .then(|| runtime.dom_host().document_element_handle())
-                        .flatten()
-                })
+                hit_handle
             }
         };
         let Some(initial_target) = initial_target else {
