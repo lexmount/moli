@@ -98,6 +98,24 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
 }
 
 #[test]
+fn user_activation_is_materialized_only_on_first_read() {
+    let mut vm = new_storage_test_vm("https://lazy-user-activation.test/");
+    vm.eval("void navigator; void navigator.userAgent").unwrap();
+    assert_eq!(
+        constructor_materialization_count(&mut vm, "UserActivation"),
+        0
+    );
+    assert_eq!(
+        vm.eval("navigator.userActivation === navigator.userActivation && !navigator.userActivation.isActive").unwrap(),
+        "true"
+    );
+    assert_eq!(
+        constructor_materialization_count(&mut vm, "UserActivation"),
+        1
+    );
+}
+
+#[test]
 fn lazy_history_navigation_and_entries_have_independent_first_uses() {
     let mut vm = new_storage_test_vm("https://lazy-history.test/");
     assert_eq!(
