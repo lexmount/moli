@@ -87,6 +87,9 @@ impl SelectionDirection {
 pub(super) struct SelectionRecordRegistry {
     next_id: u64,
     records: HashMap<SelectionRecordHandle, SelectionRecord>,
+    // A text control's selection survives focus moving to another document.
+    // Explicit DOM Selection changes supersede it in its own document.
+    text_controls: HashMap<DomHandle, DomHandle>,
 }
 
 struct SelectionRecord {
@@ -204,6 +207,7 @@ impl SelectionRecordRegistry {
         Self {
             next_id: 1,
             records: HashMap::new(),
+            text_controls: HashMap::new(),
         }
     }
 
@@ -242,6 +246,9 @@ impl SelectionRecordRegistry {
             revision: record.revision.wrapping_add(u64::from(had_selection)),
             ..SelectionRecord::empty()
         };
+        if let Some(document) = record.owner_document {
+            self.text_controls.remove(&document);
+        }
         had_selection
     }
 
@@ -293,6 +300,9 @@ impl SelectionRecordRegistry {
             composed_start,
         );
         record.set_boundary(dom_host, SelectionBoundaryRole::ComposedEnd, composed_end);
+        if let Some(document) = record.owner_document {
+            self.text_controls.remove(&document);
+        }
         true
     }
 
@@ -444,6 +454,21 @@ impl SelectionRecord {
 }
 
 impl PageScriptHost {
+    pub(crate) fn note_text_control_selection(&mut self, control: DomHandle) {
+        if let Some(document) = self.dom_host().owner_document_handle(control) {
+            self.selection_record_registry
+                .text_controls
+                .insert(document, control);
+        }
+    }
+
+    pub(crate) fn document_selected_text_control(&self, document: DomHandle) -> Option<DomHandle> {
+        self.selection_record_registry
+            .text_controls
+            .get(&document)
+            .copied()
+    }
+
     pub(crate) fn create_selection_record(&mut self) -> Option<SelectionRecordHandle> {
         self.selection_record_registry.create_record()
     }

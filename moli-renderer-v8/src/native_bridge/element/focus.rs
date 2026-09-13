@@ -4,7 +4,8 @@ use super::super::{
     PageScriptHost, PendingWindowMessageEndpoint, document, node::node_runtime_and_handle_from_args,
 };
 use super::forms::{
-    dispatch_text_control_event, form_control_is_effectively_disabled, text_control_value,
+    dispatch_text_control_event, form_control_is_effectively_disabled, is_text_control,
+    text_control_value,
 };
 use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
 use super::rendered_state::{ElementBoxState, ElementRenderedState, ElementRenderedStyle};
@@ -813,6 +814,9 @@ fn transition_focus(
         return false;
     }
     runtime.set_element_focus(next);
+    if is_text_control(runtime, next) {
+        runtime.note_text_control_selection(next);
+    }
     // Blink's relatedTarget never crosses a Document: a frame switch clears the
     // old element and focuses the new one without one.
     let previous_related = previous.filter(|&handle| {
