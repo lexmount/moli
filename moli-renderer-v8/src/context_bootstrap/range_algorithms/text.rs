@@ -36,6 +36,20 @@ pub(in crate::context_bootstrap) fn range_selection_string_contents<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
+    selection_string_contents(scope, range)
+}
+
+pub(in crate::context_bootstrap) fn range_clipboard_string_contents<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    selection_string_contents(scope, range)
+}
+
+fn selection_string_contents<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+) -> Option<String> {
     let (start, start_offset, end, end_offset) =
         if let Some(boundaries) = native_range_boundary_handles(scope, range) {
             (

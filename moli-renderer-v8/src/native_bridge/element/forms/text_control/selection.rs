@@ -110,6 +110,9 @@ pub(crate) fn text_control_set_selection_range_with_direction_internal(
     #[cfg(feature = "devtools")]
     runtime.note_text_control_range_set(handle);
     let changed = runtime.set_selection_range_with_direction(handle, start, end, direction);
+    if runtime.active_element_handle() == Some(handle) {
+        runtime.note_text_control_selection(handle);
+    }
     if changed {
         queue_text_control_select_event(scope, runtime_ptr, handle);
         queue_text_control_selection_change_event(scope, runtime_ptr, handle);
