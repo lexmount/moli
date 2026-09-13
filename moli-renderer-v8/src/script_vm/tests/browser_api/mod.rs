@@ -102,6 +102,7 @@ mod traversal_coordinator;
 mod traversal_receivers;
 mod trusted_types;
 mod trusted_types_attributes;
+mod user_activation;
 mod value_errors;
 mod value_event_init;
 mod value_events;
