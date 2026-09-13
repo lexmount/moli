@@ -1,0 +1,129 @@
+use super::*;
+
+#[test]
+fn event_modifier_state_ignores_shadow_properties_and_checks_receivers() {
+    let mut vm = new_storage_test_vm("https://event-modifiers.test/");
+    let result = vm.eval(r#"
+(() => {
+  for (const Ctor of [KeyboardEvent, MouseEvent, WheelEvent, PointerEvent, DragEvent]) {
+    const event = new Ctor('event', {ctrlKey: true, modifierAltGraph: true});
+    const method = event.getModifierState;
+    Object.defineProperty(event, 'ctrlKey', {get() {throw Error('shadow property'); }});
+    if (!method.call(event, 'Control') || !method.call(event, 'AltGraph')) return 'shadow ' + Ctor.name;
+    Object.setPrototypeOf(event, null);
+    if (!method.call(event, 'Control')) return 'changed prototype ' + Ctor.name;
+    for (const receiver of [{ctrlKey: true}, Object.create(Ctor.prototype), new Proxy(event, {}), new Event('event')]) {
+      let converted = false;
+      const key = {toString() {converted = true; return 'Control'; }};
+      try {method.call(receiver, key); return 'accepted receiver ' + Ctor.name;}
+      catch (error) {if (!(error instanceof TypeError) || converted) return 'receiver order ' + Ctor.name;}
+    }
+  }
+  for (const [method, receiver] of [
+    [KeyboardEvent.prototype.getModifierState, new MouseEvent('event')],
+    [MouseEvent.prototype.getModifierState, new KeyboardEvent('event')],
+  ]) {
+    try {method.call(receiver, 'Control'); return 'accepted unrelated interface';}
+    catch (error) {if (!(error instanceof TypeError)) return 'wrong receiver error';}
+  }
+  for (const Ctor of [MouseEvent, KeyboardEvent]) {
+    const descriptor = Object.getOwnPropertyDescriptor(Ctor.prototype, 'getModifierState');
+    if (!descriptor.writable || !descriptor.enumerable || !descriptor.configurable || descriptor.value.length !== 1) {
+      return 'method descriptor ' + Ctor.name;
+    }
+  }
+  return 'ok';
+})()
+"#).expect("event modifier receiver probe should run");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn event_modifier_state_arguments_preserve_webidl_conversion_errors() {
+    let mut vm = new_storage_test_vm("https://event-modifiers.test/");
+    let result = vm.eval(r#"
+(() => {
+  for (const Ctor of [KeyboardEvent, MouseEvent, WheelEvent, PointerEvent, DragEvent]) {
+    const event = new Ctor('event', {ctrlKey: true});
+    for (const args of [[], [Symbol('Control')]]) {
+      try {event.getModifierState(...args); return 'accepted argument ' + Ctor.name;}
+      catch (error) {if (!(error instanceof TypeError)) return 'wrong argument error';}
+    }
+    if (event.getModifierState(undefined) || event.getModifierState(null)) return 'nullable conversion';
+    let reads = 0;
+    if (!event.getModifierState({toString() {reads++; return 'Control'; }}) || reads !== 1) return 'string conversion';
+    const sentinel = new RangeError('key conversion');
+    try {event.getModifierState({toString() {throw sentinel; }}); return 'swallowed argument exception';}
+    catch (error) {if (error !== sentinel) return 'replaced argument exception';}
+  }
+  return 'ok';
+})()
+"#).expect("event modifier argument probe should run");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn event_modifier_state_dictionary_reads_once_and_propagates_getter_exceptions() {
+    let mut vm = new_storage_test_vm("https://event-modifiers.test/");
+    let result = vm.eval(r#"
+(() => {
+  const members = ['ctrlKey', 'altKey', 'metaKey', 'shiftKey',
+    ...['AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'NumLock', 'ScrollLock', 'Super', 'Symbol', 'SymbolLock'].map(name => 'modifier' + name)
+  ].sort();
+  for (const Ctor of [KeyboardEvent, MouseEvent, WheelEvent, PointerEvent, DragEvent]) {
+    const reads = [];
+    const init = new Proxy({}, {get(target, key) {
+      if (members.includes(key)) {reads.push(key); return true;}
+    }});
+    const event = new Ctor('event', init);
+    if (reads.join() !== members.join()) return Ctor.name + ': read order ' + reads;
+    if (!event.getModifierState('AltGraph') || reads.length !== members.length) return 'state rereads init';
+    const sentinel = new RangeError('modifier getter');
+    let laterRead = false;
+    try {
+      new Ctor('event', {
+        get modifierCapsLock() {throw sentinel;},
+        get modifierFn() {laterRead = true; return true;},
+      });
+      return 'swallowed getter exception ' + Ctor.name;
+    } catch (error) {
+      if (error !== sentinel || laterRead) return 'getter exception order ' + Ctor.name;
+    }
+  }
+  return 'ok';
+})()
+"#).expect("event modifier dictionary probe should run");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn event_modifier_state_legacy_initializers_reset_only_when_allowed() {
+    let mut vm = new_storage_test_vm("https://event-modifiers.test/");
+    let result = vm.eval(r#"
+(() => {
+  const init = {ctrlKey: true, modifierAltGraph: true, modifierCapsLock: true};
+  for (const Ctor of [MouseEvent, WheelEvent, PointerEvent, DragEvent]) {
+    const event = new Ctor('event', init);
+    event.initEvent('again');
+    if (!event.getModifierState('Control') || !event.getModifierState('AltGraph')) return 'initEvent reset ' + Ctor.name;
+    const target = document.createElement('div');
+    target.addEventListener('again', () => event.initMouseEvent('ignored'));
+    target.dispatchEvent(event);
+    if (event.type !== 'again' || !event.getModifierState('Control')) return 'reset during dispatch';
+    event.initMouseEvent('changed', false, false, null, 0, 0, 0, 0, 0, false, true, true, false);
+    if (event.getModifierState('Control') || event.getModifierState('AltGraph') || event.getModifierState('CapsLock')) return 'retained old modifier';
+    if (!event.getModifierState('Alt') || !event.getModifierState('Shift')) return 'legacy modifier arguments';
+    event.initMouseEvent('empty');
+    if (event.getModifierState('Alt') || event.getModifierState('Shift')) return 'legacy default modifiers';
+  }
+  const keyboard = new KeyboardEvent('event', init);
+  keyboard.initKeyboardEvent('empty');
+  if (keyboard.getModifierState('Control') || keyboard.getModifierState('AltGraph') || keyboard.getModifierState('CapsLock')) return 'legacy keyboard reset';
+  const created = document.createEvent('MouseEvents');
+  created.initMouseEvent('click', false, false, null, 0, 0, 0, 0, 0, true);
+  if (!created.getModifierState('Control')) return 'createEvent modifiers';
+  return 'ok';
+})()
+"#).expect("event modifier legacy initializer probe should run");
+    assert_eq!(result, "ok");
+}
