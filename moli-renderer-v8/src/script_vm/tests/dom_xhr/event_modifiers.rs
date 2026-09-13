@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn event_modifier_state_constructor_keeps_each_modifier_independent() {
+    let mut vm = new_storage_test_vm("https://event-modifiers.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const modifiers = [
+    ['Control', 'ctrlKey'], ['Shift', 'shiftKey'], ['Alt', 'altKey'], ['Meta', 'metaKey'],
+    ...['AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'NumLock', 'ScrollLock',
+        'Super', 'Symbol', 'SymbolLock'].map(name => [name, 'modifier' + name])
+  ];
+  for (const Ctor of [KeyboardEvent, MouseEvent, WheelEvent, PointerEvent, DragEvent]) {
+    const empty = new Ctor('event');
+    for (const [key, member] of modifiers) {
+      if (empty.getModifierState(key)) return Ctor.name + ': default ' + key;
+      const event = new Ctor('event', {[member]: true});
+      for (const [queried] of modifiers) {
+        if (event.getModifierState(queried) !== (queried === key)) {
+          return Ctor.name + ': ' + key + ' changed ' + queried;
+        }
+      }
+      for (const value of [false, 0, '', null, undefined]) {
+        if (new Ctor('event', {[member]: value}).getModifierState(key)) {
+          return Ctor.name + ': boolean conversion ' + key;
+        }
+      }
+      const truthy = {valueOf() { throw new Error('boolean conversion called valueOf'); }};
+      if (!new Ctor('event', {[member]: truthy}).getModifierState(key)) return 'truthy ' + key;
+      if (member.startsWith('modifier') && member in event) return 'exposed init member ' + member;
+    }
+    for (const key of ['control', 'Unknown', '', 'Alt\0Graph']) {
+      if (empty.getModifierState(key)) return 'unknown modifier ' + key;
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("event modifier constructor probe should run");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn event_modifier_state_ignores_shadow_properties_and_checks_receivers() {
     let mut vm = new_storage_test_vm("https://event-modifiers.test/");
     let result = vm.eval(r#"
@@ -125,5 +168,32 @@ fn event_modifier_state_legacy_initializers_reset_only_when_allowed() {
   return 'ok';
 })()
 "#).expect("event modifier legacy initializer probe should run");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn event_modifier_state_accepts_cross_realm_native_receivers() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-modifiers.test/",
+        "<!doctype html><html><body></body></html>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const child = frame.contentWindow;
+  for (const name of ['MouseEvent', 'KeyboardEvent']) {
+    const local = new window[name]('event', {shiftKey: true});
+    const foreign = new child[name]('event', {ctrlKey: true});
+    const localMethod = window[name].prototype.getModifierState;
+    const foreignMethod = child[name].prototype.getModifierState;
+    if (!localMethod.call(foreign, 'Control') || !foreignMethod.call(local, 'Shift')) return 'cross-realm ' + name;
+    try {foreignMethod.call({}, 'Control'); return 'accepted forged receiver';}
+    catch (error) {if (!(error instanceof child.TypeError)) return 'wrong exception realm';}
+  }
+  frame.remove();
+  return 'ok';
+})()
+"#).expect("cross-realm event modifier probe should run");
     assert_eq!(result, "ok");
 }
