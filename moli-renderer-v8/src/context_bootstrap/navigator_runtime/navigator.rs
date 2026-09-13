@@ -748,13 +748,9 @@ pub(crate) fn current_protocol_user_gesture_activation(scope: &mut v8::PinScope<
 
 fn navigator_user_activation_state_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !web_api_interfaces::UserActivation::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let active = current_protocol_user_gesture_activation(scope);
     rv.set(v8::Boolean::new(scope, active).into());
 }
