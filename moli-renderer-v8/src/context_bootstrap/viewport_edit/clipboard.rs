@@ -471,7 +471,7 @@ impl ViewportEditing {
             &editor,
             existing.as_ref().map(|state| &state.marked),
             text,
-            TextEditInputType::InsertFromPaste,
+            TextEditInputType::InsertFromViewportPaste,
         );
         if applied {
             ControlHistory::record_replacement(unsafe { &mut *host }, editor, existing.as_ref());

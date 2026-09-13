@@ -237,11 +237,10 @@ fn native_source_element<'s>(
     )
 }
 
-#[cfg(feature = "molio")]
 pub fn construct_native_clipboard_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,
-    clipboard_data: v8::Local<'s, v8::Object>,
+    data: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let init = ClipboardInit {
         base: EventInit {
@@ -249,7 +248,7 @@ pub fn construct_native_clipboard_event<'s>(
             cancelable: true,
             composed: true,
         },
-        clipboard_data: Some(clipboard_data),
+        clipboard_data: Some(data),
     };
     construct_trusted_subclass(
         scope,

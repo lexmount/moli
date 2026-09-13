@@ -1,5 +1,7 @@
 mod constructors;
 mod dispatch;
+#[cfg(feature = "devtools")]
+pub(crate) use self::constructors::construct_clipboard_event;
 
 pub(crate) use self::constructors::ClickEventSource;
 pub(super) use self::constructors::construct_click_event;
