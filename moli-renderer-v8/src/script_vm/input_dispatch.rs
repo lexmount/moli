@@ -52,7 +52,8 @@ use crate::native_bridge::element::{
     construct_simple_event, construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_click_event, dispatch_public_event,
     input_surface_hit_test, input_target_in_document, is_disabled_form_control,
-    observable_input_hit_test, perform_auxiliary_link_default_action, perform_drop_default_action,
+    observable_input_hit_test, perform_auxiliary_link_default_action,
+    perform_clipboard_key_default_action, perform_drop_default_action,
     perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action,
     perform_mouse_focus_default_action, perform_scrollbar_scroll_default_action,
     perform_text_input, perform_wheel_scroll_default_action, replace_contenteditable_selection,
@@ -80,6 +81,14 @@ fn related_target_value<'s>(
     handle: Option<DomHandle>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     node_wrapper_from_handle(scope, handle?).map(Into::into)
+}
+
+#[derive(Clone, Copy)]
+enum KeyDefaultAction<'a> {
+    Raw,
+    InsertText(&'a str),
+    #[cfg(feature = "molio")]
+    ViewportClipboard,
 }
 
 /// Native input arrives in root viewport coordinates. The headless input
@@ -3011,6 +3020,51 @@ impl ScriptVm {
         should_insert_text: bool,
         location: u32,
     ) -> Result<RendererInputDispatchOutcome> {
+        let action = if should_insert_text {
+            KeyDefaultAction::InsertText(text)
+        } else {
+            KeyDefaultAction::Raw
+        };
+        self.dispatch_key_event_with_default(
+            event_name,
+            key,
+            code,
+            modifiers,
+            auto_repeat,
+            location,
+            action,
+        )
+    }
+
+    #[cfg(feature = "molio")]
+    pub(crate) fn dispatch_viewport_clipboard_keydown(
+        &mut self,
+        key: &str,
+        code: &str,
+        modifiers: u8,
+        repeat: bool,
+    ) -> Result<RendererInputDispatchOutcome> {
+        self.dispatch_key_event_with_default(
+            "keydown",
+            key,
+            code,
+            modifiers,
+            repeat,
+            0,
+            KeyDefaultAction::ViewportClipboard,
+        )
+    }
+
+    fn dispatch_key_event_with_default(
+        &mut self,
+        event_name: &str,
+        key: &str,
+        code: &str,
+        modifiers: u8,
+        auto_repeat: bool,
+        location: u32,
+        action: KeyDefaultAction<'_>,
+    ) -> Result<RendererInputDispatchOutcome> {
         if event_name == "keypress" && self.suppress_next_keypress_after_canceled_raw_keydown {
             self.suppress_next_keypress_after_canceled_raw_keydown = false;
             return Ok(input_dispatch_outcome(false));
@@ -3076,7 +3130,7 @@ impl ScriptVm {
             };
             let dispatched = dispatch_public_event(scope, runtime_ptr, handle, event);
             if !dispatched.allows_default() {
-                if event_name == "keydown" && !should_insert_text {
+                if event_name == "keydown" && matches!(action, KeyDefaultAction::Raw) {
                     canceled_raw_keydown.set(true);
                 }
                 return Ok(input_dispatch_outcome(false));
@@ -3086,9 +3140,24 @@ impl ScriptVm {
                 crate::context_bootstrap::process_close_watchers(scope, context);
             }
 
+            let (should_insert_text, text) = match action {
+                KeyDefaultAction::Raw => (false, ""),
+                KeyDefaultAction::InsertText(text) => (true, text),
+                // The viewport runs the clipboard action once, after the keydown
+                // checkpoint, using the live selection and platform clipboard.
+                #[cfg(feature = "molio")]
+                KeyDefaultAction::ViewportClipboard => return Ok(input_dispatch_outcome(true)),
+            };
+
             // Combined keydown/text input includes a cancelable keypress before
             // editing. Callback cleanup checkpoints between native listeners;
             // an explicit char command must not emit keypress twice.
+            if event_name == "keydown"
+                && let Some(handled) =
+                    perform_clipboard_key_default_action(scope, runtime_ptr, &key_lower, modifiers)
+            {
+                return Ok(input_dispatch_outcome(handled));
+            }
             let handle = if event_name == "keydown" && should_insert_text && !text.is_empty() {
                 // Like Blink's KeyboardEventManager, resolve focus again after
                 // keydown listeners before targeting the character event.
