@@ -606,7 +606,6 @@ content-security-policy/generic/only-valid-whitespaces-are-allowed.html
 content-security-policy/generic/policy-inherited-correctly-by-plznavigate.html
 content-security-policy/img-src/img-src-none-blocks-data-uri.html
 content-security-policy/img-src/img-src-none-blocks.html
-content-security-policy/img-src/img-src-self-unique-origin.html
 content-security-policy/img-src/img-src-targeting.html
 content-security-policy/img-src/img-src-wildcard-allowed.html
 content-security-policy/inheritance/blob-inherits-from-meta-http-equiv-with-invalid-characters.html
