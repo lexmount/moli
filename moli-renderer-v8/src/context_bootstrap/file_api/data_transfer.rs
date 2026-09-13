@@ -30,6 +30,14 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 pub(crate) use moli_file_api::data_transfer::DragDataStoreMode;
 
+#[cfg(feature = "devtools")]
+mod clipboard;
+#[cfg(feature = "devtools")]
+pub(crate) use clipboard::{
+    build_clipboard_data_transfer, clipboard_data_transfer_contents,
+    disable_clipboard_data_transfer,
+};
+
 const DATA_TRANSFER_FILES_SLOT: &str = "__lmDataTransferFiles";
 const DATA_TRANSFER_ITEMS_SLOT: &str = "__lmDataTransferItems";
 const DATA_TRANSFER_TYPES_SLOT: &str = "__lmDataTransferTypes";
@@ -37,6 +45,7 @@ const DATA_TRANSFER_DROP_EFFECT_SLOT: &str = "__lmDataTransferDropEffect";
 const DATA_TRANSFER_EFFECT_ALLOWED_SLOT: &str = "__lmDataTransferEffectAllowed";
 const DATA_TRANSFER_STORE_SLOT: &str = "__lmDataTransferStore";
 const DATA_TRANSFER_STORE_ITEMS_SLOT: &str = "__lmDragDataStoreItems";
+const DATA_TRANSFER_CLIPBOARD_SLOT: &str = "__lmDataTransferClipboard";
 const DATA_TRANSFER_MODE_SLOT: &str = "__lmDataTransferMode";
 const DATA_TRANSFER_ITEM_LIST_ARRAY_SLOT: &str = "__lmDataTransferItemArray";
 const DATA_TRANSFER_ITEM_LIST_OWNER_SLOT: &str = "__lmDataTransferOwner";
@@ -63,6 +72,8 @@ struct DataTransferObjectDeclaration<'s> {
     effect_allowed: &'static str,
     #[webapi(slot = DATA_TRANSFER_MODE_SLOT, constructor_default = 0.0)]
     mode: f64,
+    #[webapi(slot = DATA_TRANSFER_CLIPBOARD_SLOT, init = false)]
+    clipboard: (),
 }
 
 fn data_transfer_mode<'s>(
@@ -259,6 +270,14 @@ fn private_number_property<'s>(
     slot: &'static str,
 ) -> Option<f64> {
     get_private_value(scope, object, slot)?.number_value(scope)
+}
+
+fn private_bool_property<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    slot: &'static str,
+) -> Option<bool> {
+    get_private_value(scope, object, slot).map(|value| value.boolean_value(scope))
 }
 
 fn private_property_as_array<'s>(
@@ -1020,7 +1039,12 @@ fn data_transfer_drop_effect_setter<'s>(
             return;
         }
     };
-    native_set_drag_drop_effect(scope, instance.target(), &value);
+    if data_transfer_mode(scope, instance.target()) != DragDataStoreMode::Disabled
+        && !private_bool_property(scope, instance.target(), DATA_TRANSFER_CLIPBOARD_SLOT)
+            .unwrap_or(false)
+    {
+        native_set_drag_drop_effect(scope, instance.target(), &value);
+    }
 }
 
 fn data_transfer_effect_allowed_getter<'s>(
@@ -1053,7 +1077,10 @@ fn data_transfer_effect_allowed_setter<'s>(
             return;
         }
     };
-    if valid_effect_allowed(&value) && data_transfer_mode(scope, instance.target()).can_write_data()
+    if valid_effect_allowed(&value)
+        && data_transfer_mode(scope, instance.target()).can_write_data()
+        && !private_bool_property(scope, instance.target(), DATA_TRANSFER_CLIPBOARD_SLOT)
+            .unwrap_or(false)
     {
         set_private_string(
             scope,

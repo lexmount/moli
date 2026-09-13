@@ -586,8 +586,9 @@ impl PageVm {
                 repeat,
             } = &input.source
         {
-            let outcome =
-                self.dispatch_key_event("keydown", key, code, "", *modifiers, *repeat, false, 0)?;
+            let outcome = self
+                .vm_mut()
+                .dispatch_viewport_clipboard_keydown(key, code, *modifiers, *repeat)?;
             allowed = outcome.handled;
             pending_download = outcome.pending_download;
         }
