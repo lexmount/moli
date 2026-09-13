@@ -127,3 +127,30 @@ fn event_modifier_state_legacy_initializers_reset_only_when_allowed() {
 "#).expect("event modifier legacy initializer probe should run");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn event_modifier_state_accepts_cross_realm_native_receivers() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-modifiers.test/",
+        "<!doctype html><html><body></body></html>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const child = frame.contentWindow;
+  for (const name of ['MouseEvent', 'KeyboardEvent']) {
+    const local = new window[name]('event', {shiftKey: true});
+    const foreign = new child[name]('event', {ctrlKey: true});
+    const localMethod = window[name].prototype.getModifierState;
+    const foreignMethod = child[name].prototype.getModifierState;
+    if (!localMethod.call(foreign, 'Control') || !foreignMethod.call(local, 'Shift')) return 'cross-realm ' + name;
+    try {foreignMethod.call({}, 'Control'); return 'accepted forged receiver';}
+    catch (error) {if (!(error instanceof child.TypeError)) return 'wrong exception realm';}
+  }
+  frame.remove();
+  return 'ok';
+})()
+"#).expect("cross-realm event modifier probe should run");
+    assert_eq!(result, "ok");
+}
