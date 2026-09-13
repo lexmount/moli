@@ -895,6 +895,17 @@ impl PageScriptHost {
         crate::web_api_interfaces::Window::DESCRIPTOR
             .initialize(scope, window)
             .ok()?;
+        let user_activation = crate::context_bootstrap::ensure_intrinsic_interface_constructor(
+            scope,
+            "UserActivation",
+        )
+        .ok()?;
+        define_non_enumerable_static_property(
+            scope,
+            window,
+            "UserActivation",
+            user_activation.into(),
+        );
         // A lightweight popup shares the opener's V8 realm and exposes the
         // constructors used by its native callbacks and style declarations.
         for name in ["DOMException", "CSSStyleDeclaration", "CSSStyleProperties"] {
@@ -946,18 +957,6 @@ impl PageScriptHost {
         } else {
             let opener = v8::null(scope);
             set_private_value(scope, window, LIGHTWEIGHT_POPUP_OPENER_SLOT, opener.into());
-        }
-        if let Ok(navigator) =
-            crate::context_bootstrap::build_lightweight_popup_window_navigator_object(
-                scope, popup_id,
-            )
-        {
-            set_object_slot(scope, window, "navigator", navigator.into());
-            if let Err(error) = crate::context_bootstrap::install_lightweight_popup_legacy_objects(
-                scope, window, navigator,
-            ) {
-                tracing::warn!(%error, "failed to initialize popup legacy Window objects");
-            }
         }
         let _ = install_storage_aliases_for_window(scope, window);
         initialize_simple_event_target(scope, window);
@@ -1069,6 +1068,7 @@ impl PageScriptHost {
                 creator_resource_authority,
             ),
         );
+        self.refresh_lightweight_popup_navigator(scope, popup_id, window);
         self.refresh_lightweight_popup_indexed_db_factory(scope, popup_id, window);
         if matches!(initial_url.scheme(), "http" | "https") {
             let _ = self.register_or_update_service_worker_popup_client(
@@ -2272,6 +2272,7 @@ impl PageScriptHost {
         }
         if let Some(retired_local_window_id) = transition.retired_local_window_id {
             self.retire_lightweight_popup_local_window(popup_id, retired_local_window_id);
+            self.refresh_lightweight_popup_navigator(scope, popup_id, window);
         }
         self.refresh_lightweight_popup_indexed_db_factory(scope, popup_id, window);
         tracing::debug!(
@@ -2363,6 +2364,26 @@ impl PageScriptHost {
             retired_window_message_count,
             "retired lightweight popup runtime objects with LocalWindow"
         );
+    }
+
+    fn refresh_lightweight_popup_navigator<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        popup_id: u64,
+        window: v8::Local<'s, v8::Object>,
+    ) {
+        if let Ok(navigator) =
+            crate::context_bootstrap::build_lightweight_popup_window_navigator_object(
+                scope, popup_id,
+            )
+        {
+            set_object_slot(scope, window, "navigator", navigator.into());
+            if let Err(error) = crate::context_bootstrap::install_lightweight_popup_legacy_objects(
+                scope, window, navigator,
+            ) {
+                tracing::warn!(%error, "failed to initialize popup legacy Window objects");
+            }
+        }
     }
 
     fn refresh_lightweight_popup_indexed_db_factory<'s>(
