@@ -30,7 +30,7 @@ use super::media_capabilities::{
 use super::media_devices::{build_media_devices_object, install_media_devices_template_bindings};
 use super::navigator_subobjects::{NavigatorSubobject, ensure_navigator_subobject};
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::{OwnerDispatchScope, PageScriptHost, WindowExecutionContextOwner};
+use crate::native_bridge::OwnerDispatchScope;
 use crate::util::{
     callback_data_index_value, callback_data_item, get_private_value, serialize_v8_array,
     set_private_value, throw_type_error,
@@ -460,16 +460,6 @@ fn service_worker_start_messages_callback(
     // Window clients already admit Service Worker messages to their Page task queue.
 }
 
-#[derive(Default, WebApiObject)]
-#[webapi(interface = web_api_interfaces::UserActivation)]
-struct UserActivationObjectDeclaration {
-    #[webapi(accessor_property, getter = navigator_user_activation_is_active_getter_callback, enumerable)]
-    is_active: (),
-
-    #[webapi(accessor_property, getter = navigator_user_activation_has_been_active_getter_callback, enumerable)]
-    has_been_active: (),
-}
-
 #[derive(WebApiObject)]
 #[webapi(plain, scope_lifetime = 'scope)]
 struct WindowNavigatorBackingDeclaration<'scope, 'profile> {
@@ -757,51 +747,9 @@ pub(in crate::context_bootstrap) fn navigator_has_sticky_activation<'s>(
     navigator: v8::Local<'s, v8::Object>,
 ) -> bool {
     navigator_runtime_data_object(scope, navigator)
-        .and_then(|backing| user_activation_owner(scope, backing))
-        .is_some_and(|(host, owner)| unsafe { &*host }.window_has_been_active(owner))
-}
-
-/// Navigator backing objects and their UserActivation wrappers share a Window owner.
-fn user_activation_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<(*mut PageScriptHost, WindowExecutionContextOwner)> {
-    let context = receiver.get_creation_context(scope)?;
-    let host_ptr = crate::util::context_host_ptr_from_context_slot(context)?;
-    let host = unsafe { &*host_ptr };
-    let (_, owner_popup) = navigator_backing_owner(scope, receiver);
-    let owner = match owner_popup {
-        // Lightweight popups share the opener's V8 realm and keep their Navigator.
-        Some(popup_id) => host
-            .current_window_execution_context_owner(OwnerDispatchScope::LightweightPopup(popup_id)),
-        // Navigator subobjects are created in the original Navigator's realm,
-        // including when first accessed after an iframe navigation.
-        None => host
-            .window_execution_context_identity_for_access_check(context)
-            .map(|identity| identity.owner()),
-    }?;
-    Some((host_ptr, owner))
-}
-
-fn navigator_user_activation_is_active_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let active = user_activation_owner(scope, args.this()).is_some_and(|(host_ptr, owner)| {
-        unsafe { &*host_ptr }.window_has_transient_user_activation(owner)
-    });
-    rv.set(v8::Boolean::new(scope, active).into());
-}
-
-fn navigator_user_activation_has_been_active_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let active = user_activation_owner(scope, args.this())
-        .is_some_and(|(host_ptr, owner)| unsafe { &*host_ptr }.window_has_been_active(owner));
-    rv.set(v8::Boolean::new(scope, active).into());
+        .and_then(|backing| super::user_activation::associated_user_activation(scope, backing).ok())
+        .and_then(|activation| super::user_activation::activation_state(scope, activation))
+        .is_some_and(|(_, sticky)| sticky)
 }
 
 fn navigator_connection_save_data_getter_callback<'s>(
@@ -877,6 +825,11 @@ pub(in crate::context_bootstrap) fn install_navigator_template_bindings<'s>(
     install_media_capabilities_template_bindings(scope, template, interface_name);
     super::credentials::install(scope, template, interface_name);
     super::media_session::install(scope, template, interface_name);
+    super::user_activation::install_user_activation_template_bindings(
+        scope,
+        template,
+        interface_name,
+    );
     let prototype = template.prototype_template(scope);
     match interface_name {
         "MediaDevices" | "MediaDeviceInfo" | "InputDeviceInfo" => {
@@ -1017,17 +970,6 @@ pub(in crate::context_bootstrap) fn service_worker_owner_token_value<'s>(
         .unwrap_or_else(|| v8::undefined(scope).into())
 }
 
-fn build_user_activation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner_popup: Option<u64>,
-) -> Result<v8::Local<'s, v8::Object>> {
-    let activation = UserActivationObjectDeclaration::default()
-        .bind(scope)
-        .map_err(|error| anyhow!("failed to bind UserActivation object: {error}"))?;
-    set_navigator_storage_owner(scope, activation, None, owner_popup);
-    Ok(activation)
-}
-
 fn build_navigator_plugin_collection_subobject<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     backing: v8::Local<'s, v8::Object>,
@@ -1096,7 +1038,9 @@ pub(super) fn build_lazy_navigator_subobject_in_current_realm<'s>(
         NavigatorSubobject::MediaSession => {
             super::media_session::build(scope, backing, owner_child, owner_popup)?.into()
         }
-        NavigatorSubobject::UserActivation => build_user_activation(scope, owner_popup)?.into(),
+        NavigatorSubobject::UserActivation => {
+            super::user_activation::associated_user_activation(scope, backing)?.into()
+        }
         NavigatorSubobject::StorageBuckets => {
             build_storage_bucket_manager(scope, owner_child, owner_popup)?.into()
         }
@@ -1281,12 +1225,19 @@ fn build_window_navigator_backing_for_owner<'s>(
     }
     .bind(scope)
     .map_err(|error| anyhow!("failed to bind Navigator backing object: {error}"))
-    .inspect(|&backing| {
+    .and_then(|backing| {
+        super::user_activation::bind_navigator_user_activation(
+            scope,
+            backing,
+            owner_child,
+            owner_popup,
+        )?;
         set_navigator_identity_profile(scope, backing, &identity);
         set_navigator_storage_owner(scope, backing, owner_child, owner_popup);
         if let Some(languages) = v8_string(scope, &identity.languages().join(",")) {
             set_private_value(scope, backing, NAVIGATOR_LANGUAGES_SLOT, languages.into());
         }
+        Ok(backing)
     })
 }
 

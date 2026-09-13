@@ -1,17 +1,26 @@
 use super::{OwnerDispatchScope, PageScriptHost, WindowExecutionContextOwner};
+use crate::native_bridge::WindowUserActivationState;
+use std::rc::Rc;
 
 /// Trusted input keeps transient activation alive for this long.
 const TRANSIENT_ACTIVATION_MICROS: u64 = 5_000_000;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct UserActivationState {
-    has_been_active: bool,
-    transient_until_micros: Option<u64>,
+    window: Rc<WindowUserActivationState>,
     history_action_active: bool,
 }
 
+impl UserActivationState {
+    fn new(owner: WindowExecutionContextOwner) -> Self {
+        Self {
+            window: Rc::new(WindowUserActivationState::for_owner(owner)),
+            history_action_active: false,
+        }
+    }
+}
+
 impl PageScriptHost {
-    #[cfg(feature = "devtools")]
+    #[cfg(any(feature = "devtools", test))]
     pub(crate) fn notify_input_user_activation(&mut self, handle: super::DomHandle) {
         if let Some(source) = self.owner_dispatch_scope_for_node(handle) {
             self.notify_user_activation(source);
@@ -41,9 +50,11 @@ impl PageScriptHost {
                             .is_some_and(|target_origin| origin.is_same_origin(&target_origin))
                     }));
             if notify && let Some(owner) = self.current_window_execution_context_owner(target) {
-                let state = self.user_activations.entry(owner).or_default();
-                state.has_been_active = true;
-                state.transient_until_micros = Some(deadline);
+                let state = self
+                    .user_activations
+                    .entry(owner)
+                    .or_insert_with(|| UserActivationState::new(owner));
+                state.window.notify(deadline);
                 state.history_action_active = true;
                 self.notify_close_watcher_activation(owner);
             }
@@ -56,13 +67,13 @@ impl PageScriptHost {
     ) -> bool {
         self.user_activations
             .get(&owner)
-            .is_some_and(|state| state.has_transient_activation())
+            .is_some_and(|state| state.window.state().0)
     }
 
     pub(crate) fn window_has_been_active(&self, owner: WindowExecutionContextOwner) -> bool {
         self.user_activations
             .get(&owner)
-            .is_some_and(|state| state.has_been_active)
+            .is_some_and(|state| state.window.state().1)
     }
 
     pub(crate) fn scope_has_transient_user_activation(&self, source: OwnerDispatchScope) -> bool {
@@ -84,9 +95,40 @@ impl PageScriptHost {
                 continue;
             };
             if let Some(state) = self.user_activations.get_mut(&owner) {
-                state.transient_until_micros = None;
+                state.window.consume_transient();
             }
         }
+    }
+
+    pub(crate) fn retain_window_user_activation_state(
+        &mut self,
+        source: OwnerDispatchScope,
+    ) -> Option<Rc<WindowUserActivationState>> {
+        let owner = self.current_window_execution_context_owner(source)?;
+        Some(
+            self.user_activations
+                .entry(owner)
+                .or_insert_with(|| UserActivationState::new(owner))
+                .window
+                .clone(),
+        )
+    }
+
+    pub(crate) fn retained_window_user_activation(
+        &self,
+        window: &Rc<WindowUserActivationState>,
+    ) -> (bool, bool) {
+        let Some(owner) = window.owner().filter(|owner| {
+            self.user_activations
+                .get(owner)
+                .is_some_and(|state| Rc::ptr_eq(&state.window, window))
+        }) else {
+            return window.state();
+        };
+        (
+            self.window_has_transient_user_activation(owner),
+            self.window_has_been_active(owner),
+        )
     }
 
     pub(super) fn window_has_history_action_activation(
@@ -157,12 +199,6 @@ impl PageScriptHost {
     }
 }
 
-impl UserActivationState {
-    fn has_transient_activation(&self) -> bool {
-        self.transient_until_micros
-            .is_some_and(|until| until > moli_time::monotonic_timestamp_micros())
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -170,17 +206,12 @@ mod tests {
 
     #[test]
     fn transient_activation_follows_its_deadline_and_sticky_activation_survives() {
-        let mut state = UserActivationState::default();
-        assert!(!state.has_transient_activation());
-        assert!(!state.has_been_active);
-
-        state.has_been_active = true;
-        state.transient_until_micros = Some(moli_time::monotonic_timestamp_micros());
-        assert!(!state.has_transient_activation());
-        assert!(state.has_been_active);
-
-        state.transient_until_micros =
-            Some(moli_time::monotonic_timestamp_micros() + TRANSIENT_ACTIVATION_MICROS);
-        assert!(state.has_transient_activation());
+        let state = WindowUserActivationState::default();
+        assert_eq!(state.state(), (false, false));
+        let now = moli_time::monotonic_timestamp_micros();
+        state.notify(now);
+        assert_eq!(state.state(), (false, true));
+        state.notify(now + TRANSIENT_ACTIVATION_MICROS);
+        assert_eq!(state.state(), (true, true));
     }
 }
