@@ -61,6 +61,7 @@ async fn child_parser_module_roots_compile_binary_wasm_responses() {
             // Generic parse-error caching is tracked separately in #1356.
             ("/mime-only", "application/wasm", vec![0, 97, 115, 109, 1, 0, 0, 0], "load"),
             ("/actually-js.wasm", "text/javascript", b"export const value = 1;".to_vec(), "load"),
+            ("/invalid.wasm", "application/wasm", vec![0], "CompileError:true|load"),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let base_url = format!("http://{}", listener.local_addr()?);
@@ -88,7 +89,8 @@ async fn child_parser_module_roots_compile_binary_wasm_responses() {
                 globalThis.__wasmRootEvents = [];
                 const child = document.getElementById('wasm-child').contentWindow;
                 child.addEventListener('error', event => {
-                    __wasmRootEvents.push(event.error.name);
+                    __wasmRootEvents.push(event.error.name + ':' +
+                        (event.error.constructor === child.WebAssembly.CompileError));
                     event.preventDefault();
                 });
                 const script = child.document.querySelector('script');
