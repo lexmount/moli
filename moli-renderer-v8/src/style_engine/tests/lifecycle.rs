@@ -658,9 +658,9 @@ fn linked_owner_binding_changes_only_on_explicit_install() {
     engine.invalidate_for_mutations(&host, &style_effects, &media);
 
     assert_eq!(
-        linked_source_text(&engine, &host, link),
-        None,
-        "the old loaded stylesheet must not remain bound after href changes"
+        linked_source_text(&engine, &host, link).as_deref(),
+        Some(".old { color: red; }"),
+        "the loaded stylesheet remains bound while the new href is pending"
     );
 
     engine.record_stylesheet_source_for_url_for_document_for_test(
@@ -669,9 +669,9 @@ fn linked_owner_binding_changes_only_on_explicit_install() {
         StyloStylesheetSource::new(".new { color: blue; }".into(), new_url.clone()),
     );
     assert_eq!(
-        linked_source_text(&engine, &host, link),
-        None,
-        "recording a resource by URL must not infer an owner binding from live href"
+        linked_source_text(&engine, &host, link).as_deref(),
+        Some(".old { color: red; }"),
+        "recording a resource by URL must not replace the pending owner's sheet"
     );
     assert!(engine.install_recorded_linked_stylesheet_source_for_test(&host, link, &new_url,));
     assert_eq!(
