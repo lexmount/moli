@@ -30,6 +30,8 @@ Moli extensions:
 - `src/context_ext.cc` exposes backup-incumbent-context scopes, cached getter
   templates and receiver access checks. Global detachment and context disposal
   use the upstream bindings.
+- `src/function_ext.cc` exposes bound-function targets so Moli can resolve the
+  function realm through mixed bound-function and Proxy chains.
 - `src/inspector_context_ext.cc` and `src/inspector_session_ext.cc` expose the
   inspector context/session operations required by Moli's CDP implementation.
   Keep the session state vector opaque. The archive's CRDTP helpers own its
