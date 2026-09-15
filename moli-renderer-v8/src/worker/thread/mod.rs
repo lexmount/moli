@@ -192,6 +192,7 @@ pub(crate) struct WorkerSpawnOptions {
         Option<crate::context_bootstrap::RuntimeMessageSourceSecurity>,
     pub(crate) service_worker_runtime: Option<ServiceWorkerRuntimeService>,
     pub(crate) service_worker_script_resources: Vec<WorkerScriptResource>,
+    pub(crate) service_worker_updated_script_resources: crate::worker::WorkerScriptUpdateResources,
     pub(crate) service_worker_can_import_new_scripts: bool,
     pub(crate) reserved_service_worker_client_id: Option<ServiceWorkerClientId>,
     pub(crate) indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
@@ -373,6 +374,7 @@ impl WorkerSpawnOptions {
             creator_message_security: None,
             service_worker_runtime: None,
             service_worker_script_resources: Vec::new(),
+            service_worker_updated_script_resources: Default::default(),
             service_worker_can_import_new_scripts: true,
             reserved_service_worker_client_id: None,
             indexed_db_manager: None,
@@ -549,6 +551,15 @@ impl WorkerSpawnOptions {
         self.creator_storage_key = Some(storage_key);
         self
     }
+
+    pub(crate) fn with_service_worker_updated_script_resources(
+        mut self,
+        resources: crate::worker::WorkerScriptUpdateResources,
+    ) -> Self {
+        self.service_worker_updated_script_resources = resources;
+        self
+    }
+
 
     pub(crate) fn with_service_worker_runtime(
         mut self,
@@ -1427,6 +1438,7 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
         creator_message_security,
         service_worker_runtime,
         service_worker_script_resources,
+        service_worker_updated_script_resources,
         service_worker_can_import_new_scripts,
         reserved_service_worker_client_id,
         indexed_db_manager,
@@ -1487,6 +1499,7 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
                 creator_message_security,
                 service_worker_runtime,
                 service_worker_script_resources,
+                service_worker_updated_script_resources,
                 service_worker_can_import_new_scripts,
                 reserved_service_worker_client_id,
                 indexed_db_manager,
@@ -1626,6 +1639,7 @@ async fn worker_main(
     creator_message_security: Option<crate::context_bootstrap::RuntimeMessageSourceSecurity>,
     service_worker_runtime: Option<ServiceWorkerRuntimeService>,
     service_worker_script_resources: Vec<WorkerScriptResource>,
+    service_worker_updated_script_resources: crate::worker::WorkerScriptUpdateResources,
     service_worker_can_import_new_scripts: bool,
     reserved_service_worker_client_id: Option<ServiceWorkerClientId>,
     indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
@@ -1789,6 +1803,7 @@ async fn worker_main(
             .into_iter()
             .map(|resource| (resource.request_url.clone(), resource))
             .collect(),
+        service_worker_updated_script_resources,
         service_worker_can_import_new_scripts,
         referrer_policy,
         module_static_import_origin,
@@ -2520,6 +2535,20 @@ async fn worker_main(
                     result,
                     drain_service_worker_clients_open_window_result,
                 );
+            }
+            WorkerLoopWake::Message(Some(WorkerMessage::ServiceWorkerRegistrationUpdateFound)) => {
+                if pending_module_bootstrap.is_some() {
+                    pending_bootstrap_messages
+                        .push_back(WorkerMessage::ServiceWorkerRegistrationUpdateFound);
+                    continue;
+                }
+                let scope = pin!(v8::HandleScope::new(worker_isolate.worker_isolate_mut()));
+                let scope = &mut scope.init();
+                let ctx = v8::Local::new(scope, &context);
+                let scope = &mut v8::ContextScope::new(scope, ctx);
+                super::global_scope::dispatch_service_worker_registration_update_found(scope);
+                perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+                drain_worker_dynamic_module_imports(scope, &state, &module_graph_fetch_tx);
             }
             WorkerLoopWake::Message(Some(
                 WorkerMessage::ServiceWorkerRegistrationUpdateResult(result),

@@ -649,6 +649,7 @@ impl ServiceWorkerRuntimeService {
         };
         let update_check_params = ServiceWorkerScriptUpdateCheckParams {
             main_script: load_params,
+            script_kind: queued_job.script_kind,
             newest_main_body_sha256: newest_body_sha256.clone(),
             imported_scripts,
             imported_script_cache_mode: imported_script_update_check_cache_mode(

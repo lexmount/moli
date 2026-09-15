@@ -132,6 +132,8 @@ pub(crate) enum WorkerMessage {
     ServiceWorkerPeriodicSyncEvent(Box<ServiceWorkerPeriodicSyncEvent>),
     /// Dispatch `navigator.serviceWorker` `controllerchange` in this worker client.
     ServiceWorkerControllerChange,
+    /// Dispatch updatefound on the original registration in this service worker realm.
+    ServiceWorkerRegistrationUpdateFound,
     /// Resolve a Service Worker `SyncManager.register()` request in the worker.
     ServiceWorkerSyncRegistrationResult(ServiceWorkerSyncRegistrationResult),
     /// Resolve a Service Worker `SyncManager.getTags()` request in the worker.
@@ -800,6 +802,12 @@ impl WorkerHandle {
         let _ = self
             .tx
             .send(WorkerMessage::ServiceWorkerLifecycleEvent(Box::new(event)));
+    }
+
+    pub(crate) fn dispatch_service_worker_registration_update_found(&self) {
+        let _ = self
+            .tx
+            .send(WorkerMessage::ServiceWorkerRegistrationUpdateFound);
     }
 
     pub(crate) fn dispatch_service_worker_fetch_event(&self, event: ServiceWorkerFetchEvent) {

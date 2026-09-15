@@ -88,6 +88,8 @@ pub(crate) struct WorkerGlobalState {
     /// Version-specific classic ServiceWorker script resources.
     pub(in crate::worker) service_worker_script_resources:
         HashMap<Url, crate::worker::WorkerScriptResource>,
+    pub(in crate::worker) service_worker_updated_script_resources:
+        crate::worker::WorkerScriptUpdateResources,
     pub(in crate::worker) service_worker_can_import_new_scripts: bool,
     /// Referrer policy parsed from the top-level worker script response.
     pub(in crate::worker) referrer_policy: Option<String>,
