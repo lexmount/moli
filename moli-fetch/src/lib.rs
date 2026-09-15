@@ -95,7 +95,7 @@ pub use request::{
     BrowserNavigationRequestKind, BrowserRequestMetadata, CookieHeaderPolicy,
     NetworkObservationMode, Request, RequestAuth, RequestAuthScheme, RequestAuthTarget,
     RequestCacheMode, RequestCredentialsMode, RequestHeaderOverride, RequestLoadMetadata,
-    RequestMode, RequestOverrides, RequestPriorityHints, RequestRedirectHandling,
+    RequestMode, RequestOverrides, RequestPriorityHints, RequestRedirectCheck, RequestRedirectHandling,
     RequestRedirectMode, RequestRedirectPolicy, RequestResourceType, ResourceLoadPriority,
     ScriptFetchRequestMetadata, ScriptFetchSchedulerPriority, SubresourceRequestMetadata,
 };

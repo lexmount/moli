@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use moli_cookie_jar::{
@@ -56,6 +56,27 @@ pub enum NetworkObservationMode {
     Full,
 }
 
+type RedirectCheckCallback = dyn Fn(&Url) -> std::result::Result<(), String> + Send + Sync;
+
+/// An embedder policy checked before following a redirect, including cached
+/// redirects. A rejected target must never reach the network.
+#[derive(Clone)]
+pub struct RequestRedirectCheck(Arc<RedirectCheckCallback>);
+
+impl RequestRedirectCheck {
+    pub fn new(
+        check: impl Fn(&Url) -> std::result::Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(check))
+    }
+}
+
+impl std::fmt::Debug for RequestRedirectCheck {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RequestRedirectCheck")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Request {
     pub url: Url,
@@ -111,6 +132,7 @@ pub struct Request {
     pub(crate) prefers_dark_color_scheme: bool,
     redirect_policy: Option<RequestRedirectPolicy>,
     upload_observer: Option<crate::UploadObserver>,
+    redirect_check: Option<RequestRedirectCheck>,
 }
 
 /// Request-owned admission check, run before following each redirect target.
@@ -687,6 +709,7 @@ impl Request {
             prefers_dark_color_scheme: false,
             redirect_policy: None,
             upload_observer: None,
+            redirect_check: None,
         })
     }
 
@@ -732,6 +755,7 @@ impl Request {
             prefers_dark_color_scheme: false,
             redirect_policy: None,
             upload_observer: None,
+            redirect_check: None,
         }
     }
 
@@ -810,6 +834,7 @@ impl Request {
             prefers_dark_color_scheme: false,
             redirect_policy: None,
             upload_observer: None,
+            redirect_check: None,
         }
     }
 
@@ -1110,6 +1135,19 @@ impl Request {
     pub fn with_upload_observer(mut self, observer: crate::UploadObserver) -> Self {
         self.upload_observer = Some(observer);
         self
+    }
+
+    pub fn with_redirect_check(mut self, check: RequestRedirectCheck) -> Self {
+        self.redirect_check = Some(check);
+        self
+    }
+
+    /// Browser redirect loops call this when the transport fetches one hop at
+    /// a time. Automatically followed transport requests perform the same check.
+    pub fn check_redirect_target(&self, next_url: &Url) -> std::result::Result<(), String> {
+        self.redirect_check
+            .as_ref()
+            .map_or(Ok(()), |check| (check.0)(next_url))
     }
 
     pub fn upload_observer(&self) -> Option<&crate::UploadObserver> {
@@ -1496,7 +1534,7 @@ impl Request {
         self.redirect_chain.push(redirect);
     }
 
-    /// Follows an authorized redirect without rebuilding the Fetch request.
+    /// Checks and follows a redirect without rebuilding the Fetch request.
     pub fn follow_redirect(&mut self, redirect: RedirectInfo) -> Result<()> {
         self.follow_redirect_with_web_security(redirect, false)
     }
@@ -1507,6 +1545,8 @@ impl Request {
         redirect: RedirectInfo,
         disabled: bool,
     ) -> Result<()> {
+        self.check_redirect_target(&redirect.to_url)
+            .map_err(anyhow::Error::msg)?;
         if !disabled {
             self.validate_request_mode_for_url(&redirect.to_url)?;
         }
