@@ -1,7 +1,7 @@
 //! Nested worker ownership, creation snapshots and parent event delivery.
 
+use crate::content_security_policy::ContentSecurityPolicy;
 use crate::diagnostics::ErrorReportOutcome;
-use crate::worker::WorkerScriptCsp;
 use crate::worker::handle::{
     WorkerErrorPhase, WorkerErrorReport, WorkerMessage, WorkerToParentMessage,
 };
@@ -11,6 +11,7 @@ use super::*;
 pub(crate) struct NestedWorkerContext {
     pub(crate) interception_context:
         Option<crate::network::interception_output::ResourceInterceptionContext>,
+    pub(crate) worker_id: DedicatedWorkerId,
     pub(crate) base_url: Url,
     pub(crate) loader: crate::network::context::WorkerResourceLoader,
     pub(crate) worker_context_runtime: crate::runtime::RendererWorkerContextRuntime,
@@ -23,7 +24,10 @@ pub(crate) struct NestedWorkerContext {
     pub(crate) creator_message_security: crate::context_bootstrap::RuntimeMessageSourceSecurity,
     pub(crate) indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
     pub(crate) storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
-    pub(crate) creator_csp: WorkerScriptCsp,
+    pub(crate) module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
+    pub(crate) content_security_policy_snapshot:
+        crate::content_security_policy::InheritedContentSecurityPolicy,
+    pub(crate) require_trusted_types_for_script: bool,
     pub(crate) network_policy: crate::worker::handle::WorkerNetworkPolicy,
     pub(crate) policy_context: crate::types::SubresourcePolicyContext,
     pub(crate) wake_tx: mpsc::UnboundedSender<WorkerMessage>,
@@ -35,52 +39,57 @@ impl WorkerGlobalState {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         worker: v8::Local<'_, v8::Object>,
-    ) -> DedicatedWorkerId {
-        let worker_id = DedicatedWorkerId::new(self.next_nested_worker_id);
-        self.next_nested_worker_id = self
-            .next_nested_worker_id
-            .checked_add(1)
-            .expect("nested worker id space exhausted");
+        worker_id: DedicatedWorkerId,
+    ) {
         self.nested_worker_wrappers
             .insert(worker_id, v8::Global::new(scope, worker));
-        worker_id
     }
+}
 
-    pub(crate) fn nested_worker_context(&self) -> Option<NestedWorkerContext> {
-        Some(NestedWorkerContext {
-            interception_context: self.interception_context.clone(),
-            base_url: self.current_script_url.clone()?,
-            loader: self.loader.clone(),
-            worker_context_runtime: self
-                .worker_context_runtime
-                .clone()
-                .for_nested_dedicated_worker(),
-            service_worker_runtime: self.service_worker_runtime.clone(),
-            service_worker_client_id: self.service_worker_client_id,
-            storage_key_top_level_site: self.storage_key.top_level_site().to_owned(),
-            creator_storage_key: self.storage_key.clone(),
-            creator_message_security: self.message_source_security.clone(),
-            indexed_db_manager: self.indexed_db_manager.clone(),
-            storage_bucket_store: self.storage_bucket_store.clone(),
-            creator_csp: self.script_csp.clone(),
-            network_policy: crate::worker::handle::WorkerNetworkPolicy {
-                secure_context: crate::worker::WorkerSecureContextPolicy::Inherited(
-                    self.secure_context,
-                ),
-                permission_overrides: self.permission_overrides.clone(),
-                extra_http_headers: self.extra_http_headers.clone(),
-                network_offline: self.network_offline,
-                blocked_url_patterns: self.blocked_url_patterns.clone(),
-                network_partition_key: self.network_partition_key.clone(),
-                // Not tracked for nested workers yet (see K15 notes).
-                hardware_concurrency_override: None,
-            },
-            policy_context: self.policy_context,
-            wake_tx: self.worker_wake_tx.clone(),
-            closed_owner_error_tx: matches!(self.global_kind, WorkerGlobalKind::Dedicated { .. })
-                .then(|| self.parent_tx.clone()),
-        })
-    }
+pub(crate) fn reserve_nested_worker_context(
+    state: &mut WorkerGlobalState,
+) -> Option<NestedWorkerContext> {
+    let base_url = state.current_script_url.clone()?;
+    let worker_id = DedicatedWorkerId::new(state.next_nested_worker_id);
+    state.next_nested_worker_id = state
+        .next_nested_worker_id
+        .checked_add(1)
+        .expect("nested worker id space exhausted");
+    Some(NestedWorkerContext {
+        interception_context: state.interception_context.clone(),
+        worker_id,
+        base_url,
+        loader: state.loader.clone(),
+        worker_context_runtime: state.worker_context_runtime.clone().for_nested_dedicated_worker(),
+        service_worker_runtime: state.service_worker_runtime.clone(),
+        service_worker_client_id: state.service_worker_client_id,
+        storage_key_top_level_site: state.storage_key.top_level_site().to_owned(),
+        creator_storage_key: state.storage_key.clone(),
+        creator_message_security: state.message_source_security.clone(),
+        indexed_db_manager: state.indexed_db_manager.clone(),
+        storage_bucket_store: state.storage_bucket_store.clone(),
+        module_static_import_content_security_policies: state.content_security_policies.clone(),
+        content_security_policy_snapshot: content_security_policy::worker_policy_snapshot(&state),
+        require_trusted_types_for_script:
+            crate::content_security_policy::content_security_policy_requires_trusted_types_for_script(
+                &state.content_security_policies,
+            ),
+        network_policy: crate::worker::handle::WorkerNetworkPolicy {
+            secure_context: crate::worker::WorkerSecureContextPolicy::Inherited(state.secure_context),
+            permission_overrides: state.permission_overrides.clone(),
+            extra_http_headers: state.extra_http_headers.clone(),
+            network_offline: state.network_offline,
+            blocked_url_patterns: state.blocked_url_patterns.clone(),
+            network_partition_key: state.network_partition_key.clone(),
+            // Not tracked for nested workers yet (see K15 notes).
+            hardware_concurrency_override: None,
+
+        },
+        policy_context: state.policy_context,
+        wake_tx: state.worker_wake_tx.clone(),
+        closed_owner_error_tx: matches!(state.global_kind, WorkerGlobalKind::Dedicated { .. })
+            .then(|| state.parent_tx.clone()),
+    })
 }
 
 pub(in crate::worker) struct NestedWorkerDispatchResult {
@@ -190,4 +199,48 @@ pub(in crate::worker) fn dispatch_nested_worker_event(
             unhandled_error: None,
         },
     }
+}
+
+pub(crate) fn check_and_queue_nested_worker_constructor_csp(
+    scope: &mut v8::PinScope<'_, '_>,
+    request_url: &Url,
+) -> Result<(), String> {
+    let state = get_worker_state(scope)
+        .expect("nested Worker construction requires an installed worker global state");
+    let (wake_tx, report_only_violation, enforce_violation) = {
+        let state = state.borrow();
+        let protected_url = state
+            .current_script_url
+            .as_ref()
+            .expect("nested Worker construction requires a current worker script URL");
+        (
+            state.worker_wake_tx.clone(),
+            worker_content_security_policy_report_only_violation(
+                &state,
+                protected_url,
+                request_url,
+                crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerConstructor,
+            ),
+            worker_content_security_policy_violation(
+                &state,
+                protected_url,
+                request_url,
+                crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerConstructor,
+            ),
+        )
+    };
+
+    if let Some(violation) = report_only_violation {
+        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation(
+            Box::new(violation),
+        ));
+    }
+    let Some(violation) = enforce_violation else {
+        return Ok(());
+    };
+    let message = worker_content_security_policy_error_message(&violation, "Worker");
+    let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation(
+        Box::new(violation),
+    ));
+    Err(message)
 }

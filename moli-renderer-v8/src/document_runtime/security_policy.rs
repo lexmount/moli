@@ -37,6 +37,9 @@ pub(super) struct MetaCspProcessing {
     // In-flight stylesheet fetches continue to observe new deliveries for
     // this Document, including across document.open().
     delivered: SharedMetaPolicies,
+    local_worker_source: std::sync::Weak<
+        parking_lot::RwLock<crate::content_security_policy::InheritedContentSecurityPolicy>,
+    >,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,6 +97,7 @@ pub(crate) enum DocumentNavigationEmbeddingContext<'a> {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DocumentConnectPolicySnapshot {
+    policy_self_url: Option<Box<Url>>,
     enforce_policies: Vec<DocumentContentSecurityPolicy>,
     report_only_policies: Vec<ContentSecurityPolicy>,
     reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
@@ -149,6 +153,7 @@ impl DocumentConnectPolicySnapshot {
         reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
     ) -> Self {
         Self {
+            policy_self_url: None,
             enforce_policies: document_response_content_security_policies(
                 &enforce_policies,
                 &reporting_endpoints,
@@ -162,12 +167,34 @@ impl DocumentConnectPolicySnapshot {
         !self.enforce_policies.is_empty() || !self.report_only_policies.is_empty()
     }
 
+    pub(crate) fn from_inherited_policy(
+        policy: &crate::content_security_policy::InheritedContentSecurityPolicy,
+    ) -> Self {
+        let mut snapshot = Self::from_policies(
+            policy.header_policies.clone(),
+            policy.report_only_policies.clone(),
+            policy.reporting_endpoints.clone(),
+        );
+        snapshot.policy_self_url = policy.self_url.clone().map(Box::new);
+        snapshot
+            .enforce_policies
+            .extend(policy.meta_policies.iter().map(|policy_text| {
+                DocumentContentSecurityPolicyString {
+                    policy: policy_text.clone(),
+                    report_uri_enabled: false,
+                    reporting_endpoints: policy.reporting_endpoints.clone(),
+                }
+            }));
+        snapshot
+    }
+
     pub(crate) fn check_redirect(
         &self,
         document_url: &Url,
         request_url: &Url,
     ) -> DocumentContentSecurityPolicyCheck {
-        DocumentContentSecurityPolicyCheck {
+        let policy_url = self.policy_self_url.as_deref().unwrap_or(document_url);
+        let mut result = DocumentContentSecurityPolicyCheck {
             report_only_violation: document_connect_policy_violation(
                 &self.report_only_policies,
                 &self.reporting_endpoints,
@@ -179,12 +206,23 @@ impl DocumentConnectPolicySnapshot {
             enforced_violation: document_connect_policy_violation_from_document_policies(
                 self.enforce_policies.clone(),
                 document_url,
-                None,
+                self.policy_self_url.as_deref(),
                 request_url,
                 ContentSecurityPolicyRedirectStatus::FollowedRedirect,
                 ContentSecurityPolicyDisposition::Enforce,
             ),
+        };
+        for violation in result
+            .report_only_violation
+            .iter_mut()
+            .chain(&mut result.enforced_violation)
+        {
+            violation.document_uri =
+                crate::content_security_policy::csp_url_for_report(document_url);
+            violation.source_file =
+                crate::content_security_policy::csp_url_for_report(document_url);
         }
+        result
     }
 
     pub(crate) fn from_policy_container(
@@ -211,12 +249,19 @@ impl DocumentConnectPolicySnapshot {
         document_url_policy_violation_from_document_policies(
             self.enforce_policies.clone(),
             document_url,
-            None,
+            self.policy_self_url.as_deref(),
             request_url,
             ContentSecurityPolicyResourceKind::DocumentConnect,
             redirect_status,
             ContentSecurityPolicyDisposition::Enforce,
         )
+        .map(|mut violation| {
+            violation.document_uri =
+                crate::content_security_policy::csp_url_for_report(document_url);
+            violation.source_file =
+                crate::content_security_policy::csp_url_for_report(document_url);
+            violation
+        })
     }
 
     pub(crate) fn report_only_violation(
@@ -228,11 +273,18 @@ impl DocumentConnectPolicySnapshot {
         document_connect_policy_violation(
             &self.report_only_policies,
             &self.reporting_endpoints,
-            document_url,
+            self.policy_self_url.as_deref().unwrap_or(document_url),
             request_url,
             redirect_status,
             ContentSecurityPolicyDisposition::Report,
         )
+        .map(|mut violation| {
+            violation.document_uri =
+                crate::content_security_policy::csp_url_for_report(document_url);
+            violation.source_file =
+                crate::content_security_policy::csp_url_for_report(document_url);
+            violation
+        })
     }
 }
 
@@ -1189,6 +1241,10 @@ impl DocumentRuntime {
             );
         }
         DocumentConnectPolicySnapshot {
+            policy_self_url: policy
+                .content_security_policy_self_url
+                .clone()
+                .map(Box::new),
             enforce_policies: self.document_content_security_policies_for_optional_document(
                 document_handle,
                 &policy.response_content_security_policies,
@@ -1199,6 +1255,48 @@ impl DocumentRuntime {
                 .clone(),
             reporting_endpoints: policy.content_security_reporting_endpoints.clone(),
         }
+    }
+
+    pub(crate) fn local_worker_content_security_policy_source(
+        &self,
+        document: Option<DomHandle>,
+        document_url: &Url,
+        policy: &DocumentPolicyContainer,
+    ) -> crate::content_security_policy::ContentSecurityPolicySource {
+        use crate::content_security_policy::InheritedContentSecurityPolicy;
+        let snapshot = if self.bypass_content_security_policy() {
+            InheritedContentSecurityPolicy::default()
+        } else {
+            InheritedContentSecurityPolicy {
+                self_url: Some(
+                    policy
+                        .content_security_policy_self_url
+                        .as_ref()
+                        .unwrap_or(document_url)
+                        .clone(),
+                ),
+                header_policies: policy.response_content_security_policies.clone(),
+                meta_policies: document
+                    .map(|handle| self.meta_content_security_policies_for_document(handle))
+                    .unwrap_or_default(),
+                report_only_policies: policy
+                    .response_content_security_report_only_policies
+                    .clone(),
+                reporting_endpoints: policy.content_security_reporting_endpoints.clone(),
+            }
+        };
+        let Some(document) = document else {
+            return Arc::new(parking_lot::RwLock::new(snapshot));
+        };
+        let mut states = self.meta_csp_processing.borrow_mut();
+        let state = states.entry(document).or_default();
+        if let Some(source) = state.local_worker_source.upgrade() {
+            *source.write() = snapshot;
+            return source;
+        }
+        let source = Arc::new(parking_lot::RwLock::new(snapshot));
+        state.local_worker_source = Arc::downgrade(&source);
+        source
     }
 
     pub(crate) fn document_subresource_csp_check(
@@ -2192,9 +2290,11 @@ impl MetaCspProcessing {
             .map(str::trim_ascii)
             .filter(|content| !content.is_empty())
         {
-            self.delivered
-                .write()
-                .push(ContentSecurityPolicy::from_meta(policy.to_owned()));
+            let policy = ContentSecurityPolicy::from_meta(policy.to_owned());
+            if let Some(source) = self.local_worker_source.upgrade() {
+                source.write().meta_policies.push(policy.clone());
+            }
+            self.delivered.write().push(policy);
         }
     }
 }

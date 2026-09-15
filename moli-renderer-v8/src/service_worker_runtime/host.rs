@@ -1017,11 +1017,13 @@ fn spawn_service_worker(
         .with_script_kind(params.script_kind)
         .with_module_static_import_initiator_url(params.document_url.clone())
         .with_referrer_policy(script.response_referrer_policy)
-        .with_script_csp(crate::worker::WorkerScriptCsp {
-            enforce: script.response_content_security_policies,
-            report_only: script.response_content_security_report_only_policies,
-            endpoints: script.response_content_security_reporting_endpoints,
-        })
+        .with_content_security_policies(script.response_content_security_policies)
+        .with_content_security_report_only_policies(
+            script.response_content_security_report_only_policies,
+        )
+        .with_content_security_reporting_endpoints(
+            script.response_content_security_reporting_endpoints,
+        )
         .with_network_policy(params.network_policy)
         .with_network_event_subscription(
             service.target_network_subscription(params.run_owner.version_id()),

@@ -501,8 +501,19 @@ fn loading_worker_terminate_blocks_late_script_loaded_transition() {
             assert!(host.terminate_worker(worker_id));
             let finished = host.finish_loading_worker(
                 worker_id,
-                crate::worker::LoadedWorkerScript::for_test("postMessage('late'); self.close();"),
+                "https://example.com/worker.js".to_owned(),
+                crate::worker::WorkerScriptSource::text(
+                    "postMessage('late'); self.close();".to_owned(),
+                ),
+                None,
+                crate::worker::WorkerScriptKind::Classic,
                 true,
+                None,
+                None,
+                Default::default(),
+                Vec::new(),
+                Vec::new(),
+                crate::content_security_policy::ContentSecurityPolicyReportingEndpoints::default(),
             );
             let queued_after_finish = crate::context_bootstrap::structured_serialize_value(
                 scope,
