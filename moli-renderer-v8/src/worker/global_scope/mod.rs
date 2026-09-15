@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use crate::{
     broadcast_channel_runtime::SharedBroadcastChannelRegistry,
+    content_security_policy::ContentSecurityPolicyReportingEndpoints,
     message_port_runtime::SharedMessagePortRegistry,
     runtime::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
     service_worker_runtime::ServiceWorkerRequestDestination,
@@ -179,8 +180,9 @@ pub(crate) use messaging::{
     worker_message_port_wake_sender, worker_message_port_wrapper,
 };
 pub(crate) use nested_workers::{
-    NestedWorkerContext, forget_nested_worker_context,
-    forward_nested_worker_error_after_owner_close,
+    NestedWorkerContext, check_and_queue_nested_worker_constructor_csp,
+    forget_nested_worker_context, forward_nested_worker_error_after_owner_close,
+    reserve_nested_worker_context,
 };
 pub(super) use nested_workers::{close_worker_owned_nested_workers, dispatch_nested_worker_event};
 pub(super) use network_state::{
@@ -209,10 +211,10 @@ pub(super) use service_worker_results::{
 };
 use state::worker_close_callback;
 pub(crate) use state::{
-    WorkerGlobalState, get_worker_state, worker_current_script_url, worker_exception_report_target,
-    worker_global_is_closed, worker_realm_secure_context_available,
-    worker_service_worker_control_state, worker_storage_key, worker_storage_partition_identity,
-    worker_termination_requested,
+    WorkerGlobalState, get_worker_state, worker_content_security_policy_snapshot,
+    worker_current_script_url, worker_exception_report_target, worker_global_is_closed,
+    worker_realm_secure_context_available, worker_service_worker_control_state, worker_storage_key,
+    worker_storage_partition_identity, worker_termination_requested,
 };
 pub(super) use timers::{
     WorkerTimerScheduler, WorkerTimerTask, schedule_worker_timer, worker_timer_scheduler,

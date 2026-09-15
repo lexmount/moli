@@ -4,12 +4,14 @@ use std::rc::Rc;
 use url::Url;
 
 use crate::content_security_policy::{
+    content_security_policy_non_url_violation_with_source,
+    ContentSecurityPolicyNonUrlKind,
     ContentSecurityPolicyDisposition, ContentSecurityPolicyRedirectStatus,
     ContentSecurityPolicyResourceKind, ContentSecurityPolicyUrlViolation,
     ContentSecurityPolicyViolationEventFields,
     content_security_policy_trusted_types_policy_violation_with_disposition_and_reporting_endpoints,
     content_security_policy_trusted_types_sink_violation_with_disposition_and_reporting_endpoints,
-    content_security_policy_url_violation_with_redirect_status_disposition_and_reporting_endpoints,
+    content_security_policy_url_violation_for_checked_url_with_redirect_status_disposition_and_reporting_endpoints,
     create_security_policy_violation_event, current_script_violation_location,
     send_content_security_policy_reports,
 };
@@ -22,6 +24,70 @@ use moli_fetch::{BrowserRequestMetadata, Request};
 use crate::worker::WorkerMessage;
 
 use super::{WorkerGlobalState, get_worker_state, request_body_text};
+
+pub(super) fn worker_policy_snapshot(
+    state: &WorkerGlobalState,
+) -> crate::content_security_policy::InheritedContentSecurityPolicy {
+    state
+        .content_security_policy_snapshot
+        .clone()
+        .unwrap_or_else(
+            || crate::content_security_policy::InheritedContentSecurityPolicy {
+                self_url: state.current_script_url.clone(),
+                header_policies: state.content_security_policies.clone(),
+                meta_policies: Vec::new(),
+                report_only_policies: state.content_security_report_only_policies.clone(),
+                reporting_endpoints: state.content_security_reporting_endpoints.clone(),
+            },
+        )
+}
+
+fn worker_policy_url<'a>(state: &'a WorkerGlobalState, protected_url: &'a Url) -> &'a Url {
+    state
+        .content_security_policy_snapshot
+        .as_ref()
+        .and_then(|policy| policy.self_url.as_ref())
+        .unwrap_or(protected_url)
+}
+
+fn worker_policy_violation(
+    protected_url: &Url,
+    report_uri_enabled: bool,
+    mut violation: ContentSecurityPolicyUrlViolation,
+) -> ContentSecurityPolicyUrlViolation {
+    violation.document_uri = crate::content_security_policy::csp_url_for_report(protected_url);
+    violation.source_file = crate::content_security_policy::csp_url_for_report(protected_url);
+    if !report_uri_enabled {
+        violation.report_uri_endpoints.clear();
+    }
+    violation
+}
+
+fn worker_policies(
+    state: &WorkerGlobalState,
+    disposition: ContentSecurityPolicyDisposition,
+) -> impl Iterator<Item = (&String, bool)> {
+    let (headers, meta) = match (state.content_security_policy_snapshot.as_ref(), disposition) {
+        (Some(policy), ContentSecurityPolicyDisposition::Enforce) => (
+            policy.header_policies.as_slice(),
+            policy.meta_policies.as_slice(),
+        ),
+        (Some(policy), ContentSecurityPolicyDisposition::Report) => {
+            (policy.report_only_policies.as_slice(), &[][..])
+        }
+        (None, ContentSecurityPolicyDisposition::Enforce) => {
+            (state.content_security_policies.as_slice(), &[][..])
+        }
+        (None, ContentSecurityPolicyDisposition::Report) => (
+            state.content_security_report_only_policies.as_slice(),
+            &[][..],
+        ),
+    };
+    headers
+        .iter()
+        .map(|policy| (policy, true))
+        .chain(meta.iter().map(|policy| (policy, false)))
+}
 
 pub(super) fn dispatch_worker_content_security_policy_violation_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -78,15 +144,15 @@ pub(super) fn dispatch_worker_trusted_types_sink_violation_event_for_state<'s>(
             return;
         };
         trusted_types_policies(&state_ref)
-            .filter_map(|(policy, disposition)| {
+            .filter_map(|(policy, disposition, report_uri_enabled)| {
                 content_security_policy_trusted_types_sink_violation_with_disposition_and_reporting_endpoints(
                     policy,
-                    protected_url,
+                    worker_policy_url(&state_ref, protected_url),
                     sink,
                     sample,
                     disposition,
-                    &state_ref.script_csp.endpoints,
-                )
+                    &state_ref.content_security_reporting_endpoints,
+                ).map(|violation| worker_policy_violation(protected_url, report_uri_enabled, violation))
             })
             .collect()
     };
@@ -105,15 +171,15 @@ pub(super) fn allows_worker_trusted_type_policy_name_for_state<'s>(
             return true;
         };
         trusted_types_policies(&state_ref)
-            .filter_map(|(policy, disposition)| {
+            .filter_map(|(policy, disposition, report_uri_enabled)| {
                 content_security_policy_trusted_types_policy_violation_with_disposition_and_reporting_endpoints(
                     policy,
-                    protected_url,
+                    worker_policy_url(&state_ref, protected_url),
                     policy_name,
                     is_duplicate,
                     disposition,
-                    &state_ref.script_csp.endpoints,
-                )
+                    &state_ref.content_security_reporting_endpoints,
+                ).map(|violation| worker_policy_violation(protected_url, report_uri_enabled, violation))
             })
             .collect()
     };
@@ -126,24 +192,16 @@ pub(super) fn allows_worker_trusted_type_policy_name_for_state<'s>(
 
 fn trusted_types_policies(
     state: &WorkerGlobalState,
-) -> impl Iterator<Item = (&str, ContentSecurityPolicyDisposition)> {
-    // Preserve the same partition ordering as document reporting. Identical
-    // policies remain distinct entries and each can produce a violation event.
+) -> impl Iterator<Item = (&str, ContentSecurityPolicyDisposition, bool)> {
     [
-        (
-            &state.script_csp.enforce,
-            ContentSecurityPolicyDisposition::Enforce,
-        ),
-        (
-            &state.script_csp.report_only,
-            ContentSecurityPolicyDisposition::Report,
-        ),
+        ContentSecurityPolicyDisposition::Enforce,
+        ContentSecurityPolicyDisposition::Report,
     ]
     .into_iter()
-    .flat_map(|(policies, disposition)| {
-        policies
-            .iter()
-            .map(move |policy| (policy.as_str(), disposition))
+    .flat_map(move |disposition| {
+        worker_policies(state, disposition).map(move |(policy, report_uri_enabled)| {
+            (policy.as_str(), disposition, report_uri_enabled)
+        })
     })
 }
 
@@ -181,48 +239,6 @@ fn create_worker_content_security_policy_violation_event<'s>(
         scope, &fields,
     );
     create_security_policy_violation_event(scope, &fields)
-}
-
-impl super::NestedWorkerContext {
-    pub(crate) fn check_script_csp(
-        &self,
-        scope: &mut v8::PinScope<'_, '_>,
-        script_url: &Url,
-    ) -> Result<(), String> {
-        let state = get_worker_state(scope).expect("nested worker has a creator");
-        let allowed =
-            self.creator_csp
-                .allows_worker_script(&self.base_url, script_url, |violation| {
-                    queue_worker_csp_violation(scope, &state, violation, true);
-                });
-        if !allowed {
-            return Err("Failed to load worker script: blocked by the parent worker's Content Security Policy.".into());
-        }
-        Ok(())
-    }
-}
-
-fn queue_worker_csp_violation(
-    scope: &mut v8::PinScope<'_, '_>,
-    state: &Rc<RefCell<WorkerGlobalState>>,
-    mut violation: ContentSecurityPolicyUrlViolation,
-    include_location: bool,
-) {
-    if include_location
-        && let Some((source, line, column)) =
-            crate::content_security_policy::current_script_violation_location(scope)
-    {
-        violation.source_file = source;
-        violation.line_number = line;
-        violation.column_number = column;
-    }
-    // Submit keepalive reports before a queued listener can close the worker.
-    send_worker_content_security_policy_reports_for_state(state, &violation);
-    let _ = state.borrow().worker_wake_tx.send(
-        crate::worker::handle::WorkerMessage::DispatchContentSecurityPolicyViolation(Box::new(
-            violation,
-        )),
-    );
 }
 
 fn send_worker_content_security_policy_reports_for_state(
@@ -334,6 +350,54 @@ pub(super) fn worker_content_security_policy_violation(
     )
 }
 
+pub(super) fn worker_eval_content_security_policy_violation(
+    state: &WorkerGlobalState,
+    protected_url: &Url,
+    allow_trusted_types_eval: bool,
+    source: Option<&str>,
+    disposition: ContentSecurityPolicyDisposition,
+) -> Option<ContentSecurityPolicyUrlViolation> {
+    let kind = if allow_trusted_types_eval {
+        ContentSecurityPolicyNonUrlKind::TrustedTypesEval
+    } else {
+        ContentSecurityPolicyNonUrlKind::Eval
+    };
+    worker_policies(state, disposition).find_map(|(policy, report_uri_enabled)| {
+        content_security_policy_non_url_violation_with_source(
+            policy,
+            worker_policy_url(state, protected_url),
+            kind,
+            source,
+            disposition,
+            &state.content_security_reporting_endpoints,
+        )
+        .map(|violation| worker_policy_violation(protected_url, report_uri_enabled, violation))
+    })
+}
+
+fn worker_url_policy_violation(
+    state: &WorkerGlobalState,
+    protected_url: &Url,
+    checked_url: &Url,
+    blocked_url: &Url,
+    kind: ContentSecurityPolicyResourceKind,
+    redirect_status: ContentSecurityPolicyRedirectStatus,
+    disposition: ContentSecurityPolicyDisposition,
+) -> Option<ContentSecurityPolicyUrlViolation> {
+    worker_policies(state, disposition).find_map(|(policy, report_uri_enabled)| {
+        content_security_policy_url_violation_for_checked_url_with_redirect_status_disposition_and_reporting_endpoints(
+            std::slice::from_ref(policy),
+            worker_policy_url(state, protected_url),
+            checked_url,
+            blocked_url,
+            kind,
+            redirect_status,
+            disposition,
+            &state.content_security_reporting_endpoints,
+        ).map(|violation| worker_policy_violation(protected_url, report_uri_enabled, violation))
+    })
+}
+
 pub(super) fn worker_content_security_policy_violation_with_redirect_status(
     state: &WorkerGlobalState,
     protected_url: &Url,
@@ -341,14 +405,14 @@ pub(super) fn worker_content_security_policy_violation_with_redirect_status(
     kind: ContentSecurityPolicyResourceKind,
     redirect_status: ContentSecurityPolicyRedirectStatus,
 ) -> Option<ContentSecurityPolicyUrlViolation> {
-    content_security_policy_url_violation_with_redirect_status_disposition_and_reporting_endpoints(
-        &state.script_csp.enforce,
+    worker_url_policy_violation(
+        state,
         protected_url,
+        request_url,
         request_url,
         kind,
         redirect_status,
         ContentSecurityPolicyDisposition::Enforce,
-        &state.script_csp.endpoints,
     )
 }
 
@@ -374,14 +438,14 @@ pub(super) fn worker_content_security_policy_report_only_violation_with_redirect
     kind: ContentSecurityPolicyResourceKind,
     redirect_status: ContentSecurityPolicyRedirectStatus,
 ) -> Option<ContentSecurityPolicyUrlViolation> {
-    content_security_policy_url_violation_with_redirect_status_disposition_and_reporting_endpoints(
-        &state.script_csp.report_only,
+    worker_url_policy_violation(
+        state,
         protected_url,
+        request_url,
         request_url,
         kind,
         redirect_status,
         ContentSecurityPolicyDisposition::Report,
-        &state.script_csp.endpoints,
     )
 }
 
@@ -467,19 +531,18 @@ pub(crate) fn worker_trusted_types_for_script_requirements(
     Some(
         crate::content_security_policy::TrustedTypesForScriptRequirements::new(
             crate::content_security_policy::content_security_policy_requires_trusted_types_for_script(
-                &state.script_csp.enforce,
+                &state.content_security_policies,
             ),
             crate::content_security_policy::content_security_policy_requires_trusted_types_for_script(
-                &state.script_csp.report_only,
+                &state.content_security_report_only_policies,
             ),
         ),
     )
 }
-
 pub(crate) fn worker_allows_trusted_types_eval(scope: &mut v8::PinScope<'_, '_>) -> Option<bool> {
     Some(
         crate::content_security_policy::content_security_policy_allows_trusted_types_eval(
-            &get_worker_state(scope)?.borrow().script_csp.enforce,
+            &get_worker_state(scope)?.borrow().content_security_policies,
         ),
     )
 }
@@ -503,8 +566,8 @@ pub(super) fn worker_compilation_content_security_policy_violations(
     disposition: ContentSecurityPolicyDisposition,
 ) -> Vec<ContentSecurityPolicyUrlViolation> {
     let policies = match disposition {
-        ContentSecurityPolicyDisposition::Enforce => &state.script_csp.enforce,
-        ContentSecurityPolicyDisposition::Report => &state.script_csp.report_only,
+        ContentSecurityPolicyDisposition::Enforce => &state.content_security_policies,
+        ContentSecurityPolicyDisposition::Report => &state.content_security_report_only_policies,
     };
     policies
         .iter()
@@ -515,7 +578,7 @@ pub(super) fn worker_compilation_content_security_policy_violations(
                 kind,
                 source,
                 disposition,
-                &state.script_csp.endpoints,
+                &state.content_security_reporting_endpoints,
             )
         })
         .collect()
@@ -541,12 +604,13 @@ fn worker_allows_compilation_by_csp(
     source: Option<&str>,
 ) -> Option<bool> {
     let state = get_worker_state(scope)?;
-    let (report_only_violations, enforce_violations) = {
+    let (wake_tx, mut report_only_violations, mut enforce_violations) = {
         let state = state.borrow();
         let Some(protected_url) = state.current_script_url.as_ref() else {
             return Some(true);
         };
         (
+            state.worker_wake_tx.clone(),
             worker_compilation_content_security_policy_violations(
                 &state,
                 protected_url,
@@ -563,11 +627,30 @@ fn worker_allows_compilation_by_csp(
             ),
         )
     };
-    let include_location =
-        kind != crate::content_security_policy::ContentSecurityPolicyNonUrlKind::WasmEval;
+    if kind != crate::content_security_policy::ContentSecurityPolicyNonUrlKind::WasmEval
+        && (!report_only_violations.is_empty() || !enforce_violations.is_empty())
+        && let Some((source_file, line_number, column_number)) =
+            crate::content_security_policy::current_script_violation_location(scope)
+    {
+        for violation in [&mut report_only_violations, &mut enforce_violations]
+            .into_iter()
+            .flatten()
+        {
+            violation.source_file.clone_from(&source_file);
+            violation.line_number = line_number;
+            violation.column_number = column_number;
+        }
+    }
     let allowed = enforce_violations.is_empty();
     for violation in report_only_violations.into_iter().chain(enforce_violations) {
-        queue_worker_csp_violation(scope, &state, violation, include_location);
+        // A violation event can close the worker before later event tasks run.
+        // Submit each keepalive report while the compilation's worker is live.
+        send_worker_content_security_policy_reports_for_state(&state, &violation);
+        let _ = wake_tx.send(
+            crate::worker::handle::WorkerMessage::DispatchContentSecurityPolicyViolation(Box::new(
+                violation,
+            )),
+        );
     }
     Some(allowed)
 }

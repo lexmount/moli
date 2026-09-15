@@ -67,11 +67,13 @@ impl RendererSharedWorkerHost {
             execution_policy.module_static_import_content_security_policies,
         )
         .with_referrer_policy(script.response_referrer_policy)
-        .with_script_csp(crate::worker::WorkerScriptCsp {
-            enforce: script.response_content_security_policies,
-            report_only: script.response_content_security_report_only_policies,
-            endpoints: script.response_content_security_reporting_endpoints,
-        })
+        .with_content_security_policies(script.response_content_security_policies)
+        .with_content_security_report_only_policies(
+            script.response_content_security_report_only_policies,
+        )
+        .with_content_security_reporting_endpoints(
+            script.response_content_security_reporting_endpoints,
+        )
         .with_module_credentials_mode(execution_policy.module_credentials_mode)
         .with_network_policy(execution_policy.network_policy)
         .with_policy_context(policy_context)
@@ -92,6 +94,11 @@ impl RendererSharedWorkerHost {
         .with_creator_storage_key(params.key.storage_key().clone())
         .with_indexed_db_manager(execution_policy.indexed_db_manager)
         .with_storage_bucket_store(execution_policy.storage_bucket_store);
+        let options = if let Some(policy) = script.content_security_policy_snapshot {
+            options.with_content_security_policy_snapshot(*policy)
+        } else {
+            options
+        };
         let options = if let Some(runtime) = execution_policy.service_worker_runtime {
             options.with_service_worker_runtime(runtime)
         } else {

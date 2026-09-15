@@ -431,7 +431,7 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_register_callback<'
     }
     if host
         .check_worker_script_csp_for_owner(scope, owner, &script_url)
-        .is_none()
+        .blocks_request()
     {
         reject_service_worker_promise_with_dom_exception(
             scope,
