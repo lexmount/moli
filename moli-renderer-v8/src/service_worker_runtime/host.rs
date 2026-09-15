@@ -30,7 +30,8 @@ use super::{
     jobs::ServiceWorkerLaunchParams,
     run_owner::ServiceWorkerRunOwner,
     script_loading::{
-        LoadedServiceWorkerScript, load_service_worker_script_source, loaded_installed_script,
+        LoadedServiceWorkerScript, ServiceWorkerScriptMapSnapshot,
+        load_service_worker_script_source, loaded_installed_script,
     },
     service::ServiceWorkerRuntimeService,
     version::{ServiceWorkerFetchHandlerType, ServiceWorkerVersionStartFailure},
@@ -94,6 +95,10 @@ impl RendererServiceWorkerHost {
             "a ServiceWorker host must start only its bound run owner"
         );
         let run_owner = params.run_owner.clone();
+        let Some(script_map) = service.script_resource_map_snapshot(&run_owner) else {
+            self.mark_failed();
+            return;
+        };
         let host_for_task = Arc::clone(self);
         let service_for_task = service.clone();
         let _ = std::thread::Builder::new()
@@ -117,7 +122,7 @@ impl RendererServiceWorkerHost {
                             }
                         }),
                 };
-                host_for_task.finish_loading(service_for_task, params, result);
+                host_for_task.finish_loading(service_for_task, params, result, script_map);
             })
             .map_err(|error| {
                 self.mark_failed();
@@ -674,6 +679,7 @@ impl RendererServiceWorkerHost {
         service: ServiceWorkerRuntimeService,
         params: ServiceWorkerLaunchParams,
         result: Result<super::script_loading::LoadedServiceWorkerScript, String>,
+        script_map: ServiceWorkerScriptMapSnapshot,
     ) {
         let script = match result {
             Ok(script) => script,
@@ -723,6 +729,7 @@ impl RendererServiceWorkerHost {
             service.clone(),
             params.clone(),
             script,
+            script_map,
             bootstrap_completion_tx,
         );
         let receiver = handle.take_receiver();
@@ -991,6 +998,7 @@ fn spawn_service_worker(
     service: ServiceWorkerRuntimeService,
     params: ServiceWorkerLaunchParams,
     script: LoadedServiceWorkerScript,
+    mut script_map: ServiceWorkerScriptMapSnapshot,
     bootstrap_completion_tx: mpsc::UnboundedSender<WorkerBootstrapCompletion>,
 ) -> WorkerHandle {
     let storage_key = moli_storage_key::deserialize_serialized_storage_key(&params.storage_key)
@@ -999,6 +1007,9 @@ fn spawn_service_worker(
         &script.resource.metadata.final_url,
         &script.resource.metadata.headers,
     );
+    let mut main_resource = script.resource.clone();
+    main_resource.metadata.request_url = params.script_url.clone();
+    script_map.imported_scripts.push(main_resource);
     crate::worker::spawn_worker_with_options(
         WorkerSpawnOptions::new_with_request_client(
             script.source,
@@ -1022,6 +1033,10 @@ fn spawn_service_worker(
             version_id: params.run_owner.version_id().as_u64(),
         })
         .with_service_worker_runtime(service)
+        .with_service_worker_script_resources(
+            script_map.imported_scripts,
+            script_map.can_import_new_scripts,
+        )
         .with_global_kind(crate::worker::WorkerGlobalKind::Service {
             registration_id: params.registration_id,
             version_id: params.run_owner.version_id(),

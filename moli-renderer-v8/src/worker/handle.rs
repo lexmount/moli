@@ -406,11 +406,28 @@ pub(crate) struct WorkerScriptMetadata {
     pub(crate) response_time_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) classic_context: Option<WorkerClassicScriptContext>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkerClassicScriptContext {
+    pub(crate) muted_errors: bool,
+    pub(crate) redirect_urls: Vec<Url>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) struct WorkerStoredClassicScript {
+    pub(crate) source: Arc<str>,
+    pub(crate) muted_errors: bool,
+    pub(crate) redirect_urls: Vec<Url>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorkerScriptResource {
     pub(crate) metadata: WorkerScriptMetadata,
+    pub(crate) classic_script: Option<WorkerStoredClassicScript>,
     install_body: Option<Arc<Mutex<Option<bytes::Bytes>>>>,
 }
 
@@ -450,6 +467,7 @@ impl WorkerScriptResource {
     pub(crate) fn new(metadata: WorkerScriptMetadata) -> Self {
         Self {
             metadata,
+            classic_script: None,
             install_body: None,
         }
     }
@@ -472,7 +490,19 @@ impl WorkerScriptResource {
             body_sha256,
             response_time_ms,
             mime_type,
+            classic_context: None,
         })
+    }
+
+    pub(crate) fn retain_classic_script(&mut self, source: Arc<str>) {
+        let context = self.metadata.classic_context.as_ref();
+        self.classic_script = Some(WorkerStoredClassicScript {
+            source,
+            muted_errors: context.is_some_and(|context| context.muted_errors),
+            redirect_urls: context
+                .map(|context| context.redirect_urls.clone())
+                .unwrap_or_default(),
+        });
     }
 
     pub(crate) fn with_kind(mut self, kind: WorkerScriptResourceKind) -> Self {

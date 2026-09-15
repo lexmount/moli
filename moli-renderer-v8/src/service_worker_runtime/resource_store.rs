@@ -667,6 +667,7 @@ mod tests {
             body_sha256: moli_crypto::sha256_hex(body),
             response_time_ms: 7,
             mime_type: Some("text/javascript".to_owned()),
+            classic_context: None,
         });
         resource.stage_body(bytes::Bytes::from_static(body));
         resource
