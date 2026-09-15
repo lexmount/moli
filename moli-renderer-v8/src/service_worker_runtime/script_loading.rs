@@ -3,8 +3,8 @@ use crate::content_security_policy::ContentSecurityPolicy;
 use std::time::Instant;
 
 use moli_fetch::{
-    FetchCancelHandle, Request, RequestCacheMode, RequestCredentialsMode, ResponseHead,
-    ScriptFetchRequestMetadata,
+    FetchCancelHandle, Request, RequestCacheMode, RequestCredentialsMode, RequestMode,
+    RequestRedirectMode, ResponseHead, ScriptFetchRequestMetadata,
 };
 use url::Url;
 
@@ -13,6 +13,7 @@ use crate::network::ResourceRequestClient;
 use crate::worker::{WorkerScriptResource, WorkerScriptResourceKind};
 
 use super::{
+    errors::{ServiceWorkerRegistrationError, ServiceWorkerRegistrationErrorKind},
     jobs::ServiceWorkerLaunchParams,
     path_restriction::{
         service_worker_allowed_header_value, verify_service_worker_script_path_restriction,
@@ -42,6 +43,7 @@ impl ServiceWorkerScriptLoadParams {
 
 #[derive(Clone)]
 pub(super) struct ServiceWorkerScriptUpdateCheckParams {
+    pub(super) script_kind: crate::worker::WorkerScriptKind,
     pub(super) main_script: ServiceWorkerScriptLoadParams,
     pub(super) newest_main_body_sha256: String,
     pub(super) imported_scripts: Vec<WorkerScriptResource>,
@@ -74,6 +76,7 @@ pub(super) struct ServiceWorkerScriptMapSnapshot {
 }
 
 pub(super) struct LoadedServiceWorkerScript {
+    pub(super) updated_imports: crate::worker::WorkerScriptUpdateResources,
     pub(super) resource: WorkerScriptResource,
     pub(super) source: String,
     pub(super) response_referrer_policy: Option<String>,
@@ -99,6 +102,7 @@ pub(super) enum ServiceWorkerScriptUpdateCheckChange {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ServiceWorkerScriptUpdateCheckFailureStatus {
     ScriptLoadFailed,
+    Security,
     Internal,
     Stale,
 }
@@ -107,6 +111,7 @@ impl ServiceWorkerScriptUpdateCheckFailureStatus {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::ScriptLoadFailed => "script-load-failed",
+            Self::Security => "security",
             Self::Internal => "internal",
             Self::Stale => "stale",
         }
@@ -155,18 +160,21 @@ pub(super) fn load_service_worker_script_source(
     load_service_worker_script_source_for_params(
         &ServiceWorkerScriptLoadParams::from_launch_params(params),
     )
+    .map_err(|error| error.message)
 }
 
 pub(super) fn load_service_worker_script_source_for_params(
     params: &ServiceWorkerScriptLoadParams,
-) -> Result<LoadedServiceWorkerScript, String> {
+) -> Result<LoadedServiceWorkerScript, ServiceWorkerRegistrationError> {
     let request_client = &params.request_client;
     let mut request_url = params.script_url.clone();
     request_url.set_fragment(None);
     let response_started_at = Instant::now();
     let request = Request::new("GET", request_url.as_str(), None, vec![])
-        .map_err(|error| error.to_string())?
+        .map_err(|error| ServiceWorkerRegistrationError::network(error.to_string()))?
         .with_credentials_mode(RequestCredentialsMode::SameOrigin)
+        .with_request_mode(RequestMode::SameOrigin)
+        .with_redirect_mode(RequestRedirectMode::Error)
         .with_cache_mode(params.cache_mode)
         .with_page_network_policy()
         .with_initiator_url(&params.document_url)
@@ -177,7 +185,9 @@ pub(super) fn load_service_worker_script_source_for_params(
     let response = request_client
         .fetch_text_for_worker_blocking_boundary_with_cancel(request, FetchCancelHandle::new())
         .map_err(|error| {
-            format!("Failed to load service worker script `{request_url}`: {error}")
+            ServiceWorkerRegistrationError::network(format!(
+                "Failed to load service worker script `{request_url}`: {error}"
+            ))
         })?;
     let response_time_ms = response_started_at
         .elapsed()
@@ -189,21 +199,30 @@ pub(super) fn load_service_worker_script_source_for_params(
         &response.final_url,
     )
     .map_err(|message| {
-        format!("Failed to load service worker script `{request_url}`: {message}")
+        ServiceWorkerRegistrationError::new(
+            ServiceWorkerRegistrationErrorKind::Security,
+            format!("Failed to load service worker script `{request_url}`: {message}"),
+        )
     })?;
     moli_fetch::ensure_http_status_success(response.final_url.as_str(), response.status, false)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ServiceWorkerRegistrationError::network(error.to_string()))?;
     crate::worker::ensure_worker_script_mime_acceptable(
         &response.final_url,
         &response.headers,
         response.body_bytes(),
-    )?;
+    )
+    .map_err(|message| {
+        ServiceWorkerRegistrationError::new(ServiceWorkerRegistrationErrorKind::Security, message)
+    })?;
     let service_worker_allowed_header = service_worker_allowed_header_value(&response.headers);
     verify_service_worker_script_path_restriction(
         &params.scope_url,
         &response.final_url,
         service_worker_allowed_header.as_deref(),
-    )?;
+    )
+    .map_err(|message| {
+        ServiceWorkerRegistrationError::new(ServiceWorkerRegistrationErrorKind::Security, message)
+    })?;
     let (head, body, body_bytes) = response.into_parts();
     let mut resource = WorkerScriptResource::from_response_parts(
         request_url,
@@ -249,6 +268,7 @@ fn loaded_script(mut resource: WorkerScriptResource, source: String) -> LoadedSe
             &resource.metadata.final_url,
         );
     LoadedServiceWorkerScript {
+        updated_imports: Default::default(),
         resource,
         source,
         response_referrer_policy,
@@ -261,8 +281,14 @@ fn loaded_script(mut resource: WorkerScriptResource, source: String) -> LoadedSe
 pub(super) fn load_service_worker_script_update_check(
     params: &ServiceWorkerScriptUpdateCheckParams,
 ) -> ServiceWorkerScriptUpdateCheckCompletion {
-    let main_script = load_service_worker_script_source_for_params(&params.main_script)
-        .map_err(ServiceWorkerScriptUpdateCheckFailure::script_load)?;
+    let mut main_script = load_service_worker_script_source_for_params(&params.main_script)
+        .map_err(|error| {
+            let mut failure = ServiceWorkerScriptUpdateCheckFailure::script_load(error.message);
+            if error.kind == ServiceWorkerRegistrationErrorKind::Security {
+                failure.status = ServiceWorkerScriptUpdateCheckFailureStatus::Security;
+            }
+            failure
+        })?;
     if params.skip_script_comparison {
         return Ok(ServiceWorkerScriptUpdateCheckResult {
             main_script,
@@ -276,25 +302,32 @@ pub(super) fn load_service_worker_script_update_check(
         });
     }
     let request_client = &params.main_script.request_client;
+    let mut change = ServiceWorkerScriptUpdateCheckChange::Identical;
     for imported_script in &params.imported_scripts {
+        if !matches!(
+            imported_script.metadata.request_url.scheme(),
+            "http" | "https"
+        ) {
+            continue;
+        }
         let result = load_imported_script_resource_for_update_check(
             request_client,
             &imported_script.metadata.request_url,
             &main_script.resource.metadata.final_url,
             params.imported_script_cache_mode,
             imported_script.metadata.kind,
+            params.script_kind == crate::worker::WorkerScriptKind::Classic,
         );
-        match result {
+        match &result {
             Ok(updated_resource)
                 if updated_resource.metadata.body_sha256
                     != imported_script.metadata.body_sha256 =>
             {
-                return Ok(ServiceWorkerScriptUpdateCheckResult {
-                    main_script,
-                    change: ServiceWorkerScriptUpdateCheckChange::ImportedScriptDifferent {
+                if change == ServiceWorkerScriptUpdateCheckChange::Identical {
+                    change = ServiceWorkerScriptUpdateCheckChange::ImportedScriptDifferent {
                         script_url: imported_script.metadata.request_url.clone(),
-                    },
-                });
+                    };
+                }
             }
             Ok(_) => {}
             Err(message) => {
@@ -305,10 +338,15 @@ pub(super) fn load_service_worker_script_update_check(
                 );
             }
         }
+        // The candidate worker must consume these exact responses, including
+        // failures, rather than fetching a third version during evaluation.
+        main_script
+            .updated_imports
+            .insert(imported_script.metadata.request_url.clone(), result);
     }
     Ok(ServiceWorkerScriptUpdateCheckResult {
         main_script,
-        change: ServiceWorkerScriptUpdateCheckChange::Identical,
+        change,
     })
 }
 
@@ -318,12 +356,18 @@ fn load_imported_script_resource_for_update_check(
     initiator_url: &Url,
     cache_mode: RequestCacheMode,
     kind: WorkerScriptResourceKind,
+    classic: bool,
 ) -> Result<WorkerScriptResource, String> {
     let mut request_url_without_fragment = request_url.clone();
     request_url_without_fragment.set_fragment(None);
     let request = Request::new("GET", request_url_without_fragment.as_str(), None, vec![])
         .map_err(|error| error.to_string())?
         .with_credentials_mode(RequestCredentialsMode::SameOrigin)
+        .with_request_mode(if classic {
+            RequestMode::NoCors
+        } else {
+            RequestMode::Cors
+        })
         .with_cache_mode(cache_mode)
         .with_page_network_policy()
         .with_initiator_url(initiator_url)
@@ -348,7 +392,8 @@ fn load_imported_script_resource_for_update_check(
         .elapsed()
         .as_millis()
         .min(u64::MAX as u128) as u64;
-    crate::worker::ensure_worker_script_redirect_chain_same_origin(
+    if !classic {
+        crate::worker::ensure_worker_script_redirect_chain_same_origin(
         initiator_url,
         &response.redirect_chain,
         &response.final_url,
@@ -358,19 +403,39 @@ fn load_imported_script_resource_for_update_check(
             "Failed to load service worker imported script `{request_url_without_fragment}`: {message}"
         )
     })?;
+    }
     moli_fetch::ensure_http_status_success(response.final_url.as_str(), response.status, false)
         .map_err(|error| error.to_string())?;
     ensure_imported_script_resource_mime(kind, &response)?;
-    let (head, body_bytes) = response.into_byte_parts();
+    let (head, body, body_bytes) = response.into_parts();
     let mut resource = WorkerScriptResource::from_response_parts(
-        request_url_without_fragment,
+        request_url.clone(),
         &head,
         &body_bytes,
         response_time_ms,
     );
     resource.metadata.kind = kind;
+    if classic {
+        resource.metadata.classic_context = Some(crate::worker::WorkerClassicScriptContext {
+            muted_errors: moli_url::WebOrigin::from_url(initiator_url)
+                != moli_url::WebOrigin::from_url(&head.final_url)
+                || head.redirect_chain.iter().any(|redirect| {
+                    moli_url::WebOrigin::from_url(initiator_url)
+                        != moli_url::WebOrigin::from_url(&redirect.to_url)
+                }),
+            redirect_urls: head
+                .redirect_chain
+                .iter()
+                .map(|redirect| redirect.to_url.clone())
+                .collect(),
+        });
+        resource.retain_classic_script(body.into());
+        resource.stage_body(body_bytes.into());
+    }
     let mut final_url = head.final_url;
-    final_url.set_fragment(request_url.fragment());
+    if !classic {
+        final_url.set_fragment(request_url.fragment());
+    }
     resource.metadata.final_url = final_url;
     Ok(resource)
 }
@@ -482,6 +547,7 @@ mod tests {
 
         let result =
             load_service_worker_script_update_check(&ServiceWorkerScriptUpdateCheckParams {
+                script_kind: crate::worker::WorkerScriptKind::Classic,
                 main_script: ServiceWorkerScriptLoadParams {
                     script_url: script_url.clone(),
                     scope_url: Url::parse(&format!("{base_url}/app/")).unwrap(),
@@ -523,6 +589,7 @@ mod tests {
 
         let result =
             load_service_worker_script_update_check(&ServiceWorkerScriptUpdateCheckParams {
+                script_kind: crate::worker::WorkerScriptKind::Classic,
                 main_script: ServiceWorkerScriptLoadParams {
                     script_url: script_url.clone(),
                     scope_url: Url::parse(&format!("{base_url}/app/")).unwrap(),
@@ -570,6 +637,7 @@ mod tests {
 
         let result =
             load_service_worker_script_update_check(&ServiceWorkerScriptUpdateCheckParams {
+                script_kind: crate::worker::WorkerScriptKind::Module,
                 main_script: ServiceWorkerScriptLoadParams {
                     script_url,
                     scope_url: Url::parse(&format!("{base_url}/app/")).unwrap(),
@@ -623,6 +691,7 @@ mod tests {
 
         let result =
             load_service_worker_script_update_check(&ServiceWorkerScriptUpdateCheckParams {
+                script_kind: crate::worker::WorkerScriptKind::Module,
                 main_script: ServiceWorkerScriptLoadParams {
                     script_url,
                     scope_url: Url::parse(&format!("{base_url}/app/")).unwrap(),
@@ -676,6 +745,7 @@ mod tests {
 
         let result =
             load_service_worker_script_update_check(&ServiceWorkerScriptUpdateCheckParams {
+                script_kind: crate::worker::WorkerScriptKind::Module,
                 main_script: ServiceWorkerScriptLoadParams {
                     script_url,
                     scope_url: Url::parse(&format!("{base_url}/app/")).unwrap(),
@@ -734,6 +804,7 @@ mod tests {
 
         let result =
             load_service_worker_script_update_check(&ServiceWorkerScriptUpdateCheckParams {
+                script_kind: crate::worker::WorkerScriptKind::Module,
                 main_script: ServiceWorkerScriptLoadParams {
                     script_url,
                     scope_url: Url::parse(&format!("{base_url}/app/")).unwrap(),
@@ -786,6 +857,7 @@ mod tests {
 
         let result =
             load_service_worker_script_update_check(&ServiceWorkerScriptUpdateCheckParams {
+                script_kind: crate::worker::WorkerScriptKind::Classic,
                 main_script: ServiceWorkerScriptLoadParams {
                     script_url: Url::parse(&format!("{base_url}/app/sw.js")).unwrap(),
                     scope_url: Url::parse(&format!("{base_url}/app/")).unwrap(),
