@@ -509,7 +509,8 @@ impl ResourceRequestClient {
         let request = self.apply_network_policy(request)?;
         if request.url.scheme() != "file"
             && (request.auth_requires_buffered_transport()
-                || !request.transport_follows_redirects())
+                || (!request.transport_follows_redirects()
+                    && request.redirect_mode() != moli_fetch::RequestRedirectMode::Error))
         {
             return self
                 .resource_runtime
@@ -917,13 +918,15 @@ impl ResourceRequestClient {
     ) -> Result<Response> {
         if request.url.scheme() != "file"
             && (request.auth_requires_buffered_transport()
-                || !request.transport_follows_redirects())
+                || (!request.transport_follows_redirects()
+                    && request.redirect_mode() != moli_fetch::RequestRedirectMode::Error))
         {
             // Challenge-response schemes still need libcurl's buffered auth
             // retry behavior until the streaming collector models
             // intermediate authentication challenges explicitly. Manual
             // redirect callers need the intermediate 3xx response before raw
-            // streaming starts.
+            // streaming starts. Error-mode script fetches can use the raw
+            // stream and its HTTP cache; their caller rejects any 3xx status.
             return self
                 .resource_runtime
                 .client()
@@ -1211,7 +1214,8 @@ impl ResourceRequestClient {
         let request = self.apply_network_policy(request)?;
         if request.url.scheme() != "file"
             && (request.auth_requires_buffered_transport()
-                || !request.transport_follows_redirects())
+                || (!request.transport_follows_redirects()
+                    && request.redirect_mode() != moli_fetch::RequestRedirectMode::Error))
         {
             // Digest auth retries are still completed inside libcurl on the
             // buffered path. Keep auth requests there until the streaming

@@ -66,7 +66,7 @@ impl ServiceWorkerRuntimeService {
             return;
         };
         let loaded_main_script_resource = script_resource.is_some();
-        let (lifecycle_start, pending_events) = {
+        let (lifecycle_start, pending_events, update_found_hosts) = {
             let mut state = self.inner.state.lock();
             let (registration_id, lifecycle_state, pending_events, run) = {
                 let Some(version) = state.versions.get_mut(&version_id) else {
@@ -150,8 +150,28 @@ impl ServiceWorkerRuntimeService {
                 });
             }
             state.record_target_started(version_id, run);
-            (lifecycle_start, pending_events)
+            let update_found_hosts = if lifecycle_start.is_some() {
+                state
+                    .versions
+                    .values()
+                    .filter_map(|version| {
+                        if version.registration_id != registration_id {
+                            return None;
+                        }
+                        match &version.running_state {
+                            ServiceWorkerVersionRunningState::Running { host } => Some(host.clone()),
+                            _ => None,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            (lifecycle_start, pending_events, update_found_hosts)
         };
+        for host in update_found_hosts {
+            host.dispatch_registration_update_found();
+        }
         if let Some(start) = lifecycle_start
             && let Some(progress) = Self::lifecycle_start_to_progress(start)
         {
@@ -926,6 +946,12 @@ fn registration_error_for_update_check_failure(
     failure: ServiceWorkerScriptUpdateCheckFailure,
 ) -> ServiceWorkerRegistrationError {
     match failure.status {
+        ServiceWorkerScriptUpdateCheckFailureStatus::Security => {
+            ServiceWorkerRegistrationError::new(
+                crate::service_worker_runtime::ServiceWorkerRegistrationErrorKind::Security,
+                failure.message,
+            )
+        }
         ServiceWorkerScriptUpdateCheckFailureStatus::ScriptLoadFailed => {
             registration_error_for_script_load_failure(failure.message)
         }
