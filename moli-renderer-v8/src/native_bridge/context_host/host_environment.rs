@@ -653,8 +653,15 @@ impl PageScriptHost {
         context: crate::network::context::DocumentFetchContext,
         source: crate::network::context::DocumentResourceAuthoritySource,
     ) -> DocumentResourceLoader {
-        let owner = context.owner();
         let document_loader = DocumentResourceLoader::for_committed_document(context, source);
+        self.register_document_resource_loader(document_loader)
+    }
+
+    fn register_document_resource_loader(
+        &mut self,
+        document_loader: DocumentResourceLoader,
+    ) -> DocumentResourceLoader {
+        let owner = document_loader.fetch_context().owner();
         let frame_id = self
             .child_browsing_contexts
             .keys()
@@ -737,7 +744,8 @@ impl PageScriptHost {
         // Fetch/XHR consumers that survive document.open(). Cancel them before
         // transferring the surviving loads to the replacement registry.
         retired.cancel_document_loads();
-        let replacement = self.register_committed_document_resource_loader(context, source);
+        let replacement = DocumentResourceLoader::for_document_open(context, source, &retired);
+        let replacement = self.register_document_resource_loader(replacement);
         let transferred_loads = retired.transfer_existing_loads_to(&replacement);
         self.retire_document_resource_loader(retired_owner)
             .expect("a committed Document transition must retire its exact resource authority");
