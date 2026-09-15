@@ -696,9 +696,10 @@ async fn fragment_csp_installs_all_meta_before_attributes_then_stylesheets() -> 
         }"#,
     )
     .await?;
+    // Each target reports the two policies in the fragment's tree order.
     let expected: Vec<_> = ["second", "first", "next-root", "sheet"]
         .into_iter()
-        .flat_map(|id| ["style-src 'self'", "style-src 'none'"].map(|policy| [id, policy]))
+        .flat_map(|id| ["style-src 'none'", "style-src 'self'"].map(|policy| [id, policy]))
         .collect();
     assert_eq!(events, serde_json::json!(expected));
     Ok(())

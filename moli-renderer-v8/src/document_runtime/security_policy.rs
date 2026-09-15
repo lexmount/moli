@@ -200,6 +200,11 @@ impl DocumentPolicyContainer {
         } else {
             final_url.origin()
         };
+        let response_content_security_report_only_policies =
+            response_content_security_report_only_policies_from_headers(headers);
+        let content_security_policy_self_url = (!response_content_security_policies.is_empty()
+            || !response_content_security_report_only_policies.is_empty())
+        .then(|| final_url.clone());
         Self {
             referrer_policy: crate::referrer_policy::response_referrer_policy_from_headers(headers),
             cross_origin_embedder_policy:
@@ -217,6 +222,7 @@ impl DocumentPolicyContainer {
                     .into_iter()
                     .map(|policy| policy.with_delivery_url(final_url))
                     .collect(),
+            content_security_policy_self_url,
             content_security_reporting_endpoints:
                 crate::content_security_policy::content_security_policy_reporting_endpoints_from_headers(
                     headers,
@@ -288,6 +294,102 @@ impl DocumentRuntime {
     ) {
         self.document_meta_csp(document);
         self.apply_style_csp_mutation_followups(host_ptr, std::iter::empty(), &[], roots, &[]);
+    }
+
+    pub(super) fn apply_base_url_csp_mutation_steps(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        effects: &DomMutationEffects,
+    ) {
+        // Base insertion steps precede the post-connection delivery of new
+        // meta policies, including when both arrive in one DocumentFragment.
+        for check in self.dom_host.take_base_url_policy_checks() {
+            let Some((_owner, policy_check)) =
+                unsafe { &*host_ptr }.base_url_content_security_policy_check(&check)
+            else {
+                continue;
+            };
+            let (report_only, enforced) = policy_check.into_violations();
+            if !enforced.is_empty() {
+                self.dom_host.reject_base_url_policy_check(&check);
+            }
+            let host = unsafe { &*host_ptr };
+            let Some((root, window)) = host
+                .current_main_document_task_owner()
+                .zip(host.window_document_task_target_for_node(scope, check.document))
+            else {
+                continue;
+            };
+            for violation in report_only.into_iter().chain(enforced) {
+                self.enqueue_content_security_policy_violation_event_task(
+                    crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_window(
+                        root, window, violation,
+                    ),
+                );
+            }
+        }
+        let mut stack = effects.tree().connected_roots().to_vec();
+        stack.reverse();
+        while let Some(handle) = stack.pop() {
+            if self.dom_host.is_html_element_named(handle, "meta")
+                && let Some(document) = self.dom_host.owner_document_handle(handle)
+            {
+                self.process_meta_content_security_policy_handle(document, handle);
+            }
+            let mut children = self.dom_host.child_handles(handle).collect::<Vec<_>>();
+            children.reverse();
+            stack.extend(children);
+        }
+    }
+
+    pub(crate) fn base_url_content_security_policy_check_for_document(
+        &self,
+        document: DomHandle,
+        document_url: &Url,
+        policy_container: &DocumentPolicyContainer,
+        url: &Url,
+    ) -> DocumentContentSecurityPolicyCheck {
+        let mut policies = document_response_content_security_policies(
+            &policy_container.response_content_security_policies,
+            &policy_container.content_security_reporting_endpoints,
+        );
+        if let Some(state) = self.meta_csp_processing.borrow().get(&document) {
+            policies.extend(state.delivered.read().iter().cloned().map(|policy| {
+                DocumentContentSecurityPolicy {
+                    policy,
+                    report_uri_enabled: false,
+                    reporting_endpoints: policy_container
+                        .content_security_reporting_endpoints
+                        .clone(),
+                }
+            }));
+        }
+        let report_policies = document_response_content_security_policies(
+            &policy_container.response_content_security_report_only_policies,
+            &policy_container.content_security_reporting_endpoints,
+        );
+        let fallback_self_origin = policy_container.content_security_policy_self_url.as_ref();
+        DocumentContentSecurityPolicyCheck {
+            report_only_violations: document_url_policy_violations_from_document_policies(
+                report_policies,
+                document_url,
+                fallback_self_origin,
+                url,
+                ContentSecurityPolicyResourceKind::DocumentBase,
+                ContentSecurityPolicyRedirectStatus::NoRedirect,
+                ContentSecurityPolicyDisposition::Report,
+            ),
+            enforced_violations: document_url_policy_violations_from_document_policies(
+                policies,
+                document_url,
+                fallback_self_origin,
+                url,
+                ContentSecurityPolicyResourceKind::DocumentBase,
+                ContentSecurityPolicyRedirectStatus::NoRedirect,
+                ContentSecurityPolicyDisposition::Enforce,
+            ),
+        }
     }
 
     /// Apply native style effects before resource admission or script.
@@ -2805,6 +2907,44 @@ mod tests {
             .enforced_violation()
             .expect("delivered meta CSP should remain enforced");
         assert_eq!(after_mutation.original_policy, "img-src 'none'");
+    }
+
+    #[test]
+    fn base_uri_csp_preserves_inherited_self_origin_and_report_document() {
+        let runtime = runtime_for_html("<!doctype html>");
+        let creator_url = Url::parse("https://creator.test/path/page.html").unwrap();
+        let policy = DocumentPolicyContainer::from_navigation_response_headers(
+            &[(
+                "Content-Security-Policy".to_owned(),
+                "base-uri 'self'; report-uri /reports".to_owned(),
+            )],
+            &creator_url,
+        );
+        for document_url in ["about:blank", "about:srcdoc"] {
+            let document_url = Url::parse(document_url).unwrap();
+            let allowed = runtime.base_url_content_security_policy_check_for_document(
+                runtime.document_handle(),
+                &document_url,
+                &policy,
+                &creator_url.join("/base/").unwrap(),
+            );
+            assert!(allowed.has_no_violations());
+            let blocked = runtime.base_url_content_security_policy_check_for_document(
+                runtime.document_handle(),
+                &document_url,
+                &policy,
+                &Url::parse("https://other.test/base/").unwrap(),
+            );
+            let violation = blocked
+                .enforced_violation()
+                .expect("cross-origin base is blocked");
+            assert_eq!(violation.document_uri, "about");
+            assert_eq!(violation.source_file, "about");
+            assert_eq!(
+                violation.report_uri_endpoints,
+                ["https://creator.test/reports"]
+            );
+        }
     }
 
     #[test]

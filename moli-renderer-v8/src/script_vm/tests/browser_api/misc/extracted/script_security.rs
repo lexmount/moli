@@ -405,6 +405,9 @@ fn runtime_evaluate_code_generation_policy_matches_inspector_scope() {
 #[test]
 fn webassembly_compile_obeys_document_csp_wasm_eval() {
     let mut vm = new_storage_test_vm("https://wasm-csp.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
     let result = vm
         .eval(
             r#"
@@ -412,8 +415,6 @@ fn webassembly_compile_obeys_document_csp_wasm_eval() {
               const meta = document.createElement("meta");
               meta.setAttribute("http-equiv", "Content-Security-Policy");
               meta.setAttribute("content", "script-src 'self' 'unsafe-inline'");
-              document.append(document.createElement("html"));
-              document.documentElement.append(document.createElement("head"));
               document.head.append(meta);
 
               const events = [];
@@ -458,6 +459,9 @@ fn webassembly_compile_obeys_document_csp_wasm_eval() {
 #[test]
 fn document_csp_violation_event_survives_mutated_event_globals() {
     let mut vm = new_storage_test_vm("https://wasm-csp-mutated-event.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
     let result = vm
         .eval(
             r#"
@@ -473,8 +477,6 @@ fn document_csp_violation_event_survives_mutated_event_globals() {
               const meta = document.createElement("meta");
               meta.setAttribute("http-equiv", "Content-Security-Policy");
               meta.setAttribute("content", "script-src 'self' 'unsafe-inline'");
-              document.append(document.createElement("html"));
-              document.documentElement.append(document.createElement("head"));
               document.head.append(meta);
 
               const events = [];

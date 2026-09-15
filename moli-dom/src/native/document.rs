@@ -13,6 +13,7 @@ mod title;
 #[cfg(test)]
 mod tests;
 
+pub use base_url::DocumentBaseUrlPolicyCheck;
 use base_url::DocumentBaseUrlState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
