@@ -68,6 +68,11 @@ impl WorkerScriptResource {
     }
 }
 
+pub(super) struct ServiceWorkerScriptMapSnapshot {
+    pub(super) imported_scripts: Vec<WorkerScriptResource>,
+    pub(super) can_import_new_scripts: bool,
+}
+
 pub(super) struct LoadedServiceWorkerScript {
     pub(super) resource: WorkerScriptResource,
     pub(super) source: String,
@@ -206,6 +211,14 @@ pub(super) fn load_service_worker_script_source_for_params(
         &body_bytes,
         response_time_ms,
     );
+    resource.metadata.classic_context = Some(crate::worker::WorkerClassicScriptContext {
+        muted_errors: false,
+        redirect_urls: head
+            .redirect_chain
+            .iter()
+            .map(|hop| hop.to_url.clone())
+            .collect(),
+    });
     let mut final_url = head.final_url;
     final_url.set_fragment(params.script_url.fragment());
     resource.metadata.final_url = final_url;
@@ -220,7 +233,8 @@ pub(super) fn loaded_installed_script(
     loaded_script(resource, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn loaded_script(resource: WorkerScriptResource, source: String) -> LoadedServiceWorkerScript {
+fn loaded_script(mut resource: WorkerScriptResource, source: String) -> LoadedServiceWorkerScript {
+    resource.retain_classic_script(source.as_str().into());
     let response_referrer_policy =
         crate::referrer_policy::response_referrer_policy_from_headers(&resource.metadata.headers);
     let response_content_security_policies =
