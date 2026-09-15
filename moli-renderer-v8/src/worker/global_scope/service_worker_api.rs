@@ -12,6 +12,12 @@ pub(super) fn install_service_worker_global_runtime<'s>(
 ) -> Result<()> {
     let registration =
         build_service_worker_global_registration(scope, registration_id, version_id, scope_url)?;
+    set_private_value(
+        scope,
+        global,
+        SERVICE_WORKER_GLOBAL_REGISTRATION_SLOT,
+        registration.into(),
+    );
     let clients = ServiceWorkerClientsDeclaration::default()
         .bind(scope)
         .map_err(|error| anyhow!("failed to build service worker clients: {error}"))?;
@@ -49,6 +55,7 @@ fn build_service_worker_global_registration<'s>(
     let navigation_preload =
         build_service_worker_global_navigation_preload_manager(scope, scope_url)?;
     let registration = ServiceWorkerGlobalRegistrationDeclaration {
+        onupdatefound: (),
         scope: scope_url.as_str().to_owned(),
         installing: (),
         waiting: (),
@@ -64,6 +71,13 @@ fn build_service_worker_global_registration<'s>(
     }
     .bind(scope)
     .map_err(|error| anyhow!("failed to build service worker registration: {error:?}"))?;
+    install_simple_event_target_methods(
+        scope,
+        registration,
+        SERVICE_WORKER_REGISTRATION_EVENTS_SLOT,
+        false,
+    );
+    install_simple_event_target_ordered_handlers(scope, registration);
     let scope_value = v8_string(scope, scope_url.as_str())
         .ok_or_else(|| anyhow!("failed to allocate service worker registration scope"))?;
     set_private_value(
@@ -87,6 +101,77 @@ fn build_service_worker_global_registration<'s>(
         version_id_value.into(),
     );
     Ok(registration)
+}
+
+fn service_worker_registration_onupdatefound_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(
+        get_private_value(
+            scope,
+            args.this(),
+            SERVICE_WORKER_REGISTRATION_ONUPDATEFOUND_SLOT,
+        )
+        .unwrap_or_else(|| v8::null(scope).into()),
+    );
+}
+
+fn service_worker_registration_onupdatefound_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let value = args.get(0);
+    let active = value.is_function();
+    let value = if active {
+        value
+    } else {
+        v8::null(scope).into()
+    };
+    set_private_value(
+        scope,
+        args.this(),
+        SERVICE_WORKER_REGISTRATION_ONUPDATEFOUND_SLOT,
+        value,
+    );
+    simple_object_event_set_ordered_handler(
+        scope,
+        args.this(),
+        SERVICE_WORKER_REGISTRATION_EVENTS_SLOT,
+        "updatefound",
+        SERVICE_WORKER_REGISTRATION_ONUPDATEFOUND_SLOT,
+        active,
+    );
+}
+
+pub(in crate::worker) fn dispatch_service_worker_registration_update_found<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) {
+    let global = scope.get_current_context().global(scope);
+    let Some(registration) =
+        get_private_value(scope, global, SERVICE_WORKER_GLOBAL_REGISTRATION_SLOT)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return;
+    };
+    let Ok(prototype) =
+        crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, "Event")
+    else {
+        return;
+    };
+    let event = v8::Object::new(scope);
+    let _ = event.set_prototype(scope, prototype.into());
+    crate::context_bootstrap::initialize_event_object(scope, event, "updatefound", false, false);
+    crate::context_bootstrap::mark_event_trusted(scope, event);
+    crate::context_bootstrap::dispatch_simple_event_target_event(
+        scope,
+        registration,
+        SERVICE_WORKER_REGISTRATION_EVENTS_SLOT,
+        "updatefound",
+        event,
+    );
 }
 
 fn build_service_worker_global_navigation_preload_manager<'s>(
@@ -1943,6 +2028,13 @@ struct ServiceWorkerGlobalRuntimeDeclaration<'scope> {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::ServiceWorkerRegistration,)]
 struct ServiceWorkerGlobalRegistrationDeclaration<'scope> {
+    #[webapi(
+        accessor_property = "onupdatefound",
+        getter = service_worker_registration_onupdatefound_getter,
+        setter = service_worker_registration_onupdatefound_setter
+    )]
+    onupdatefound: (),
+
     #[webapi(data_property, readonly)]
     scope: String,
 
@@ -2199,3 +2291,10 @@ pub(in crate::worker) struct ServiceWorkerWindowClientDeclaration<'scope> {
     #[webapi(method, callback = service_worker_window_client_navigate_callback, length = 1)]
     navigate: (),
 }
+
+const SERVICE_WORKER_GLOBAL_REGISTRATION_SLOT: &str = "__moliServiceWorkerGlobalRegistration";
+
+const SERVICE_WORKER_REGISTRATION_EVENTS_SLOT: &str = "__moliServiceWorkerRegistrationEvents";
+
+const SERVICE_WORKER_REGISTRATION_ONUPDATEFOUND_SLOT: &str =
+    "__moliServiceWorkerRegistrationOnUpdateFound";
