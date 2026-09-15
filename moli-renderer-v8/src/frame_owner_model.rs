@@ -68,8 +68,8 @@ pub(crate) use frame_task_sources::{
     PendingChildExternalClassicDocumentScript, PendingChildJavascriptUrlDocumentScript,
 };
 pub(crate) use lifecycle_tasks::{
-    ChildDocumentAsyncClassicScriptLoadDelay, DocumentLinkEventOwner,
-    DocumentStyleLoadEventBinding, FrameDocumentCompleteLifecycleAction,
+    ChildDocumentAsyncClassicScriptLoadDelay, ChildDocumentModuleScriptLoadDelay,
+    DocumentLinkEventOwner, DocumentStyleLoadEventBinding, FrameDocumentCompleteLifecycleAction,
     FrameDocumentDomContentLoadedLifecycleAction, FrameDocumentImageLoadEventBinding,
     FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleAction,
     FrameDocumentLifecycleTaskEffect, FrameDocumentMediaLoadDelayBinding,
