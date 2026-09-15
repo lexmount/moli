@@ -82,6 +82,7 @@ pub(crate) use global_scope::{
     worker_broadcast_channel_storage_key,
     worker_broadcast_channel_wake_sender,
     worker_broadcast_channel_wrapper,
+    worker_content_security_policy_snapshot,
     worker_current_script_url,
     worker_global_is_closed,
     worker_global_origin,
