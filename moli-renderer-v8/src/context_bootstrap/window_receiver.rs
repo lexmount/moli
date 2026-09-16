@@ -61,6 +61,14 @@ pub(super) fn require_window_member_access<'s>(
         || deny_window_access(scope)
 }
 
+/// Apply Window access policy to the Window subtype of EventTarget receivers.
+pub(crate) fn require_same_origin_event_target_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> bool {
+    !is_window_receiver(scope, receiver) || require_same_origin_window_receiver(scope, receiver)
+}
+
 pub(crate) fn require_same_origin_window_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,

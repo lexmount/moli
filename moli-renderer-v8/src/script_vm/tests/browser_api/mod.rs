@@ -125,6 +125,7 @@ mod web_audio_target;
 mod web_mcp;
 mod webrtc;
 mod webrtc_events;
+mod window_event_target;
 mod window_legacy_objects;
 mod window_onerror;
 mod window_open_empty_url;

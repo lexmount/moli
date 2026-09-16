@@ -10,10 +10,10 @@ use super::{
     },
     document_runtime::{DocumentContentSecurityPolicyViolation, DomHandle, EventTargetHandle},
     native_bridge::{
-        ComputedStyleDescriptor, ComputedStyleTargetKey, PageScriptHost, PendingWindowMessage,
-        PendingWindowMessageEndpoint, PendingWindowMessageSource, RuntimeObservableContextToken,
-        WindowExecutionContextOwner, WindowTaskTarget, active_child_window_handle,
-        active_lightweight_popup_id,
+        ComputedStyleDescriptor, ComputedStyleTargetKey, OwnerDispatchScope, PageScriptHost,
+        PendingWindowMessage, PendingWindowMessageEndpoint, PendingWindowMessageSource,
+        RuntimeObservableContextToken, WindowExecutionContextOwner, WindowOperationReceiver,
+        WindowTaskTarget, active_child_window_handle, active_lightweight_popup_id,
         element::{
             ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
             cache_computed_style_target, clamp_scroll_position, computed_style_target_context,
@@ -142,6 +142,45 @@ impl<'s> webidl::WebIdlArguments<'s> for WindowPostMessageArgs<'s> {
     }
 }
 
+fn capture_window_event_target_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    host: &PageScriptHost,
+) -> Option<WindowOperationReceiver> {
+    let window = web_api_interfaces::Window::DESCRIPTOR.resolve_instance(scope, receiver)?;
+    Some(WindowOperationReceiver::capture_after_access_check(
+        scope,
+        window.target(),
+        host,
+    ))
+}
+
+fn capture_listener_window<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: &PageEventReceiver<'s>,
+) -> Option<WindowOperationReceiver> {
+    let host = match receiver.foreign_window {
+        Some(context) => crate::util::context_host_ptr_from_context_slot(context)?,
+        None => context_host_ptr_from_global_bridge(scope)?,
+    };
+    capture_window_event_target_receiver(scope, receiver.owner, unsafe { &*host })
+}
+
+fn captured_window_event_target(
+    receiver: WindowOperationReceiver,
+    host: &PageScriptHost,
+) -> Option<EventTargetHandle> {
+    let binding = receiver.resolve_live_binding(host)?;
+    match binding.dispatch_scope() {
+        OwnerDispatchScope::Child(handle) => host
+            .current_child_window_event_target(handle)
+            .map(EventTargetHandle::ChildWindow),
+        OwnerDispatchScope::Top | OwnerDispatchScope::LightweightPopup(_) => {
+            Some(EventTargetHandle::Window)
+        }
+    }
+}
+
 pub(super) fn event_target_add_event_listener_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -155,6 +194,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let Some(receiver) = PageEventReceiver::check(scope, owner, args.this()) else {
         return;
     };
+    let window_receiver = capture_listener_window(scope, &receiver);
     let parsed = parse_listener_args::<AddEventListenerArgs>(scope, &args, "addEventListener");
     let Some(call) = parsed else {
         return;
@@ -175,14 +215,11 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     {
         return;
     }
-    let child_window_target = event_child_window_handle(scope, owner, node.is_some());
-    let target = if let Some(handle) = child_window_target {
-        let Some(target) = host.current_child_window_event_target(handle) else {
-            // Detachment clears the Window's listeners and execution context,
-            // but retained references still have a valid EventTarget receiver.
+    let target = if let Some(receiver) = window_receiver {
+        let Some(target) = captured_window_event_target(receiver, host) else {
             return;
         };
-        Some(EventTargetHandle::ChildWindow(target))
+        Some(target)
     } else {
         event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
     };
@@ -220,10 +257,12 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
             capture,
         );
     }
-    if child_window_target.is_none() && call.event_type.as_str_lossy() == "animationstart" {
+    if !matches!(target, EventTargetHandle::ChildWindow(_))
+        && call.event_type.as_str_lossy() == "animationstart"
+    {
         queue_animation_start_for_listener_target(scope, host_ptr, target);
     }
-    if child_window_target.is_none()
+    if !matches!(target, EventTargetHandle::ChildWindow(_))
         && matches!(
             call.event_type.as_str_lossy(),
             "transitionrun" | "transitionstart" | "transitionend" | "transitioncancel"
@@ -281,6 +320,7 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
     let Some(receiver) = PageEventReceiver::check(scope, owner, args.this()) else {
         return;
     };
+    let window_receiver = capture_listener_window(scope, &receiver);
     let Some(call) =
         parse_listener_args::<RemoveEventListenerArgs>(scope, &args, "removeEventListener")
     else {
@@ -294,12 +334,11 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
     };
     let host = unsafe { &mut *host_ptr };
     let capture = call.options.capture;
-    let target = if let Some(handle) = event_child_window_handle(scope, owner, node.is_some()) {
-        let Some(target) = host.current_child_window_event_target(handle) else {
-            // The listeners were already removed when this Window detached.
+    let target = if let Some(receiver) = window_receiver {
+        let Some(target) = captured_window_event_target(receiver, host) else {
             return;
         };
-        Some(EventTargetHandle::ChildWindow(target))
+        Some(target)
     } else {
         event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
     };
@@ -348,14 +387,14 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let child_window_target =
-        event_child_window_handle(scope, identity.listener_owner, node.is_some());
-    let target = if child_window_target.is_none() {
+    let window_receiver =
+        capture_window_event_target_receiver(scope, identity.listener_owner, host);
+    let target = if window_receiver.is_none() {
         event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host, node)
     } else {
         None
     };
-    if child_window_target.is_none() && target.is_none() {
+    if window_receiver.is_none() && target.is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -407,11 +446,38 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     }
 
     let event_type = state.event_type(scope);
-    if let Some(handle) = child_window_target {
+    if let Some(receiver) = window_receiver {
         state.set_trusted(scope, false);
-        let event_type = event_type.as_deref().unwrap_or_default();
-        host.dispatch_child_window_event(scope, handle, event_type, event);
-        rv.set_bool(!state.boolean(scope, "defaultPrevented"));
+        let Some(binding) = receiver.resolve_live_binding(host) else {
+            rv.set_bool(true);
+            return;
+        };
+        let event = v8::Global::new(scope, event);
+        let result = binding.with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
+            let event = v8::Local::new(scope, &event);
+            let host = unsafe { &mut *host_ptr };
+            if let OwnerDispatchScope::Child(handle) = dispatch_scope {
+                host.dispatch_child_window_event(
+                    scope,
+                    handle,
+                    event_type.as_deref().unwrap_or_default(),
+                    event,
+                );
+                Ok(!crate::context_bootstrap::event_bool_attribute(
+                    scope,
+                    event,
+                    "defaultPrevented",
+                ))
+            } else {
+                host.dispatch_public_event(scope, host_ptr, EventTargetHandle::Window, event)
+                    .map(|dispatch| dispatch.dispatch_event_return_value())
+            }
+        });
+        match result {
+            Some(Ok(returned)) => rv.set_bool(returned),
+            Some(Err(message)) => throw_type_error(scope, &message),
+            None => rv.set_bool(true),
+        }
         return;
     }
     let Some(target) = target else {
@@ -2052,20 +2118,6 @@ fn event_target_handle_from_receiver<'s>(
     (this.strict_equals(global.into())
         || context_host_ptr_from_window_object(scope, this) == Some(host_ptr))
     .then_some(EventTargetHandle::Window)
-}
-
-fn event_child_window_handle<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-    is_node: bool,
-) -> Option<crate::document_runtime::DomHandle> {
-    if is_node {
-        return None;
-    }
-    // Only a child wrapper can have this private handle. Check its Window
-    // identity before using it, including when the listener owner differs.
-    let handle = object_child_window_handle(scope, owner)?;
-    web_api_interfaces::Window::is_instance(scope, owner).then_some(handle)
 }
 
 fn child_window_handle<'s>(
