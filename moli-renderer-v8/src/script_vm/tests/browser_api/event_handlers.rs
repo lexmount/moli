@@ -1,5 +1,9 @@
 use super::*;
 
+mod child_window;
+mod compilation;
+mod popup;
+
 #[test]
 fn document_visibility_handler_is_native_and_can_be_cleared() {
     let mut vm = new_storage_html_test_vm("https://visibility-handler.test/");
@@ -26,9 +30,6 @@ fn document_visibility_handler_is_native_and_can_be_cleared() {
         .unwrap();
     assert_eq!(result, r#"[true,true,[true],2,true]"#);
 }
-
-mod compilation;
-mod popup;
 
 #[test]
 fn native_mouse_event_coordinate_accessors() {
@@ -692,8 +693,6 @@ fn gamepad_handler_replacement_retains_position_until_removed() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
-
-mod child_window;
 
 #[test]
 fn inline_event_handlers_retain_listener_registration_order() {
