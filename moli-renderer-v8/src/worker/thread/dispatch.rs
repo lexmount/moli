@@ -448,6 +448,9 @@ fn flush_pending_worker_promise_rejections(scope: &mut v8::PinScope<'_, '_>) {
 
     for rejection in pending {
         let promise = v8::Local::new(scope, &rejection.promise);
+        if promise.has_handler() {
+            continue;
+        }
         let reason = rejection
             .reason
             .as_ref()
@@ -3500,10 +3503,12 @@ pub(super) fn dispatch_worker_reported_error<'s>(
     if crate::worker::worker_termination_requested(scope) {
         return false;
     }
-    // A module bootstrap failure may arrive on a later evaluation task,
-    // after V8 has unwound the script or rejection job that owns its report.
-    let execution_scope = matches!(parent_phase, WorkerErrorPhase::Bootstrap)
-        .then(|| crate::script_cleanup::ScriptExecutionScope::enter(scope));
+    // Initial module evaluation failures can arrive after V8 has unwound
+    // the script or rejection job. Keep their error listeners in one checkpoint.
+    let owns_error_checkpoint = matches!(parent_phase, WorkerErrorPhase::Bootstrap)
+        || matches!(source, WorkerErrorSource::InitialScriptEvaluation);
+    let execution_scope =
+        owns_error_checkpoint.then(|| crate::script_cleanup::ScriptExecutionScope::enter(scope));
     let exception = if report.muted_errors {
         report.summary = "Script error.".to_owned();
         report.source = Some(String::new());
@@ -3564,7 +3569,7 @@ pub(super) fn dispatch_worker_reported_error<'s>(
         let _ = parent_tx.send(WorkerToParentMessage::Error(report));
     }
     drop(execution_scope);
-    if matches!(parent_phase, WorkerErrorPhase::Bootstrap) {
+    if owns_error_checkpoint {
         crate::script_cleanup::perform_callback_cleanup_checkpoint(scope);
     }
     handled

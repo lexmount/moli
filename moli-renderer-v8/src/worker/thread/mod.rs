@@ -1997,24 +1997,17 @@ async fn worker_main(
                     pending_module_bootstrap = Some(bootstrap);
                 }
                 WorkerBootstrapStart::Failed { error, phase } => {
-                    let parent_event_kind = error.event_kind;
-                    let error_source = if script_kind == WorkerScriptKind::Classic {
-                        WorkerErrorSource::InitialScriptEvaluation
-                    } else {
-                        WorkerErrorSource::Runtime
-                    };
-                    let handled = bootstrap_completion.report_failure(
+                    bootstrap_completion.report_failure(
                         scope,
                         global,
                         *error,
                         &script_url,
                         phase,
-                        error_source,
+                        WorkerErrorSource::InitialScriptEvaluation,
                         &parent_tx,
                     );
                     bootstrap_failed = phase == WorkerErrorPhase::Bootstrap
-                        && !handled
-                        && parent_event_kind == WorkerParentErrorEventKind::Event;
+                        || matches!(state.borrow().global_kind, WorkerGlobalKind::Service { .. });
                 }
             }
             drop(execution_scope);
@@ -3149,17 +3142,21 @@ async fn worker_main(
                             bootstrap_finished = true;
                         }
                         Some(WorkerModuleBootstrapResume::Failed(error)) => {
+                            pending_module_bootstrap = None;
+                            let phase =
+                                super::module_runtime::worker_module_bootstrap_error_phase(&error);
                             bootstrap_completion.report_failure(
                                 scope,
                                 global,
                                 *error,
                                 &script_url,
-                                WorkerErrorPhase::Bootstrap,
-                                WorkerErrorSource::Runtime,
+                                phase,
+                                WorkerErrorSource::InitialScriptEvaluation,
                                 &parent_tx,
                             );
                             bootstrap_finished = true;
-                            bootstrap_failed = true;
+                            bootstrap_failed = phase == WorkerErrorPhase::Bootstrap
+                                || matches!(state.borrow().global_kind, WorkerGlobalKind::Service { .. });
                         }
                         Some(WorkerModuleBootstrapResume::WaitingEvaluation) | None => {}
                     }
@@ -3495,8 +3492,8 @@ impl From<WorkerModuleBootstrapStart> for WorkerBootstrapStart {
             WorkerModuleBootstrapStart::Complete => Self::Complete,
             WorkerModuleBootstrapStart::Pending(bootstrap) => Self::Pending(bootstrap),
             WorkerModuleBootstrapStart::Failed(error) => Self::Failed {
+                phase: super::module_runtime::worker_module_bootstrap_error_phase(&error),
                 error,
-                phase: WorkerErrorPhase::Bootstrap,
             },
         }
     }
