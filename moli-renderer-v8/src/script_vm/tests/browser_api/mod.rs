@@ -91,6 +91,7 @@ mod service_worker_drain;
 mod session_description;
 mod shadow_root_init;
 mod simple_event_dispatch;
+mod simple_event_dispatch;
 mod simple_event_target_handlers;
 mod simple_handler_object;
 #[cfg(feature = "devtools")]
