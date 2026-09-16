@@ -51,5 +51,6 @@ pub(in crate::context_bootstrap::indexed_db) fn create_transaction_object<'s>(
         store_names,
         handle.is_some(),
     );
+    crate::context_bootstrap::indexed_db::initialize_indexed_db_event_target(scope, tx, Some(db));
     Some(tx)
 }
