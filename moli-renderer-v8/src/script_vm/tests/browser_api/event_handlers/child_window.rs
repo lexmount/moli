@@ -1,6 +1,121 @@
 use super::*;
 
 #[test]
+fn child_body_and_frameset_content_handlers_use_window_arguments_and_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://child-content-handler.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = document.getElementById('child').contentWindow;
+  const d = w.document;
+  const results = [];
+  for (const tag of ['body', 'frameset']) {
+    for (const mode of ['attribute', 'outerHTML']) {
+      w.onerror = null;
+      w.__calls = [];
+      const source = `__calls.push([arguments.length, arguments.callee.length,
+        this === window, arguments[0] === 'message', source, lineno, colno, error]);
+        return true;`;
+      if (mode === 'outerHTML') {
+        d.body.outerHTML = '<' + tag + ' onerror="' + source + '"></' + tag + '>';
+      } else {
+        d.documentElement.replaceChild(d.createElement(tag), d.body);
+        d.body.setAttribute('onerror', source);
+      }
+      const error = new w.ErrorEvent('error', {cancelable:true, message:'message',
+        filename:'source', lineno:3, colno:4, error:'reason'});
+      const errorResult = w.dispatchEvent(error);
+      const ordinaryResult = w.dispatchEvent(new w.Event('error', {cancelable:true}));
+      const handler = w.onerror;
+      results.push([tag, mode, w.__calls, errorResult, ordinaryResult,
+        handler === d.body.onerror, handler instanceof w.Function,
+        handler instanceof Function, window.onerror === null]);
+    }
+  }
+  return JSON.stringify(results);
+})()
+"#,
+        )
+        .expect("child content handlers should dispatch in their Window realm");
+    let rows: serde_json::Value = serde_json::from_str(&result).unwrap();
+    for row in rows.as_array().unwrap() {
+        assert_eq!(
+            &row.as_array().unwrap()[2..],
+            serde_json::json!([
+                [
+                    [5, 5, true, true, "source", 3, 4, "reason"],
+                    [1, 5, true, false, null, null, null, null]
+                ],
+                false,
+                true,
+                true,
+                true,
+                false,
+                true
+            ])
+            .as_array()
+            .unwrap(),
+            "{row}"
+        );
+    }
+    assert_eq!(rows.as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn child_body_and_frameset_content_handlers_share_window_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://child-content-handler-state.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = document.getElementById('child').contentWindow;
+  const body = w.document.createElement('body');
+  const frameset = w.document.createElement('frameset');
+  const names = ['onblur', 'onerror', 'onfocus', 'onload', 'onresize', 'onscroll',
+    'onafterprint', 'onbeforeprint', 'onbeforeunload', 'onhashchange',
+    'onlanguagechange', 'onmessage', 'onmessageerror', 'onoffline', 'ononline',
+    'onpagehide', 'onpagereveal', 'onpageshow', 'onpageswap', 'onpopstate',
+    'onrejectionhandled', 'onstorage', 'onunhandledrejection', 'onunload'];
+  const failures = [];
+  for (const name of names) {
+    body.setAttribute(name, 'return 1');
+    const first = w[name];
+    frameset.setAttribute(name, 'return 2');
+    const second = body[name];
+    if (!(first instanceof w.Function) || first() !== 1 ||
+        !(second instanceof w.Function) || second() !== 2 ||
+        second === first || second !== w[name] || second !== frameset[name]) {
+      failures.push(name + ':replace');
+    }
+    frameset.removeAttribute(name);
+    if (w[name] !== null || body[name] !== null) failures.push(name + ':remove');
+    body.setAttribute(name, 'return 3');
+    w[name] = null;
+    if (body[name] !== null || w[name] !== null || !body.hasAttribute(name)) {
+      failures.push(name + ':clear');
+    }
+    body.setAttribute(name, '');
+    if (!(w[name] instanceof w.Function) || w[name]() !== undefined) {
+      failures.push(name + ':empty');
+    }
+    body.removeAttribute(name);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("child Window reflected content attributes should share state");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn child_content_handler_compile_errors_are_lazy_and_preserve_listener_order() {
     let mut vm = new_parsed_test_vm(
         "https://child-content-handler-errors.test/",
