@@ -246,7 +246,7 @@ pub(super) fn simple_object_event_target_add_listener_for_target<'s>(
 ///
 /// This is the shared compatibility boundary for EventTarget-like surfaces
 /// that intentionally keep their registration list on the wrapper rather than
-/// in the native DOM EventTarget registry. The strong callback value supplies
+/// in the native DOM EventTarget registry. The local callback value supplies
 /// the callback object's relevant Realm, conversion-time incumbent context,
 /// and callable-versus-`handleEvent` branch; this target layer continues to own
 /// duplicate suppression, listener options, abort cleanup, and dispatch order.
@@ -254,13 +254,13 @@ pub(crate) fn simple_object_event_target_register_webidl_listener<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     event_type: String,
-    listener: webidl::WebIdlCallbackInterface,
+    listener: webidl::LocalWebIdlCallbackInterface<'s>,
     options: webidl::EventListenerOptions,
+    signal: Option<ResolvedAbortSignal<'s>>,
 ) {
     let Some(registry) = simple_object_event_listener_registry(scope, target) else {
         return;
     };
-    let listener = listener.local(scope);
     let listener = simple_object_event_listener_parts(scope, listener);
     simple_object_event_target_register_resolved_listener(
         scope,
@@ -268,7 +268,7 @@ pub(crate) fn simple_object_event_target_register_webidl_listener<'s>(
         &*event_type,
         listener,
         options,
-        None,
+        signal,
         registry,
     );
 }

@@ -142,7 +142,7 @@ impl<'s> webidl::WebIdlArguments<'s> for WindowPostMessageArgs<'s> {
     }
 }
 
-fn capture_window_event_target_receiver<'s>(
+pub(crate) fn capture_window_event_target_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
     host: &PageScriptHost,
@@ -199,6 +199,47 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let Some(call) = parsed else {
         return;
     };
+    register_dom_event_target_listener(scope, receiver, window_receiver, call);
+}
+
+/// Native algorithms enter after Web IDL conversion, without consulting an
+/// author-visible addEventListener method or converting dictionary members twice.
+pub(crate) fn register_event_target_webidl_listener<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    call: AddEventListenerArgs<'s>,
+) {
+    let Some(identity) = resolve_event_target(scope, receiver) else {
+        throw_type_error(scope, "Illegal invocation");
+        return;
+    };
+    if ResolvedSimpleEventTarget::from_identity(scope, identity).is_some() {
+        if let Some(listener) = call.listener {
+            crate::context_bootstrap::simple_object_event_target_register_webidl_listener(
+                scope,
+                identity.listener_owner,
+                call.event_type,
+                listener,
+                call.options.options,
+                call.options.signal,
+            );
+        }
+        return;
+    }
+    let Some(receiver) = PageEventReceiver::check(scope, identity.listener_owner, receiver) else {
+        return;
+    };
+    let window_receiver = capture_listener_window(scope, &receiver);
+    register_dom_event_target_listener(scope, receiver, window_receiver, call);
+}
+
+fn register_dom_event_target_listener<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: PageEventReceiver<'s>,
+    window_receiver: Option<WindowOperationReceiver>,
+    call: AddEventListenerArgs<'s>,
+) {
+    let listener_owner = receiver.owner;
     let Some(listener) = call.listener else {
         return;
     };
@@ -221,7 +262,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         };
         Some(target)
     } else {
-        event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
+        event_target_handle_from_receiver(scope, listener_owner, host_ptr, host, node)
     };
     let Some(target) = target else {
         throw_type_error(scope, "Illegal invocation");
@@ -250,7 +291,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         host.register_abort_target_listener(
             scope,
             signal,
-            owner,
+            listener_owner,
             target,
             call.event_type.as_str_lossy(),
             callback_id,

@@ -3,9 +3,9 @@ use crate::webidl;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "MediaQueryList.addListener")]
-struct MediaQueryListAddListenerArgs {
-    #[webidl(required, converter = "callback_interface", nullable)]
-    listener: Option<webidl::WebIdlCallbackInterface>,
+struct MediaQueryListAddListenerArgs<'s> {
+    #[webidl(required, converter = "raw", nullable)]
+    listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
 }
 
 pub(in crate::context_bootstrap) fn media_query_list_add_listener_callback<'s>(
@@ -26,14 +26,15 @@ pub(in crate::context_bootstrap) fn media_query_list_add_listener_callback<'s>(
         "change".to_owned(),
         listener,
         webidl::EventListenerOptions::default(),
+        None,
     );
 }
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "MediaQueryList.removeListener")]
-struct MediaQueryListRemoveListenerArgs {
-    #[webidl(required, converter = "callback_interface", nullable)]
-    listener: Option<webidl::WebIdlCallbackInterface>,
+struct MediaQueryListRemoveListenerArgs<'s> {
+    #[webidl(required, converter = "raw", nullable)]
+    listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
 }
 
 pub(in crate::context_bootstrap) fn media_query_list_remove_listener_callback<'s>(
@@ -48,7 +49,7 @@ pub(in crate::context_bootstrap) fn media_query_list_remove_listener_callback<'s
     let Some(listener) = parsed.listener else {
         return;
     };
-    let listener_value = listener.value(scope);
+    let listener_value = listener.callback().into();
     simple_object_event_remove_listener_value_for_type(
         scope,
         instance.target(),
