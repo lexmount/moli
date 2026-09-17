@@ -304,7 +304,14 @@ impl ResourceRequestClient {
     }
 
     fn local_text_response(&self, request: &Request) -> Option<Result<Response>> {
-        self.local_url_response_result(&request.url, &request.method)
+        use crate::network_host::LocalUrlAccess;
+
+        crate::network_host::LocalUrlAccess::Resource(self.object_url_access_key())
+            .resolve_with_headers(
+                &request.url,
+                &request.method,
+                &request.request_headers,
+            )
             .map(|result| result.map_err(anyhow::Error::msg))
     }
 

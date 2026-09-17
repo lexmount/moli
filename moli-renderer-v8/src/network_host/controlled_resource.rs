@@ -599,12 +599,16 @@ impl ControlledResourceLoad {
                 self.check_request()?;
             }
             let loader: ResourceRequestClient = self.load.request_client();
-            if synthetic.is_none()
-                && let Some(response) =
-                    loader.local_url_response_result(&self.request.url, &self.request.method)
-            {
+            if synthetic.is_none() && matches!(self.request.url.scheme(), "data" | "blob") {
                 synthetic = Some(LoadedResponse::from_response(
-                    response.map_err(|error| error.to_string())?,
+                    crate::network_host::local_url_response_with_blob_entry(
+                        &self.request.url,
+                        &self.request.method,
+                        &self.request.request_headers,
+                        self.blob_url_entry.as_ref(),
+                    )
+                    .expect("local resource routing")
+                    .map_err(|error| error.to_string())?,
                 ));
             }
             self.response_source = crate::network::ResourceResponseSource::Network;
