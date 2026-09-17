@@ -96,6 +96,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     OfflineAudioCompletionEvent,
     XmlSerializer,
     AbortController,
+    Observable,
     TaskController,
     TaskPriorityChangeEvent,
     BroadcastChannel,
