@@ -68,12 +68,14 @@ fn dom_parser_keeps_xml_errors_local_and_preserves_doctype_recovery() {
   const parser = new DOMParser();
   const xml = source => parser.parseFromString(source, 'application/xml');
   const partial = xml('<root><bad></root>');
-  const error = partial.querySelector('parsererror');
-  if (error !== partial.documentElement.firstChild || error.ownerDocument !== partial ||
-      !partial.querySelector('bad')) return 'partial tree';
   const invalid = xml('<!DOCTYPE root PUBLIC "pub"><root/>');
-  if (invalid.documentElement.localName !== 'html' || invalid.doctype ||
-      invalid.querySelector('parsererror')?.parentNode.localName !== 'body') return 'bad DTD';
+  for (const doc of [partial, invalid]) {
+    const error = doc.documentElement;
+    if (error.localName !== 'parsererror' || error.ownerDocument !== doc ||
+        error.namespaceURI !== 'http://www.mozilla.org/newlayout/xml/parsererror.xml' ||
+        doc.childNodes.length !== 1 || doc.doctype || doc.querySelector('bad'))
+      return 'error document';
+  }
   const subset = xml('<!DOCTYPE root [<!ENTITY value "decoded">]><root>&value;</root>');
   if (subset.querySelector('parsererror') || subset.documentElement.localName !== 'root' ||
       subset.documentElement.textContent !== 'decoded' || subset.doctype.ownerDocument !== subset)
