@@ -97,7 +97,7 @@ pub(crate) use media_streams::inert_track_for_test;
     target_pointer_width = "64"
 ))]
 pub(crate) mod media_source_playback;
-use moli_webapi::media_source;
+pub(crate) mod media_source;
 mod message_ports;
 mod microtask_checkpoint;
 mod navigation_activation;
