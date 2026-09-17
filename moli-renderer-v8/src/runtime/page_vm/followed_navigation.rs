@@ -120,18 +120,18 @@ async fn load_followed_location_navigation(
     };
     // A blob may read a file synchronously and data URLs can require
     // substantial decoding. The local task still shares the owner thread.
-    let (url, request_method, local) = match url.scheme() {
+    let (url, request_method, request_headers, local) = match url.scheme() {
         "blob" | "data" => {
             tokio::task::spawn_blocking(move || {
                 let response =
-                    crate::network_host::local_url_response_result(&url, &request_method);
-                (url, request_method, response)
+                    crate::network_host::local_url_response_result(&url, &request_method, &request_headers);
+                (url, request_method, request_headers, response)
             })
             .await?
         }
         _ => {
             let response = about_blank_navigation_response(&url).map(Ok);
-            (url, request_method, response)
+            (url, request_method, request_headers, response)
         }
     };
     if let Some(response) = local {
