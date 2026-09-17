@@ -93,6 +93,7 @@ pub(crate) mod native_bridge;
 mod native_value_slot;
 pub mod network;
 mod network_host;
+mod observable;
 mod observer_runtime;
 mod opfs_owner_tasks;
 mod opfs_task_result;
