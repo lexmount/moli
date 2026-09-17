@@ -108,10 +108,9 @@ pub(super) async fn load_followed_location_navigation(
     cancel: FetchCancelHandle,
 ) -> Result<LoadedFollowedLocationNavigation> {
     debug!(%url, "starting pre-commit location navigation fetch");
-    if let Some(response) = about_blank_navigation_response(&url)
-        .map(Ok)
-        .or_else(|| crate::network_host::local_url_response_result(&url, &request_method))
-    {
+    if let Some(response) = about_blank_navigation_response(&url).map(Ok).or_else(|| {
+        crate::network_host::local_url_response_result(&url, &request_method, &request_headers)
+    }) {
         let response = response?;
         if matches!(response.status, 204 | 205) {
             return Ok(LoadedFollowedLocationNavigation::NoDocument);
