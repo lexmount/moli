@@ -1292,7 +1292,6 @@ dom/lists/DOMTokenList-coverage-for-attributes.html
 dom/nodes/ParentNode-querySelector-escapes.html
 dom/nodes/moveBefore/preserve-render-blocking-script.html
 dom/nodes/moveBefore/preserve-render-blocking-style.html
-dom/observable/tentative/idlharness.html
 dom/ranges/tentative/OpaqueRange-geometry-basic.html
 dom/ranges/tentative/OpaqueRange-geometry-complexity-and-visibility.html
 dom/ranges/tentative/OpaqueRange-geometry-multiline-and-mutations.html
