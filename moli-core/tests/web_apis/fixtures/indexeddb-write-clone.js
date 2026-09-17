@@ -68,6 +68,7 @@ async function writeCloneProbe(prefix = 'write-clone-probe') {
       writeThrows(`${label}: uncloneable value`, () => out[method](() => {}, 'function'), 'DataCloneError');
       writeThrows(`${label}: invalid inline key`, () => store[method]({id: null, tag: 'invalid'}), 'DataError');
       writeThrows(`${label}: invalid explicit key`, () => out[method]({}, null), 'DataError');
+      writeThrows(`${label}: inline explicit key before clone`, () => store[method]({get id() { throw sentinel; }}, 1), 'DataError');
       writeThrows(`${label}: injection through undefined`, () => nested[method]({a: undefined}), 'DataError');
       writeThrows(`${label}: injection through primitive`, () => nested[method]({a: {b: 'text'}}), 'DataError');
       const throwingKey = [];
@@ -172,6 +173,29 @@ async function writeCloneProbe(prefix = 'write-clone-probe') {
   const writeKeyCursor = await writeRequest(tx.objectStore('inline').openKeyCursor(1));
   writeThrows('cursor: readwrite key-only delete', () => writeKeyCursor.delete(), 'InvalidStateError');
   await done;
+  for (const method of ['add', 'put']) {
+    for (const queued of [false, true]) {
+      const label = `abort-${method}-${queued ? 'queued' : 'started'}`;
+      const blocker = queued ? db.transaction('out', 'readwrite') : null;
+      const blockerDone = blocker && writeTransaction(blocker);
+      if (blocker) blocker.objectStore('out').get(99);
+      const aborted = db.transaction('out', 'readwrite');
+      const abortedDone = writeTransaction(aborted);
+      const target = aborted.objectStore('out');
+      let request;
+      try {
+        request = target[method]({get value() { aborted.abort(); return 'cancelled'; }}, 99);
+        writeCheck(`${label}: returns request`, request instanceof IDBRequest && request.readyState === 'pending');
+      } catch (error) { writeCheck(`${label}: returns request`, false, error); }
+      writeCheck(`${label}: transaction aborts`, await abortedDone === 'abort');
+      writeThrows(`${label}: remains inactive`, () => target.get(99), 'TransactionInactiveError');
+      if (blockerDone) await blockerDone;
+      const verification = db.transaction('out');
+      const verificationDone = writeTransaction(verification);
+      writeCheck(`${label}: cancelled value absent`, await writeRequest(verification.objectStore('out').get(99)) === undefined);
+      await verificationDone;
+    }
+  }
   tx = db.transaction('inline', 'readwrite'); done = writeTransaction(tx);
   store = tx.objectStore('inline');
   const abortingCursor = await writeRequest(store.openCursor(1));
