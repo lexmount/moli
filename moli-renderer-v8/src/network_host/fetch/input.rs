@@ -75,6 +75,7 @@ impl<'s> FetchInput<'s> {
         let resolved_url = resolve_context_url(base_url, request.url.as_str(), None)?;
         request.url.validate_credentials(&resolved_url)?;
         let duplex_present = init.duplex.is_some();
+        let headers_present = init.headers.is_some();
         request.apply_init(scope, init)?;
         let guard = if request.mode == moli_fetch::RequestMode::NoCors {
             if !moli_fetch::is_cors_safelisted_method(&request.method) {
@@ -111,7 +112,9 @@ impl<'s> FetchInput<'s> {
                 return Err(request_body_already_used_error().into());
             }
         }
-        request.headers = filter_headers_for_guard(&request.headers, guard);
+        if headers_present || request.mode == moli_fetch::RequestMode::NoCors {
+            request.headers = filter_headers_for_guard(&request.headers, guard);
+        }
         Ok(ResolvedFetchInput {
             resolved_url,
             request,
