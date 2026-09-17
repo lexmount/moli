@@ -230,6 +230,7 @@ impl super::ControlledResourceLoad {
         completion: mpsc::UnboundedSender<WorkerFetchEvent>,
         fetch_id: u32,
         resource_timing: FetchResourceTiming,
+        integrity: String,
     ) {
         // Network/CDP correlation follows redirects; Resource Timing names
         // the original request, including when interception rewrites its URL.
@@ -253,7 +254,7 @@ impl super::ControlledResourceLoad {
             self.load.clone(),
             resource_timing.clone(),
         ));
-        let result = self.run_inner(Some(&mut stream)).await;
+        let result = self.run_inner(integrity.is_empty().then_some(&mut stream)).await;
         let result = self.normalize_cancellation(result);
         stream.policy_violations(std::mem::take(&mut self.csp_violations));
         if stream.body_source_id().is_some() {
@@ -288,6 +289,27 @@ impl super::ControlledResourceLoad {
                     blocked_opaque = true
                 }
                 Err(error) => result = Err(error.into_message()),
+            }
+        }
+        if !integrity.is_empty() && let Ok(delivered) = &result {
+            let head = delivered.response.head();
+            let filter = self.response_source.filter().cloned().or_else(|| {
+                super::super::network_response_filter(
+                    &request_origin,
+                    &head,
+                    self.request.request_mode,
+                    self.request.redirect_mode(),
+                    web_security_disabled,
+                )
+            }).unwrap_or_else(|| crate::types::FetchResponseType::Basic.into());
+            if let Err(error) = super::super::validate_fetch_response_integrity(
+                &integrity,
+                &self.request.method,
+                head.status,
+                &filter,
+                delivered.response.body_bytes(),
+            ) {
+                result = Err(error);
             }
         }
         let mut record = super::result::ResourceLoadResult::new(self.info.clone(), result, headers);
