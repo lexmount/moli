@@ -263,7 +263,11 @@ impl ResourceRequestClient {
     }
 
     fn local_text_response(&self, request: &Request) -> Option<Result<Response>> {
-        crate::network_host::local_url_response_result(&request.url, &request.method)
+        crate::network_host::local_url_response_result(
+            &request.url,
+            &request.method,
+            &request.request_headers,
+        )
             .map(|result| result.map_err(anyhow::Error::msg))
     }
 
