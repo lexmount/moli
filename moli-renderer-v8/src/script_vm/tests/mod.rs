@@ -2406,9 +2406,7 @@ mod svg_length_list_native_receivers;
 mod element_click;
 mod eme_owner_interface_exposure_interfaces;
 mod event_receivers;
-
-mod svg_number_list_native_receivers;
-
+mod fetch_referrer;
 mod fetch_request_guard;
 mod geometry_matrix_constructor_union;
 mod geometry_matrix_dictionary_order;
@@ -2631,12 +2629,11 @@ mod wpt_api;
 mod xml_serializer_receivers;
 
 mod hyperlink_audit_owner;
-
-mod fetch_referrer;
 mod sqlite_web_storage;
 
 mod dynamic_inline_scripts;
 mod native_request_url_provenance;
+mod svg_number_list_native_receivers;
 mod window_promise_method_receivers;
 mod window_scroll_methods;
 mod window_sync_method_receivers;
