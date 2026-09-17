@@ -1,3 +1,4 @@
+use super::service_worker_drain::drain_service_worker_test_turn;
 use super::*;
 
 #[test]
@@ -3829,6 +3830,40 @@ fn registered_media_sources_preserve_list_identity_and_closed_state() {
         return 'ok';
     })()"###).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn media_source_object_urls_preserve_native_brands_and_reject_fetch() {
+    let loader = static_http_loader([]);
+    let (mut vm, browser_context_runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            "https://media-source-url.test/",
+            &loader,
+        );
+    let fixture = include_str!("../../../../tests/fixtures/media-source-url.js");
+    vm.eval("globalThis.mediaSourceUrlResult = null; if (!document.documentElement) document.appendChild(document.createElement('html'));").unwrap();
+    vm.eval(&format!(
+        "{fixture}\nmediaSourceUrlProbe().then(value => {{ mediaSourceUrlResult = value; }}, error => {{ mediaSourceUrlResult = {{error: String(error.stack || error)}}; }});"
+    )).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while vm.eval("mediaSourceUrlResult !== null").unwrap() != "true" {
+            browser_context_runtime.drain_shared_worker_service_lane();
+            drain_service_worker_test_turn(&mut vm, &browser_context_runtime, &loader).await;
+        }
+    })
+    .await
+    .expect("MediaSource URL checks should finish");
+    let result: serde_json::Value =
+        serde_json::from_str(&vm.eval("JSON.stringify(mediaSourceUrlResult)").unwrap()).unwrap();
+    let checks = result["checks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{result}"));
+    let failures: Vec<_> = checks
+        .iter()
+        .filter(|check| check["pass"] != true)
+        .collect();
+    assert_eq!(result["state"], "pass", "{failures:?}");
+    assert_eq!(checks.len(), 34);
 }
 
 #[test]
