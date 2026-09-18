@@ -294,11 +294,23 @@ pub(in crate::native_bridge) fn bridge_detached_document_compat_mode_callback<'a
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let compat_mode = v8::Local::<v8::Object>::try_from(args.get(0))
+    let quirks_mode = v8::Local::<v8::Object>::try_from(args.get(0))
         .ok()
-        .map(|document| detached_document_state_string(scope, document, "compatMode", "CSS1Compat"))
-        .unwrap_or_else(|| "CSS1Compat".to_owned());
-    set_string_return_value(scope, &mut rv, &compat_mode);
+        .and_then(|document| {
+            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, document)
+                .ok()
+        })
+        .and_then(|(runtime, handle)| {
+            unsafe { &*runtime }
+                .dom_host()
+                .document_quirks_mode_for_handle(handle)
+        });
+    let mode = if quirks_mode == Some(selectors::matching::QuirksMode::Quirks) {
+        "BackCompat"
+    } else {
+        "CSS1Compat"
+    };
+    set_string_return_value(scope, &mut rv, mode);
 }
 
 pub(in crate::native_bridge) fn bridge_detached_document_referrer_callback<'a>(

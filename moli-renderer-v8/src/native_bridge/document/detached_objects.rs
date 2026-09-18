@@ -20,11 +20,11 @@ pub(crate) use self::builders::{
     preserve_detached_element_bridge_for_custom_prototype,
 };
 pub(in crate::native_bridge::document) use self::builders::{
-    build_detached_comment_object, build_detached_document_fragment_object,
-    build_detached_document_object, build_detached_document_type_object,
-    build_detached_element_object, build_detached_html_document_object,
-    build_detached_processing_instruction_object, build_detached_text_object,
-    copy_detached_element_bridge_members, generic_html_element_proxy,
+    build_detached_comment_object, build_detached_document_clone_shell,
+    build_detached_document_fragment_object, build_detached_document_object,
+    build_detached_document_type_object, build_detached_element_object,
+    build_detached_html_document_object, build_detached_processing_instruction_object,
+    build_detached_text_object, copy_detached_element_bridge_members, generic_html_element_proxy,
     html_element_constructor_name, new_detached_state_object, new_map_object,
     remove_detached_element_instance_selector_matching_methods, select_html_element_proxy,
 };

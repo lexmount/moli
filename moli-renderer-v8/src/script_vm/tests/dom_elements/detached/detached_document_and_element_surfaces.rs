@@ -1812,3 +1812,36 @@ fn offline_html_documents_parse_and_serialize_noscript_with_scripting_disabled()
 
     assert_eq!(result, "true|true|true|true|true|true");
 }
+
+#[test]
+fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
+    let mut vm = new_storage_test_vm("https://document-clone-metadata.test/path/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  const html = parser.parseFromString('<p>text</p>', 'text/html');
+  const xml = parser.parseFromString('<root/>', 'application/xml');
+  return JSON.stringify([html, xml].map(source => {
+    const shallow = source.cloneNode();
+    const deep = source.cloneNode(true);
+    return [
+      shallow.childNodes.length,
+      deep.documentElement.localName,
+      shallow.compatMode,
+      deep.cloneNode().compatMode,
+      shallow.URL === source.URL,
+      deep.contentType === source.contentType,
+      deep.characterSet === source.characterSet,
+    ];
+  }));
+})()
+"#,
+        )
+        .expect("detached clone metadata should evaluate");
+    assert_eq!(
+        result,
+        r#"[[0,"html","BackCompat","BackCompat",true,true,true],[0,"root","CSS1Compat","CSS1Compat",true,true,true]]"#
+    );
+}
