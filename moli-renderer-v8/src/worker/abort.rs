@@ -620,13 +620,19 @@ pub(crate) fn worker_abort_signal_any_callback<'s>(
     let Some(parsed) = webidl::parse_args::<abort_signal::AnyArgs<'s>>(scope, &args) else {
         return;
     };
-    let Some(signal) = abort_signal::new_signal(scope).and_then(|signal| {
-        initialize_worker_dependent_abort_signal(scope, signal, &parsed.signals)
-    }) else {
+    if let Some(signal) = new_worker_dependent_abort_signal(scope, &parsed.signals) {
+        rv.set(signal.into());
+    } else {
         rv.set_null();
-        return;
-    };
-    rv.set(signal.into());
+    }
+}
+
+pub(crate) fn new_worker_dependent_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signals: &[v8::Local<'s, v8::Object>],
+) -> Option<v8::Local<'s, v8::Object>> {
+    let signal = abort_signal::new_signal(scope)?;
+    initialize_worker_dependent_abort_signal(scope, signal, signals)
 }
 
 pub(crate) fn initialize_worker_dependent_abort_signal<'s>(
