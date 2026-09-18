@@ -1,14 +1,17 @@
-() => {
+(extraSources = []) => {
   const parser = new DOMParser();
   const html = markup => parser.parseFromString(markup, "text/html");
   const sources = [
     ["live HTML", document],
     ["standards HTML", html("<!doctype html><p>text</p>")],
+    ["quirks HTML", html("<p>text</p>")],
+    ["limited quirks HTML", html('<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><p>text</p>')],
     ["XHTML", parser.parseFromString('<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', "application/xhtml+xml")],
     ["XML", parser.parseFromString("<root/>", "application/xml")],
     ["SVG", parser.parseFromString('<svg xmlns="http://www.w3.org/2000/svg"/>', "image/svg+xml")],
     ["HTML implementation", document.implementation.createHTMLDocument("")],
     ["XML implementation", document.implementation.createDocument("urn:test", "root")],
+    ...extraSources,
   ];
   const failures = [];
   let checks = 0;
@@ -32,8 +35,16 @@
         const label = name + ": " + deep + " " + generation;
         for (const key of properties) equal(label + " " + key, copy[key], expected[key]);
         equal(label + " relative URL", relativeHref(copy), href);
+        equal(label + " encoded URL query", relativeHref(copy, "https://clone-query.test/?ä"),
+          "https://clone-query.test/?" + (expected.characterSet === "windows-1252" ? "%E4" : "%C3%A4"));
         equal(label + " no browsing context", copy.defaultView, null);
         equal(label + " independent identity", copy !== source && copy.ownerDocument === null, true);
+        copy.replaceChildren();
+        const node = copy.createElementNS("http://www.w3.org/1999/xhtml", "section");
+        node.className = "CaSe";
+        copy.appendChild(node);
+        equal(label + " class collection mode", copy.getElementsByClassName("case").length, expected.compatMode === "BackCompat" ? 1 : 0);
+        equal(label + " selector mode", copy.querySelector(".case") === node, expected.compatMode === "BackCompat");
       }
     }
     // Clone metadata is internal state: author properties must not be consulted.
