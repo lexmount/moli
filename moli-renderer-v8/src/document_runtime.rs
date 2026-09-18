@@ -77,7 +77,7 @@ use crate::{
     },
     module_runtime::ModuleMapKey,
     network::ResourceRequestClient,
-    parser::{DocumentStream, HtmlParser, ParserInputContext, ParserInputSession},
+    parser::{HtmlParser, ParserInputContext, ParserInputSession},
     selector::{QueryEngine, SelectorError},
     types::SubresourceResourceType,
 };
@@ -778,7 +778,7 @@ pub(super) struct DocumentRuntime {
     destructive_write_counters: destructive_writes::DocumentWriteCounters,
     document_unload_counters: destructive_writes::DocumentWriteCounters,
     root_document_parser: Option<DocumentParserSession>,
-    detached_document_write_streams: HashMap<DomHandle, DocumentStream>,
+    windowless_document_parsers: HashMap<DomHandle, document_write::WindowlessDocumentParserState>,
     post_parse_schedule_invalidated: bool,
     stylesheet_lifecycle: StylesheetLifecycleState,
     main_parser_continuation: main_parser_continuation::MainParserContinuationState,
