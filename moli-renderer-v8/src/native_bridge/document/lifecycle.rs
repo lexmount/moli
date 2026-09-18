@@ -3,9 +3,7 @@ use super::super::node::{
     node_runtime_and_handle_from_args_or_detached, node_runtime_and_handle_from_object_or_detached,
     remove_child_in_reaction_scope,
 };
-use super::{
-    PageScriptHost, detached_native_handle_for_runtime, is_html_document, throw_dom_exception,
-};
+use super::{PageScriptHost, document_has_browsing_context, is_html_document, throw_dom_exception};
 use crate::native_bridge::element::{
     TextEditInputType, contenteditable_editing_host, dispatch_text_control_event,
     document_copy_command_supported, form_control_is_effectively_disabled, is_text_control,
@@ -15,7 +13,9 @@ use crate::native_bridge::element::{
 };
 use crate::{
     custom_elements,
-    document_runtime::DomHandle,
+    document_runtime::{DomHandle, EventTargetHandle},
+    dom::native::{DocumentReadyState, NativeDom, NodeData},
+    parser::HtmlParser,
     util::{
         call_object_method, node_wrapper_from_handle, utf16_next_scalar_boundary,
         utf16_previous_scalar_boundary, utf16_replace_units_range_lossy,
@@ -116,10 +116,25 @@ fn node_document_write_or_writeln_callback<'s>(
         );
         return;
     }
-    if detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some() {
-        custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-            unsafe { &mut *runtime_ptr }.write_detached_document(scope, runtime_ptr, handle, &html);
-        });
+    if !document_has_browsing_context(unsafe { &*runtime_ptr }, handle) {
+        let stream_was_open = unsafe { &*runtime_ptr }.has_windowless_document_parser(handle);
+        if !stream_was_open && unsafe { &*runtime_ptr }.has_document_unload_counter(handle) {
+            rv.set_undefined();
+            return;
+        }
+        if !stream_was_open {
+            unsafe { &mut *runtime_ptr }.prepare_windowless_document_replacement(
+                scope,
+                runtime_ptr,
+                handle,
+            );
+        }
+        let _ = unsafe { &mut *runtime_ptr }.write_windowless_document(
+            scope,
+            runtime_ptr,
+            handle,
+            &html,
+        );
         rv.set_undefined();
         return;
     }
@@ -233,14 +248,12 @@ pub(in crate::native_bridge) fn node_document_open_callback<'s>(
             rv.set(args.this().into());
             return;
         }
-        if detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some() {
-            custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-                unsafe { &mut *runtime_ptr }.open_detached_document_write_stream(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                );
-            });
+        if !document_has_browsing_context(unsafe { &*runtime_ptr }, handle) {
+            unsafe { &mut *runtime_ptr }.prepare_windowless_document_replacement(
+                scope,
+                runtime_ptr,
+                handle,
+            );
             rv.set(args.this().into());
             return;
         }
@@ -253,6 +266,20 @@ pub(in crate::native_bridge) fn node_document_open_callback<'s>(
 }
 
 impl PageScriptHost {
+    fn prepare_windowless_document_replacement(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        document: DomHandle,
+    ) {
+        self.clear_event_callbacks_for_document_replacement(document, false);
+        custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+            let runtime = unsafe { &mut *host_ptr };
+            runtime.remove_all_children_for_document_replacement(scope, host_ptr, document);
+            let _ = runtime.start_windowless_document_parser(document);
+        });
+    }
+
     fn prepare_root_document_replacement(
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
@@ -355,20 +382,65 @@ pub(in crate::native_bridge) fn node_document_close_callback<'s>(
             );
             return;
         }
-        if detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some() {
-            custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-                unsafe { &mut *runtime_ptr }.close_detached_document_write_stream(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                );
-            });
+        if !document_has_browsing_context(unsafe { &*runtime_ptr }, handle) {
+            close_windowless_document(scope, runtime_ptr, handle, args.this());
             rv.set_undefined();
             return;
         }
         unsafe { &mut *runtime_ptr }.close_document(scope, runtime_ptr);
     }
     rv.set_undefined();
+}
+
+fn close_windowless_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    document: v8::Local<'s, v8::Object>,
+) {
+    // Borrowing close() from another realm does not change the realm of the
+    // Document's lifecycle events.
+    let context = crate::native_bridge::node_relevant_context(scope, document)
+        .unwrap_or_else(|| scope.get_current_context());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(token) =
+        unsafe { &mut *runtime_ptr }.finish_windowless_document_parser(scope, runtime_ptr, handle)
+    else {
+        return;
+    };
+    for (ready_state, event_type) in [
+        (Some(DocumentReadyState::Interactive), "readystatechange"),
+        (None, "DOMContentLoaded"),
+        (Some(DocumentReadyState::Complete), "readystatechange"),
+    ] {
+        // A lifecycle listener can open a replacement stream on the same
+        // Document. The old parser must not complete that replacement.
+        if !unsafe { &*runtime_ptr }.windowless_document_parser_is_current(handle, &token) {
+            return;
+        }
+        if let Some(state) = ready_state {
+            unsafe { &mut *runtime_ptr }
+                .dom_host_mut()
+                .set_document_ready_state_for_handle(handle, state);
+        }
+        if let Ok(event) = crate::host::create_host_event(
+            scope,
+            event_type,
+            document.into(),
+            document.into(),
+            event_type == "DOMContentLoaded",
+            false,
+        ) {
+            let _ = unsafe { &mut *runtime_ptr }.dispatch_public_event_best_effort(
+                scope,
+                runtime_ptr,
+                EventTargetHandle::Node(handle),
+                event,
+                "windowless document lifecycle event",
+            );
+        }
+    }
+    unsafe { &mut *runtime_ptr }.release_finished_windowless_document_parser(handle, &token);
 }
 
 fn detached_html_document_body_handle(
