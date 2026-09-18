@@ -1966,6 +1966,18 @@ fn offline_html_documents_parse_and_serialize_noscript_with_scripting_disabled()
 }
 
 #[test]
+fn document_clones_preserve_internal_metadata_and_base_urls() {
+    let mut vm = new_storage_test_vm("https://document-clone-metadata.test/path/page.html");
+    let fixture = include_str!("../../../../../tests/fixtures/document-clone-metadata.js");
+    let result = vm
+        .eval(&format!("JSON.stringify(({fixture})())"))
+        .expect("Document clone metadata probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 377);
+}
+
+#[test]
 fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
     let mut vm = new_storage_test_vm("https://document-clone-metadata.test/path/page.html");
     let result = vm
