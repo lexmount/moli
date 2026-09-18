@@ -1999,6 +1999,22 @@ fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
 }
 
 #[test]
+fn windowless_document_writes_retain_nodes_and_the_tree_builder_insertion_point() {
+    let mut vm = new_storage_test_vm("https://windowless-document-stream.test/page.html");
+    vm.eval(
+        "document.appendChild(document.createElement('html')).appendChild(document.createElement('body'));",
+    )
+    .expect("the shared browser fixture needs an initial page body");
+    let fixture = include_str!("../../../../../tests/fixtures/windowless-document-stream.js");
+    let result = vm
+        .eval(&format!("JSON.stringify({fixture})"))
+        .expect("windowless document stream regression probe");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 144);
+}
+
+#[test]
 fn windowless_document_writes_keep_independent_open_element_stacks() {
     let mut vm = new_storage_page_task_executor_test_vm("https://windowless-streams.test/");
     let result = vm
