@@ -108,6 +108,52 @@ fn new_detached_document_shell<'s>(
     Some(document)
 }
 
+pub(in crate::native_bridge::document) fn build_detached_document_clone_shell<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (source_runtime, source_handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
+            .ok()?;
+    let runtime = unsafe { &*source_runtime };
+    let metadata = runtime
+        .dom_host()
+        .node(source_handle)?
+        .as_document()?
+        .clone();
+    let execution_context = runtime.document_execution_context_for_node(source_handle)?;
+    let kind = detached_state_string(scope, source, "documentKind").unwrap_or_else(|| {
+        if metadata.is_html_document() {
+            "html"
+        } else {
+            "xml"
+        }
+        .to_owned()
+    });
+    let cloned = new_detached_document_shell(
+        scope,
+        &kind,
+        metadata.content_type(),
+        metadata.url().clone(),
+    )?;
+    let (clone_runtime, clone_handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, cloned)
+            .ok()?;
+    let runtime = unsafe { &mut *clone_runtime };
+    runtime.set_inert_document_execution_context(clone_handle, Some(execution_context));
+    let dom_host = runtime.dom_host_mut();
+    dom_host
+        .initialize_document_clone_metadata(clone_handle, &metadata)
+        .then_some(())?;
+    // The Window-facing clone follows the copied URL after a cloned base element is removed.
+    dom_host
+        .node_mut(clone_handle)?
+        .data_mut()
+        .as_document_mut()?
+        .set_base_url_override(None);
+    Some(cloned)
+}
+
 fn import_detached_document_children_from_host<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: v8::Local<'s, v8::Object>,
@@ -184,21 +230,9 @@ pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>
 ) -> Option<v8::Local<'s, v8::Object>> {
     let url = detached_document_url(&parsed);
     let quirks_mode = parsed.dom().document()?.quirks_mode();
-    let compat_mode = if quirks_mode == selectors::matching::QuirksMode::Quirks {
-        "BackCompat"
-    } else {
-        "CSS1Compat"
-    };
     let content_type = content_type.unwrap_or(parsed.dom().document()?.content_type());
     let character_set = character_set.unwrap_or(parsed.dom().document()?.character_set());
     let document = new_detached_document_shell(scope, kind, content_type, url)?;
-    if let Some(state) = detached_state_object(scope, document) {
-        let _ = state.set(
-            scope,
-            v8str(scope, "compatMode").into(),
-            v8_string(scope, compat_mode)?.into(),
-        );
-    }
     if let Some(document_handle) = detached_native_handle(scope, document)
         && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
     {
