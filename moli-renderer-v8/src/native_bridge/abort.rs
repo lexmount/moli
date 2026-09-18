@@ -535,27 +535,11 @@ pub(crate) fn abort_signal<'s>(
         let Some(dispatch) = dispatch else {
             continue;
         };
-        event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms);
-        for link in dispatch
-            .linked_target_listeners
-            .into_iter()
-            .filter_map(|link| link.upgrade())
-        {
-            let linked = link.borrow();
-            let owner = if let Some(wrapper) = &linked.adopted_node {
-                let Some((owner, node)) = wrapper.to_local(scope).and_then(|object| {
-                    super::node::node_runtime_and_handle_from_object(scope, object).ok()
-                }) else {
-                    continue;
-                };
-                if linked.target != EventTargetHandle::Node(node) {
-                    continue;
-                }
-                owner
-            } else {
-                host_ptr
-            };
-            unsafe { &mut *owner }.remove_registered_event_listener_by_id(
+        if !event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms) {
+            return;
+        }
+        for linked in dispatch.linked_target_listeners {
+            unsafe { &mut *host_ptr }.remove_registered_event_listener_by_id(
                 linked.target,
                 &linked.event_type,
                 linked.callback_id,
