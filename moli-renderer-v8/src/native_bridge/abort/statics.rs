@@ -68,13 +68,19 @@ pub(crate) fn abort_signal_any_callback<'s>(
     let Some(parsed) = webidl::parse_args::<abort_signal::AnyArgs<'s>>(scope, &args) else {
         return;
     };
-    let Some(signal) = abort_signal::new_signal(scope)
-        .and_then(|signal| initialize_dependent_abort_signal(scope, signal, &parsed.signals))
-    else {
+    if let Some(signal) = new_dependent_abort_signal(scope, &parsed.signals) {
+        rv.set(signal.into());
+    } else {
         rv.set_null();
-        return;
-    };
-    rv.set(signal.into());
+    }
+}
+
+pub(crate) fn new_dependent_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signals: &[v8::Local<'s, v8::Object>],
+) -> Option<v8::Local<'s, v8::Object>> {
+    let signal = abort_signal::new_signal(scope)?;
+    initialize_dependent_abort_signal(scope, signal, signals)
 }
 
 pub(crate) fn initialize_dependent_abort_signal<'s>(
@@ -104,7 +110,6 @@ pub(crate) fn initialize_dependent_abort_signal<'s>(
             .iter()
             .filter_map(|signal| AbortStore::signal_id_from_object(scope, *signal)),
     );
-
     Some(signal)
 }
 
