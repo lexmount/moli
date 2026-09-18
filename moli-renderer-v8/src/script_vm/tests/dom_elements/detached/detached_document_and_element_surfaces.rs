@@ -223,6 +223,22 @@ fn detached_document_write_preserves_existing_noscript_text() {
 }
 
 #[test]
+fn document_stream_methods_follow_receivers_across_frame_retirement() {
+    let mut vm = new_storage_test_vm("https://document-stream-receivers.test/page.html");
+    vm.eval(
+        "document.appendChild(document.createElement('html')).appendChild(document.createElement('body'));",
+    )
+    .expect("the shared browser fixture needs an initial page body");
+    let fixture = include_str!("../../../../../tests/fixtures/document-stream-receivers.js");
+    let result = vm
+        .eval(&format!("JSON.stringify({fixture})"))
+        .expect("document stream receiver regression probe");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 171);
+}
+
+#[test]
 fn obsolete_document_and_window_event_methods_are_branded_noops() {
     let mut vm = new_storage_test_vm("https://obsolete-noop-methods.test/");
 
