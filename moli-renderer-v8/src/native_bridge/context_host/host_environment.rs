@@ -907,17 +907,26 @@ impl PageScriptHost {
         &mut self,
         surface: Option<crate::protocol_types::ViewportSurface>,
     ) -> bool {
-        if self.configured_viewport_surface() == surface {
+        let configured = self.configured_viewport_surface();
+        if configured == surface {
             return false;
         }
         let previous = self.viewport_surface();
+        let orientation_only = configured.zip(surface).is_some_and(|(mut before, after)| {
+            before.screen_orientation = after.screen_orientation;
+            before == after
+        });
         if previous.unwrap_or_default().screen_orientation
             != surface.unwrap_or_default().screen_orientation
         {
             self.queue_non_layout_environment_change();
         }
         let children = self.snapshot_child_viewports();
-        self.install_viewport_surface(surface);
+        if orientation_only {
+            unsafe { &mut *self.document_runtime }.set_viewport_surface(surface);
+        } else {
+            self.install_viewport_surface(surface);
+        }
         self.sample_root_viewport_change(previous, children);
         true
     }
