@@ -2229,13 +2229,18 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         allow_declarative_shadow_roots: bool,
         scripting_enabled: bool,
     ) -> Self {
-        let host = DomHost::from_dom(NativeDom::new_html_with_scripting(
+        let mut host = DomHost::from_dom(NativeDom::new_html_with_scripting(
             final_url.clone(),
             scripting_enabled,
         ));
+        let document_handle = host.document_handle();
+        host.set_document_allow_declarative_shadow_roots_for_handle(
+            document_handle,
+            allow_declarative_shadow_roots,
+        );
         Self::document_root(
             final_url,
-            host.document_handle(),
+            document_handle,
             allow_declarative_shadow_roots,
             Some(ParserDomHost::Owned(Box::new(host))),
         )
@@ -2271,8 +2276,13 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
         if !metadata.is_html_document() || host.first_child(document).is_some() {
             return None;
         }
+        let final_url = metadata.url().clone();
+        host.set_document_allow_declarative_shadow_roots_for_handle(
+            document,
+            allow_declarative_shadow_roots,
+        );
         Some(Self::document_root(
-            metadata.url().clone(),
+            final_url,
             document,
             allow_declarative_shadow_roots,
             Some(ParserDomHost::Borrowed(host)),
@@ -3846,9 +3856,15 @@ pub(super) fn new_live_document_root_html_tree_sink_stream(
     final_url: Url,
     document_handle: NativeNodeId,
     scripting_enabled: bool,
+    allow_declarative_shadow_roots: bool,
 ) -> HtmlTreeSinkStream {
     HtmlTreeSinkStream::from_target_with_scripting(
-        ParserStreamHtmlTreeSinkTarget::new_live_document_root(final_url, document_handle),
+        ParserStreamHtmlTreeSinkTarget::document_root(
+            final_url,
+            document_handle,
+            allow_declarative_shadow_roots,
+            None,
+        ),
         scripting_enabled,
     )
 }

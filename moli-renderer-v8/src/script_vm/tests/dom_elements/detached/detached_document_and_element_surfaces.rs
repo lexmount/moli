@@ -196,6 +196,7 @@ fn detached_document_write_preserves_existing_noscript_text() {
             r#"
 (() => {
   const doc = document.implementation.createHTMLDocument("");
+  doc.open();
   doc.write("<!doctype html><body>");
   const noscript = doc.createElement("noscript");
   noscript.textContent = "<em>fallback&</em>";
@@ -2069,7 +2070,7 @@ fn windowless_document_writes_retain_nodes_and_the_tree_builder_insertion_point(
         .expect("windowless document stream regression probe");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
-    assert_eq!(result["checks"], 180);
+    assert_eq!(result["checks"], 261);
 }
 
 #[test]
@@ -2177,3 +2178,4 @@ fn live_document_clones_snapshot_encoding_independently_of_the_active_document()
         r#"[["windows-1252","windows-1252","https://document-clone-encoding.test/?%E4"],["windows-1252","windows-1252","https://document-clone-encoding.test/?%E4"]]"#
     );
 }
+
