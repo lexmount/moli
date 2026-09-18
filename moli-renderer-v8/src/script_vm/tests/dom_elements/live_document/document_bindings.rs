@@ -124,7 +124,9 @@ fn document_visibility_and_default_view_follow_receiver_across_realms() {
   const childHidden = Object.getOwnPropertyDescriptor(childWindow.Document.prototype, "hidden").get;
   const parentVisibility = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState").get;
   const childVisibility = Object.getOwnPropertyDescriptor(childWindow.Document.prototype, "visibilityState").get;
+  const location = Object.getOwnPropertyDescriptor(document, "location").get;
   check(parentView.call(document) === window, "parent defaultView");
+  check(location.call(child) === childWindow.location, "child location through parent getter");
   check(parentView.call(child) === childWindow, "parent getter on child defaultView");
   check(childView.call(document) === window, "child getter on parent defaultView");
   check(childView.call(child) === childWindow, "child defaultView");
@@ -132,6 +134,7 @@ fn document_visibility_and_default_view_follow_receiver_across_realms() {
   check(!childHidden.call(document) && childVisibility.call(document) === "visible", "parent is visible through child getters");
   const windowless = child.implementation.createHTMLDocument("");
   check(childView.call(windowless) === null, "windowless defaultView through child getter");
+  check(location.call(windowless) === null, "windowless location through parent getter");
   check(parentHidden.call(windowless) && parentVisibility.call(windowless) === "hidden", "windowless remains hidden through parent getters");
   const popup = window.open("about:blank", "visibility-popup");
   check(popup !== null, "popup created");
