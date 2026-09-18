@@ -125,6 +125,8 @@ impl DocumentRuntime {
         let mut dom_host = LiveRuntimeDomHost::from_dom_host(dom_host);
         let stylesheet_lifecycle = StylesheetLifecycleState::new(stylesheet_task_sender);
         let _ = dom_host.set_document_ready_state(DocumentReadyState::Loading);
+        let document_handle = dom_host.document_handle();
+        dom_host.set_document_allow_declarative_shadow_roots_for_handle(document_handle, true);
         let parser_boundary_lifecycle_tx = page_task_parser_boundary_injection_tx.clone();
         let mut runtime = Self {
             dom_host,
@@ -149,7 +151,7 @@ impl DocumentRuntime {
             destructive_write_counters: Default::default(),
             document_unload_counters: Default::default(),
             root_document_parser: None,
-            detached_document_write_streams: HashMap::new(),
+            windowless_document_parsers: HashMap::new(),
             post_parse_schedule_invalidated: false,
             stylesheet_lifecycle,
             main_parser_continuation:
@@ -288,7 +290,7 @@ impl DocumentRuntime {
             destructive_write_counters: _,
             document_unload_counters: _,
             root_document_parser: _,
-            detached_document_write_streams: _,
+            windowless_document_parsers: _,
             post_parse_schedule_invalidated: _,
             stylesheet_lifecycle: _,
             main_parser_continuation: _,

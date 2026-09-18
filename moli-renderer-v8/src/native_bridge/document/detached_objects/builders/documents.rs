@@ -243,13 +243,17 @@ pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>
     let scripting_enabled = parsed.dom().document()?.scripting_enabled();
     let content_type = content_type.unwrap_or(parsed.dom().document()?.content_type());
     let character_set = character_set.unwrap_or(parsed.dom().document()?.character_set());
+    let allow_declarative_shadow_roots = parsed.dom().document()?.allow_declarative_shadow_roots();
     let document = new_detached_document_shell(scope, kind, content_type, url, scripting_enabled)?;
     if let Some(document_handle) = detached_native_handle(scope, document)
         && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
     {
-        let _ = unsafe { &mut *runtime_ptr }
-            .dom_host_mut()
-            .set_document_quirks_mode_for_handle(document_handle, quirks_mode);
+        let dom_host = unsafe { &mut *runtime_ptr }.dom_host_mut();
+        let _ = dom_host.set_document_quirks_mode_for_handle(document_handle, quirks_mode);
+        dom_host.set_document_allow_declarative_shadow_roots_for_handle(
+            document_handle,
+            allow_declarative_shadow_roots,
+        );
     }
     set_detached_document_character_set(scope, document, character_set)?;
     import_detached_document_children_from_host(scope, document, &parsed)?;
