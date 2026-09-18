@@ -35,6 +35,10 @@ const RAW_GLOBAL_FUNCTION_ALLOWLIST: &[(&str, usize)] = &[
     // WebMCP retains native registration/invocation abort algorithms here.
     // Page-supplied execute functions use WindowWebIdlCallbackFunction instead.
     ("context_bootstrap/web_mcp/state.rs", 1),
+    // Shared strong/weak handle representation for browser-created abort
+    // algorithms. The Window and worker stores still own these handles;
+    // page-supplied abort listeners remain in the typed EventTarget registry.
+    ("abort_signal_route.rs", 1),
     ("custom_elements/construction.rs", 1),
     ("custom_elements/definition.rs", 10),
     ("custom_elements/definition_callbacks.rs", 1),
@@ -90,6 +94,13 @@ const DIRECT_V8_CALL_ALLOWLIST: &[AllowedDirectCallFile] = &[
         DirectCallOwner::JavaScriptEntryPoint,
     ),
     // Browser-created functions, Promise capabilities, and algorithm steps.
+    // Only native-marked algorithms use this direct call to propagate iterator
+    // close errors. Author observers/teardowns still use typed Web IDL callbacks.
+    allowed(
+        "abort_signal_route.rs",
+        1,
+        DirectCallOwner::BrowserAlgorithm,
+    ),
     allowed(
         "context_bootstrap/animation_runtime.rs",
         1,
