@@ -2221,11 +2221,17 @@ impl DocumentRuntime {
                 blocking_signatures_before,
                 script,
             } => {
+                // Preparing an inline script while another parser script runs raises
+                // HTML's script nesting level above one, so it executes immediately.
+                let nested_inline =
+                    matches!(script.source, crate::planning::ScriptSource::Inline(_))
+                        && parser_bridge.parser_script_nesting_level() > 0;
                 if self.prepare_parser_stylesheet_gate_in_current_scope(
                     scope,
                     host_ptr,
                     &blocking_signatures_before,
-                ) {
+                ) && !nested_inline
+                {
                     if matches!(script.source, crate::planning::ScriptSource::External) {
                         self.start_document_write_stylesheet_blocked_external_script(
                             scope,
