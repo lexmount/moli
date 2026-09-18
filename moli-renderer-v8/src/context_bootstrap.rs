@@ -219,6 +219,7 @@ pub(crate) use css_fontface_runtime::{
     check_realtime_document_font_readiness, new_font_face_set, rebuild_font_face_set_faces,
     settle_document_font_face_set_ready, sync_realtime_document_font_face_set,
 };
+pub(crate) use history_mutation::update_history_for_document_open;
 #[cfg(feature = "molio")]
 pub(crate) use location_navigation::navigate_top_level_from_browser;
 pub(crate) use location_navigation::{
