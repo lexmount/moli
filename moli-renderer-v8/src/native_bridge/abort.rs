@@ -497,7 +497,9 @@ pub(crate) fn abort_signal<'s>(
         let Some(dispatch) = dispatch else {
             continue;
         };
-        event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms);
+        if !event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms) {
+            return;
+        }
         for linked in dispatch.linked_target_listeners {
             unsafe { &mut *host_ptr }.remove_registered_event_listener_by_id(
                 linked.target,

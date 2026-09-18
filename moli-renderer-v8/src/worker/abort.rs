@@ -1,8 +1,7 @@
-use crate::abort_signal_route::AbortAlgorithm;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::{cell::RefCell, rc::Rc};
 
-use crate::exception_reporting::invoke_callback;
+use crate::abort_signal_route::{AbortAlgorithm, invoke_abort_algorithm};
 use crate::util::{get_private_value, set_private_value, v8str};
 use crate::webidl;
 
@@ -275,7 +274,9 @@ fn abort_worker_signal<'s>(
         signals_to_abort
     };
     for (signal_id, signal) in signals_to_abort {
-        run_worker_abort_steps(store, scope, signal, signal_id, reason);
+        if !run_worker_abort_steps(store, scope, signal, signal_id, reason) {
+            return;
+        }
     }
 }
 
@@ -285,18 +286,21 @@ fn run_worker_abort_steps<'s>(
     signal: v8::Local<'s, v8::Object>,
     signal_id: u32,
     reason: v8::Local<'s, v8::Value>,
-) {
+) -> bool {
     let abort_algorithms = {
         let mut store = store.borrow_mut();
         let Some(state) = store.signal_state_mut(signal_id) else {
-            return;
+            return true;
         };
         std::mem::take(&mut state.abort_algorithms)
     };
     reject_worker_fetches_for_signal(scope, signal_id, reason);
-    invoke_worker_abort_algorithms(scope, signal, reason, abort_algorithms);
-    // Snapshot listeners after earlier signals and abort algorithms.
+    if !invoke_worker_abort_algorithms(scope, signal, reason, abort_algorithms) {
+        return false;
+    }
+    // Dispatch reads the shared listener registry after all abort algorithms.
     abort_signal_events::dispatch_abort(scope, signal);
+    true
 }
 
 fn invoke_worker_abort_algorithms<'s>(
@@ -304,19 +308,22 @@ fn invoke_worker_abort_algorithms<'s>(
     signal: v8::Local<'s, v8::Object>,
     reason: v8::Local<'s, v8::Value>,
     abort_algorithms: Vec<AbortAlgorithm>,
-) {
+) -> bool {
     for algorithm in abort_algorithms {
         let Some(algorithm) = algorithm.prepare(scope) else {
             continue;
         };
-        let _ = invoke_callback(
+        if !invoke_abort_algorithm(
             scope,
             "Worker AbortSignal abort algorithm",
             algorithm,
-            signal.into(),
-            &[reason],
-        );
+            signal,
+            reason,
+        ) {
+            return false;
+        }
     }
+    true
 }
 
 fn create_signal<'s>(
