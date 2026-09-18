@@ -6850,3 +6850,6 @@ async fn windowless_media_tasks_use_their_documents_owning_window() -> Result<()
     assert_eq!(value["value"], "true");
     Ok(())
 }
+
+#[path = "scripts/retained_child_window.rs"]
+mod retained_child_window;
