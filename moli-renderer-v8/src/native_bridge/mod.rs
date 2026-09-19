@@ -10,7 +10,8 @@ mod current_input;
 #[cfg(feature = "devtools")]
 pub use context_host::RendererScreencastPaintSession;
 pub(crate) use context_host::{
-    CanvasImageSize, ChildDocumentFetch, CssImagePaintSnapshot, LayoutPublicationRequest,
+    CanvasImageSize, ChildDocumentFetch, CssImagePaintSnapshot, DocumentDomainState,
+    LayoutPublicationRequest,
     PageScriptHost, PageScriptHostTaskCapabilities, PendingScrollObservableEffects,
     PostParseAutofocusAdmission, ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext,
     SharedResourceTimingBufferRegistry, WindowDocumentTaskTarget, caller_can_access_window,
