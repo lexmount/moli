@@ -258,7 +258,9 @@ pub(crate) use navigation_result::{
     NavigationFinishedResultApplication, apply_pending_navigation_finished_result,
 };
 pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissions;
-pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
+pub(crate) use navigation_traversal_execution::{
+    apply_authorized_history_traversal_task, reject_canceled_history_traversal_results,
+};
 pub(crate) use selection_callbacks::{delete_editing_host_selection, select_all_children};
 #[cfg(feature = "devtools")]
 pub(crate) use selection_surface::set_document_selection;
