@@ -46,22 +46,14 @@ pub(super) fn clone_history_entry_state<'s>(
     history_entry_state_snapshot(scope, entry)
 }
 
-pub(super) fn copy_entry_serialized_states<'s>(
+pub(super) fn set_navigation_entry_serialized_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    from: v8::Local<'s, v8::Object>,
-    to: v8::Local<'s, v8::Object>,
-    navigation_state: Option<SerializedScriptValue>,
+    entry: v8::Local<'s, v8::Object>,
+    state: Option<SerializedScriptValue>,
 ) {
-    let Some(from) = native::entry(scope, from) else {
-        return;
-    };
-    let Some(to) = native::entry(scope, to) else {
-        return;
-    };
-    let history_state = from.borrow().history_state.clone();
-    let mut to = to.borrow_mut();
-    to.history_state = history_state;
-    to.navigation_state = navigation_state;
+    if let Some(record) = native::entry(scope, entry) {
+        record.borrow_mut().navigation_state = state;
+    }
 }
 
 pub(super) fn set_navigation_entry_state<'s>(
