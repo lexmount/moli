@@ -1,11 +1,16 @@
 pub(super) use moli_webapi::navigation_values::options::NavigationNavigateHistoryKind;
 
+use super::history_runtime::cancel_pending_precommit_history_traversal;
 use super::location_runtime::{
     is_same_document_fragment_navigation, location_has_relevant_document, location_href_slot,
     resolve_location_navigation_target, sync_location_object,
 };
 use super::navigation_activation::install_navigation_transition;
-use super::navigation_callbacks::cancel_active_intercepted_same_document_navigation;
+use super::navigation_callbacks::{
+    cancel_active_intercepted_same_document_navigation,
+    cancel_pending_precommit_same_document_navigation,
+    queue_pending_precommit_same_document_navigation,
+};
 use super::navigation_entry::history_state_value;
 use super::navigation_entry::{
     history_index, navigation_current_entry, navigation_current_entry_index,
@@ -18,7 +23,7 @@ use super::navigation_events::{
     dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_data_and_intercept,
     dispatch_navigation_navigate_event_with_form_data_and_outcome,
     dispatch_navigation_navigate_event_with_outcome, dispatch_popstate_event,
-    queue_hash_change_for_runtime_owner,
+    finish_navigation_precommit, queue_hash_change_for_runtime_owner,
 };
 use super::navigation_lifecycle::{finish_navigation_error_events, scroll_navigated_document};
 use super::navigation_mutation::{
@@ -595,6 +600,8 @@ fn navigate_location_object_with_options<'s>(
             .and_then(|state| deserialize_history_state(scope, state));
         let mut navigate_outcome = navigation.map(|navigation| {
             let _ = cancel_active_navigation_event(scope, navigation);
+            cancel_pending_precommit_same_document_navigation(scope, navigation);
+            cancel_pending_precommit_history_traversal(scope, navigation);
             cancel_active_intercepted_same_document_navigation(scope, navigation);
             cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
             dispatch_navigation_navigate_event_with_outcome(
@@ -642,6 +649,35 @@ fn navigate_location_object_with_options<'s>(
         }
         if let Some(navigation) = navigation {
             cancel_pending_same_document_navigation_finishes(scope, navigation);
+        }
+        if let Some(outcome) = navigate_outcome.as_ref()
+            && let Some(event) = outcome.precommit_event
+        {
+            let redirected_kind = match outcome.redirected_history.as_deref() {
+                Some("replace") => LocationNavigationKind::Replace,
+                Some("push") => LocationNavigationKind::Assign,
+                _ => effective_kind,
+            };
+            if queue_pending_precommit_same_document_navigation(
+                scope,
+                owner,
+                event,
+                outcome,
+                &current_href,
+                outcome
+                    .redirected_url
+                    .as_deref()
+                    .unwrap_or(resolved.as_str()),
+                redirected_kind,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ) {
+                return;
+            }
+            finish_navigation_precommit(scope, event);
         }
         let transition_resolver = navigation.and_then(|navigation| {
             navigate_outcome
@@ -1173,6 +1209,8 @@ fn begin_top_level_navigation<'s>(
             super::navigation_window::window_navigation_for_holder(scope, owner)
     {
         let _ = cancel_active_navigation_event(scope, navigation);
+        cancel_pending_precommit_same_document_navigation(scope, navigation);
+        cancel_pending_precommit_history_traversal(scope, navigation);
         cancel_active_intercepted_same_document_navigation(scope, navigation);
         cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
         let navigation_type = match kind {
@@ -1209,6 +1247,37 @@ fn begin_top_level_navigation<'s>(
             return false;
         }
         cancel_pending_same_document_navigation_finishes(scope, navigation);
+        if let Some(event) = outcome.precommit_event {
+            let kind = match outcome
+                .redirected_history
+                .as_deref()
+                .unwrap_or(navigation_type)
+            {
+                "replace" => LocationNavigationKind::Replace,
+                "reload" => LocationNavigationKind::Reload,
+                _ => LocationNavigationKind::Assign,
+            };
+            if queue_pending_precommit_same_document_navigation(
+                scope,
+                owner,
+                event,
+                &outcome,
+                current_href,
+                outcome
+                    .redirected_url
+                    .as_deref()
+                    .unwrap_or(resolved.as_str()),
+                kind,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ) {
+                return false;
+            }
+            finish_navigation_precommit(scope, event);
+        }
         if outcome.intercepted {
             // FormData submissions handle interception in the Navigation API.
             if event.form_data.is_some() {
@@ -1277,6 +1346,25 @@ fn commit_intercepted_location_navigation<'s>(
             _ => LocationNavigationKind::Assign,
         })
         .unwrap_or(kind);
+    if let Some(event) = outcome.precommit_event {
+        if queue_pending_precommit_same_document_navigation(
+            scope,
+            owner,
+            event,
+            &outcome,
+            current_href,
+            &effective_href,
+            effective_kind,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ) {
+            return;
+        }
+        finish_navigation_precommit(scope, event);
+    }
     let transition_resolver = navigation_current_entry(scope, owner).and_then(|from| {
         install_navigation_transition(
             scope,
