@@ -95,13 +95,13 @@ mod media_queries;
 mod media_streams;
 #[cfg(test)]
 pub(crate) use media_streams::inert_track_for_test;
+pub(crate) mod media_source;
 #[cfg(all(
     feature = "media-ext",
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
 ))]
 pub(crate) mod media_source_playback;
-pub(crate) mod media_source;
 mod message_ports;
 mod microtask_checkpoint;
 mod navigation_activation;
@@ -262,7 +262,8 @@ pub(crate) use selection_callbacks::{delete_editing_host_selection, select_all_c
 pub(crate) use selection_surface::set_document_selection;
 pub(crate) use selection_surface::window_selection_is_collapsed;
 pub(crate) use selection_surface::{
-    bind_isolated_window_selection_owner, focus_editing_host_selection, selection_text_for_clipboard, selection_value_for_window,
+    bind_isolated_window_selection_owner, focus_editing_host_selection,
+    selection_text_for_clipboard, selection_value_for_window,
     sync_selection_owner_document_for_window,
 };
 pub(crate) use shared::unix_epoch_millis;
@@ -331,8 +332,9 @@ pub(crate) use self::broadcast_channel::{
 pub(crate) use self::canvas::{
     BitmapRejection, BitmapTaskResult, CanvasContextKind, attach_canvas_like_context_object,
     build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
-    build_webgl_context_object, build_webgl2_context_object, canvas_like_to_blob, canvas_like_to_data_url,
-    reset_html_canvas_backing_store_for_dimension_assignment, settle_bitmap_task_result,
+    build_webgl_context_object, build_webgl2_context_object, canvas_like_to_blob,
+    canvas_like_to_data_url, reset_html_canvas_backing_store_for_dimension_assignment,
+    settle_bitmap_task_result,
 };
 use self::constructors::illegal_constructor_callback;
 pub(crate) use self::constructors::{
@@ -409,12 +411,15 @@ pub(crate) use self::file_api::{
     protect_native_drag_source_view, read_string_drag_data, replace_drag_data_store_contents,
     update_drag_data_store_operations_mask,
 };
-pub(crate) use self::file_api::{build_clipboard_data_transfer, clipboard_data_transfer_contents, disable_clipboard_data_transfer};
 pub(crate) use self::file_api::{
     FileReaderReadMode, FileReadingTask, build_file_list_object, build_file_object,
     build_file_object_unpublished, file_clone_metadata, file_list_files_from_object,
     finish_file_reader_read, flush_one_pending_file_reading_task, queue_file_reading_task,
     selected_file_from_object, set_file_relative_path,
+};
+pub(crate) use self::file_api::{
+    build_clipboard_data_transfer, clipboard_data_transfer_contents,
+    disable_clipboard_data_transfer,
 };
 pub(crate) use self::form_data_runtime::form_data_request_body;
 pub(crate) use self::geometry_clone::{
@@ -529,8 +534,7 @@ pub(crate) use self::notification_runtime::{
 pub(crate) use self::performance_runtime::bind_window_performance_seed;
 pub(crate) use self::performance_runtime::{
     FetchResourceTiming, ResourcePerformanceEntry, bind_document_performance,
-    bind_window_document_performance,
-    increment_performance_event_count,
+    bind_window_document_performance, increment_performance_event_count,
     project_document_lifecycle_timing, project_window_document_lifecycle_timing,
     record_resource_performance_entry, run_resource_timing_buffer_full_task,
 };

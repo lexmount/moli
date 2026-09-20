@@ -40,6 +40,7 @@ pub(crate) fn window_location_for_holder<'s>(
     let location = LocationRuntimeObjectDeclaration::new(owner, href.clone())
         .bind(scope)
         .ok()?;
+    let location = super::location_runtime::wrap_location_object(scope, location).ok()?;
     install_location_runtime_state(scope, location, &href).ok()?;
     set_private_value(scope, window, WINDOW_LOCATION_SLOT, location.into());
     Some(location)
