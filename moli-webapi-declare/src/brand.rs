@@ -41,7 +41,34 @@ enum InstanceType {
     Dynamic(WebApiType),
 }
 
+// The key belongs to this isolate. Only the platform object factory writes
+// it, on a freshly allocated wrapper, never on a caller-supplied Proxy.
+struct PlatformObjectKey(v8::Global<v8::Private>);
+
 impl<'s> WebApiInstance<'s> {
+    /// Provide exotic internal methods such as [[Set]] that need the original
+    /// receiver. V8 interceptors only expose the holder. Keep the branded
+    /// backing object private to this exact platform object.
+    pub fn with_internal_methods(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handler: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let key = match scope.get_slot::<PlatformObjectKey>() {
+            Some(key) => v8::Local::new(scope, &key.0),
+            None => {
+                let key = v8::Private::new(scope, None);
+                let cached = PlatformObjectKey(v8::Global::new(scope, key));
+                scope.set_slot(cached);
+                key
+            }
+        };
+        let object: v8::Local<v8::Object> = v8::Proxy::new(scope, self.target, handler)?.into();
+        object
+            .set_private(scope, key, self.target.into())?
+            .then_some(object)
+    }
+
     /// Resolve a branded object for dispatch when the interface is not yet known.
     pub fn from_object(
         scope: &mut v8::PinScope<'s, '_>,
@@ -129,8 +156,15 @@ impl<'s> WebApiInstance<'s> {
         object: v8::Local<'s, v8::Object>,
         accepts: impl FnOnce(&RegisteredTypes, usize) -> bool,
     ) -> Option<Self> {
-        // A Proxy has no Web IDL fields. Read only the receiver itself, without
-        // consulting its JavaScript prototype, target or handler.
+        // V8 private properties on proxies are own-only and bypass traps.
+        // Never follow a JavaScript proxy target, handler or prototype.
+        let object = if object.is_proxy() {
+            let key = scope.get_slot::<PlatformObjectKey>()?;
+            let key = v8::Local::new(scope, &key.0);
+            v8::Local::<v8::Object>::try_from(object.get_private(scope, key)?).ok()?
+        } else {
+            object
+        };
         let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
         let id = registry.field_id(scope, object)?;
         let types = &registry.types;
@@ -981,7 +1015,7 @@ pub fn web_api_object_type<'s>(
     WebApiInstance::from_object(scope, object).map(WebApiInstance::ty)
 }
 
-/// Returns the object itself if it has a valid native Web IDL identity.
+/// Returns the branded object that owns the platform state.
 pub fn web_api_object_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,

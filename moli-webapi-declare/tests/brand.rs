@@ -21,8 +21,19 @@ struct PlainObject {
 }
 
 #[derive(WebApiObject)]
-#[webapi(fragment, prototype = <interfaces::TestBase>::DESCRIPTOR.name())]
-struct PrototypeMembers {}
+#[webapi(fragment = interfaces::TestBase, prototype = <interfaces::TestBase>::DESCRIPTOR.name())]
+struct PrototypeMembers {
+    #[webapi(method, callback = fragment_member, data = 7)]
+    member: (),
+}
+
+fn fragment_member<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    rv.set(args.data());
+}
 
 fn eval<'s>(scope: &mut v8::PinScope<'s, '_>, source: &str) -> v8::Local<'s, v8::Value> {
     let source = v8::String::new(scope, source).unwrap();
@@ -153,6 +164,29 @@ fn identity_is_own_private_and_never_invokes_author_code() {
     assert_eq!(web_api_object_type(scope, prototype), None);
     assert_eq!(web_api_object_target(scope, plain), None);
     assert_eq!(web_api_object_target(scope, prototype), None);
+
+    let key = v8::String::new(scope, "fragment").unwrap();
+    context
+        .global(scope)
+        .set(scope, key.into(), prototype.into())
+        .unwrap();
+    assert_eq!(
+        eval(scope, "fragment.member.call(real)").uint32_value(scope),
+        Some(7)
+    );
+    assert!(
+        eval(
+            scope,
+            r#"
+        (() => {
+            try { fragment.member(); }
+            catch (error) { return error instanceof TypeError; }
+            return false;
+        })()
+    "#
+        )
+        .is_true()
+    );
 }
 
 #[test]

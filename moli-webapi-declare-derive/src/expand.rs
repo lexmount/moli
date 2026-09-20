@@ -392,7 +392,7 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
         .or_else(|| match role {
             ObjectRole::Instance(interface) => Some(quote!(<#interface>::DESCRIPTOR.name())),
             ObjectRole::Plain => Some(quote!("Object")),
-            ObjectRole::Fragment => None,
+            ObjectRole::Fragment(_) => None,
         });
     let own_to_string_tag = match attrs.own_to_string_tag.as_ref() {
         Some(tag) => quote!(::std::option::Option::Some(#tag)),
@@ -491,7 +491,7 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
         let interface = &types[0];
         let target = match role {
             ObjectRole::Instance(_) => quote!(::std::option::Option::Some(object)),
-            ObjectRole::Fragment => quote!(::std::option::Option::None),
+            ObjectRole::Fragment(_) => quote!(::std::option::Option::None),
             ObjectRole::Plain => unreachable!("plain objects cannot declare signatures"),
         };
         quote! {
@@ -1822,7 +1822,8 @@ fn expand_callback_adapter(
         }};
     }
     let returns_promise = attrs.returns_promise && !is_setter;
-    if !signed && attrs.access_policy.is_none() && !returns_promise {
+    let access_policy = attrs.callback_access_policy(is_setter);
+    if !signed && access_policy.is_none() && !returns_promise {
         let invoke = match &attrs.receiver {
             Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {
                 let resolve = resolve_interfaces(interfaces, quote!(scope), quote!(object));
@@ -1896,7 +1897,7 @@ fn expand_callback_adapter(
         }
         None => (quote!(), quote!()),
     };
-    let access_check = attrs.access_policy.as_ref().map(|policy| {
+    let access_check = access_policy.map(|policy| {
         quote! {
             if !#policy(scope, args.this()) {
                 return;
