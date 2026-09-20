@@ -332,10 +332,11 @@ fn settle_aborted_admission<'s>(
     error: Option<v8::Local<'s, v8::Value>>,
 ) {
     let canceled = error.is_none();
+    let _execution = crate::script_cleanup::ScriptExecutionScope::enter(scope);
     let error = error.unwrap_or_else(|| {
         navigation_dom_exception(scope, "History traversal was canceled", "AbortError")
     });
-    results::reject_pending_navigation_results(scope, &admission.results, error);
+    let mut results_rejected = false;
     for participant in &admission.participants {
         let navigation = participant
             .navigation
@@ -367,6 +368,10 @@ fn settle_aborted_admission<'s>(
         } else {
             false
         };
+        if !results_rejected {
+            results::reject_pending_navigation_results(scope, &admission.results, error);
+            results_rejected = true;
+        }
         if let Some(navigation) = navigation {
             if report_abort {
                 let filename = if canceled {
@@ -393,6 +398,9 @@ fn settle_aborted_admission<'s>(
                 Some(error),
             );
         }
+    }
+    if !results_rejected {
+        results::reject_pending_navigation_results(scope, &admission.results, error);
     }
 }
 
