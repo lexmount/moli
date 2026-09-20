@@ -7,7 +7,9 @@ use super::navigation_entry::{
     navigation_entry_url_value, new_navigation_entry_id, new_navigation_entry_key,
     set_navigation_entry_document_id,
 };
-use super::navigation_entry_state::{copy_entry_serialized_states, set_navigation_entry_state};
+use super::navigation_entry_state::{
+    set_navigation_entry_serialized_state, set_navigation_entry_state,
+};
 use super::navigation_events::{
     dispatch_navigation_currententrychange, dispatch_navigation_entry_dispose,
 };
