@@ -150,6 +150,7 @@ pub(super) fn window_task_target_for_runtime_owner<'s>(
 pub(super) enum NavigationDocument {
     Top,
     Child(crate::document_runtime::DomHandle),
+    LightweightPopup(u64),
     Inactive,
 }
 
@@ -162,12 +163,7 @@ impl NavigationDocument {
         match runtime_window_dispatch_scope(scope, owner) {
             Some(OwnerDispatchScope::Top) => Self::Top,
             Some(OwnerDispatchScope::Child(handle)) => Self::Child(handle),
-            Some(OwnerDispatchScope::LightweightPopup(_)) => {
-                // A popup marker takes precedence in the dispatch scope. Retain
-                // the explicit child marker fallback used by navigation.
-                child_browsing_context_handle_for_runtime_owner(scope, owner)
-                    .map_or(Self::Inactive, Self::Child)
-            }
+            Some(OwnerDispatchScope::LightweightPopup(id)) => Self::LightweightPopup(id),
             None if owner.strict_equals(scope.get_current_context().global(scope).into()) => {
                 Self::Top
             }
@@ -180,6 +176,8 @@ impl NavigationDocument {
             Self::Top => true,
             Self::Child(handle) => context_host_ptr_from_global_bridge(scope)
                 .is_some_and(|host| unsafe { &*host }.child_browsing_context_is_live(handle)),
+            Self::LightweightPopup(id) => context_host_ptr_from_global_bridge(scope)
+                .is_some_and(|host| unsafe { &*host }.lightweight_popup_is_open(id)),
             Self::Inactive => false,
         }
     }
@@ -198,12 +196,17 @@ impl NavigationDocument {
         match self {
             Self::Top => top_level_navigation_document_has_opaque_origin(host.document_url()),
             Self::Child(handle) => host.child_browsing_context_has_opaque_origin(handle),
+            Self::LightweightPopup(id) => host
+                .lightweight_popup_origin(id)
+                .is_some_and(|origin| origin == "null"),
             Self::Inactive => false,
         }
     }
 
     pub(super) fn hides_entries(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
         self.has_opaque_origin(scope) || self.is_initial_empty(scope)
+            || matches!(self, Self::LightweightPopup(id) if context_host_ptr_from_global_bridge(scope)
+                .is_some_and(|host| unsafe { &*host }.lightweight_popup_current_document_is_initial_empty(id)))
     }
 }
 
@@ -229,6 +232,11 @@ pub(super) fn navigation_document_can_update_current_entry<'s>(
     if !document.is_active(scope) {
         return false;
     }
+    if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, owner) {
+        return context_host_ptr_from_global_bridge(scope).is_some_and(|host_ptr| {
+            !unsafe { &*host_ptr }.lightweight_popup_current_document_is_initial_empty(popup_id)
+        });
+    }
     let NavigationDocument::Child(handle) = document else {
         return !document.is_initial_empty(scope);
     };
@@ -238,6 +246,22 @@ pub(super) fn navigation_document_can_update_current_entry<'s>(
     unsafe { &*host_ptr }
         .child_browsing_context_current_url(handle)
         .is_some_and(|url| !url_is_about_blank_document(&url))
+}
+
+pub(super) fn navigation_document_has_disabled_entries<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> bool {
+    navigation_document_has_opaque_origin(scope, owner)
+        || navigation_document_is_initial_empty(scope, owner)
+        || crate::native_bridge::lightweight_popup_id_from_window(scope, owner).is_some_and(
+            |popup_id| {
+                context_host_ptr_from_global_bridge(scope).is_some_and(|host_ptr| {
+                    unsafe { &*host_ptr }
+                        .lightweight_popup_current_document_is_initial_empty(popup_id)
+                })
+            },
+        )
 }
 
 pub(super) fn navigation_document_has_opaque_origin<'s>(
