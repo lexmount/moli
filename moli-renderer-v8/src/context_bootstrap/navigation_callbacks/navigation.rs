@@ -377,9 +377,6 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
             rv.set(pending.object.into());
             return;
         }
-        let intercepted = navigate_outcome
-            .as_ref()
-            .is_some_and(|outcome| outcome.intercepted);
         let transition_from = navigate_outcome
             .as_ref()
             .is_some_and(|outcome| outcome.intercepted)
@@ -406,6 +403,9 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
             } else {
                 None
             };
+        let intercepted = navigate_outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.intercepted);
         let resolved_value = commit_navigation_navigate_same_document(
             scope,
             owner,
@@ -684,6 +684,7 @@ fn commit_navigation_navigate_same_document<'s>(
         effective_href,
         effective_kind,
         effective_state,
+        if intercepted { "other" } else { "fragment" },
     );
     // Intercepted pushes and replacements use the URL/history update steps,
     // which do not dispatch legacy fragment-navigation events.
@@ -693,15 +694,6 @@ fn commit_navigation_navigate_same_document<'s>(
             .unwrap_or_else(|| v8::null(scope).into());
         dispatch_popstate_event(scope, host_ptr, owner, popstate_state);
         queue_hash_change_for_runtime_owner(scope, owner, Some(current_href), effective_href);
-        if runtime_window_is_global(scope, owner) {
-            if let Ok(effective_url) = url::Url::parse(effective_href) {
-                unsafe { &mut *host_ptr }.set_document_url(effective_url);
-            }
-        } else {
-            sync_local_document_front_from_window(scope, owner);
-        }
-    } else if !runtime_window_is_global(scope, owner) {
-        sync_local_document_front_from_window(scope, owner);
     }
     navigation_current_entry(scope, owner)
         .map(v8::Local::<v8::Value>::from)
