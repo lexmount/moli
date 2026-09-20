@@ -172,6 +172,7 @@ wpt_compat_cases! {
     wpt_compat_case_history_go_nan_reload_basic => "history-go-nan-reload-basic",
     wpt_compat_case_navigation_currententrychange_hash_navigation => "navigation-currententrychange-hash-navigation",
     wpt_compat_case_navigation_reload_basic => "navigation-reload-basic",
+    wpt_compat_case_upstream_navigation_api_precommit_handler_precommithandler_window_stop_before_commit => "upstream-navigation-api-precommit-handler-precommithandler-window-stop-before-commit",
     wpt_compat_case_upstream_navigation_api_ordering_and_transition_back_same_document_intercept_reject_no_currententrychange => "upstream-navigation-api-ordering-and-transition-back-same-document-intercept-reject-no-currententrychange",
     wpt_compat_case_upstream_navigation_api_ordering_and_transition_back_same_document_intercept_reject_currententrychange => "upstream-navigation-api-ordering-and-transition-back-same-document-intercept-reject-currententrychange",
     wpt_compat_case_upstream_navigation_api_ordering_and_transition_back_same_document_intercept_no_currententrychange => "upstream-navigation-api-ordering-and-transition-back-same-document-intercept-no-currententrychange",
