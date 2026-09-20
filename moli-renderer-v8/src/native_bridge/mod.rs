@@ -89,7 +89,8 @@ pub(crate) use context_host::{
     restore_active_lightweight_popup_scope,
     restore_deferred_active_lightweight_popup_scope_if_present,
     throw_cross_origin_location_security_error, throw_cross_origin_type_error,
-    window_context_in_wrapper_world, window_event_access, window_in_wrapper_world,
+    window_context_in_wrapper_world, window_contexts_allow_access, window_event_access,
+    window_in_wrapper_world,
 };
 pub(crate) use identity::contexts_share_wrapper_world;
 
