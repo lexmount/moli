@@ -87,7 +87,12 @@ struct WindowEarlyTemplateMethodsDeclaration {
     #[webapi(method, length = 1, callback = window_structured_clone_callback)]
     structured_clone: (),
 
-    #[webapi(method, length = 0, callback = window_stop_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_stop_callback,
+        access_policy = require_same_origin_window_receiver
+    )]
     stop: (),
 
     #[webapi(method, length = 0, callback = window_noop_callback)]
