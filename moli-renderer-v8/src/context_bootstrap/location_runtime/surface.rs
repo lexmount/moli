@@ -41,7 +41,7 @@ struct WindowNavigationAccessorDeclaration {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(plain)]
+#[webapi(fragment = crate::web_api_interfaces::Document)]
 struct DocumentLocationAccessorDeclaration {
     #[webapi(
         accessor_property,
@@ -235,17 +235,7 @@ pub(in crate::context_bootstrap) fn window_location_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = args.this();
-    let Some(location) = window_location_for_holder(scope, receiver) else {
-        webidl::throw_type_error(
-            scope,
-            "Window.location setter called on incompatible receiver.",
-        );
-        return;
-    };
-    if location.set(scope, v8str(scope, "href").into(), args.get(0)) == Some(false) {
-        webidl::throw_type_error(scope, "Cannot assign href to Location.");
-    }
+    put_forward_location_href(scope, args.this(), args.get(0));
 }
 
 fn window_history_getter<'s>(
