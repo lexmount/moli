@@ -572,15 +572,7 @@ fn location_writable_attribute_setter_callback<'s>(
         return;
     };
     let holder = args.this();
-    let input = args.get(0);
-    let value = if matches!(attribute, LocationAttribute::Href) {
-        input
-            .to_string(scope)
-            .map(|value| value.to_rust_string_lossy(scope))
-    } else {
-        v8_value_to_string(scope, input)
-    };
-    let Some(value) = value else {
+    let Some(value) = v8_value_to_string(scope, args.get(0)) else {
         return;
     };
     // Conversion can itself remove the iframe, so check the relevant Document
