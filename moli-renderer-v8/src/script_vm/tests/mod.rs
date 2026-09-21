@@ -2366,6 +2366,7 @@ mod user_activation;
 
 mod audio_param_native_receivers;
 
+mod cross_origin_symbol_fallback;
 mod cross_origin_window_indexes;
 mod cross_origin_window_names;
 mod css_keyframes_mutations;
