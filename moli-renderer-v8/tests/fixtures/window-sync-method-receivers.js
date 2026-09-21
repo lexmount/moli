@@ -21,7 +21,9 @@ async function probeWindowSyncMethodReceivers({sameURL, crossURL}) {
   const local = localFrame.contentWindow, remote = remoteFrame.contentWindow;
   const methods = ['getComputedStyle', 'getSelection', 'matchMedia', 'btoa', 'atob',
     'structuredClone', 'stop', 'find', 'captureEvents',
-    'releaseEvents', 'print', 'alert', 'confirm', 'prompt', 'open', 'reportError'];
+    'releaseEvents', 'print', 'alert', 'confirm', 'prompt', 'open', 'reportError',
+    'addEventListener', 'removeEventListener', 'dispatchEvent'];
+  const eventMethods = new Set(['addEventListener', 'removeEventListener', 'dispatchEvent']);
   const dialogs = new Set(['alert', 'confirm', 'prompt', 'open']);
   const realms = [['parent', window], ['child', local]].map(([label, realm]) => ({
     label, realm, functions:Object.fromEntries(methods.map(name => [name, realm[name]]))
@@ -43,12 +45,16 @@ async function probeWindowSyncMethodReceivers({sameURL, crossURL}) {
   const string = {toString() { conversions++; return 'YQ=='; }};
   const cloneInput = {get value() { conversions++; return 'copied'; }};
   const cloneOptions = {get transfer() { conversions++; return []; }};
+  const listenerOptions = {get capture() { conversions++; return false; }};
+  const callback = () => {};
   const argsFor = name => {
     if (dialogs.has(name)) return [[throwingInput], [Symbol('message')]];
     if (name === 'getComputedStyle') return [[], [document.documentElement, string], [null]];
     if (name === 'matchMedia' || name === 'btoa' || name === 'atob') return [[], [string], [Symbol('value')]];
     if (name === 'structuredClone') return [[], [cloneInput, cloneOptions]];
     if (name === 'reportError') return [[], [sentinel]];
+    if (name === 'addEventListener' || name === 'removeEventListener') return [[], [string, callback, listenerOptions]];
+    if (name === 'dispatchEvent') return [[], [new Event('receiver-probe')]];
     return [[], [string]];
   };
   const previousErrors = [window.onerror, local.onerror];
@@ -57,7 +63,8 @@ async function probeWindowSyncMethodReceivers({sameURL, crossURL}) {
     for (const name of methods) {
       const receivers = [
         ['cross-origin', remote, ['SecurityError', false, true]],
-        ...invalid.map(([kind, receiver]) => [kind, receiver, ['TypeError', true, false]])
+        ...invalid.filter(([kind]) => kind !== 'document' || !eventMethods.has(name))
+          .map(([kind, receiver]) => [kind, receiver, ['TypeError', true, false]])
       ];
       for (const [kind, receiver, expected] of receivers) {
         for (const [index, args] of argsFor(name).entries()) {
@@ -91,10 +98,25 @@ async function probeWindowSyncMethodReceivers({sameURL, crossURL}) {
         equal(caught === sentinel, true, label + ' ' + name + ' propagates conversion exceptions after a valid receiver');
       }
       equal(functions.reportError.call(receiver, sentinel), undefined, label + ' borrowed reportError');
+      functions.addEventListener.call(receiver, 'receiver-probe', callback);
+      functions.removeEventListener.call(receiver, 'receiver-probe', callback);
+      equal(functions.dispatchEvent.call(receiver, new target.Event('receiver-probe')), true,
+        label + ' borrowed EventTarget methods');
     }
   }
   equal(reported, 8, 'genuine reportError calls dispatch to their target Window');
   equal(conversions, 32, 'only the genuine dialog calls reach the throwing conversion');
+  // Window-specific checks must leave the inherited EventTarget methods usable on Nodes.
+  for (const {label, realm, functions} of realms) {
+    const node = realm.document.createElement('div');
+    let events = 0;
+    const listener = () => { events++; };
+    functions.addEventListener.call(node, 'receiver-probe', listener);
+    functions.dispatchEvent.call(node, new realm.Event('receiver-probe'));
+    functions.removeEventListener.call(node, 'receiver-probe', listener);
+    functions.dispatchEvent.call(node, new realm.Event('receiver-probe'));
+    equal(events, 1, label + ' EventTarget accepts genuine Nodes');
+  }
   window.onerror = previousErrors[0];
   local.onerror = previousErrors[1];
   remoteFrame.remove();

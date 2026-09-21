@@ -17,7 +17,7 @@ fn window_sync_methods_accept_native_bridge_wrappers_without_inheriting_their_br
     ['getComputedStyle', [element], 'object'], ['getSelection', [], 'object'],
     ['matchMedia', ['all'], 'object'], ['find', [''], 'boolean'],
     ['captureEvents', [], 'undefined'], ['releaseEvents', [], 'undefined'],
-    ['print', [], 'undefined']
+    ['print', [], 'undefined'], ['clearImmediate', [], 'undefined']
   ];
   for (const [name, args, type] of calls) {
     for (const receiver of [proxy, Object.create(native), {__moliNativeBridge: bridge}]) {
@@ -88,7 +88,7 @@ globalThis.__syncMethodReceiversResult = null;
             .expect("Window synchronous method receiver observations"),
     )
     .unwrap();
-    assert_eq!(result["checks"], 1021, "{result}");
+    assert_eq!(result["checks"], 1169, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
     assert_eq!(
         server.finish_targets().await,
