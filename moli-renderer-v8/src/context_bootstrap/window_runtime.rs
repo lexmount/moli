@@ -10,6 +10,9 @@ pub(in crate::context_bootstrap) use self::service_worker::refresh_lightweight_p
 mod structured_clone;
 
 pub(super) use base64::{window_atob_callback, window_btoa_callback};
+pub(super) use base64::{
+    window_atob_callback as global_atob_callback, window_btoa_callback as global_btoa_callback,
+};
 pub(super) use dialogs::{entered_window_api_base_url, parse_entered_window_api_url};
 pub(super) use dialogs::{window_alert_callback, window_confirm_callback, window_prompt_callback};
 pub(crate) use dialogs::{
