@@ -328,6 +328,7 @@ pub(super) fn class_list_supports_callback<'s>(
             "allow-same-origin",
             "allow-scripts",
             "allow-top-navigation",
+            "allow-top-navigation-by-user-activation",
         ],
         DomTokenListKind::Rel => {
             rv.set_bool(rel_list_supports_token(

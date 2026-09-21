@@ -3872,6 +3872,7 @@ fn reflected_dom_token_list_attributes_are_live_same_object_and_owner_scoped() {
                 assert(iframe.getAttribute("sandbox") === "allow-scripts allow-forms allow-scripts", "sandbox PutForwards");
                 assert(sandbox.supports("ALLOW-SCRIPTS"), "sandbox supports ASCII case-insensitively");
                 assert(!sandbox.supports("allow-storage-access-by-user-activation"), "unsupported storage-access token");
+                assert(sandbox.supports("allow-top-navigation-by-user-activation"), "supported navigation token");
                 assert(!sandbox.supports("unknown"), "sandbox rejects unknown token");
                 sandbox.add("allow-popups");
                 assert(iframe.getAttribute("sandbox") === "allow-scripts allow-forms allow-popups", "sandbox mutation reflects");
