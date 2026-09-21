@@ -132,16 +132,6 @@ impl DocumentRuntime {
             .plan_script_event_task(kind, handle)
     }
 
-    pub(crate) fn enqueue_script_event_lifecycle_work(
-        &mut self,
-        kind: ScriptEventKind,
-        handle: &str,
-    ) {
-        self.script_lifecycle
-            .scripts_mut()
-            .enqueue_script_event_lifecycle_work(kind, handle);
-    }
-
     pub(crate) fn plan_script_failure_lifecycle_work(
         &mut self,
         script: &PreparedScript,
