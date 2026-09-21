@@ -15,7 +15,8 @@ use super::{
         ComputedStyleDescriptor, ComputedStyleTargetKey, OwnerDispatchScope, PageScriptHost,
         PendingWindowMessage, PendingWindowMessageEndpoint, PendingWindowMessageSource,
         RuntimeObservableContextToken, WindowExecutionContextOwner, WindowOperationReceiver,
-        WindowTaskTarget, active_child_window_handle, active_lightweight_popup_id,
+        WindowTaskTarget, active_child_window_handle,
+        active_lightweight_popup_id, current_or_live_delegate_node_arg_handle,
         element::{
             ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
             cache_computed_style_target, clamp_scroll_position, computed_style_target_context,
