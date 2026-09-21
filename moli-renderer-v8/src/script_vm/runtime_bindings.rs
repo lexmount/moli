@@ -448,6 +448,15 @@ pub(super) unsafe extern "C" fn promise_reject_callback(message: v8::PromiseReje
                 return;
             };
             let host = unsafe { &*host.as_ptr() };
+            // Retired globals cannot be used to look up the active Window.
+            let Some(concrete_identity) =
+                host.window_execution_context_identity_for_access_check(context)
+            else {
+                return;
+            };
+            if !host.window_execution_context_identity_is_current(concrete_identity) {
+                return;
+            }
             let Some(identity) = host.current_runtime_window_execution_context_identity(scope)
             else {
                 return;
