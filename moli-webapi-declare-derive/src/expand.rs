@@ -20,7 +20,7 @@ struct CallbackMappings {
 fn can_sign_callback(attrs: &FieldAttrs, setter: bool) -> bool {
     let access = attrs.receiver_access_check.unwrap_or_default();
     attrs.signature
-        && attrs.access_policy.is_none()
+        && attrs.callback_access_policy(setter).is_none()
         && if setter {
             !access.checks_setter()
         } else {
