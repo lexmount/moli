@@ -232,16 +232,18 @@ impl PageScriptHost {
     ) -> Option<DocumentPolicyContainer> {
         let snapshot = self.owner_document_policy(owner)?;
         let mut policy = snapshot.policy_container.clone();
-        // Capture meta policies at creation. Later creator mutations cannot
-        // change the policy of the newly created Document.
         policy
-            .response_content_security_policies
-            .extend(self.capture_meta_policies(&snapshot));
+            .content_security_policy_self_url
+            .get_or_insert_with(|| snapshot.document_url.as_ref().clone());
         if let Some(document) = snapshot.document_handle {
             policy.referrer_policy =
                 crate::context_bootstrap::document_referrer_policy_for_native_document(
                     self, document,
                 );
+            // Meta policies are delivered separately from response headers.
+            // Capture their current list so later creator mutations cannot
+            // change the new Document's policy container.
+            policy.inherited_meta_content_security_policies = self.capture_meta_policies(&snapshot).into_iter().collect();
         }
         Some(policy)
     }
