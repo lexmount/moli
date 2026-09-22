@@ -248,6 +248,7 @@ pub(crate) use child_frame_snapshots::{
 };
 use child_frames::ChildBrowsingContextEntry;
 pub(in crate::native_bridge::context_host) use child_frames::ChildParserClassicScriptCandidate;
+pub(crate) use child_frames::NestedHistoryStore;
 pub(crate) use document_execution_context::DocumentExecutionContext;
 pub(crate) use event_callbacks::{EventCallbackId, PreparedEventCallback};
 pub(crate) use host_loads::ChildFrameAttachmentSnapshot;
@@ -1120,6 +1121,8 @@ pub(crate) struct PageScriptHost {
     >,
     storage_task_state: Option<storage_tasks::WindowStorageTaskState>,
     pub(super) history_queue: HistoryQueueState,
+    popup_nested_histories: HashMap<OwnerDispatchScope, NestedHistoryStore>,
+    claimed_child_histories: HashMap<DomHandle, HashSet<child_frames::ChildHistoryIdentity>>,
     rendering: Box<rendering_scheduler::RenderingScheduler>,
     rendering_updates: rendering_updates::RenderingUpdateState,
     scroll_observable_effect_batch: interaction_batch::ScrollObservableEffectBatchState,
