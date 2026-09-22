@@ -690,6 +690,7 @@ mod tests {
             auxiliary_document_response: None,
             redirect_chain: Vec::new(),
             redirect_headers: None,
+            navigation_history: None,
             reply_to: Some(crate::conn::NavigationReplyTarget::new(77, Some("SID-nav"))),
             target_owner: crate::conn::PageTargetIdentity::new(
                 "BID-load-publication",
