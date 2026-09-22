@@ -2626,6 +2626,7 @@ mod tests {
                 auxiliary_document_response: None,
                 redirect_chain: Vec::new(),
                 redirect_headers: None,
+                navigation_history: None,
                 reply_to: Some(crate::conn::NavigationReplyTarget::new(1, owner_session_id)),
                 target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "FRAME-1"),
                 result_projection: NavigationResultProjection::Cdp(
