@@ -162,7 +162,7 @@ pub(crate) use self::page_vm::AuthorizedCurrentPageMiscPlatformApiTask;
 pub(crate) use self::page_vm::AuthorizedCurrentPageModuleReaction;
 pub(crate) use self::page_vm::AuthorizedCurrentPageNavigationApiTask;
 pub(crate) use self::page_vm::AuthorizedCurrentPagePopupClose;
-pub(crate) use self::page_vm::AuthorizedCurrentPagePopupLoadEvent;
+pub(crate) use self::page_vm::AuthorizedCurrentPagePopupDocumentLifecycle;
 pub(crate) use self::page_vm::AuthorizedCurrentPageRenderingUpdate;
 pub(crate) use self::page_vm::AuthorizedCurrentPageScriptPreparationError;
 pub(crate) use self::page_vm::AuthorizedCurrentPageServiceWorkerClientMessage;
