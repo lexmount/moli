@@ -49,6 +49,14 @@ impl PageVm {
             PageResourceCompletionPostCheckpointEffect::ResumeStylesheetBlockedParser(owner) => {
                 return self.resume_stylesheet_blocked_parser(owner).await;
             }
+            PageResourceCompletionPostCheckpointEffect::CompletePopupDocumentParser {
+                completion,
+            } => {
+                if action.owner.root_document() == self.document_lifecycle.identity().document {
+                    let step = self.vm_mut().begin_popup_document_interactive(completion)?;
+                    self.finish_popup_document_lifecycle_step(step)?;
+                }
+            }
             PageResourceCompletionPostCheckpointEffect::PrimeMainDocumentLifecycle { owner } => {
                 let same_root_document =
                     action.owner.root_document() == self.document_lifecycle.identity().document;

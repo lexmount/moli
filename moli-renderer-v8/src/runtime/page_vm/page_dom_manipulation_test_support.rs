@@ -26,7 +26,7 @@ pub(crate) enum PageDomManipulationTestFamily {
     MainDocumentLifecycle,
     ImageLoadEvent,
     ImageDecode,
-    PopupLoadEvent,
+    PopupDocumentLifecycle,
     ConnectedStyleEvent,
     TextTrackDefaultMode,
     TextTrackLoad,
@@ -74,8 +74,8 @@ impl PageDomManipulationTestFamily {
                 Self::ImageDecode,
                 RendererPageDomManipulationOwner::ImageDecode(_)
             ) | (
-                Self::PopupLoadEvent,
-                RendererPageDomManipulationOwner::PopupLoadEvent(_)
+                Self::PopupDocumentLifecycle,
+                RendererPageDomManipulationOwner::PopupDocumentLifecycle(_)
             ) | (
                 Self::ConnectedStyleEvent,
                 RendererPageDomManipulationOwner::ConnectedStyleEvent(_)

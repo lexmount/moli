@@ -37,13 +37,16 @@ pub(crate) enum PageResourceCompletionBodyActivity {
 
 /// Follow-up that becomes legal only after this selected task's checkpoint.
 ///
-/// Module failure can release the final load delay. A stylesheet can
-/// unblock a parser. Both recheck the owning Document after reactions.
+/// A stylesheet can resume a blocked parser. Main document and popup
+/// lifecycle effects recheck the owning document after reactions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PageResourceCompletionPostCheckpointEffect {
     None,
     /// Only the exact post-phase-one parser may consume this stylesheet.
     ResumeStylesheetBlockedParser(crate::page_task_queue::RendererPageStylesheetTaskOwner),
+    CompletePopupDocumentParser {
+        completion: crate::native_bridge::PopupDocumentParserCompletion,
+    },
     /// The selected resource terminal released the final load-delay lease for
     /// this exact main Document. The resource target itself is normally
     /// consumed by the body, so the post-checkpoint coordinator must validate
