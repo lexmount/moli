@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 
 use crate::runtime::PageOwnerTurnOutcome;
 
@@ -10,9 +10,13 @@ use super::PageVm;
 ///
 /// The ready queue retains the exact Document/realm-bound payload. The descriptor
 /// carries the exact ready admission and revalidates it before taking the payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum PageTimerTurnAction {
-    Consumed { deadline: Instant },
+    Consumed {
+        deadline: Instant,
+        root_document: crate::runtime::RendererDocumentToken,
+        popup_parser_completions: Vec<crate::native_bridge::PopupDocumentParserCompletion>,
+    },
     NoLongerRunnable { expected: moli_time::ReadyTimerHead },
 }
 
@@ -24,12 +28,15 @@ impl PageVm {
         &mut self,
         loader: &crate::network::ResourceRequestClient,
     ) -> Result<()> {
+        let root_document = self.document_lifecycle.identity().document;
         let body = self.vm_mut().run_next_classic_defer_timer_callback_body()?;
         ensure!(
-            body.consumed_heap_head(),
-            "a ready classic-defer timer selected before DOMContentLoaded must consume its heap entry"
+            body.consumed_ready_timer(),
+            "a ready classic-defer timer selected before DOMContentLoaded must consume its ready entry"
         );
-        self.finish_selected_page_callback_task(loader).await
+        let completions = self.vm_mut().take_completed_popup_javascript_url_parsers();
+        self.finish_popup_parser_producing_callback_task(root_document, completions, loader)
+            .await
     }
 
     /// Execute one already-selected timer body without committing its
@@ -43,10 +50,13 @@ impl PageVm {
         &mut self,
         expected: moli_time::ReadyTimerHead,
     ) -> Result<PageOwnerTurnOutcome<PageTimerTurnAction>> {
+        let root_document = self.document_lifecycle.identity().document;
         let body = self.vm_mut().run_next_due_timer_callback_body(expected)?;
         let action = if body.consumed_ready_timer() {
             PageTimerTurnAction::Consumed {
                 deadline: expected.deadline,
+                root_document,
+                popup_parser_completions: self.vm_mut().take_completed_popup_javascript_url_parsers(),
             }
         } else {
             PageTimerTurnAction::NoLongerRunnable { expected }

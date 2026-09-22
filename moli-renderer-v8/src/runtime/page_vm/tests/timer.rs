@@ -102,12 +102,8 @@ setTimeout(() => {
 
         let head = due_timer_head(&mut page_vm);
         let body = page_vm.apply_selected_page_timer_turn(head)?;
-        assert_eq!(
-            body.action,
-            PageTimerTurnAction::Consumed {
-                deadline: head.deadline
-            }
-        );
+        assert!(matches!(body.action, PageTimerTurnAction::Consumed { deadline: actual, ref popup_parser_completions, .. }
+            if actual == head.deadline && popup_parser_completions.is_empty()));
         assert_eq!(
             page_vm.vm_mut().eval("__timerBodyBoundary.join('|')")?,
             "callback",
