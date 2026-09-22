@@ -11,12 +11,12 @@ use crate::{
     context_bootstrap::{
         SIMPLE_EVENT_TARGET_LISTENERS_SLOT, WINDOW_NAME_SLOT,
         apply_local_window_location_navigation, clear_simple_window_event_handler_values,
-        construct_original_page_transition_event, dispatch_beforeunload_for_runtime_owner,
-        dispatch_pagehide_for_runtime_owner, dispatch_simple_event_target_event,
-        dispatch_unload_for_runtime_owner, finish_cross_document_navigation_for_window,
-        history_entry_seed_for_location_kind, initialize_simple_event_target,
-        install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
-        install_storage_aliases_for_window,
+        construct_original_event, construct_original_page_transition_event,
+        dispatch_beforeunload_for_runtime_owner, dispatch_pagehide_for_runtime_owner,
+        dispatch_simple_event_target_event_with_original_target, dispatch_unload_for_runtime_owner,
+        finish_cross_document_navigation_for_window, history_entry_seed_for_location_kind,
+        initialize_simple_event_target, install_navigation_bootstrap_entry_for_holder,
+        install_simple_window_event_handlers, install_storage_aliases_for_window,
         install_window_location_history_navigation_runtime_state, scoped_indexed_db_factory,
         should_dispatch_hash_change, sync_document_location_runtime_state_from_window,
         sync_window_location_history_navigation_runtime_surface,
@@ -3300,8 +3300,31 @@ impl PageScriptHost {
         event_type: &str,
         event: v8::Local<'s, v8::Object>,
     ) -> bool {
+        self.dispatch_lightweight_popup_window_event_with_original_target(
+            scope, popup_id, event_type, event, None,
+        )
+    }
+
+    fn dispatch_lightweight_popup_window_event_with_original_target<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        popup_id: u64,
+        event_type: &str,
+        event: v8::Local<'s, v8::Object>,
+        original_target: Option<v8::Local<'s, v8::Object>>,
+    ) -> bool {
+        let original_target = original_target.map(|target| v8::Global::new(scope, target));
         self.with_popup_window_event(scope, popup_id, event, |scope, window, event| {
-            dispatch_simple_event_target_event(scope, window, event_type, event)
+            let original_target = original_target
+                .map(|value| v8::Local::new(scope, value))
+                .unwrap_or(window);
+            dispatch_simple_event_target_event_with_original_target(
+                scope,
+                window,
+                original_target,
+                event_type,
+                event,
+            )
         })
         .unwrap_or(true)
     }
@@ -3310,7 +3333,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         owner: crate::native_bridge::LightweightPopupDocumentOwner,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         event: v8::Local<'s, v8::Object>,
         capture: bool,
     ) {
@@ -3387,20 +3410,38 @@ impl PageScriptHost {
             return;
         }
         let document_owner = self.current_lightweight_popup_document_owner(popup_id);
-        let event = lightweight_popup_event(scope, window, "load")
+        let Some(document) = self.lightweight_popup_document_wrapper(scope, popup_id) else {
+            // A failed initial network navigation can settle before this
+            // lightweight popup has materialized a Document. There is no
+            // Document to load; the inherited getter may expose the opener's.
+            return;
+        };
+        let context = window
+            .get_creation_context(scope)
+            .unwrap_or_else(|| scope.get_current_context());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let event = construct_original_event(scope, "load")
             .expect("authorized popup load event must materialize its Event");
-        self.dispatch_lightweight_popup_window_event(scope, popup_id, "load", event);
+        self.dispatch_lightweight_popup_window_event_with_original_target(
+            scope,
+            popup_id,
+            "load",
+            event,
+            Some(document),
+        );
         if !self.lightweight_popup_is_open(popup_id)
             || self.current_lightweight_popup_document_owner(popup_id) != document_owner
         {
             return;
         }
-        let context = window
-            .get_creation_context(scope)
-            .unwrap_or_else(|| scope.get_current_context());
-        let scope = &mut v8::ContextScope::new(scope, context);
         if let Some(event) = construct_original_page_transition_event(scope, "pageshow", false) {
-            self.dispatch_lightweight_popup_window_event(scope, popup_id, "pageshow", event);
+            self.dispatch_lightweight_popup_window_event_with_original_target(
+                scope,
+                popup_id,
+                "pageshow",
+                event,
+                Some(document),
+            );
         }
     }
 

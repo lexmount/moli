@@ -46,7 +46,7 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn 
     }
     let event_type = EventType::from_v8(scope, key);
     let dispatch_result =
-        dispatch_resolved_event(scope, target, &event_type, state, projected, None, None);
+        dispatch_resolved_event(scope, target, &event_type, state, projected, projected, None, None);
     rv.set_bool(dispatch_result.uncanceled);
 }
 
@@ -58,6 +58,25 @@ pub(crate) fn dispatch_simple_event_target_event<'s>(
 ) -> bool {
     dispatch_simple_event_target_event_collecting_errors(scope, target, event_type, event, None)
         .uncanceled
+}
+
+pub(crate) fn dispatch_simple_event_target_event_with_original_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    original_target: v8::Local<'s, v8::Object>,
+    event_type: &str,
+    event: v8::Local<'s, v8::Object>,
+) -> bool {
+    dispatch_object_event(
+        scope,
+        target,
+        event_type,
+        event,
+        Some(original_target),
+        None,
+        None,
+    )
+    .uncanceled
 }
 
 #[derive(Default)]
@@ -74,7 +93,15 @@ pub(crate) fn dispatch_simple_event_target_event_collecting_errors<'s>(
     event: v8::Local<'s, v8::Object>,
     callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
 ) -> SimpleEventDispatchResult {
-    dispatch_object_event(scope, target, event_type, event, callback_errors, None)
+    dispatch_object_event(
+        scope,
+        target,
+        event_type,
+        event,
+        None,
+        callback_errors,
+        None,
+    )
 }
 
 /// Run the caller's microtask checkpoint while the native event is still
@@ -87,7 +114,15 @@ pub(crate) fn dispatch_simple_event_target_event_with_checkpoint<'s>(
     event: v8::Local<'s, v8::Object>,
     checkpoint: fn(&mut v8::PinScope<'s, '_>),
 ) -> SimpleEventDispatchResult {
-    dispatch_object_event(scope, target, event_type, event, None, Some(checkpoint))
+    dispatch_object_event(
+        scope,
+        target,
+        event_type,
+        event,
+        None,
+        None,
+        Some(checkpoint),
+    )
 }
 
 fn dispatch_object_event<'s>(
@@ -95,6 +130,7 @@ fn dispatch_object_event<'s>(
     target: v8::Local<'s, v8::Object>,
     event_type: &str,
     event: v8::Local<'s, v8::Object>,
+    original_target: Option<v8::Local<'s, v8::Object>>,
     callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
     checkpoint: Option<fn(&mut v8::PinScope<'s, '_>)>,
 ) -> SimpleEventDispatchResult {
@@ -108,10 +144,11 @@ fn dispatch_object_event<'s>(
     let state = EventState::new(scope, event);
     let projected =
         event_target_dispatch::target_in_event_realm(scope, state, target.dispatch_target);
+    let original = original_target.unwrap_or(projected);
     let Some(target) = ResolvedSimpleEventTarget::from_identity(scope, target) else {
         // A native producer may dispatch before listener state is initialized.
         // It still owes the event its target, checkpoint and dispatch cleanup.
-        event_target_dispatch::begin_at_target(scope, projected, projected, state);
+        event_target_dispatch::begin_at_target(scope, original, projected, state);
         return SimpleEventDispatchResult {
             uncanceled: finish_event_state(scope, state, checkpoint),
             ..Default::default()
@@ -122,22 +159,25 @@ fn dispatch_object_event<'s>(
         target,
         event_type,
         state,
+        original,
         projected,
         callback_errors,
         checkpoint,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_resolved_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: ResolvedSimpleEventTarget<'s>,
     event_type: &(impl EventTypeKey + ?Sized),
     state: EventState<'s>,
     projected: v8::Local<'s, v8::Object>,
+    current: v8::Local<'s, v8::Object>,
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
     checkpoint: Option<fn(&mut v8::PinScope<'s, '_>)>,
 ) -> SimpleEventDispatchResult {
-    let can_invoke = event_target_dispatch::begin_at_target(scope, projected, projected, state);
+    let can_invoke = event_target_dispatch::begin_at_target(scope, projected, current, state);
     let mut result = SimpleEventDispatchResult::default();
     if can_invoke {
         // A standalone target also gets separate capture and bubble

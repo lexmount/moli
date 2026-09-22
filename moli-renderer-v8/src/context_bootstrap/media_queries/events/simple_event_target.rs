@@ -9,8 +9,11 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) use
 pub(crate) use dispatch::{
     dispatch_simple_event_target_event, dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
-    dispatch_simple_event_target_event_with_checkpoint, invoke_simple_event_target_phase,
+    dispatch_simple_event_target_event_with_checkpoint,
+    dispatch_simple_event_target_event_with_original_target, invoke_simple_event_target_phase,
 };
+#[cfg(test)]
+pub(crate) use handlers::install_simple_event_target_handlers;
 pub(crate) use handlers::{
     install_simple_event_target_handlers, simple_event_target_handler_getter_callback,
     simple_event_target_handler_setter_callback,
