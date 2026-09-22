@@ -73,6 +73,7 @@ mod platform_identity;
 mod pointer_capture;
 mod pointer_lock;
 mod pointing_event_init;
+mod popup_document_stream;
 mod popup_hyperlinks;
 mod prioritized_tasks;
 mod promise_rejection;
