@@ -310,7 +310,7 @@ impl ResourceRequestClient {
             .resolve_with_headers(
                 &request.url,
                 &request.method,
-                &request.request_headers,
+                &request.request_headers.to_byte_strings(),
             )
             .map(|result| result.map_err(anyhow::Error::msg))
     }
