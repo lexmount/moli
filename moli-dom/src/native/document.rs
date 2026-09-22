@@ -95,6 +95,8 @@ struct DocumentArenaState {
     title: title::DocumentTitle,
     source_response_status: Option<u16>,
     meta_csp_generation: u64,
+    // Sticky for this Document; aborting a parser disables document.open/write.
+    active_parser_was_aborted: bool,
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
     css_target: Option<NativeNodeId>,
@@ -266,6 +268,14 @@ impl Document {
     /// Even empty content consumes delivery, so changing content alone cannot.
     pub fn meta_csp_generation(&self) -> u64 {
         self.arena_state.meta_csp_generation
+    }
+
+    pub fn active_parser_was_aborted(&self) -> bool {
+        self.arena_state.active_parser_was_aborted
+    }
+
+    pub fn mark_active_parser_aborted(&mut self) {
+        self.arena_state.active_parser_was_aborted = true;
     }
 
     pub fn visibility_hidden(&self) -> bool {
