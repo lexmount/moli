@@ -69,6 +69,7 @@ mod misc;
 mod native_owner_xhr;
 mod navigation;
 mod navigation_event_init;
+mod navigation_recursion;
 mod notification_init;
 mod opaque_document_cookie;
 mod opaque_ranges;
