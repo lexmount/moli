@@ -35,6 +35,7 @@ mod crypto_subtle_x25519;
 mod css_unparsed_worker;
 mod date_locale;
 mod details;
+mod document_open_navigation_abort;
 mod event_constructor_type;
 mod event_handlers;
 mod event_listener_options;
