@@ -27,6 +27,7 @@ pub(crate) fn capture_inherited_history_for_browser_commit(
         navigation_index,
         url,
         position,
+        super::navigation_window::navigation_source_document(scope, owner),
     )?;
     super::session_history::capture_for_navigation(scope, owner, &mut seed);
     Some(seed)
@@ -38,6 +39,7 @@ pub(crate) fn inherited_history_seed_for_browser_commit(
     navigation_index: u32,
     url: &url::Url,
     position: moli_session_history::SessionHistoryPosition,
+    source_document: moli_page_types::NavigationSourceDocument,
 ) -> Option<NavigationHistoryEntrySeed> {
     if !entries.iter().any(|entry| {
         entry
@@ -54,9 +56,15 @@ pub(crate) fn inherited_history_seed_for_browser_commit(
             .any(|entry| entry.history_index == target && entry.url == url.as_str())
     {
         if current == target {
-            moli_page_types::reload_navigation_seed(entries, current)?
+            moli_page_types::reload_navigation_seed(entries, current, source_document)?
         } else {
-            moli_page_types::traversal_navigation_seed_candidate(entries, current, target)?.seed
+            moli_page_types::traversal_navigation_seed_candidate(
+                entries,
+                current,
+                target,
+                source_document,
+            )?
+            .seed
         }
     } else {
         let mutation = if target == current && position.length() == entries.len() {
@@ -74,6 +82,7 @@ pub(crate) fn inherited_history_seed_for_browser_commit(
             navigation_index,
             url,
             mutation,
+            source_document,
         )
     };
     Some(seed)
@@ -125,6 +134,18 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
     let Some(history) = native::window_history(scope, owner) else {
         return;
     };
+    if let Some(navigation) = crate::util::get_private_object(scope, owner, WINDOW_NAVIGATION_SLOT)
+        && !super::navigation_window::navigation_has_current_document(scope, navigation)
+    {
+        use super::window_lazy_surface::{
+            WindowLazySurface, rematerialize_window_lazy_surface_if_cached,
+        };
+        if rematerialize_window_lazy_surface_if_cached(scope, owner, WindowLazySurface::Navigation)
+            .is_err()
+        {
+            return;
+        }
+    }
     let entries = build_history_entries_from_seed(entry_seed);
     entry_wrappers::prune_for_window(scope, owner, &entries);
     {

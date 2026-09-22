@@ -1243,9 +1243,23 @@ async fn window_worker_handlers_are_own_accessors_with_native_receivers() {
     finish_receiver_checks(&mut vm);
 }
 
+fn navigation_receiver_test_vm() -> crate::runtime::PageVmTaskExecutorTestHarness {
+    // The initial about:blank document has no NavigationHistoryEntry.
+    let mut vm = new_storage_page_task_executor_test_vm("https://declarative-receivers.test/");
+    vm.eval("document.body.innerHTML = '<iframe srcdoc=\"entry\"></iframe>'")
+        .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("frames[0].navigation.currentEntry.url")
+            .unwrap(),
+        "about:srcdoc"
+    );
+    vm.eval(include_str!("declarative_receivers.js")).unwrap();
+    vm
+}
+
 #[test]
 fn window_navigation_handlers_are_bound_to_their_declaring_interface_and_wrapper() {
-    let mut vm = receiver_test_vm();
+    let mut vm = navigation_receiver_test_vm();
     vm.eval(
         r#"(() => {
       const {child, assert, check} = receiverChecks;
@@ -1286,7 +1300,7 @@ fn window_navigation_handlers_are_bound_to_their_declaring_interface_and_wrapper
 
 #[test]
 fn window_navigation_entry_and_shared_worker_own_members_check_foreign_receivers() {
-    let mut vm = receiver_test_vm();
+    let mut vm = navigation_receiver_test_vm();
     vm.eval(
         r#"(() => {
       const {child, assert, check} = receiverChecks;

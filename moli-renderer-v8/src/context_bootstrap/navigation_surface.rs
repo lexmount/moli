@@ -10,7 +10,7 @@ use super::navigation_traversal::{
     navigation_traverse_to_callback, pending_or_current_navigation_entry_index,
 };
 use super::navigation_window::{
-    NavigationDocument, runtime_window_owner, window_history_for_holder,
+    NavigationDocument, history_owner_if_fully_active, navigation_has_disabled_entries, runtime_window_owner, window_history_for_holder,
 };
 use super::*;
 use anyhow::Result;
