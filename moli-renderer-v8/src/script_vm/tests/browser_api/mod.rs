@@ -85,6 +85,7 @@ mod popup_document_open_listeners;
 mod popup_document_open_url;
 mod popup_document_stream;
 mod popup_hyperlinks;
+mod popup_live_document_stream;
 mod prioritized_tasks;
 mod promise_rejection;
 mod readable_algorithm_arrays;
