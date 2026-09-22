@@ -40,6 +40,7 @@ async fn renderer_fragment_navigation_preserves_initial_document_residence() {
             None,
             None,
             None,
+            None,
         )
     });
     let mut command = crate::conn::CommandDispatchContext::default();
@@ -527,6 +528,7 @@ async fn renderer_history_back_uses_browser_owned_navigation_history() {
         "SID-RENDERER-HISTORY",
         "about:blank",
     );
+    ctx.enable_page_events_for_test(Some("SID-RENDERER-HISTORY"));
     let first_url = "data:text/html,<title>First</title><main>first</main>";
     let second_url = "data:text/html,<title>Second</title><main>second</main>";
 
@@ -539,6 +541,12 @@ async fn renderer_history_back_uses_browser_owned_navigation_history() {
         }))
         .await;
         take_response_by_id(&mut ctx, id);
+        ctx.wait_for_scheduler_message("initial history entry commit", |message| {
+            message["method"] == "Page.frameNavigated"
+                && message["sessionId"] == "SID-RENDERER-HISTORY"
+                && message["params"]["frame"]["url"] == url
+        })
+        .await;
         ctx.sent.clear();
     }
 

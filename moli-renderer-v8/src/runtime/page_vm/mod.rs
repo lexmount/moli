@@ -4133,6 +4133,7 @@ impl PageVm {
                 self.state_capture_sequence,
             ),
             root_document: self.document_lifecycle.current_snapshot().into(),
+            navigation_history: self.vm().top_level_navigation_history(),
             final_url,
             document_title,
             document_content_type,
