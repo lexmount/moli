@@ -1104,6 +1104,7 @@ pub(crate) struct PageVmEnvConfig {
     pub(crate) layout_configuration: moli_page_types::LayoutConfiguration,
     pub(crate) wpt_extensions_enabled: bool,
     pub(crate) navigation_bootstrap_entry: Option<crate::native_bridge::NavigationHistoryEntrySeed>,
+    pub(crate) navigation_history_source: Option<crate::runtime::RendererNavigationHistory>,
     pub(crate) reserved_service_worker_client_id:
         Option<crate::service_worker_runtime::ServiceWorkerClientId>,
 }
@@ -4629,8 +4630,10 @@ impl PageVm {
             mode,
             AuxiliaryEnvironmentApply::Navigation | AuxiliaryEnvironmentApply::InheritedNavigation
         ) {
-            self.vm_mut()
-                .install_navigation_bootstrap_entry(env.navigation_bootstrap_entry.clone());
+            self.vm_mut().install_navigation_bootstrap_from_history(
+                env.navigation_bootstrap_entry.clone(),
+                env.navigation_history_source.clone(),
+            );
             // The viewport watch can coalesce multiple updates. Publish the
             // commit in the same FIFO as inline pushState / replaceState.
             if env.main_document_commit.is_none()

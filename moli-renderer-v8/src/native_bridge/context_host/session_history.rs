@@ -51,6 +51,20 @@ impl RendererSessionHistories {
         }
     }
 
+    pub(crate) fn bind_context(
+        &mut self,
+        owner: OwnerDispatchScope,
+        popup: Option<u64>,
+        context: SessionHistoryContextId,
+    ) {
+        let binding = HistoryBinding { popup, context };
+        if let Some(previous) = self.contexts.insert(owner, binding)
+            && (previous.context != context || previous.popup != popup)
+        {
+            self.get_mut(previous.popup).detach(previous.context);
+        }
+    }
+
     pub(crate) fn binding(
         &mut self,
         owner: OwnerDispatchScope,

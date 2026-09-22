@@ -1095,6 +1095,7 @@ mod tests {
             },
             wpt_extensions_enabled: false,
             navigation_bootstrap_entry: None,
+            navigation_history_source: None,
             reserved_service_worker_client_id: None,
         }
     }
