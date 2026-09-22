@@ -1,9 +1,6 @@
-use super::navigation_entry::{
-    history_index, navigation_current_entry, navigation_entry_referrer_policy_value,
-};
+use super::history_runtime::{native, state::history_window_owner};
 use super::navigation_window::{
-    child_browsing_context_handle_for_runtime_owner, runtime_window_is_global,
-    runtime_window_owner, window_history_for_holder,
+    child_browsing_context_handle_for_runtime_owner, runtime_window_is_global, runtime_window_owner,
 };
 use super::*;
 use crate::content_security_policy::ContentSecurityPolicy;
@@ -18,10 +15,11 @@ fn capture_navigation_entry_seed_for_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<NavigationHistoryEntrySeed> {
-    let history = window_history_for_holder(scope, owner)?;
-    let entries = serialize_history_entries(scope, history);
-    let record = super::history_runtime::native::history(scope, history)?;
-    let activation = record.borrow().activation().map(|activation| {
+    let owner = history_window_owner(scope, owner);
+    let history = native::window_history(scope, owner)?;
+    let history = history.borrow();
+    let entries = serialize_native_history_entries(scope, owner, &history);
+    let activation = history.activation().map(|activation| {
         let snapshot = |entry: &moli_history::HistoryEntryRef| {
             serialize_entry_record(&entry.borrow(), &entries)
         };
@@ -34,16 +32,16 @@ fn capture_navigation_entry_seed_for_holder<'s>(
     Some(NavigationHistoryEntrySeed {
         session_history: Default::default(),
         entries,
-        current_index: history_index(scope, history),
+        current_index: history.current_index(),
         activation,
     })
 }
 
-pub(super) fn sync_child_navigation_entry_seed_from_owner<'s>(
+pub(super) fn sync_navigation_entry_seed_from_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) {
-    sync_child_navigation_entry_seed_from_owner_with_document_url(
+    sync_navigation_entry_seed_from_owner_with_document_url(
         scope,
         owner,
         true,
@@ -56,16 +54,19 @@ pub(super) fn sync_child_pending_navigation_entry_seed_from_owner<'s>(
     owner: v8::Local<'s, v8::Object>,
     commit: moli_page_types::SessionHistoryCommit,
 ) {
-    sync_child_navigation_entry_seed_from_owner_with_document_url(scope, owner, false, commit);
+    sync_navigation_entry_seed_from_owner_with_document_url(scope, owner, false, commit);
 }
 
-fn sync_child_navigation_entry_seed_from_owner_with_document_url<'s>(
+fn sync_navigation_entry_seed_from_owner_with_document_url<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
     sync_document_url: bool,
     commit: moli_page_types::SessionHistoryCommit,
 ) {
     if runtime_window_is_global(scope, owner) {
+        if sync_document_url {
+            publish_top_level_navigation_history(scope, owner);
+        }
         return;
     }
     let Some(handle) = child_browsing_context_handle_for_runtime_owner(scope, owner) else {
@@ -84,6 +85,54 @@ fn sync_child_navigation_entry_seed_from_owner_with_document_url<'s>(
     {
         host.sync_child_browsing_context_document_url(scope, handle);
     }
+}
+
+pub(super) fn publish_top_level_navigation_history<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) {
+    if !runtime_window_is_global(scope, owner) {
+        return;
+    }
+    let Some(host_ptr) = context_host_ptr_for_navigation_seed_owner(scope, owner) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
+    // Child and isolated worlds share a host, but cannot publish root history.
+    if let Some(context) = host.page_default_context(scope)
+        && !owner.strict_equals(context.global(scope).into())
+    {
+        return;
+    }
+    let Some(history) = native::window_history(scope, owner) else {
+        return;
+    };
+    let (mut entries, current_index) = {
+        let history = history.borrow();
+        (
+            serialize_native_history_entries(scope, owner, &history),
+            history.current_index(),
+        )
+    };
+    apply_current_document_referrer_policy_to_entry_snapshots(
+        scope,
+        owner,
+        current_index,
+        &mut entries,
+    );
+    let traversable = host.session_histories.get_mut(None).clone();
+    host.top_level_navigation_history()
+        .publish(NavigationHistoryEntrySeed {
+            session_history: moli_page_types::SessionHistorySeed {
+                traversable: Some(Box::new(traversable)),
+                ..Default::default()
+            },
+            entries,
+            current_index,
+            // Activation belongs to the navigation operation, not the source
+            // history. Reading public activation properties could invoke JS here.
+            activation: None,
+        });
 }
 
 pub(super) fn serialize_navigation_entry_object<'s>(
@@ -148,7 +197,15 @@ pub(super) fn serialize_history_entries<'s>(
     let Some(record) = super::history_runtime::native::history(scope, history) else {
         return Vec::new();
     };
-    let record = record.borrow();
+    let owner = runtime_window_owner(scope, history);
+    serialize_native_history_entries(scope, owner, &record.borrow())
+}
+
+fn serialize_native_history_entries<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    record: &moli_history::WindowHistory,
+) -> Vec<NavigationHistorySerializedEntry> {
     let inherited_document = record.current_entry().and_then(|current| {
         let current = current.borrow();
         url::Url::parse(&current.url)
@@ -156,10 +213,9 @@ pub(super) fn serialize_history_entries<'s>(
             .filter(super::navigation_projection::navigation_entry_url_inherits_origin)
             .map(|_| current.document.clone())
     });
-    let origin = inherited_document.as_ref().and_then(|_| {
-        let owner = runtime_window_owner(scope, history);
-        super::navigation_projection::current_document_origin(scope, owner)
-    });
+    let origin = inherited_document
+        .as_ref()
+        .and_then(|_| super::navigation_projection::current_document_origin(scope, owner));
     record
         .entries()
         .iter()
@@ -296,6 +352,12 @@ fn current_entry_referrer_policy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    navigation_current_entry(scope, owner)
-        .and_then(|entry| navigation_entry_referrer_policy_value(scope, entry))
+    let owner = history_window_owner(scope, owner);
+    let history = native::window_history(scope, owner)?;
+    history
+        .borrow()
+        .current_entry()?
+        .borrow()
+        .referrer_policy
+        .clone()
 }
