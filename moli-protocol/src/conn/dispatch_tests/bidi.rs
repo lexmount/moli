@@ -214,6 +214,7 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                     auxiliary_document_response: None,
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
+                    navigation_history: None,
                     reply_to: None,
                     target_owner: crate::conn::PageTargetIdentity::new(
                         "BID-fetch-background",

@@ -931,6 +931,7 @@ mod tests {
         Arc::new(RendererPageState {
             snapshot_revision: Default::default(),
             root_document: None,
+            navigation_history: Default::default(),
             requested_url: url.clone(),
             navigation_initiator_url: None,
             navigation_redirected: false,

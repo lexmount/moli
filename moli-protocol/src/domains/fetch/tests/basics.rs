@@ -1276,6 +1276,7 @@ async fn disable_clears_fetch_state() {
                 request_body: Some(bytes::Bytes::from_static(b"payload").into()),
                 request_headers: vec![("x-auth".to_owned(), "1".to_owned())].into(),
                 request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
+                navigation_history: None,
                 timestamp: 0.0,
                 source_document_security: Default::default(),
             },
@@ -1303,6 +1304,7 @@ async fn disable_clears_fetch_state() {
                     auxiliary_document_response: None,
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
+                    navigation_history: None,
                     reply_to: Some(crate::conn::NavigationReplyTarget::new(1, None)),
                     target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
@@ -1549,6 +1551,7 @@ async fn continue_with_auth_rejects_invalid_response_without_consuming_pending_a
                     auxiliary_document_response: None,
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
+                    navigation_history: None,
                     reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
                     target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
@@ -1631,6 +1634,7 @@ async fn continue_with_auth_unsupported_challenge_preserves_pending_auth_navigat
                     auxiliary_document_response: None,
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
+                    navigation_history: None,
                     reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
                     target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
@@ -1830,6 +1834,7 @@ fn emit_auth_required_preserves_request_headers_and_post_data_shape() {
             request_body: Some(bytes::Bytes::from_static(b"payload").into()),
             request_headers: vec![("x-test".to_owned(), "yes".to_owned())].into(),
             request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
+            navigation_history: None,
             timestamp: 0.0,
             source_document_security: Default::default(),
         },
@@ -1905,6 +1910,7 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
             request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
             timestamp: 0.0,
             source_document_security: Default::default(),
+            navigation_history: None,
         };
         if auth_action.is_some() {
             ctx.with_fixture(|conn| {
