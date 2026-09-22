@@ -1,3 +1,4 @@
+use crate::event_type::{EventType, EventTypeKey};
 use std::pin::pin;
 
 use anyhow::{Context, Result};
@@ -24,7 +25,7 @@ enum ListenerQuery {
 }
 
 struct RootedEventListenerSnapshot<'s> {
-    event_type: String,
+    event_type: EventType,
     original: v8::Local<'s, v8::Value>,
     function: v8::Local<'s, v8::Function>,
     use_capture: bool,
@@ -123,7 +124,7 @@ impl ScriptVm {
                                 )
                             };
                             listeners.push(RendererDomDebuggerEventListener {
-                                event_type: snapshot.event_type,
+                                event_type: snapshot.event_type.as_str_lossy().to_owned(),
                                 use_capture: snapshot.use_capture,
                                 passive: snapshot.passive,
                                 once: snapshot.once,
@@ -180,7 +181,7 @@ pub(super) fn get_event_listeners<'s>(
         .get_prototype(scope)
         .expect("ordinary object prototype");
     for group in snapshots.chunk_by(|a, b| a.event_type == b.event_type) {
-        let Some(event_type) = v8::String::new(scope, &group[0].event_type) else {
+        let Some(event_type) = group[0].event_type.to_v8(scope) else {
             return;
         };
         let mut entries = Vec::with_capacity(group.len());
@@ -325,17 +326,25 @@ fn rooted_registered_event_listener_snapshots<'s>(
         // Compilation can run script. Re-read each entry and take the final
         // snapshot only after resolving the pending main-world handlers.
         for event_type in unsafe { &*host_ptr }.events.uncompiled_handlers(target) {
+            // Blink's Inspector does not expose pending Window promise
+            // rejection attributes. Leave them lazy for the DOM getter or
+            // dispatch. Installed callbacks still participate in the live lookup.
+            if target.is_window()
+                && matches!(
+                    event_type.as_str(),
+                    Some("rejectionhandled" | "unhandledrejection")
+                )
+            {
+                continue;
+            }
             let (host_ptr, target) = dispatch.location(path_target);
-            if let Some(crate::host::HandlerValue::Uncompiled(handle)) = unsafe { &*host_ptr }
+            if let Some(crate::host::HandlerValue::Uncompiled(_)) = unsafe { &*host_ptr }
                 .events
                 .handler(target, &event_type, None)
+                && let Some(name) = event_type.as_str()
             {
                 crate::native_bridge::element::compile_inline_handler(
-                    scope,
-                    host_ptr,
-                    handle,
-                    target,
-                    &event_type,
+                    scope, host_ptr, target, name,
                 );
             }
         }
@@ -383,12 +392,12 @@ fn rooted_simple_event_listener_snapshots<'s>(
                 return None;
             }
             // Only object listeners require a potentially reentrant property read.
-            recheck |= !listener.is_callable;
-            let function = effective_listener_function(scope, listener.callback)?;
+            recheck |= !listener.is_callable || listener.handler_slot.is_some();
+            let function = effective_listener_function(scope, listener.callback?)?;
             Some(RootedEventListenerSnapshot {
                 event_type,
                 original: if listener.handler_slot.is_some() {
-                    listener.callback.into()
+                    listener.callback?.into()
                 } else {
                     listener.original
                 },

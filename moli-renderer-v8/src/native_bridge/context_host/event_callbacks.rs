@@ -148,14 +148,25 @@ impl PageScriptHost {
         once: bool,
         passive: bool,
     ) -> Option<EventCallbackId> {
-        if let crate::document_runtime::EventTargetHandle::ChildWindow(child) = target
-            && !self.child_window_event_target_is_current(child)
-        {
-            return None;
-        }
-        if self
-            .events
-            .listener_callback_ids(target, event_type, capture)
+        let candidates = match target {
+            crate::document_runtime::EventTargetHandle::ChildWindow(target) => {
+                if !self.child_window_event_target_is_current(target) {
+                    return None;
+                }
+                self.child_window_event_listener_callback_ids(
+                    target.child_handle(),
+                    event_type,
+                    capture,
+                )
+            }
+            crate::document_runtime::EventTargetHandle::Window
+            | crate::document_runtime::EventTargetHandle::PopupWindow(_)
+            | crate::document_runtime::EventTargetHandle::Node(_) => {
+                self.event_listener_callback_ids(target, event_type, capture)
+            }
+        };
+        if candidates
+            .into_iter()
             .any(|id| self.event_callback_matches(scope, id, callback))
         {
             return None;
@@ -164,29 +175,29 @@ impl PageScriptHost {
         let callback_id =
             self.register_event_callback(scope, callback, relevant_context, incumbent_context);
         self.capture_event_callback_initiator(scope, callback_id);
-        self.ensure_inline_handlers(target);
-        let world = super::isolated_window_world_for_context(incumbent_context);
-        let id = self.events.insert_listener(
-            target,
-            event_type,
-            callback_id,
-            world,
-            capture,
-            once,
-            passive,
-        );
-        if moli_trace::cdp_nav_timing_enabled() {
-            let (function_name, script_id, script_url, line_number, column_number) =
-                crate::host::describe_listener(scope, callback);
-            tracing::info!(
-                target: "moli_cdp_nav_timing",
-                stage = "event_listener_registered",
-                id, event_type, ?target, capture, passive,
-                function_name = function_name.as_str(), script_id,
-                script_url = script_url.as_deref().unwrap_or(""),
-                line_number = line_number.map(u64::from),
-                column_number = column_number.map(u64::from),
-            );
+        match target {
+            crate::document_runtime::EventTargetHandle::ChildWindow(target) => {
+                self.insert_child_window_event_listener(
+                    target,
+                    event_type,
+                    callback_id,
+                    capture,
+                    once,
+                );
+            }
+            crate::document_runtime::EventTargetHandle::Window
+            | crate::document_runtime::EventTargetHandle::PopupWindow(_)
+            | crate::document_runtime::EventTargetHandle::Node(_) => {
+                let registration = crate::host::EventListenerRegistration::new(
+                    scope,
+                    callback_id,
+                    callback,
+                    capture,
+                    once,
+                    passive,
+                );
+                self.insert_event_listener(target, event_type, registration);
+            }
         }
         Some(callback_id)
     }
@@ -199,16 +210,39 @@ impl PageScriptHost {
         callback: v8::Local<'s, v8::Object>,
         capture: bool,
     ) -> bool {
-        let Some(callback_id) = self
-            .events
-            .listener_callback_ids(target, event_type, capture)
+        let candidates = match target {
+            crate::document_runtime::EventTargetHandle::ChildWindow(target) => self
+                .child_window_event_listener_callback_ids(
+                    target.child_handle(),
+                    event_type,
+                    capture,
+                ),
+            crate::document_runtime::EventTargetHandle::Window
+            | crate::document_runtime::EventTargetHandle::PopupWindow(_)
+            | crate::document_runtime::EventTargetHandle::Node(_) => {
+                self.event_listener_callback_ids(target, event_type, capture)
+            }
+        };
+        let Some(callback_id) = candidates
+            .into_iter()
             .find(|id| self.event_callback_matches(scope, *id, callback))
         else {
             return false;
         };
-        let removed = self
-            .events
-            .remove_listener_by_id(target, event_type, callback_id, capture);
+        let removed = match target {
+            crate::document_runtime::EventTargetHandle::ChildWindow(target) => self
+                .remove_child_window_event_listener_by_id(
+                    target.child_handle(),
+                    event_type,
+                    callback_id,
+                    capture,
+                ),
+            crate::document_runtime::EventTargetHandle::Window
+            | crate::document_runtime::EventTargetHandle::PopupWindow(_)
+            | crate::document_runtime::EventTargetHandle::Node(_) => {
+                self.remove_event_listener_by_id(target, event_type, callback_id, capture)
+            }
+        };
         if removed {
             self.unregister_abort_target_listener(callback_id);
             self.release_event_callback(callback_id);

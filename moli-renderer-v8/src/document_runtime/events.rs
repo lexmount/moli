@@ -600,7 +600,7 @@ impl DocumentRuntime {
                 .current_child_window_event_target(child)
                 .map(EventTargetHandle::ChildWindow),
             Some(OwnerDispatchScope::LightweightPopup(id)) => host
-                .current_lightweight_popup_document_owner(id)
+                .current_popup_window_event_target(id)
                 .map(EventTargetHandle::PopupWindow),
             None => None,
         };

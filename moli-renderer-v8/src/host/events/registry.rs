@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) enum ListenerTarget {
     Window,
     ChildWindow(DomHandle, LocalWindowId),
-    PopupWindow(crate::native_bridge::LightweightPopupDocumentOwner),
+    PopupWindow(crate::host::PopupWindowEventTarget),
     Node(DomHandle),
 }
 

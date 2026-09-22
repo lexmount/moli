@@ -108,7 +108,7 @@ impl EventPath<'_> {
             EventTargetHandle::Node(handle) => host.dom_host().owner_document_handle(handle),
             EventTargetHandle::Window => Some(host.document_handle()),
             EventTargetHandle::PopupWindow(owner) => {
-                host.lightweight_popup_document_handle(owner.popup_id())
+                host.lightweight_popup_document_handle(owner.document_owner.popup_id())
             }
             EventTargetHandle::ChildWindow(window) => {
                 host.child_browsing_context_document_handle(window.child_handle())

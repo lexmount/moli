@@ -673,8 +673,7 @@ fn event_target_is_current(host_ptr: *mut PageScriptHost, target: EventTargetHan
             unsafe { &*host_ptr }.child_window_event_target_is_current(target)
         }
         EventTargetHandle::PopupWindow(owner) => {
-            unsafe { &*host_ptr }.current_lightweight_popup_document_owner(owner.popup_id())
-                == Some(owner)
+            unsafe { &*host_ptr }.popup_window_event_target_is_current(owner)
         }
         EventTargetHandle::Window | EventTargetHandle::Node(_) => true,
     }
@@ -683,7 +682,7 @@ fn event_target_is_current(host_ptr: *mut PageScriptHost, target: EventTargetHan
 pub(crate) fn report_event_listener_exception<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     handler: v8::Local<'s, v8::Function>,
     report: &V8ExceptionReport,
 ) {
@@ -1126,7 +1125,7 @@ fn event_target_object<'s>(
     match target {
         EventTargetHandle::Window => Ok(scope.get_current_context().global(scope)),
         EventTargetHandle::PopupWindow(owner) => unsafe { &*host_ptr }
-            .lightweight_popup_window(scope, owner.popup_id())
+            .popup_window_event_target_wrapper(scope, owner)
             .ok_or_else(|| format!("stale popup Window event target {owner:?}")),
         EventTargetHandle::ChildWindow(target) => unsafe { &mut *host_ptr }
             .child_window_event_target_wrapper(scope, target)
