@@ -535,11 +535,25 @@ fn sync_detached_surface_set_attribute<'s>(
     value: &str,
 ) -> Option<bool> {
     let (runtime_ptr, handle) = detached_surface_runtime_and_handle(scope, bridge, element)?;
-    let old_value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .attribute_by_qualified_name(handle, name);
-    let clears_iframe_context = old_value != Some(value)
-        && detached_iframe_navigation_attribute_changed(runtime_ptr, handle, name);
+    let runtime = unsafe { &*runtime_ptr };
+    let changed = runtime.dom_host().attribute_by_qualified_name(handle, name) != Some(value);
+    if name.eq_ignore_ascii_case("src")
+        && runtime.dom_host().is_html_element_named(handle, "iframe")
+        && runtime.dom_host().is_connected(handle)
+        && !crate::native_bridge::element::iframe_uses_detached_content_cache(runtime, handle)
+    {
+        // Popup and child Documents also expose native nodes through this
+        // wrapper. Reuse the live iframe path, including same-value reloads.
+        crate::native_bridge::element::update_iframe_snapshot_navigation(
+            scope,
+            runtime_ptr,
+            handle,
+            value,
+        );
+        return Some(changed);
+    }
+    let clears_iframe_context =
+        changed && detached_iframe_navigation_attribute_changed(runtime_ptr, handle, name);
     if clears_iframe_context {
         clear_detached_iframe_cached_context(scope, element);
     }
