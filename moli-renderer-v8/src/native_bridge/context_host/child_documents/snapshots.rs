@@ -2,6 +2,8 @@ use super::super::{ChildBrowsingContextBootstrap, ChildBrowsingContextSnapshot, 
 use crate::document_response_decoder::decode_document_response;
 use crate::document_runtime::{DocumentPolicyContainer, DomHandle};
 use crate::network_host::LocalUrlAccess;
+#[cfg(test)]
+use moli_web_mime::resource_mime_essence_for_url;
 use moli_web_mime::{
     is_html_document_mime, resource_mime_essence_for_url, response_document_content_type,
 };
@@ -112,6 +114,13 @@ impl PageScriptHost {
                 self.document_base_url_for_child_context(handle),
             ),
             ChildBrowsingContextBootstrap::Srcdoc { base_url, markup } => {
+                if let Some(snapshot) = self
+                    .child_browsing_contexts
+                    .get(&handle)
+                    .and_then(|entry| entry.pending_srcdoc_history_snapshot())
+                {
+                    return Some(self.apply_page_csp_bypass_to_child_snapshot(snapshot));
+                }
                 ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone())
             }
             ChildBrowsingContextBootstrap::Url(url) => {
@@ -130,6 +139,7 @@ pub(in crate::native_bridge::context_host) fn child_document_content_type_from_h
     response_document_content_type(headers)
 }
 
+#[cfg(test)]
 pub(in crate::native_bridge::context_host) fn child_document_content_type_for_url(
     url: &Url,
 ) -> Option<String> {
