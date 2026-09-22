@@ -395,6 +395,7 @@ pub struct NavigationDispatchState {
     pub request_headers: moli_fetch::RequestHeaders,
     pub(crate) load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub request_load_policy: NavigationRequestLoadPolicy,
+    pub(crate) navigation_history: Option<moli_core::RendererNavigationHistoryRequest>,
     pub timestamp: f64,
     pub(crate) source_document_security: NavigationSourceDocumentSecurityContext,
 }

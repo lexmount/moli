@@ -1737,6 +1737,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             resource_source,
             reserved_service_worker_client,
             main_document_commit.as_deref().cloned(),
+            load_inputs.navigation_history.clone(),
         );
     let prepared_future = async {
         prepared_future
@@ -1913,7 +1914,8 @@ impl CdpConnection {
         .with_main_document_commit_seed(
             RendererMainDocumentCommitSeed::from_navigation(navigation)
                 .with_browsing_context_group(Some(group)),
-        );
+        )
+        .with_navigation_history(navigation.navigation_history.clone());
         inputs.local_file_access = navigation.request_load_policy.local_file_access(
             self.local_file_policy(),
             navigation.navigation_initiator.as_ref(),
@@ -2205,6 +2207,7 @@ impl CdpConnection {
                 load_inputs.root_frame_id.clone(),
                 top_level_storage_key,
                 None,
+                None,
             )
             .map_err(|error| {
                 let error = error.context("failed to start initial document page build");
@@ -2368,6 +2371,7 @@ impl CdpConnection {
             from_cache: false,
             cache_state: Default::default(),
             negotiated_http_version: None,
+            preload_state: Default::default(),
         };
         Ok(self.prepare_captured_navigation_response_with_load_inputs(
             &owner,
@@ -3053,6 +3057,7 @@ impl CdpConnection {
                 fetch_subresource_interception_classes,
                 load_inputs.root_frame_id.clone(),
                 main_document_commit.as_deref().cloned(),
+                load_inputs.navigation_history.clone(),
             )
             .await
             .with_context(|| {
@@ -3316,6 +3321,7 @@ impl CdpConnection {
                 fetch_subresource_interception_classes,
                 load_inputs.root_frame_id.clone(),
                 main_document_commit.as_deref().cloned(),
+                load_inputs.navigation_history.clone(),
             )
             .await
             .with_context(|| format!("failed to execute scripts for page `{}`", requested_url))?;
@@ -3596,6 +3602,7 @@ async fn prepare_captured_document_response_with_engine_async(
             CommittedDocumentResourceSource::Synthetic,
             None,
             main_document_commit.as_deref().cloned(),
+            load_inputs.navigation_history.clone(),
         );
     let captured_body = body.clone();
     let body_capture_task = spawn_captured_body_replay(body, body_tx, completion_tx);
