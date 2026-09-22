@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn child_document_parser_updates_live_ranges_on_removal_and_reparenting() {
+    let mut vm = new_parsed_test_vm(
+        "https://parser-live-ranges.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const reparent of [false, true]) {
+    const iframe = document.body.appendChild(document.createElement("iframe"));
+    const doc = iframe.contentDocument;
+    doc.open();
+    doc.write('<!doctype html><p>ab</p><div id="target"><b><section id="section"><span>cd</span>');
+    const target = doc.getElementById("target");
+    const section = doc.getElementById("section");
+    let oldParent;
+    if (reparent) {
+      oldParent = doc.body.appendChild(doc.createElement("div"));
+      oldParent.append(doc.createElement("span"), section);
+    } else {
+      oldParent = doc.body;
+      oldParent.append(section);
+      section.append(target);
+    }
+
+    const range = doc.createRange();
+    range.selectNodeContents(section.firstChild.firstChild);
+    const selection = iframe.contentWindow.getSelection();
+    selection.addRange(range);
+    doc.write("</b>");
+    doc.close();
+
+    const composed = selection.getComposedRanges()[0];
+    if (reparent ? section.parentNode !== target : section.isConnected) {
+      throw new Error("parser did not perform the expected tree mutation");
+    }
+    if (range.startContainer !== oldParent || range.endContainer !== oldParent ||
+        range.startOffset !== 1 || range.endOffset !== 1 || !range.collapsed) {
+      throw new Error("live Range did not collapse at the old child position");
+    }
+    if (selection.getRangeAt(0) !== range || selection.anchorNode !== oldParent ||
+        selection.focusNode !== oldParent || selection.anchorOffset !== 1 ||
+        selection.focusOffset !== 1 || composed.startContainer !== oldParent ||
+        composed.endContainer !== oldParent || composed.startOffset !== 1 ||
+        composed.endOffset !== 1) {
+      throw new Error("Selection endpoints did not follow the live Range");
+    }
+    iframe.remove();
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("child parser removal and reparenting should update live ranges");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn stable_both_edges_preserve_numeric_layout_and_scroll_ranges() {
     let mut vm = new_storage_test_vm("https://both-edges-numeric-layout.test/");
     vm.eval(

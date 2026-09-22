@@ -1,10 +1,13 @@
 use std::collections::HashSet;
 
+use smallvec::SmallVec;
+
 use crate::{
     context_bootstrap,
     document_runtime::{DocumentRuntime, DomHandle},
-    dom::native::Node,
+    dom::native::{DomHost, DomMutationEffects, Node},
     native_bridge::PageScriptHost,
+    parser::ParserDomMutation,
 };
 
 struct LiveRangeRemoval {
@@ -12,6 +15,19 @@ struct LiveRangeRemoval {
     child: DomHandle,
     index: u32,
     previous_sibling: Option<DomHandle>,
+}
+
+impl LiveRangeRemoval {
+    fn for_child(dom: &DomHost, child: DomHandle) -> Option<Self> {
+        let node = dom.node(child)?;
+        let parent = node.parent_node()?;
+        Some(Self {
+            parent,
+            child,
+            index: dom.child_index(parent, child)? as u32,
+            previous_sibling: node.prev_sibling(),
+        })
+    }
 }
 
 pub(super) struct LiveRangePreInsertPlan {
@@ -66,16 +82,7 @@ impl DocumentRuntime {
     ) -> LiveRangePreInsertPlan {
         let removals = insertion_roots
             .iter()
-            .filter_map(|child| {
-                let old_parent = self.dom_host.node(*child)?.parent_node()?;
-                let old_index = self.dom_host.child_index(old_parent, *child)? as u32;
-                Some(LiveRangeRemoval {
-                    parent: old_parent,
-                    child: *child,
-                    index: old_index,
-                    previous_sibling: self.dom_host.node(*child).and_then(Node::prev_sibling),
-                })
-            })
+            .filter_map(|&child| LiveRangeRemoval::for_child(&self.dom_host, child))
             .collect::<Vec<_>>();
         let excluded_children = insertion_roots.iter().copied().collect::<HashSet<_>>();
         let (reference_index, prospective_child_count) =
@@ -139,6 +146,62 @@ impl DocumentRuntime {
                 removal.previous_sibling,
             );
         }
+    }
+}
+
+impl PageScriptHost {
+    pub(crate) fn apply_context_parser_dom_mutation(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        mutation: ParserDomMutation,
+    ) -> DomMutationEffects {
+        let (child, insertion) = match mutation {
+            ParserDomMutation::AppendChild { child, .. }
+            | ParserDomMutation::InsertBefore { child, .. } => (child, true),
+            ParserDomMutation::RemoveChild { child, .. } => (child, false),
+        };
+        let mut removals = SmallVec::<[LiveRangeRemoval; 1]>::new();
+        if insertion
+            && self
+                .dom_host()
+                .node(child)
+                .is_some_and(Node::is_document_fragment)
+        {
+            let children = self.dom_host().child_handles(child).collect::<Vec<_>>();
+            if !self.live_ranges_is_empty() {
+                // Inserting a fragment removes its children from the front.
+                removals.extend(children.into_iter().map(|root| LiveRangeRemoval {
+                    parent: child,
+                    child: root,
+                    index: 0,
+                    previous_sibling: None,
+                }));
+            }
+        } else if self
+            .dom_host()
+            .node(child)
+            .and_then(Node::parent_node)
+            .is_some()
+            && !self.live_ranges_is_empty()
+        {
+            removals.extend(LiveRangeRemoval::for_child(self.dom_host(), child));
+        }
+
+        let effects = mutation.apply_to_dom_host(self.dom_host_mut());
+        for removal in removals {
+            if effects.style().child_list_mutations().iter().any(|change| {
+                change.target() == removal.parent && change.removed_nodes().contains(&removal.child)
+            }) {
+                self.update_live_range_records_for_child_removal(
+                    scope,
+                    removal.parent,
+                    removal.child,
+                    removal.index,
+                    removal.previous_sibling,
+                );
+            }
+        }
+        effects
     }
 }
 
