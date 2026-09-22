@@ -94,6 +94,47 @@ async fn runtime_evaluate_command_line_listeners_follow_handler_activation() {
 }
 
 #[tokio::test]
+async fn runtime_evaluate_command_line_listeners_keep_rejection_attributes_lazy() {
+    let mut ctx = TestContext::new();
+    with_loaded_document_async(&mut ctx, "<body></body>").await;
+    ctx.process_async(json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": {
+            "includeCommandLineAPI": true,
+            "returnByValue": true,
+            "expression": r#"(() => {
+                const calls = window.calls = [];
+                const type = "rejectionhandled";
+                window.addEventListener(type, function first() { calls.push("first"); });
+                document.body.setAttribute("on" + type, "window.calls.push(event.type)");
+                window.addEventListener(type, function last() { calls.push("last"); });
+                const listeners = () => getEventListeners(window)[type].map(e => e.listener);
+                const before = listeners().map(fn => fn.name);
+                window.dispatchEvent(new Event(type));
+                const after = listeners();
+                window.onunhandledrejection = function assigned() {};
+                return [before, calls, after.length, after[1] === window.onrejectionhandled,
+                    getEventListeners(window).unhandledrejection[0].listener === window.onunhandledrejection];
+            })()"#
+        }
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 1);
+    assert_eq!(
+        response["result"]["result"]["value"],
+        json!([
+            ["first", "last"],
+            ["first", "rejectionhandled", "last"],
+            3,
+            true,
+            true
+        ]),
+        "{response:?}"
+    );
+}
+
+#[tokio::test]
 async fn runtime_evaluate_command_line_listeners_resolve_lazy_window_attributes() {
     for tag in ["body", "frameset"] {
         let mut ctx = TestContext::new();
