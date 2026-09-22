@@ -144,6 +144,11 @@ pub(super) fn restore<'s>(
     if let Some(update) = update {
         publish(scope, owner, update);
     }
+    let root = binding.popup.map_or(
+        OwnerDispatchScope::Top,
+        OwnerDispatchScope::LightweightPopup,
+    );
+    unsafe { &mut *host_ptr }.remember_nested_histories(root);
 }
 
 fn main_entry_reference(scope: &mut v8::PinScope<'_, '_>) -> Option<SessionHistoryEntry> {
@@ -239,6 +244,11 @@ pub(super) fn commit<'s>(
     if let Some(update) = update {
         publish(scope, owner, update);
     }
+    let root = binding.popup.map_or(
+        OwnerDispatchScope::Top,
+        OwnerDispatchScope::LightweightPopup,
+    );
+    unsafe { &mut *host_ptr }.remember_nested_histories(root);
 }
 
 /// Capture the next top-level Document's history without committing a pending

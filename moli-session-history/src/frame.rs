@@ -29,7 +29,10 @@ impl FrameHistory {
         self.changes[..end].last()?.entry.as_ref()
     }
 
-    fn entries(&self, length: usize) -> impl Iterator<Item = (Range<usize>, &SessionHistoryEntry)> {
+    pub(super) fn entries(
+        &self,
+        length: usize,
+    ) -> impl Iterator<Item = (Range<usize>, &SessionHistoryEntry)> {
         self.changes
             .iter()
             .enumerate()
@@ -110,6 +113,22 @@ impl FrameHistory {
                 entry: Some(entry),
             });
         }
+    }
+
+    /// Rebuild the sparse projection while retaining the steps this frame pushed.
+    pub fn restore<'a>(&mut self, saved: impl Iterator<Item = Option<&'a SessionHistoryEntry>>) {
+        let mut changes = Vec::<Change>::new();
+        for (start, restored) in saved.enumerate() {
+            let entry = restored.or_else(|| self.entry_at(start));
+            if changes.last().and_then(|change| change.entry.as_ref()) != entry {
+                changes.push(Change {
+                    start,
+                    entry: entry.cloned(),
+                });
+            }
+        }
+        self.changes = changes;
+        self.detached = false;
     }
 
     pub fn detach(&mut self) -> bool {

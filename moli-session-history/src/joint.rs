@@ -193,6 +193,14 @@ impl JointSessionHistory {
         previous
     }
 
+    pub fn entry_at(
+        &self,
+        target: SessionHistoryStepId,
+        context: SessionHistoryContextId,
+    ) -> Option<&SessionHistoryEntry> {
+        self.frames.get(&context)?.entry_at(self.index_of(target)?)
+    }
+
     /// Materialize a joint view only when the caller needs all frames.
     pub fn entries_at(
         &self,
@@ -279,6 +287,46 @@ impl JointSessionHistory {
         self.frames
             .get(&context)
             .is_some_and(|frame| frame.entry_ranges(key, self.steps.len()).next().is_some())
+    }
+
+    pub fn has_context_entries(&self, context: SessionHistoryContextId) -> bool {
+        self.frames
+            .get(&context)
+            .is_some_and(|frame| frame.entries(self.steps.len()).next().is_some())
+    }
+
+    pub fn context_entries(
+        &self,
+        context: SessionHistoryContextId,
+    ) -> Vec<(SessionHistoryStepId, SessionHistoryEntry)> {
+        let Some(frame) = self.frames.get(&context) else {
+            return Vec::new();
+        };
+        frame
+            .entries(self.steps.len())
+            .flat_map(|(range, entry)| {
+                self.steps[range]
+                    .iter()
+                    .map(move |&step| (step, entry.clone()))
+            })
+            .collect()
+    }
+
+    pub fn restore_context(
+        &mut self,
+        context: SessionHistoryContextId,
+        parent: SessionHistoryContextId,
+        entries: &[(SessionHistoryStepId, SessionHistoryEntry)],
+    ) {
+        // A saved child can outlive a branch truncation or a sibling's removal.
+        // Match surviving steps by identity because their indices may have shifted.
+        let saved: BTreeMap<_, _> = entries
+            .iter()
+            .map(|(id, entry)| (id.raw(), entry))
+            .collect();
+        let frame = self.frames.entry(context).or_default();
+        frame.parent = Some(parent);
+        frame.restore(self.steps.iter().map(|id| saved.get(&id.raw()).copied()));
     }
 
     pub fn prune_all_but_current(&mut self) {
