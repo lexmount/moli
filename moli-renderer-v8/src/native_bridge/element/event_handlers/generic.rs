@@ -288,21 +288,22 @@ fn install_event_handler_template_binding<'s>(
     owner: GlobalEventHandlerOwner,
     name: &'static str,
 ) {
+    use v8::MapFnTo;
     match owner {
         GlobalEventHandlerOwner::Document => set_event_handler_accessor_template(
             scope,
             prototype,
             name,
-            document_event_handler_getter_function,
-            document_event_handler_setter_function,
+            document_event_handler_getter_function.map_fn_to(),
+            document_event_handler_setter_function.map_fn_to(),
         ),
         GlobalEventHandlerOwner::Element | GlobalEventHandlerOwner::ShadowRoot => {
             set_event_handler_accessor_template(
                 scope,
                 prototype,
                 name,
-                node_event_handler_getter_function,
-                node_event_handler_setter_function,
+                node_event_handler_getter_function.map_fn_to(),
+                node_event_handler_setter_function.map_fn_to(),
             )
         }
     }

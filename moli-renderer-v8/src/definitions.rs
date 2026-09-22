@@ -50,16 +50,16 @@ pub(crate) fn set_event_handler_accessor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::ObjectTemplate>,
     name: &'static str,
-    getter_callback: impl v8::MapFnTo<v8::FunctionCallback>,
-    setter_callback: impl v8::MapFnTo<v8::FunctionCallback>,
+    getter_callback: v8::FunctionCallback,
+    setter_callback: v8::FunctionCallback,
 ) {
     let key = v8str(scope, name);
-    let getter = v8::FunctionTemplate::builder(getter_callback)
+    let getter = v8::FunctionTemplate::builder_raw(getter_callback)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(key.into())
         .length(0)
         .build(scope);
-    let setter = v8::FunctionTemplate::builder(setter_callback)
+    let setter = v8::FunctionTemplate::builder_raw(setter_callback)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(key.into())
         .length(1)
