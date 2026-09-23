@@ -39,6 +39,8 @@ impl RasterImageFormat {
     }
 }
 
+/// Whether the image pipeline can consume a parsed, lowercase MIME essence.
+/// Keep preload admission tied to the codecs admitted by the image decoder.
 pub fn supports_image_mime_essence(essence: &str) -> bool {
     if essence == "image/svg+xml" {
         return true;
