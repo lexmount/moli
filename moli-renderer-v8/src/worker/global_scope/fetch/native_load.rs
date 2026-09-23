@@ -80,12 +80,9 @@ pub(super) fn start<'s>(
                 streaming_needs_orb_body_validation: false,
             },
         );
-        (
-            fetch_id,
-            state.fetch_completion_tx.clone(),
-            state.resource_load_control(),
-            resource_timing,
-        )
+        let mut control = state.resource_load_control();
+        control.connect_policy = control.connect_policy.for_resource_kind(kind.csp_resource_kind());
+        (fetch_id, state.fetch_completion_tx.clone(), control, resource_timing)
     };
     let service_worker = state.borrow().service_worker_runtime.clone();
     let service_worker_client = state.borrow().service_worker_client_id;

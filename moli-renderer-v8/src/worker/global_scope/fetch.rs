@@ -624,9 +624,11 @@ pub(in crate::worker) struct ResolvedWorkerFetchInput<'s> {
 impl ResolvedWorkerFetchInput<'_> {
     pub(super) fn font(url: Url) -> Self {
         Self {
+            blob_url_entry: CapturedBlobUrl::capture(&url),
             resolved_url: url,
             method: "GET".to_owned(),
             body: None,
+            body_stream: None,
             headers: Vec::new(),
             request_mode: RequestMode::Cors,
             credentials_mode: RequestCredentialsMode::SameOrigin,
