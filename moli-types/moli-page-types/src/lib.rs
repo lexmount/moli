@@ -280,6 +280,7 @@ pub struct NavigationResponse {
     pub redirect_chain: Vec<NavigationRedirect>,
     pub from_cache: bool,
     pub cache_state: moli_fetch::ResponseCacheState,
+    pub preload_state: moli_fetch::ResponsePreloadState,
     pub network_metadata: NetworkResponseMetadata,
     redirect_source: moli_fetch::RedirectSource,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
@@ -326,6 +327,7 @@ impl NavigationResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
+            preload_state: self.preload_state.clone(),
             network_metadata: self.network_metadata.clone(),
         }
     }
@@ -411,6 +413,7 @@ impl NavigationResponse {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
+            preload_state: head.preload_state.clone(),
             network_metadata: head.network_metadata,
             redirect_source: moli_fetch::RedirectSource::Network,
             network_request_extra_info: None,
@@ -440,6 +443,7 @@ impl NavigationResponse {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: Default::default(),
             },
             body,
@@ -499,6 +503,7 @@ impl NavigationResponse {
             redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
+            preload_state: self.preload_state.clone(),
             network_metadata: self.network_metadata,
         };
         (head, self.body)
@@ -2629,6 +2634,7 @@ pub struct PendingSubresourceResponseInfo {
     pub response_body: SubresourceResponseBody,
     pub from_cache: bool,
     pub cache_state: moli_fetch::ResponseCacheState,
+    pub preload_state: moli_fetch::ResponsePreloadState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2647,6 +2653,7 @@ pub struct PendingSubresourceAuthInfo {
     pub response_body: SubresourceResponseBody,
     pub response_from_cache: bool,
     pub response_cache_state: moli_fetch::ResponseCacheState,
+    pub response_preload_state: moli_fetch::ResponsePreloadState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3653,6 +3660,8 @@ pub struct ChildFrameDocumentNetworkSnapshot {
     pub network_response_extra_info: Option<Box<NetworkResponseExtraInfo>>,
     #[serde(skip)]
     pub network_metadata: NetworkResponseMetadata,
+    #[serde(skip)]
+    pub preload_state: moli_fetch::ResponsePreloadState,
 }
 
 /// A completed child main-resource request whose Network facts remain
@@ -4410,6 +4419,7 @@ mod tests {
             response_body: None,
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             request_body: None,
             request_load_metadata: None,
             redirect_chain: Vec::new(),
@@ -4894,6 +4904,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: Default::default(),
             },
             "hello".to_owned(),
@@ -4930,6 +4941,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: Default::default(),
             },
             "é".to_owned(),
@@ -5038,6 +5050,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: Default::default(),
             },
             String::new(),

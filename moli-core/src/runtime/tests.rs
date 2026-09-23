@@ -195,6 +195,7 @@ async fn external_raw_bridge_drop_after_body_eof_cancels_pending_fetch_completio
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         },
         body_rx,

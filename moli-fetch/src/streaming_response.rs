@@ -32,6 +32,7 @@ pub struct StreamingHtmlResponse {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
+    pub preload_state: crate::ResponsePreloadState,
     pub network_metadata: crate::NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     body_chunks: mpsc::UnboundedReceiver<String>,
@@ -60,6 +61,7 @@ impl StreamingHtmlResponse {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: Default::default(),
             },
             body_chunks,
@@ -85,6 +87,7 @@ impl StreamingHtmlResponse {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
+            preload_state: head.preload_state.clone(),
             network_metadata: head.network_metadata,
             network_request_extra_info: None,
             body_chunks,
@@ -105,6 +108,7 @@ impl StreamingHtmlResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
+            preload_state: self.preload_state.clone(),
             network_metadata: self.network_metadata.clone(),
         }
     }
@@ -179,6 +183,7 @@ pub struct StreamingRawResponse {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
+    pub preload_state: crate::ResponsePreloadState,
     pub network_metadata: crate::NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     body_chunks: mpsc::Receiver<Vec<u8>>,
@@ -240,6 +245,7 @@ impl StreamingRawResponse {
                 redirect_chain,
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: Default::default(),
             },
             body_chunks,
@@ -266,6 +272,7 @@ impl StreamingRawResponse {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
+            preload_state: head.preload_state.clone(),
             network_metadata: head.network_metadata,
             network_request_extra_info: None,
             body_chunks,
@@ -387,6 +394,7 @@ impl StreamingRawResponse {
             redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
+            preload_state: self.preload_state.clone(),
             network_metadata: self.network_metadata.clone(),
         }
     }
@@ -454,6 +462,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         }
     }

@@ -871,6 +871,7 @@ fn start_devtools_fulfill_intercepted_request_command(
                         ),
                         from_cache: false,
                         cache_state: Default::default(),
+                        preload_state: Default::default(),
                     },
                 );
                 response.response_chain.remaining = handlers;

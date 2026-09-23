@@ -596,6 +596,7 @@ impl StreamingResponseCollector {
                 redirect_chain: self.redirect_chain.clone(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: self.network_metadata.clone(),
                 network_request_extra_info: self.network_request_extra_info.clone(),
             }));
@@ -1011,6 +1012,7 @@ impl RawStreamingResponseCollector {
                 redirect_chain: self.redirect_chain.clone(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: self.network_metadata.clone(),
                 network_request_extra_info: self.network_request_extra_info.clone(),
             }));
