@@ -12,6 +12,7 @@ mod devtools_resource_load;
 pub(crate) mod loads;
 pub mod navigation;
 mod policy;
+pub(crate) mod preloads;
 mod request_client;
 mod resource_loader;
 mod resource_output;
@@ -36,6 +37,7 @@ pub use policy::{
     NavigationNetworkError, NavigationNetworkErrorKind, PageNetworkPolicy,
     PageNetworkPolicySnapshot,
 };
+pub(crate) use request_client::streaming_raw_response_from_local_response;
 pub use request_client::{ResourceRequestClient, ResourceRequestClientOwner};
 pub use task_runner::RendererResourceTaskRunner;
 
