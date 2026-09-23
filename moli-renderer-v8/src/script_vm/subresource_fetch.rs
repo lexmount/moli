@@ -308,6 +308,7 @@ enum ImageSubresourceTerminal<'a> {
         readable: bool,
     },
     Failure,
+    PreloadFailure,
 }
 
 impl ImageSubresourceTerminal<'_> {
@@ -328,7 +329,7 @@ impl ImageSubresourceTerminal<'_> {
                     encoded.len(),
                 )
             }
-            Self::Failure => {
+            Self::Failure | Self::PreloadFailure => {
                 crate::context_bootstrap::ResourcePerformanceEntry::from_network_failure(
                     request_url.as_str(),
                     initiator_type,
@@ -366,7 +367,7 @@ fn apply_image_subresource_terminal(
                 )
             },
         ),
-        ImageSubresourceTerminal::Failure => None,
+        ImageSubresourceTerminal::Failure | ImageSubresourceTerminal::PreloadFailure => None,
     };
     let completion = context_host
         .borrow_mut()
@@ -377,6 +378,7 @@ fn apply_image_subresource_terminal(
             response,
         );
     if completion.accepted()
+        && !matches!(terminal, ImageSubresourceTerminal::PreloadFailure)
         && let Some(initiator_type) = initiator_type
     {
         crate::context_bootstrap::record_resource_performance_entry(
