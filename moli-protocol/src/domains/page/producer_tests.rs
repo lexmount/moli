@@ -1848,6 +1848,7 @@ async fn unattached_child_frame_activity_uses_captured_owner_for_network_and_lif
             redirect_chain: Vec::new(),
             network_response_extra_info: None,
             negotiated_http_version: None,
+            preload_state: Default::default(),
         };
         let mut document = super::PagePreparedChildFrameDocumentActivity::from_parts(
             12.5,
@@ -1992,6 +1993,7 @@ async fn child_frame_activity_emits_document_network_events_before_load_completi
         redirect_chain: Vec::new(),
         network_response_extra_info: None,
         negotiated_http_version: None,
+        preload_state: Default::default(),
     };
     let document = super::PagePreparedChildFrameDocumentActivity::from_parts(
         12.5,
@@ -2147,6 +2149,7 @@ async fn stale_child_document_response_emits_network_without_navigation_or_lifec
                 redirect_chain: Vec::new(),
                 network_response_extra_info: None,
                 negotiated_http_version: None,
+                preload_state: Default::default(),
             },
         }],
         Vec::new(),
@@ -2252,6 +2255,7 @@ async fn child_document_network_without_body_records_known_no_data() {
         redirect_chain: Vec::new(),
         network_response_extra_info: None,
         negotiated_http_version: None,
+        preload_state: Default::default(),
     };
     let mut background_events = Vec::new();
 
@@ -2536,6 +2540,7 @@ async fn prepared_child_frame_activity_keeps_implicit_owner_after_foreground_cha
                 redirect_chain: Vec::new(),
                 network_response_extra_info: None,
                 negotiated_http_version: None,
+                preload_state: Default::default(),
             },
         }],
         Vec::new(),
