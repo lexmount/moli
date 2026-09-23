@@ -49,19 +49,27 @@ impl PageScriptHost {
                 Some(ConnectedStyleLoadEventAdmission::LoadDelaying(binding))
             }
             ConnectedStyleLoadEventPlan::NonBlockingLink { element } => {
-                let owner = self.accept_current_main_link_event_owner(element)?;
+                let owner = self.accept_current_link_event_owner(element)?;
                 Some(ConnectedStyleLoadEventAdmission::NonBlockingLink(owner))
             }
         }
     }
 
-    pub(crate) fn accept_current_main_link_event_owner(
+    fn accept_current_link_event_owner(
         &self,
         element: DomHandle,
     ) -> Option<DocumentLinkEventOwner> {
-        let owner = self.current_main_document_task_owner()?;
+        let owner = self.stylesheet_task_owner_for_node(element)?;
         self.frame_owner_store
-            .accept_current_main_link_event_owner(owner, element)
+            .accept_current_link_event_owner(owner, element)
+    }
+
+    pub(crate) fn connected_style_document_realm(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<crate::frame_owner_model::FrameRealmId> {
+        self.frame_owner_store
+            .current_materialized_realm_id_for_document_task_owner(owner)
     }
 
     pub(crate) fn style_load_event_is_current(
@@ -196,25 +204,29 @@ impl PageScriptHost {
         owner: FrameDocumentTaskOwner,
         entries: Vec<ResourcePerformanceEntry>,
     ) {
-        let Some((child_handle, current)) = self
+        let child_handle = self
             .frame_owner_store
             .current_child_document_task_target(owner.document_owner())
-        else {
-            return;
-        };
-        if current != owner {
-            return;
-        }
-        let dispatch_scope = OwnerDispatchScope::Child(child_handle);
+            .filter(|(_, current)| *current == owner)
+            .map(|(child_handle, _)| child_handle);
         let execution_owner = WindowExecutionContextOwner::Frame(owner.local_window_id);
-        if let Some((_, context)) =
-            self.window_execution_context(scope, execution_owner, dispatch_scope)
-        {
+        let context = if let Some(child_handle) = child_handle {
+            self.window_execution_context(scope, execution_owner, OwnerDispatchScope::Child(child_handle))
+                .map(|(_, context)| context)
+        } else {
+            self.frame_owner_store
+                .resource_timing_realm_for_document_task_owner(owner)
+                .and_then(|_| self.window_execution_contexts.get(&execution_owner))
+                .map(|binding| binding.context(scope))
+        };
+        if let Some(context) = context {
             let scope = &mut v8::ContextScope::new(scope, context);
             for entry in entries {
                 record_resource_performance_entry(scope, entry);
             }
-        } else if let Some(child) = self.child_browsing_contexts.get_mut(&child_handle) {
+        } else if let Some(child_handle) = child_handle
+            && let Some(child) = self.child_browsing_contexts.get_mut(&child_handle)
+        {
             child.pending_stylesheet_resource_timing.extend(entries);
         }
     }
