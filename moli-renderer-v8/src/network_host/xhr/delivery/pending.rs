@@ -161,6 +161,7 @@ fn xhr_complete_callback<'s>(
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         },
         moli_fetch::ResponseBody::materialized_bytes(bytes),

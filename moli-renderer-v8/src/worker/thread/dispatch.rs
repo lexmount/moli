@@ -2849,6 +2849,7 @@ fn start_service_worker_navigation_preload_response_in_context(
         redirect_chain: Vec::new(),
         from_cache: false,
         cache_state: Default::default(),
+        preload_state: Default::default(),
         network_metadata: Default::default(),
     };
     let response_object = build_navigation_preload_response_object_from_stream_with_metadata(

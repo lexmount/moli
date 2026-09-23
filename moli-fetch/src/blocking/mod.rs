@@ -72,6 +72,7 @@ pub struct StreamingHtmlResponseStart {
     pub redirect_chain: Vec<RedirectInfo>,
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
+    pub preload_state: crate::ResponsePreloadState,
     pub network_metadata: crate::NetworkResponseMetadata,
     pub network_request_extra_info: Option<NetworkRequestExtraInfo>,
 }
@@ -89,6 +90,7 @@ impl StreamingHtmlResponseStart {
             redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
+            preload_state: self.preload_state.clone(),
             network_metadata: self.network_metadata.clone(),
         }
     }

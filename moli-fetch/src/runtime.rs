@@ -2082,6 +2082,7 @@ impl RuntimeOwner {
                     redirect_chain: job.request.redirect_chain,
                     from_cache: false,
                     cache_state: Default::default(),
+                    preload_state: Default::default(),
                     network_metadata,
                     network_request_extra_info: request_extra_info,
                 }));
@@ -2778,6 +2779,7 @@ fn complete_streaming_html_job(job: StreamingRuntimeJob, response: Response) {
             redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
+            preload_state: head.preload_state.clone(),
             network_metadata: head.network_metadata,
             network_request_extra_info,
         }));
@@ -2818,6 +2820,7 @@ fn materialize_cached_response(
             redirect_chain: Vec::new(),
             from_cache: true,
             cache_state,
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         },
         bytes,
@@ -2879,6 +2882,7 @@ fn complete_cached_streaming_html_job(
             redirect_chain,
             from_cache: true,
             cache_state,
+            preload_state: Default::default(),
             network_metadata: Default::default(),
             network_request_extra_info: None,
         }));
@@ -3015,6 +3019,7 @@ fn complete_cached_streaming_raw_job(
             redirect_chain,
             from_cache: true,
             cache_state,
+            preload_state: Default::default(),
             network_metadata,
             network_request_extra_info: None,
         }));
@@ -3463,6 +3468,7 @@ fn proxy_connect_response_start(
         redirect_chain: redirect_chain.to_vec(),
         from_cache: false,
         cache_state: Default::default(),
+        preload_state: Default::default(),
         network_metadata: Default::default(),
         network_request_extra_info: None,
     }
@@ -3567,6 +3573,7 @@ fn collect_buffered_response(
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: crate::NetworkResponseMetadata {
                     negotiated_http_version,
                     connection: collector.network_metadata.connection.clone(),
@@ -4666,6 +4673,7 @@ mod tests {
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
+                    preload_state: Default::default(),
                     network_metadata: Default::default(),
                 },
                 "<!doctype html><html><body>cached</body></html>".to_owned(),

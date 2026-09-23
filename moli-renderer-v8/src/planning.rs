@@ -364,11 +364,15 @@ fn external_script_source_load_outcome_from_resource(
     document_character_set: Option<&str>,
     web_security_disabled: bool,
 ) -> PreparedScriptSourceLoadOutcome {
+    let consumed_preload = response
+        .response
+        .as_ref()
+        .is_err_and(|error| error.is::<crate::network::preloads::ConsumedPreloadError>());
     let result = response
         .response
         .map(crate::protocol_types::NavigationResponse::from)
         .map_err(|error| format!("failed to fetch script `{}`: {error}", script.url));
-    match response.source {
+    let mut outcome = match response.source {
         crate::network::ResourceResponseSource::Network => {
             external_script_source_load_outcome_from_result(
                 script,
@@ -388,7 +392,16 @@ fn external_script_source_load_outcome_from_resource(
             ),
             Err(error) => failed_external_script_source_load_outcome(error),
         },
+    };
+    if consumed_preload
+        && outcome
+            .network_result
+            .as_ref()
+            .is_some_and(|result| result.is_err())
+    {
+        outcome.network_result = None;
     }
+    outcome
 }
 
 pub(crate) fn external_script_request(
