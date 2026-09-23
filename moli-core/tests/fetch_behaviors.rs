@@ -17,6 +17,8 @@ mod image_load_delays;
 mod preload_as;
 #[path = "fetch_behaviors/preload_lifecycle.rs"]
 mod preload_lifecycle;
+#[path = "fetch_behaviors/preload_parser.rs"]
+mod preload_parser;
 
 #[path = "fetch_behaviors/preload_crossorigin.rs"]
 mod preload_crossorigin;
