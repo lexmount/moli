@@ -28,8 +28,6 @@ pub(crate) use file_reading_tasks::{
     queue_worker_file_reading_task, take_worker_file_reading_task,
 };
 pub(crate) use networking_tasks::queue_worker_networking_task;
-pub(crate) use thread::perform_callback_cleanup_checkpoint_if_worker;
-
 pub(crate) type WorkerScriptUpdateResources =
     std::collections::HashMap<url::Url, Result<WorkerScriptResource, String>>;
 
