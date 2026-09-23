@@ -500,6 +500,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         };
 
@@ -905,6 +906,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         };
         let mut resource =

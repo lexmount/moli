@@ -941,6 +941,7 @@ pub(super) fn stale_loaded_completion(
                     redirect_chain: Vec::new(),
                     network_response_extra_info: None,
                     network_metadata: Default::default(),
+                    preload_state: Default::default(),
                 }),
             },
         ))),

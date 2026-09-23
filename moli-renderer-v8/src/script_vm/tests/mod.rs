@@ -410,6 +410,7 @@ fn register_pending_window_fetch_for_test(
                     redirect_chain: Vec::new(),
                     from_cache: false,
                     cache_state: Default::default(),
+                preload_state: Default::default(),
                     network_metadata: Default::default(),
                 };
                 let metadata = head.fetch_metadata_with_web_security(

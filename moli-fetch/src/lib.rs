@@ -95,16 +95,18 @@ pub use request::{
     BrowserNavigationRequestKind, BrowserRequestMetadata, CookieHeaderPolicy,
     NetworkObservationMode, Request, RequestAuth, RequestAuthScheme, RequestAuthTarget,
     RequestCacheMode, RequestCredentialsMode, RequestHeaderOverride, RequestLoadMetadata,
-    RequestMode, RequestOverrides, RequestPriorityHints, RequestRedirectCheck, RequestRedirectHandling,
-    RequestRedirectMode, RequestRedirectPolicy, RequestResourceType, ResourceLoadPriority,
-    ScriptFetchRequestMetadata, ScriptFetchSchedulerPriority, SubresourceRequestMetadata,
+    RequestMode, RequestOverrides, RequestPriorityHints, RequestRedirectCheck,
+    RequestRedirectHandling, RequestRedirectMode, RequestRedirectPolicy, RequestResourceType,
+    ResourceLoadPriority, ScriptFetchRequestMetadata, ScriptFetchSchedulerPriority,
+    SubresourceRequestMetadata,
 };
 pub use request_policy::{is_bad_port, should_request_be_blocked_due_to_bad_port};
 pub use response::{
     DispatchedRequest, InternalRedirectKind, MaterializedResponseBody, NegotiatedHttpVersion,
     NetworkConnectionInfo, NetworkRequestExtraInfo, NetworkResponseExtraInfo,
-    NetworkResponseMetadata, NetworkResponseTiming, RawResponse, RedirectInfo, RedirectSource,
-    Response, ResponseBody, ResponseCacheState, ResponseHead,
+    NetworkResponseMetadata, NetworkResponseTiming, PreloadResponseFilter, RawResponse,
+    RedirectInfo, RedirectSource, Response, ResponseBody, ResponseCacheState, ResponseHead,
+    ResponsePreloadState,
 };
 pub use response_effects::InterceptedResponseKind;
 pub use runtime::PendingStreamingRawResponse;

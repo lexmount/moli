@@ -131,8 +131,8 @@ pub(crate) fn start_scanned_image_preload(
     let decode_runner = task_runner.clone();
     let cancel_handle = load.cancel_handle();
     task_runner.spawn(async move {
-        let result = match loader
-            .fetch_resource_with_network_metadata(request, cancel_handle)
+        let result = match super::async_fetch::fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
+            &loader, request, Some(cancel_handle), Vec::new(), None)
             .await
         {
             Ok(observed) => {

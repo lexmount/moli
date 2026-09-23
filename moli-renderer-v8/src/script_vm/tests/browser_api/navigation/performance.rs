@@ -756,6 +756,7 @@ fn parser_script_network_results_populate_buffered_resource_timing_snapshots() {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         },
         "void 0;".to_owned(),
