@@ -254,7 +254,11 @@ impl super::ControlledResourceLoad {
             self.load.clone(),
             resource_timing.clone(),
         ));
-        let result = self.run_inner(Some(&mut stream)).await;
+        let bundle_font_body =
+            self.info.resource_type == crate::types::SubresourceResourceType::Font;
+        let result = self
+            .run_inner((!bundle_font_body).then_some(&mut stream))
+            .await;
         let result = self.normalize_cancellation(result);
         stream.policy_violations(std::mem::take(&mut self.csp_violations));
         if stream.body_source_id().is_some() {
