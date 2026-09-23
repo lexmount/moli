@@ -33,7 +33,7 @@ use crate::types::{
 pub struct StylesheetBlockingState {
     owner_fetches: HashMap<NodeId, StylesheetFetchEntry>,
     blocking_entries: HashMap<NodeId, StylesheetBlockingEntry>,
-    url_fetches: HashMap<(u64, Url, StylesheetResourceKey), CachedStylesheetFetch>,
+    url_fetches: HashMap<(u64, Url, StylesheetResourceKey, bool), CachedStylesheetFetch>,
     pending_import_transfers: HashMap<Arc<StylesheetImportKey>, Weak<StylesheetImportTransfers>>,
     completion_source: OwnerTaskSource<StylesheetCompletion>,
     ready_network_results: VecDeque<StylesheetFetchNetworkResult>,
@@ -311,28 +311,26 @@ impl StylesheetBlockingState {
         let graph = fetcher.fetch_stylesheet_import_graph(operation.document_url().clone(), groups);
         let operation = operation.clone();
         let completed_fetch = fetch.clone();
-        self.spawn_stylesheet_completion(fetcher, async move {
-            let graph = graph.await;
-            StylesheetCompletion::style_imports(StylesheetImportCompletion {
+        let publish = self.stylesheet_completion_route(fetcher);
+        fetcher.spawn_stylesheet_task(Box::pin(async move {
+            publish(StylesheetCompletion::style_imports(StylesheetImportCompletion {
                 operation,
                 fetch: completed_fetch,
-                graph,
-            })
-        });
+                graph: graph.await,
+            }));
+        }));
         fetch
     }
 
-    fn spawn_stylesheet_completion<F: StylesheetFetcher>(
+    fn stylesheet_completion_route<F: StylesheetFetcher>(
         &self,
         fetcher: &F,
-        completion: impl Future<Output = StylesheetCompletion> + Send + 'static,
-    ) {
+    ) -> impl FnOnce(StylesheetCompletion) + Send + 'static + use<F> {
         let sender = self.completion_source.sender();
         let completion_wake = self.completion_wake.clone();
         let completion_publisher = self.completion_publisher.clone();
         let task_fetcher = fetcher.clone();
-        fetcher.spawn_stylesheet_task(Box::pin(async move {
-            let completion = completion.await;
+        move |completion| {
             let Some(completion) = task_fetcher.publish_completion(completion) else {
                 return;
             };
@@ -346,7 +344,7 @@ impl StylesheetBlockingState {
             {
                 wake();
             }
-        }));
+        }
     }
 
     pub fn discover_link_url<F>(
@@ -527,10 +525,12 @@ impl StylesheetBlockingState {
     {
         let resource_cache_scope = fetcher.resource_cache_scope();
         let resource_key = options.resource_key(url.clone());
+        let is_link_preload = fetcher.is_document_preload(&url);
         if let Some(cached) = self.url_fetches.get_mut(&(
             resource_cache_scope,
             document_url.clone(),
             resource_key.clone(),
+            is_link_preload,
         )) {
             let terminal = cached.fetch.terminal();
             let failed_transfer = terminal.as_ref().is_some_and(|terminal| {
@@ -565,7 +565,12 @@ impl StylesheetBlockingState {
         );
         let completion_fetch = fetch.clone();
         self.url_fetches.insert(
-            (resource_cache_scope, document_url.clone(), resource_key),
+            (
+                resource_cache_scope,
+                document_url.clone(),
+                resource_key,
+                is_link_preload,
+            ),
             CachedStylesheetFetch {
                 fetch: fetch.clone(),
                 unused_preload: preload,
@@ -574,7 +579,15 @@ impl StylesheetBlockingState {
         let poll_on_admission = !preload
             && request_url.scheme() == "data"
             && fetcher.should_poll_data_url_on_admission();
-        let mut response = fetcher.fetch_stylesheet_resource(document_url, request_url, options);
+        let prepared = fetcher.prepare_stylesheet_resource(document_url, request_url, options);
+        let mut response = match prepared.response {
+            crate::fetcher::PreparedStylesheetResponse::Reused(terminal) => {
+                fetch.mark_transport_finished();
+                fetch.finish(Arc::new(terminal));
+                return fetch;
+            }
+            crate::fetcher::PreparedStylesheetResponse::Pending(response) => response,
+        };
         if poll_on_admission
             && let Poll::Ready(terminal) = response
                 .as_mut()
@@ -582,18 +595,25 @@ impl StylesheetBlockingState {
         {
             self.apply_completion(StylesheetCompletion::fetch(StylesheetFetchCompletion {
                 fetch: completion_fetch,
-                terminal,
+                terminal: terminal.clone(),
             }));
+            if let Some(on_published) = prepared.on_published {
+                on_published(&terminal);
+            }
             return fetch;
         }
-        self.spawn_stylesheet_completion(&fetcher, async move {
+        let publish = self.stylesheet_completion_route(&fetcher);
+        fetcher.spawn_stylesheet_task(Box::pin(async move {
             let terminal = response.await;
             completion_fetch.mark_transport_finished();
-            StylesheetCompletion::fetch(StylesheetFetchCompletion {
+            publish(StylesheetCompletion::fetch(StylesheetFetchCompletion {
                 fetch: completion_fetch,
-                terminal,
-            })
-        });
+                terminal: terminal.clone(),
+            }));
+            if let Some(on_published) = prepared.on_published {
+                on_published(&terminal);
+            }
+        }));
         fetch
     }
 
@@ -777,7 +797,7 @@ impl StylesheetBlockingState {
 
     pub fn retire_resource_scope(&mut self, resource_cache_scope: u64) {
         self.url_fetches
-            .retain(|(scope, _, _), _| *scope != resource_cache_scope);
+            .retain(|(scope, _, _, _), _| *scope != resource_cache_scope);
         self.pending_import_transfers
             .retain(|key, _| key.resource_scope != resource_cache_scope);
     }
