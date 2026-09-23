@@ -260,6 +260,7 @@ pub(crate) use navigation_result::{
 pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissions;
 pub(crate) use navigation_traversal_execution::{
     apply_authorized_history_traversal_task, reject_canceled_history_traversal_results,
+    resume_pending_history_traversals,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use selection_surface::window_selection_is_collapsed;
