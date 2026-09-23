@@ -428,6 +428,7 @@ impl DocumentRuntime {
                     } else {
                         "link"
                     },
+                    consumed_preload_error: result.terminal.is_consumed_preload_error(),
                     stylesheet_fetch: result.fetch,
                     blocking_operation: result.blocking_operation,
                     source_operation: None,

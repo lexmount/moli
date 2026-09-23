@@ -105,6 +105,7 @@ impl DocumentRuntime {
         for network_result in results {
             let ConnectedLoadNetworkResult {
                 resource_timing_initiator_type,
+                consumed_preload_error,
                 stylesheet_fetch,
                 blocking_operation: _,
                 source_operation: _,
@@ -131,12 +132,14 @@ impl DocumentRuntime {
             } else {
                 !source_owners.is_empty()
             };
-            performance_entries.push(ResourcePerformanceEntry::from_network_result(
-                request_url.as_str(),
-                resource_timing_initiator_type,
-                start_monotonic_millis,
-                &result,
-            ));
+            if !consumed_preload_error {
+                performance_entries.push(ResourcePerformanceEntry::from_network_result(
+                    request_url.as_str(),
+                    resource_timing_initiator_type,
+                    start_monotonic_millis,
+                    &result,
+                ));
+            }
             if resource_type == SubresourceResourceType::Stylesheet && stylesheet_fetch.is_none() {
                 let validated_response = result
                     .as_ref()
