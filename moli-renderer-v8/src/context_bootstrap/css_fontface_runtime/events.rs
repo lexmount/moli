@@ -182,9 +182,6 @@ fn queue_font_face_set_task<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(host_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
     let data = v8::Array::new_with_elements(
         scope,
         &[owner.into(), v8::Boolean::new(scope, finish).into()],
@@ -195,7 +192,11 @@ fn queue_font_face_set_task<'s>(
         .expect("font loading task");
     // The internal task scheduler captures this realm's exact Window/Document
     // lifetime and discards the callback when that owner retires.
-    unsafe { &mut *host_ptr }.queue_internal_task(scope, callback);
+    if let Some(host_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) {
+        unsafe { &mut *host_ptr }.queue_internal_task(scope, callback);
+    } else {
+        crate::worker::queue_worker_font_task(scope, callback);
+    }
 }
 
 fn run_font_face_set_task<'s>(

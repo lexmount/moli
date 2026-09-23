@@ -31,11 +31,13 @@ pub(crate) fn resolve_font_face_sources(
 ) -> Vec<moli_css_parse::CssFontSource> {
     use moli_css_parse::CssFontSource;
 
-    let base = crate::util::context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
-        let host = unsafe { &*host_ptr };
-        let identity = request_context
-            .filter(|identity| host.window_execution_context_identity_is_current(*identity))?;
-        subresource_api_base_url(scope, host, identity.dispatch_scope())
+    let base = crate::worker::worker_current_script_url(scope).or_else(|| {
+        crate::util::context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
+            let host = unsafe { &*host_ptr };
+            let identity = request_context
+                .filter(|identity| host.window_execution_context_identity_is_current(*identity))?;
+            subresource_api_base_url(scope, host, identity.dispatch_scope())
+        })
     });
     sources
         .into_iter()
@@ -52,12 +54,19 @@ pub(crate) fn resolve_font_face_sources(
 
 /// Explicit CSS Font Loading requests share document ownership, CORS and the
 /// renderer network queue with other resources. Never call page-defined fetch.
-pub(crate) fn start_font_face_fetch(
-    scope: &mut v8::PinScope<'_, '_>,
-    face: v8::Local<'_, v8::Object>,
+pub(crate) fn start_font_face_fetch<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    face: v8::Local<'s, v8::Object>,
     request_context: Option<WindowExecutionContextIdentity>,
     source: &str,
 ) -> Result<FontFaceFetchStart> {
+    if crate::worker::get_worker_state(scope).is_some() {
+        let url =
+            url::Url::parse(source).context("failed to resolve worker FontFace source URL")?;
+        return crate::worker::start_worker_font_face_fetch(scope, face, url)
+            .map_err(anyhow::Error::msg)
+            .map(|()| FontFaceFetchStart::Pending);
+    }
     let host_ptr = crate::util::context_host_ptr_from_global_bridge(scope)
         .context("FontFace URL loader is unavailable in this realm")?;
     // SAFETY: the current live realm owns the bridge. No author callback runs

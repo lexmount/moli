@@ -249,6 +249,13 @@ impl ControlledResourceLoad {
             phase,
             self.load.request_client().page_network_policy().clone(),
         );
+        #[cfg(test)]
+        let pause = {
+            let mut pause = pause;
+            pause.request_policy_for_test =
+                Some((self.request.request_mode, self.request.credentials_mode));
+            pause
+        };
         let redirect = (phase == InterceptionPhase::Request)
             .then(|| self.request.redirect_chain().last().cloned())
             .flatten();
@@ -356,23 +363,42 @@ impl ControlledResourceLoad {
         if self.interception.is_worker()
             && self.request.redirect_count() != 0
             && let Some(mut violation) = self.connect_policy.as_ref().and_then(|policy| {
-                policy.report_only_violation(
-                    &self.info.document_url,
-                    &self.request.url,
-                    redirect_status,
-                )
+                if self.info.resource_type == crate::types::SubresourceResourceType::Font {
+                    policy.font_violation(
+                        &self.info.document_url,
+                        &self.request.url,
+                        crate::content_security_policy::ContentSecurityPolicyDisposition::Report,
+                        redirect_status,
+                    )
+                } else {
+                    policy.report_only_violation(
+                        &self.info.document_url,
+                        &self.request.url,
+                        redirect_status,
+                    )
+                }
             })
         {
             violation.blocked_uri = self.request.redirect_chain()[0].from_url.to_string();
             self.csp_violations.push(violation);
         }
-        if let Some(policy) = &self.connect_policy
-            && let Some(mut violation) = policy.enforce_violation(
-                &self.info.document_url,
-                &self.request.url,
-                redirect_status,
-            )
-        {
+        let violation = self.connect_policy.as_ref().and_then(|policy| {
+            if self.info.resource_type == crate::types::SubresourceResourceType::Font {
+                policy.font_violation(
+                    &self.info.document_url,
+                    &self.request.url,
+                    crate::content_security_policy::ContentSecurityPolicyDisposition::Enforce,
+                    redirect_status,
+                )
+            } else {
+                policy.enforce_violation(
+                    &self.info.document_url,
+                    &self.request.url,
+                    redirect_status,
+                )
+            }
+        });
+        if let Some(mut violation) = violation {
             if self.request.redirect_count() != 0 {
                 violation.blocked_uri = self
                     .request
