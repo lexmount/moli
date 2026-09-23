@@ -28,8 +28,6 @@ pub(crate) use file_reading_tasks::{
     queue_worker_file_reading_task, take_worker_file_reading_task,
 };
 pub(crate) use networking_tasks::queue_worker_networking_task;
-pub(crate) use thread::perform_callback_cleanup_checkpoint_if_worker;
-
 pub(crate) type WorkerScriptUpdateResources =
     std::collections::HashMap<url::Url, Result<WorkerScriptResource, String>>;
 
@@ -45,12 +43,13 @@ pub(crate) use global_scope::{
     ensure_worker_opfs_directory_iterator_registry, ensure_worker_opfs_handle_registry,
     forget_nested_worker_context, forget_worker_broadcast_channel_wrapper,
     forget_worker_message_port_wrapper, forward_nested_worker_error_after_owner_close,
-    get_worker_state, park_worker_message_port_task, register_worker_blob_read_task,
+    get_worker_state, park_worker_message_port_task, queue_worker_font_task,
+    register_worker_blob_read_task,
     register_worker_broadcast_channel_wrapper, register_worker_message_port_wrapper,
     register_worker_opfs_iterator_task, register_worker_opfs_move_task, register_worker_opfs_task,
     register_worker_webcrypto_task, register_worker_websocket, reserve_nested_worker_context,
     send_worker_websocket_binary, send_worker_websocket_blob, send_worker_websocket_text,
-    service_worker_runtime_identity, start_worker_message_port_tasks,
+    service_worker_runtime_identity, start_worker_font_face_fetch, start_worker_message_port_tasks,
     try_worker_xhr_abort_callback, try_worker_xhr_reschedule_timeout_after_timeout_change,
     try_worker_xhr_send_callback, worker_allows_eval_code_generation_by_csp,
     worker_allows_trusted_type_policy_name_by_csp, worker_allows_trusted_types_eval,
