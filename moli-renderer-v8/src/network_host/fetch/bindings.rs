@@ -132,8 +132,8 @@ pub(crate) fn window_fetch_callback<'s>(
         return;
     };
     let fetch_context = crate::native_bridge::WindowFetchContext::from_realm(binding);
-    // RequestInit failures reject in the binding function's realm. URL and
-    // environment failures belong to the receiver, as does a successful fetch.
+    // Resolve URLs against the receiver's settings. Request construction
+    // failures, including invalid URLs, reject in the binding function's realm.
     let error = {
         let context = fetch_context.script_realm().context(scope);
         let scope = &mut v8::ContextScope::new(scope, context);
@@ -313,8 +313,12 @@ fn window_fetch_callback_in_relevant_realm<'s>(
 
     let internal_id = match spawn_network_fetch(scope, host, resolver, prepared) {
         Ok(internal_id) => internal_id,
-        Err(message) => {
-            rv.set(make_rejected_promise(scope, &message).into());
+        Err(error) => {
+            let message =
+                v8_string(scope, &error.to_string()).unwrap_or_else(|| v8::String::empty(scope));
+            let exception = v8::Exception::type_error(scope, message);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
+            rv.set(promise.into());
             return;
         }
     };

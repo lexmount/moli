@@ -102,10 +102,7 @@ pub(super) fn prepare_window_fetch_request<'s>(
     } = environment;
     let input = input
         .resolve(scope, &base_url, None)
-        .map_err(|error| match error {
-            FetchArgumentError::Url(error) => WindowFetchError::Receiver(error.into()),
-            error => WindowFetchError::Argument(error),
-        })?;
+        .map_err(WindowFetchError::Argument)?;
     let connect_policy = host
         .document_connect_policy_snapshot_for_owner(request_scope)
         .context("fetch: document policy context is unavailable")?;
