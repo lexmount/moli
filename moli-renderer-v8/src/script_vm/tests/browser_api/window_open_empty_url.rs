@@ -83,7 +83,6 @@ marker.textContent = 'marker';
 let loads = 0;
 if (__emptyOpenKind === 'iframe') __emptyOpenFrame.onload = () => ++loads;
 else { w.onload = () => ++loads; w.opener = null; }
-const initialOpener = w.opener;
 for (const url of ['', undefined, {toString() {return ''}}]) {
   const returned = open(url, 'empty-open-target');
   __emptyOpenRows.push([returned === w, w.document === before,
@@ -93,18 +92,13 @@ setTimeout(() => {
   __emptyOpenRows.push([w.document === before, w.location.href === href,
     w.history.state === state, w.history.length === length,
     before.body.contains(marker), loads === 0,
-    w.opener === initialOpener]);
+    w.opener === (__emptyOpenKind === 'iframe' ? window : null)]);
   __emptyOpenDone = true;
 }, 100);
 "#,
         )
         .unwrap();
-        assert!(
-            vm.take_pending_popup_activations()
-                .iter()
-                .all(|activation| !activation.navigation_requested()),
-            "{kind}"
-        );
+        assert!(vm.take_pending_popup_activations().is_empty(), "{kind}");
         advance_page_task_executor_until_eval_equals(
             &mut vm,
             &loader,
@@ -153,12 +147,9 @@ globalThis.__pendingEmptyReturned = open('', 'pending-empty-target');
         ))
         .unwrap();
         assert_eq!(
-            vm.take_pending_popup_activations()
-                .iter()
-                .filter(|activation| activation.navigation_requested())
-                .count(),
+            vm.take_pending_popup_activations().len(),
             usize::from(kind == "popup"),
-            "empty URL reuse must preserve the original popup navigation"
+            "empty URL must not create a second popup activation"
         );
         advance_page_task_executor_until_eval_equals(
             &mut vm,

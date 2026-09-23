@@ -474,6 +474,13 @@ pub(crate) fn open_window<'s>(
                 opened_popup.window,
                 parsed_features.geometry(),
             );
+        } else if url.is_none() {
+            if suppress_opener {
+                rv.set(v8::null(scope).into());
+            } else {
+                rv.set(opened_popup.window.into());
+            }
+            return;
         }
         let session_storage_store = host.lightweight_popup_session_storage_store(popup_id);
         let initial_empty_document_storage_key =
