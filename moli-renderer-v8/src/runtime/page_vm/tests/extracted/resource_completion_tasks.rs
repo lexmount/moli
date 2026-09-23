@@ -153,6 +153,7 @@ async fn stale_child_stylesheet_graph_has_no_network_or_document_effect() {
         .map(
             |(request_url, result)| crate::document_runtime::ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "css",
+                consumed_preload_error: false,
                 stylesheet_fetch: None,
                 blocking_operation: None,
                 source_operation: None,
