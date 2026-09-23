@@ -1384,7 +1384,8 @@ impl ChildDocumentFetch {
                 self.set_response_body(body);
                 Ok(response)
             }
-            AsyncSubresourceFetchResult::Failure(error) => Err(error),
+            AsyncSubresourceFetchResult::Failure(error)
+            | AsyncSubresourceFetchResult::PreloadFailure(error) => Err(error),
             AsyncSubresourceFetchResult::Image { .. } => {
                 unreachable!("child navigation cannot receive an image result")
             }
@@ -1664,6 +1665,7 @@ fn child_document_load_outcome_from_response(
         redirect_chain: head.redirect_chain.clone(),
         network_response_extra_info: network_response_extra_info.map(Box::new),
         negotiated_http_version: head.negotiated_http_version,
+        preload_state: head.preload_state.clone(),
     };
     let policy_container =
         DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
@@ -1912,6 +1914,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 negotiated_http_version: None,
             },
             moli_fetch::ResponseBody::materialized_bytes(body_bytes.clone()),
