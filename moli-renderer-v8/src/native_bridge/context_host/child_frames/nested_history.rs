@@ -272,13 +272,14 @@ impl PageScriptHost {
             return;
         };
         let store = self.nested_history_store(root);
-        let context = self
-            .session_histories
-            .context(OwnerDispatchScope::Child(handle));
         let popup = match root {
             OwnerDispatchScope::LightweightPopup(id) => Some(id),
             _ => None,
         };
+        let context = self
+            .session_histories
+            .binding(OwnerDispatchScope::Child(handle), popup)
+            .context;
         let live_positions = self
             .session_histories
             .get_mut(popup)
