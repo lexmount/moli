@@ -2189,13 +2189,10 @@ pub(super) fn finish_runtime_mutation_effects(
         }
         runtime.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
     }
-    runtime.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
     if changed
         && !document_followups_deferred_to_parser_owner
         && !stylesheet_owner_changes.is_empty()
     {
-        unsafe { &mut *host_ptr }
-            .reconcile_child_parser_stylesheet_owner_changes(scope, &stylesheet_owner_changes);
         let mut prime_result =
             runtime.prime_stylesheet_owner_runtime_changes(host_ptr, &stylesheet_owner_changes);
         crate::native_bridge::document::apply_stylesheet_owner_css_projections(
