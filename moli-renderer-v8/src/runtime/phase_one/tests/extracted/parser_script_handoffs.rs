@@ -91,7 +91,7 @@ fn parser_step_with_inline_script_surfaces_handoff_on_live_backend() {
     let crate::parser::ParserPumpOutcome {
             result,
             discovered_async_prefetch_scripts: _,
-            discovered_modulepreload_link_candidates: _,
+            discovered_preload_link_candidates: _,
             discovered_stylesheet_inputs: _,
         } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
             "<!doctype html><html><head><script>window.answer = 42;</script></head><body><div>late</div></body></html>",
@@ -153,7 +153,7 @@ fn inline_script_handoff_is_classified_as_blocking_classic_on_live_backend() {
     let crate::parser::ParserPumpOutcome {
         result,
         discovered_async_prefetch_scripts: _,
-        discovered_modulepreload_link_candidates: _,
+        discovered_preload_link_candidates: _,
         discovered_stylesheet_inputs: _,
     } = driver
         .parser_session
@@ -209,7 +209,7 @@ fn no_execution_datablock_handoff_consumes_parser_prepare_state_on_live_backend(
                 result,
                 discovered_async_prefetch_scripts: _,
                 discovered_stylesheet_inputs: _,
-                discovered_modulepreload_link_candidates: _,
+                discovered_preload_link_candidates: _,
             } = driver
                 .parser_session
                 .stream_handle()
@@ -307,7 +307,7 @@ fn external_async_handoff_marks_parser_stream_already_started_on_live_backend() 
             let crate::parser::ParserPumpOutcome {
                 result,
                 discovered_async_prefetch_scripts,
-            discovered_modulepreload_link_candidates: _,
+            discovered_preload_link_candidates: _,
                 discovered_stylesheet_inputs: _,
             } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
                 "<!doctype html><html><head><script async src=\"/async.js\"></script></head></html>",
@@ -438,7 +438,7 @@ fn blocking_classic_handoff_registers_parser_owned_handle_on_live_backend() {
             let crate::parser::ParserPumpOutcome {
                 result,
                 discovered_async_prefetch_scripts: _,
-                discovered_modulepreload_link_candidates: _,
+                discovered_preload_link_candidates: _,
                 discovered_stylesheet_inputs,
             } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
                 "<!doctype html><html><head><link rel=\"stylesheet\" href=\"/app.css\"><script src=\"/app.js\"></script></head></html>",
@@ -558,7 +558,7 @@ fn non_async_post_parse_handoff_registers_pending_before_source_and_seals_withou
             let crate::parser::ParserPumpOutcome {
                 result,
                 discovered_async_prefetch_scripts: _,
-                discovered_modulepreload_link_candidates: _,
+                discovered_preload_link_candidates: _,
                 discovered_stylesheet_inputs: _,
             } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
                 "<!doctype html><html><head><script defer src=\"/defer.js\"></script></head></html>",
@@ -745,7 +745,7 @@ fn parser_owned_external_module_handoff_starts_pending_script_tree_root_fetch() 
             let crate::parser::ParserPumpOutcome {
                 result,
                 discovered_async_prefetch_scripts: _,
-                discovered_modulepreload_link_candidates: _,
+                discovered_preload_link_candidates: _,
                 discovered_stylesheet_inputs: _,
             } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
                 "<!doctype html><html><head><script type=\"module\" src=\"/module.mjs\"></script></head></html>",
@@ -866,7 +866,7 @@ fn parser_owned_module_handoff_starts_external_root_pending_tree_without_source_
             let crate::parser::ParserPumpOutcome {
                 result,
                 discovered_async_prefetch_scripts: _,
-                discovered_modulepreload_link_candidates: _,
+                discovered_preload_link_candidates: _,
                 discovered_stylesheet_inputs: _,
             } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
                 "<!doctype html><html><head><script type=\"module\" src=\"/pending.mjs\"></script></head></html>",
@@ -960,7 +960,7 @@ fn parser_owned_module_handoff_starts_loaded_source_pending_tree_dependencies() 
             let crate::parser::ParserPumpOutcome {
                 result,
                 discovered_async_prefetch_scripts: _,
-                discovered_modulepreload_link_candidates: _,
+                discovered_preload_link_candidates: _,
                 discovered_stylesheet_inputs: _,
             } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
                 "<!doctype html><html><head><script type=\"module\" src=\"/ready.mjs\"></script></head></html>",
@@ -1066,7 +1066,7 @@ fn parser_owned_inline_importmap_handoff_registers_parser_owned_handle_on_live_b
             let crate::parser::ParserPumpOutcome {
                 result,
                 discovered_async_prefetch_scripts: _,
-                discovered_modulepreload_link_candidates: _,
+                discovered_preload_link_candidates: _,
                 discovered_stylesheet_inputs: _,
             } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
                 "<!doctype html><html><head><script type=\"importmap\">{\"imports\":{\"fixture\":\"/module.mjs\"}}</script></head></html>",
@@ -1193,7 +1193,7 @@ fn external_blocking_classic_handoff_is_stylesheet_gated_on_live_backend() {
             let crate::parser::ParserPumpOutcome {
                 result,
                 discovered_async_prefetch_scripts: _,
-                discovered_modulepreload_link_candidates: _,
+                discovered_preload_link_candidates: _,
                 discovered_stylesheet_inputs,
             } = driver.parser_session.stream_handle().borrow_mut().pump_parser_step(
                 "<!doctype html><html><head><link rel=\"stylesheet\" href=\"/app.css\"><script src=\"/app.js\"></script></head></html>",
