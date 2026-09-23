@@ -13,6 +13,8 @@ use tokio::time::Duration;
 #[path = "fetch_behaviors/image_load_delays.rs"]
 mod image_load_delays;
 
+#[path = "fetch_behaviors/cache_timing.rs"]
+mod cache_timing;
 #[path = "fetch_behaviors/preload_as.rs"]
 mod preload_as;
 #[path = "fetch_behaviors/preload_lifecycle.rs"]
