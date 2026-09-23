@@ -449,18 +449,16 @@ fn advance_sources<'s>(
             break;
         };
         let stylesheet_url = load.borrow().stylesheet_url();
-        match crate::network_host::start_font_face_fetch(
+        if crate::network_host::start_font_face_fetch(
             scope,
             face,
             request_context,
             &url,
             stylesheet_url.as_ref(),
-        ) {
-            Ok(crate::network_host::FontFaceFetchStart::Pending) => return,
-            Ok(crate::network_host::FontFaceFetchStart::Local(bytes)) => {
-                let _ = load.borrow_mut().accept_response(Some(&bytes));
-            }
-            Err(_) => {}
+        )
+        .is_ok()
+        {
+            return;
         }
     }
     publish_font_face_load_changes(scope);
