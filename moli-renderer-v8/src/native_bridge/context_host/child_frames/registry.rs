@@ -81,7 +81,7 @@ impl PageScriptHost {
             return;
         }
         let position = history.position();
-        self.rebase_pending_history_traversals(&removed);
+        self.update_history_delta_positions_after_removal(binding.popup, &removed);
         // Only lightweight popups share this host with their opener. A CDP
         // popup Page has its own host and publishes through its main history.
         if binding.popup.is_none() {
@@ -968,6 +968,13 @@ impl PageScriptHost {
                     host_ptr,
                     retirement.handle,
                     false,
+                );
+            }
+            if unsafe { &*host_ptr }.child_window_retirement_is_current(&retirement) {
+                crate::context_bootstrap::finish_joint_history_without_document_commit(
+                    scope,
+                    host_ptr,
+                    super::super::OwnerDispatchScope::Child(retirement.handle),
                 );
             }
             let host = unsafe { &mut *host_ptr };
