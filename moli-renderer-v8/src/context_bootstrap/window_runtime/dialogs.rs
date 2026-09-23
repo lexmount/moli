@@ -204,13 +204,13 @@ pub(crate) fn window_open_callback<'s>(
         entered_window_api_base_url(scope, host)
     };
     let mut url = if parsed.raw_url.is_empty() {
-        Url::parse("about:blank").expect("about:blank should parse")
+        None
     } else {
         match Url::options()
             .base_url(Some(&entered_base_url))
             .parse(&parsed.raw_url)
         {
-            Ok(url) => url,
+            Ok(url) => Some(url),
             Err(_) => {
                 webidl::throw_dom_exception(
                     scope,
@@ -221,7 +221,7 @@ pub(crate) fn window_open_callback<'s>(
             }
         }
     };
-    if url.scheme() == "file" {
+    if url.as_ref().is_some_and(|url| url.scheme() == "file") {
         let host = unsafe { &*host_ptr };
         let source = host
             .document_resource_loader_for_dispatch_scope(host.entered_owner_dispatch_scope(scope));
@@ -236,15 +236,16 @@ pub(crate) fn window_open_callback<'s>(
                 rv.set_null();
                 return;
             }
-            url = Url::parse("about:blank").expect("about:blank should parse");
+            url = Some(Url::parse("about:blank").expect("about:blank should parse"));
         }
     }
     if special_target == Some(SpecialBrowsingContextTarget::Current) {
-        if parsed.raw_url.is_empty() {
-            rv.set(entered_window.into());
-        } else {
-            navigate_window_open_self(scope, entered_window, url.as_str(), &mut rv);
-        }
+        navigate_window_open_self(
+            scope,
+            entered_window,
+            url.as_ref().map(Url::as_str),
+            &mut rv,
+        );
         return;
     }
     let parsed_features = WindowOpenFeatures::parse(&parsed.features);
@@ -280,12 +281,20 @@ pub(crate) fn window_open_callback<'s>(
             .is_some_and(|loader| loader.request_client().has_document_file_access()),
     );
     creator_policy_container.document_referrer = if suppress_opener {
-        navigation_initiator.document_referrer(&url)
+        url.as_ref().map_or_else(
+            || {
+                let blank_url = Url::parse("about:blank").expect("about:blank should parse");
+                navigation_initiator.document_referrer(&blank_url)
+            },
+            |url| navigation_initiator.document_referrer(url),
+        )
     } else {
         navigation_initiator.outgoing_referrer()
     };
-    if url.scheme() == "javascript" {
-        let source = crate::javascript_url::csp_source(&url);
+    if let Some(url) = &url
+        && url.scheme() == "javascript"
+    {
+        let source = crate::javascript_url::csp_source(url);
         let host = unsafe { &mut *host_ptr };
         let owner = host.entered_owner_dispatch_scope(scope);
         if !host.allows_inline_javascript_navigation_by_csp(scope, owner, &source) {
@@ -293,7 +302,7 @@ pub(crate) fn window_open_callback<'s>(
             return;
         }
     }
-    let url = url.to_string();
+    let url = url.map(|url| url.to_string());
     if let Some(
         target @ (SpecialBrowsingContextTarget::Parent | SpecialBrowsingContextTarget::Top),
     ) = special_target
@@ -303,12 +312,11 @@ pub(crate) fn window_open_callback<'s>(
         } else {
             entered_window
         };
-        let navigation_url = if parsed.raw_url.is_empty() { "" } else { &url };
         match navigate_existing_browsing_context_target(
             scope,
             source_window,
             target,
-            navigation_url,
+            url.as_deref(),
         ) {
             Some(window) => rv.set(window.into()),
             None => rv.set(v8::null(scope).into()),
@@ -318,15 +326,20 @@ pub(crate) fn window_open_callback<'s>(
     if let Some(target_window) =
         existing_named_child_window_for_window_open(scope, host_ptr, &parsed.target_name)
         && !suppress_opener
-        && (parsed.raw_url.is_empty()
-            || navigate_named_iframe_target(scope, host_ptr, &parsed.target_name, &url, None))
+        && url.as_deref().is_none_or(|url| {
+            navigate_named_iframe_target(scope, host_ptr, &parsed.target_name, url, None)
+        })
     {
         rv.set(target_window.into());
         return;
     }
     let host = unsafe { &mut *host_ptr };
+    // Only a newly selected browsing context defaults an omitted URL to
+    // about:blank. Reusing a target must preserve its current document and any
+    // navigation already in flight.
+    let popup_url = url.as_deref().unwrap_or("about:blank");
     let window_open_event = RendererPendingWindowOpenEvent {
-        url: url.clone(),
+        url: popup_url.to_owned(),
         window_name: if parsed.target_name.is_empty() {
             "_blank".to_owned()
         } else {
@@ -363,7 +376,7 @@ pub(crate) fn window_open_callback<'s>(
             !suppress_opener,
             creator_child_handle,
             &parsed.target_name,
-            if parsed.raw_url.is_empty() { "" } else { &url },
+            url.as_deref().unwrap_or(""),
             #[cfg(feature = "molio")]
             popup_disposition,
             &navigation_initiator.origin(),
@@ -387,7 +400,7 @@ pub(crate) fn window_open_callback<'s>(
                 };
                 let javascript_navigation = opened.queue_navigation(
                     scope,
-                    if parsed.raw_url.is_empty() { "" } else { &url },
+                    url.as_deref().unwrap_or(""),
                     &navigation_initiator,
                     navigation_owner,
                     None,
@@ -403,7 +416,7 @@ pub(crate) fn window_open_callback<'s>(
                     if javascript_navigation {
                         "about:blank".to_owned()
                     } else {
-                        url
+                        popup_url.to_owned()
                     },
                     parsed.target_name,
                     disposition,
@@ -426,14 +439,14 @@ pub(crate) fn window_open_callback<'s>(
         }
         return;
     }
-    if popup_target_can_use_lightweight_window(&parsed.target_name, &url)
+    if popup_target_can_use_lightweight_window(&parsed.target_name, popup_url)
         && let Some(opened_popup) = host.open_lightweight_popup_window(
             scope,
             host_ptr,
             opener,
             opener_child_handle,
             &parsed.target_name,
-            if parsed.raw_url.is_empty() { "" } else { &url },
+            url.as_deref(),
             entered_base_url,
             creator_policy_container,
             true,
@@ -468,7 +481,7 @@ pub(crate) fn window_open_callback<'s>(
                 source,
                 !suppress_opener,
                 Some(popup_id),
-                url,
+                popup_url.to_owned(),
                 parsed.target_name,
                 disposition,
             )
@@ -494,7 +507,7 @@ pub(crate) fn window_open_callback<'s>(
             source,
             !suppress_opener,
             None,
-            url,
+            popup_url.to_owned(),
             parsed.target_name,
             popup_disposition,
         )
@@ -661,9 +674,13 @@ fn trackable_named_popup_target_name(target_name: &str) -> Option<&str> {
 fn navigate_window_open_self<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
-    url: &str,
+    url: Option<&str>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(url) = url else {
+        rv.set(receiver.into());
+        return;
+    };
     let Some(location) =
         super::super::navigation_window::window_location_for_holder(scope, receiver)
     else {
