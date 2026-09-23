@@ -14,8 +14,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-pub(crate) use dispatch::perform_callback_cleanup_checkpoint_if_worker;
-
 #[cfg(test)]
 use crate::broadcast_channel_runtime::new_broadcast_channel_registry;
 use crate::broadcast_channel_runtime::{
