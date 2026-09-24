@@ -135,7 +135,7 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
         return;
     };
     if let Some(navigation) = crate::util::get_private_object(scope, owner, WINDOW_NAVIGATION_SLOT)
-        && !super::navigation_window::navigation_has_current_document(scope, navigation)
+        && !super::navigation_window::navigation_belongs_to_current_local_window(scope, navigation)
     {
         use super::window_lazy_surface::{
             WindowLazySurface, rematerialize_window_lazy_surface_if_cached,
@@ -158,6 +158,7 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
     }
     if let Some(navigation) = crate::util::get_private_object(scope, owner, WINDOW_NAVIGATION_SLOT)
     {
+        super::navigation_window::bind_navigation_owner(scope, navigation, owner);
         if let Some(snapshot) = entry_seed
             .entries
             .iter()
