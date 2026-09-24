@@ -338,18 +338,6 @@ impl PageScriptHost {
             .filter(|&handle| self.dom_host().owner_document_handle(handle) == Some(document))
             .collect()
     }
-
-    pub(crate) fn focus_change_epoch(&self) -> u64 {
-        self.focus_change_epoch
-    }
-
-    pub(crate) fn mark_focus_changed(&mut self) {
-        self.focus_change_epoch = self.focus_change_epoch.wrapping_add(1);
-    }
-
-    pub(crate) fn focus_change_prevents_navigation_reset(&self, epoch: u64) -> bool {
-        self.focus_change_epoch != epoch
-    }
 }
 
 impl PageScriptHost {
@@ -688,7 +676,7 @@ impl PageScriptHost {
             resource_network_output: Default::default(),
             focused_window: PendingWindowMessageEndpoint::TopWindow,
             focused_window_notified: true,
-            focus_change_epoch: 0,
+            document_focus_changes: HashMap::new(),
             page_network_policy,
             active_subresource_requests: 0,
             pending_subresource_fetches: HashMap::new(),
