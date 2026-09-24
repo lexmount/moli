@@ -318,7 +318,14 @@ pub(crate) fn open_window<'s>(
         target @ (SpecialBrowsingContextTarget::Parent | SpecialBrowsingContextTarget::Top),
     ) = special_target
     {
-        match navigate_existing_browsing_context_target(scope, receiver, target, url.as_deref()) {
+        let source = entered_window_dispatch_scope(scope, unsafe { &*host_ptr });
+        match navigate_existing_browsing_context_target(
+            scope,
+            host_ptr,
+            source,
+            target,
+            url.as_deref(),
+        ) {
             Some(window) => rv.set(window.into()),
             None => rv.set(v8::null(scope).into()),
         }
@@ -328,6 +335,22 @@ pub(crate) fn open_window<'s>(
         existing_named_child_window_for_window_open(scope, host_ptr, &parsed.target_name)
         && !suppress_opener
     {
+        let host = unsafe { &*host_ptr };
+        let source = entered_window_dispatch_scope(scope, host);
+        if url
+            .as_deref()
+            .and_then(|url| Url::parse(url).ok())
+            .is_some_and(|url| {
+                host.blocks_ancestor_navigation(
+                    source,
+                    OwnerDispatchScope::Child(target_handle),
+                    &url,
+                )
+            })
+        {
+            rv.set(v8::null(scope).into());
+            return;
+        }
         let opener_child_handle = window_receiver_child_handle(scope, entered_window);
         let opener_endpoint = opener_child_handle
             .map(PendingWindowMessageEndpoint::ChildWindow)
@@ -351,6 +374,17 @@ pub(crate) fn open_window<'s>(
     }
     let host = unsafe { &mut *host_ptr };
     let source_scope = entered_window_dispatch_scope(scope, host);
+    if let Some(popup_id) = host.named_lightweight_popup_id(&parsed.target_name)
+        && let Some(destination) = url.as_deref().and_then(|url| Url::parse(url).ok())
+        && host.blocks_ancestor_navigation(
+            source_scope,
+            OwnerDispatchScope::LightweightPopup(popup_id),
+            &destination,
+        )
+    {
+        rv.set(v8::null(scope).into());
+        return;
+    }
     let user_gesture = host.scope_has_transient_user_activation(source_scope);
     // Only a newly selected browsing context defaults an omitted URL to
     // about:blank. Reusing a target must preserve its current document and any
