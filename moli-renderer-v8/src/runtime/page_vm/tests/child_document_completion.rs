@@ -842,6 +842,7 @@ raceFrame.contentWindow.addEventListener("pagehide", () => {{
   raceFrame.srcdoc = "<p id='pagehide-winner'>pagehide winner</p>";
 }});
 raceFrame.src = {target_url:?};
+raceFrame.removeAttribute("srcdoc");
 "#
         ))?;
         run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
