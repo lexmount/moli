@@ -65,6 +65,9 @@ struct LocationNavigationOptions<'s> {
     dispatch_child_navigate_event_for_all_kinds: bool,
     force_exact_same_document_navigation: bool,
     explicit_initiator_url: Option<url::Url>,
+    download_source_document: Option<crate::document_runtime::DomHandle>,
+    hyperlink_source_can_access_target: Option<bool>,
+    named_hyperlink_popup: Option<crate::native_bridge::element::NamedHyperlinkPopup>,
 }
 
 pub(crate) fn resolve_cross_window_location_target(
@@ -82,6 +85,39 @@ pub(crate) fn resolve_cross_window_location_target(
     super::window_runtime::parse_entered_window_api_url(scope, unsafe { &*host }, raw)
         .ok()
         .map(|url| url.to_string())
+}
+
+pub(crate) struct HyperlinkNavigationOptions {
+    pub(crate) source_document: crate::document_runtime::DomHandle,
+    pub(crate) user_initiated: bool,
+    pub(crate) source_can_access_target: bool,
+    pub(crate) initiator_url: url::Url,
+    pub(crate) named_popup: Option<crate::native_bridge::element::NamedHyperlinkPopup>,
+}
+
+pub(crate) fn navigate_location_object_for_hyperlink<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    location: v8::Local<'s, v8::Object>,
+    href: &str,
+    source_element: v8::Local<'s, v8::Object>,
+    options: HyperlinkNavigationOptions,
+) {
+    navigate_location_object_with_options(
+        scope,
+        location,
+        LocationNavigationKind::Assign,
+        Some(href.to_owned()),
+        LocationNavigationOptions {
+            source_element: Some(source_element),
+            download_source_document: Some(options.source_document),
+            user_initiated: options.user_initiated,
+            hyperlink_source_can_access_target: Some(options.source_can_access_target),
+            force_exact_same_document_navigation: true,
+            explicit_initiator_url: Some(options.initiator_url),
+            named_hyperlink_popup: options.named_popup,
+            ..LocationNavigationOptions::default()
+        },
+    );
 }
 
 pub(crate) fn navigate_location_object<'s>(
@@ -251,6 +287,8 @@ pub(crate) fn queue_related_popup_navigation<'s>(
         kind,
         navigate_event,
         Some(navigation_source),
+        false,
+        None,
     );
 }
 
@@ -422,6 +460,9 @@ fn navigate_location_object_with_options<'s>(
         dispatch_child_navigate_event_for_all_kinds,
         force_exact_same_document_navigation,
         explicit_initiator_url,
+        download_source_document,
+        hyperlink_source_can_access_target,
+        named_hyperlink_popup,
     } = options;
     // The Location setters and methods return before URL parsing when their
     // relevant Document is null, including when argument conversion removed it.
@@ -441,6 +482,8 @@ fn navigate_location_object_with_options<'s>(
         }
     }
     let location = window_location_for_holder(scope, owner).unwrap_or(location);
+    let event_source_element =
+        source_element.filter(|_| hyperlink_source_can_access_target != Some(false));
     let current_href = location_href_slot(scope, location).unwrap_or_default();
     let current_url = url::Url::parse(&current_href).ok();
     let raw_target_is_fragment_only = raw_target
@@ -466,7 +509,15 @@ fn navigate_location_object_with_options<'s>(
     // Entering the destination realm must not turn it into the initiator.
     // Freeze the incumbent Document before navigation events can run script.
     let navigation_source =
-        if matches!(kind, LocationNavigationKind::Reload) && resolved.scheme() != "file" {
+        if let Some(document) = download_source_document
+            && resolved.scheme() == "file"
+        {
+            context_host_ptr_for_navigation_owner(scope, owner).and_then(|host_ptr| {
+                let host = unsafe { &*host_ptr };
+                let source = host.owner_dispatch_scope_for_node(document)?;
+                host.local_file_navigation_source(source)
+            })
+        } else if matches!(kind, LocationNavigationKind::Reload) && resolved.scheme() != "file" {
             None
         } else {
             capture_location_navigation_source(scope, owner, &resolved)
@@ -607,7 +658,7 @@ fn navigate_location_object_with_options<'s>(
                 None,
                 None,
                 None,
-                source_element,
+                event_source_element,
             )
         });
         if navigate_outcome
@@ -638,9 +689,9 @@ fn navigate_location_object_with_options<'s>(
         {
             return;
         }
-        // Hyperlink fragment activation runs after navigate accepts it.
-        // Intercepted navigation controls its own scroll timing.
-        if source_element.is_some()
+        // Preserve synchronous fragment activation only after the navigate event
+        // accepts it. Intercepted navigation owns its scroll timing separately.
+        if hyperlink_source_can_access_target.is_some()
             && runtime_window_is_global(scope, owner)
             && !navigate_outcome
                 .as_ref()
@@ -798,8 +849,12 @@ fn navigate_location_object_with_options<'s>(
         && resolved.scheme() == "javascript"
     {
         if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-            let _ = unsafe { &mut *host_ptr }
-                .navigate_lightweight_popup_window_to_url(scope, popup_id, resolved, kind);
+            if let Some(popup) = named_hyperlink_popup {
+                popup.navigate(scope, host_ptr, resolved.as_str());
+            } else {
+                let _ = unsafe { &mut *host_ptr }
+                    .navigate_lightweight_popup_window_to_url(scope, popup_id, resolved, kind);
+            }
         }
         return;
     }
@@ -834,6 +889,7 @@ fn navigate_location_object_with_options<'s>(
         };
         if (matches!(kind, LocationNavigationKind::Assign)
             || dispatch_child_navigate_event_for_all_kinds)
+            && hyperlink_source_can_access_target != Some(false)
             && !is_javascript_url
             && let Some(window) = window_for_child_cross_document_location_navigation(scope, owner)
             && !dispatch_cross_document_navigation_navigate_event_for_window_with_type_and_form_data(
@@ -845,7 +901,7 @@ fn navigate_location_object_with_options<'s>(
                     LocationNavigationKind::Replace => "replace",
                     LocationNavigationKind::Reload => "reload",
                 },
-                source_element,
+                event_source_element,
                 user_initiated,
                 None,
                 None,
@@ -857,17 +913,17 @@ fn navigate_location_object_with_options<'s>(
             let host = unsafe { &mut *host_ptr };
             let initiator_url =
                 explicit_initiator_url.or_else(|| location_navigation_initiator_url(scope, host));
-            if let Some(initiator) = file_source {
+            let queued = if let Some(initiator) = file_source {
                 host.queue_child_file_navigation_without_seed_update(
                     scope, handle, resolved, initiator,
-                );
+                )
             } else if is_javascript_url {
                 host.queue_child_browsing_context_navigation_without_seed_update(
                     scope,
                     handle,
                     resolved.as_str(),
                     initiator_url,
-                );
+                )
             } else {
                 // A cross-document navigation only prepares the next history
                 // entry. The old Document's Location, history state and entry
@@ -881,13 +937,28 @@ fn navigate_location_object_with_options<'s>(
                         resolved.as_str(),
                         entry_seed,
                         initiator_url,
-                    );
+                    )
+                } else {
+                    false
                 }
+            };
+            if queued && let Some(document) = download_source_document {
+                host.set_pending_child_navigation_download_source(handle, document);
             }
         }
         return;
     }
 
+    let browser_owned_hyperlink = hyperlink_source_can_access_target.is_some() && !exact_same_href;
+    let navigate_event = (hyperlink_source_can_access_target != Some(false)).then(|| {
+        LocationNavigateEvent {
+            source_element: event_source_element,
+            user_initiated,
+            can_intercept: current_url.as_ref().is_some_and(|current| {
+                super::history_mutation::document_can_have_url_rewritten(current, &resolved)
+            }),
+        }
+    });
     navigate_top_level_cross_document_location(
         scope,
         owner,
@@ -895,12 +966,10 @@ fn navigate_location_object_with_options<'s>(
         &current_href,
         resolved,
         kind,
-        Some(LocationNavigateEvent {
-            source_element,
-            user_initiated,
-            can_intercept: true,
-        }),
+        navigate_event,
         navigation_source,
+        browser_owned_hyperlink,
+        named_hyperlink_popup,
     );
 }
 
@@ -919,6 +988,8 @@ fn navigate_top_level_cross_document_location<'s>(
     kind: LocationNavigationKind,
     navigate_event: Option<LocationNavigateEvent<'s>>,
     navigation_source: Option<LocationNavigationSource>,
+    browser_owned_hyperlink: bool,
+    named_hyperlink_popup: Option<crate::native_bridge::element::NamedHyperlinkPopup>,
 ) {
     let popup_id = crate::native_bridge::lightweight_popup_id_from_window(scope, owner);
     if let Some(event) = navigate_event
@@ -991,13 +1062,18 @@ fn navigate_top_level_cross_document_location<'s>(
 
     if let Some(popup_id) = popup_id {
         if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-            let _ = unsafe { &mut *host_ptr }
-                .navigate_lightweight_popup_window_to_url(scope, popup_id, resolved, kind);
+            if let Some(popup) = named_hyperlink_popup {
+                popup.navigate(scope, host_ptr, resolved.as_str());
+            } else {
+                let _ = unsafe { &mut *host_ptr }
+                    .navigate_lightweight_popup_window_to_url(scope, popup_id, resolved, kind);
+            }
         }
         return;
     }
 
-    if let Some(location) = location
+    if !browser_owned_hyperlink
+        && let Some(location) = location
         && resolved.scheme() != "javascript"
     {
         sync_location_object(scope, location, resolved.as_str());
@@ -1006,7 +1082,11 @@ fn navigate_top_level_cross_document_location<'s>(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let entry_seed = history_entry_seed_for_location_kind(scope, owner, &resolved, kind);
+    let entry_seed = if browser_owned_hyperlink {
+        None
+    } else {
+        history_entry_seed_for_location_kind(scope, owner, &resolved, kind)
+    };
     unsafe { &mut *host_ptr }.record_pending_location_navigation_with_kind(
         resolved,
         entry_seed,
@@ -1212,6 +1292,7 @@ pub(crate) fn dispatch_top_level_navigation_event_with_source_element<'s>(
     can_intercept: bool,
     user_initiated: bool,
     download_request: Option<&str>,
+    form_data: Option<v8::Local<'s, v8::Value>>,
 ) -> bool {
     let Some(navigation) = super::navigation_window::window_navigation_for_holder(scope, owner)
     else {
@@ -1225,7 +1306,7 @@ pub(crate) fn dispatch_top_level_navigation_event_with_source_element<'s>(
     cancel_pending_precommit_history_traversal(scope, navigation);
     cancel_active_intercepted_same_document_navigation(scope, navigation);
     cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
-    let outcome = dispatch_navigation_navigate_event_with_outcome(
+    let outcome = dispatch_navigation_navigate_event_with_form_data_and_outcome(
         scope,
         navigation,
         href,
@@ -1237,6 +1318,7 @@ pub(crate) fn dispatch_top_level_navigation_event_with_source_element<'s>(
         download_request,
         None,
         None,
+        form_data,
         source_element,
     );
     if outcome.abort_error.is_some() {
