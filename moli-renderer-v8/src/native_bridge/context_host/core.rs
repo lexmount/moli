@@ -309,14 +309,6 @@ impl PageScriptHost {
             .remove(&popover)
             .flatten()
     }
-
-    pub(crate) fn focus_change_epoch(&self) -> u64 {
-        self.focus_change_epoch
-    }
-
-    pub(crate) fn mark_focus_changed(&mut self) {
-        self.focus_change_epoch = self.focus_change_epoch.wrapping_add(1);
-    }
 }
 
 impl PageScriptHost {
@@ -641,7 +633,7 @@ impl PageScriptHost {
             resource_network_output: Default::default(),
             focused_window: PendingWindowMessageEndpoint::TopWindow,
             focused_window_notified: true,
-            focus_change_epoch: 0,
+            document_focus_changes: HashMap::new(),
             page_network_policy,
             active_subresource_requests: 0,
             pending_subresource_fetches: HashMap::new(),
