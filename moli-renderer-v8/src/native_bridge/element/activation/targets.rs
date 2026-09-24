@@ -1,9 +1,5 @@
 use crate::{
     RendererPendingPopupActivation, RendererPendingWindowOpenEvent, RendererPopupDisposition,
-    context_bootstrap::{
-        LocationNavigationKind, dispatch_cross_document_navigation_navigate_event_for_window,
-        navigate_location_object_with_source_element, window_location_for_holder,
-    },
     document_runtime::{DocumentPolicyContainer, DomHandle},
     util::v8str,
 };
@@ -793,74 +789,6 @@ pub(in crate::native_bridge) fn navigate_named_iframe_target_from_document<'s>(
     )
 }
 
-/// Route fragment changes and exact repeats through the frame's Location.
-/// Repeating a URL without a fragment replaces the entry but loads a new document.
-fn navigate_child_to_current_url<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    frame: DomHandle,
-    target: &url::Url,
-    source_element: Option<v8::Local<'s, v8::Object>>,
-) -> bool {
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(current) = runtime.child_browsing_context_current_url(frame) else {
-        return false;
-    };
-    let kind = if &current == target {
-        LocationNavigationKind::Replace
-    } else if target.fragment().is_some() && moli_url::equal_ignoring_fragment(&current, target) {
-        LocationNavigationKind::Assign
-    } else {
-        return false;
-    };
-    let Some(window) = runtime.existing_child_browsing_context_window_wrapper(scope, frame) else {
-        return false;
-    };
-    let Some(context) = window.get_creation_context(scope) else {
-        return false;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(location) = window_location_for_holder(scope, window) else {
-        return false;
-    };
-    navigate_location_object_with_source_element(
-        scope,
-        location,
-        kind,
-        Some(target.to_string()),
-        source_element,
-    );
-    true
-}
-
-fn dispatch_iframe_navigate_event<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime: &PageScriptHost,
-    frame: DomHandle,
-    target: &url::Url,
-    source_element: Option<v8::Local<'s, v8::Object>>,
-) -> bool {
-    let same_origin = moli_url::same_origin(runtime.document_url(), target)
-        && runtime.child_browsing_context_is_same_origin_with_top(frame);
-    let same_document = runtime
-        .child_browsing_context_current_url(frame)
-        .is_some_and(|current| moli_url::equal_ignoring_fragment(&current, target));
-    if !same_origin && !same_document {
-        return true;
-    }
-    let Some(window) = runtime.existing_child_browsing_context_window_wrapper(scope, frame) else {
-        return true;
-    };
-    dispatch_cross_document_navigation_navigate_event_for_window(
-        scope,
-        window,
-        target.as_str(),
-        source_element,
-        false,
-        None,
-    )
-}
-
 pub(crate) fn navigate_iframe_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -869,21 +797,25 @@ pub(crate) fn navigate_iframe_target<'s>(
     source_document: Option<DomHandle>,
     source_element: Option<v8::Local<'s, v8::Object>>,
 ) -> bool {
-    let Ok(target) = url::Url::parse(resolved_url) else {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let Ok(context) = runtime.ensure_prebootstrapped_child_default_context(scope, target_iframe)
+    else {
         return false;
     };
-    if navigate_child_to_current_url(scope, runtime_ptr, target_iframe, &target, source_element) {
-        return true;
-    }
-
-    let runtime = unsafe { &mut *runtime_ptr };
-    if !dispatch_iframe_navigate_event(scope, runtime, target_iframe, &target, source_element) {
-        return true;
-    }
-    let queued = runtime.navigate_child_browsing_context_to_url(scope, target_iframe, resolved_url);
-    if queued && let Some(document) = source_document {
-        runtime.set_pending_child_navigation_download_source(target_iframe, document);
-    }
-    queued
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let window = context.global(scope);
+    let Some(location) = crate::context_bootstrap::window_location_for_holder(scope, window) else {
+        return false;
+    };
+    // The target realm owns its Location and history. The incumbent caller
+    // still determines whether a cross-document navigate event may fire.
+    crate::context_bootstrap::navigate_location_object_with_source_element(
+        scope,
+        location,
+        crate::context_bootstrap::LocationNavigationKind::Assign,
+        Some(resolved_url.to_owned()),
+        source_element,
+        source_document,
+    );
+    true
 }
-

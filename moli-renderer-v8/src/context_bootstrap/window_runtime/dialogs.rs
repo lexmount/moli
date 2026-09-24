@@ -700,6 +700,7 @@ fn navigate_window_open_self<'s>(
         LocationNavigationKind::Assign,
         Some(url.to_owned()),
         None,
+        None,
     );
     rv.set(receiver.into());
 }
@@ -726,8 +727,12 @@ fn existing_named_child_window_for_window_open<'s>(
         .or_else(|| {
             host.child_browsing_context_handle_by_name_for_navigation(scope, target_name)
         })?;
-    let window = host.child_browsing_context_window_wrapper(scope, handle)?;
-    Some((handle, window))
+    // Selecting a navigable does not authorize reading or rebinding its
+    // WindowProxy from the caller's realm.
+    let context = host
+        .ensure_prebootstrapped_child_default_context(scope, handle)
+        .ok()?;
+    Some((handle, context.global(scope)))
 }
 
 fn open_dialog(
