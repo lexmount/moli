@@ -74,6 +74,8 @@ impl PageScriptHost {
         );
         self.session_histories
             .detach(super::super::OwnerDispatchScope::Child(handle));
+        self.history_update_limits
+            .remove(super::super::OwnerDispatchScope::Child(handle));
         let entry = self.child_browsing_contexts.shift_remove(&handle)?;
         self.document_layout_state
             .borrow_mut()
