@@ -17,10 +17,10 @@ use crate::{
         finish_cross_document_navigation_for_window, history_entry_seed_for_location_kind,
         initialize_simple_event_target, install_navigation_bootstrap_entry_for_holder,
         install_simple_window_event_handlers, install_storage_aliases_for_window,
-        install_window_location_history_navigation_runtime_state, scoped_indexed_db_factory,
-        should_dispatch_hash_change, sync_document_location_runtime_state_from_window,
-        sync_window_location_history_navigation_runtime_surface,
-        sync_window_location_runtime_state, web_storage_area_key_for_storage_key,
+        install_window_location_history_navigation_runtime_state, navigation_unload_event_active,
+        scoped_indexed_db_factory, should_dispatch_hash_change, sync_document_location_runtime_state_from_window,
+        sync_window_location_history_navigation_runtime_surface, sync_window_location_runtime_state,
+        web_storage_area_key_for_storage_key,
     },
     document_runtime::{DocumentPolicyContainer, DocumentSandboxPolicy, DomHandle},
     host::HostTimerOwner,
@@ -59,6 +59,7 @@ use url::Url;
 
 mod document_stream;
 mod event_handlers;
+mod lifecycle;
 use document_stream::{PopupDocumentStream, PopupStreamScriptMode};
 use event_handlers::{
     PopupWindowContentEventHandlers, clear_lightweight_popup_window_document_event_state,
@@ -500,6 +501,19 @@ pub(crate) struct OpenedLightweightPopup<'scope> {
     pub(crate) popup_id: u64,
     pub(crate) created_new_browsing_context: bool,
     pub(crate) document_response: Option<crate::runtime::RendererAuxiliaryDocumentResponse>,
+}
+
+impl<'scope> OpenedLightweightPopup<'scope> {
+    pub(crate) fn allows_navigation_activation(
+        &self,
+        scope: &mut v8::PinScope<'scope, '_>,
+        host: &PageScriptHost,
+    ) -> bool {
+        // An ignored native navigation must not escape through the separate
+        // browser/CDP target activation route with its rejected URL.
+        host.lightweight_popup_is_open(self.popup_id)
+            && !navigation_unload_event_active(scope, self.window)
+    }
 }
 
 fn inherit_lightweight_popup_opener_sandbox(
@@ -1264,6 +1278,9 @@ impl PageScriptHost {
         let parsed_url = Url::parse(href).ok()?;
         let initial_base_url = lightweight_popup_initial_base_url(&parsed_url, creator_base_url);
         let window = self.lightweight_popup_window(scope, popup_id)?;
+        if navigation_unload_event_active(scope, window) {
+            return Some(window);
+        }
         let mut navigation_state =
             LightweightPopupDocumentState::new(initial_base_url, creator_policy_container);
         let opener_sandbox_policy = self
@@ -1293,6 +1310,9 @@ impl PageScriptHost {
             self.queue_lightweight_popup_javascript_url_task(scope, navigation_task, source);
             return Some(window);
         }
+        if !self.check_lightweight_popup_navigation_beforeunload(scope, navigation_task) {
+            return Some(window);
+        }
         let document_owner = navigation_task.document_owner();
         let history = history_entry_seed_for_location_kind(
             scope,
@@ -1303,6 +1323,10 @@ impl PageScriptHost {
         .map(PendingLightweightPopupHistory::Navigation)
         .unwrap_or(PendingLightweightPopupHistory::Initial);
         let queue_synthetic_load = if moli_url::is_about_blank(&target_url) {
+            self.dispatch_lightweight_popup_document_unload(scope, popup_id);
+            if !self.lightweight_popup_navigation_attempt_is_current(navigation_task) {
+                return Some(window);
+            }
             let storage_scope = self.lightweight_popup_storage_scope_for_initiated_navigation(
                 scope,
                 opener,
@@ -1961,6 +1985,9 @@ impl PageScriptHost {
         let Some(window) = self.lightweight_popup_window(scope, popup_id) else {
             return false;
         };
+        if navigation_unload_event_active(scope, window) {
+            return true;
+        }
         let kind = lightweight_popup_effective_navigation_kind(
             self.lightweight_popup_current_document_is_initial_empty(popup_id),
             kind,
@@ -2031,8 +2058,15 @@ impl PageScriptHost {
         ) else {
             return false;
         };
+        if !self.check_lightweight_popup_navigation_beforeunload(scope, navigation_task) {
+            return false;
+        }
         let document_owner = navigation_task.document_owner();
         if moli_url::is_about_blank(&target_url) {
+            self.dispatch_lightweight_popup_document_unload(scope, popup_id);
+            if !self.lightweight_popup_navigation_attempt_is_current(navigation_task) {
+                return false;
+            }
             navigation_state.reset_for_empty_document(target_url.clone());
             let inherited_origin = self
                 .window_access_origin_for_dispatch_scope(self.entered_owner_dispatch_scope(scope));
@@ -2151,15 +2185,20 @@ impl PageScriptHost {
         ) else {
             return false;
         };
+        if !matches!(history, PendingLightweightPopupHistory::Traversal(_))
+            && !self.check_lightweight_popup_navigation_beforeunload(scope, navigation_task)
+        {
+            return false;
+        }
         let document_owner = navigation_task.document_owner();
         let document_referrer = navigation_state.policy_container.document_referrer.clone();
         if moli_url::is_about_blank(&target_url) {
             if matches!(history, PendingLightweightPopupHistory::Traversal(_)) {
                 finish_cross_document_navigation_for_window(scope, window, target_url.as_str());
-                self.dispatch_lightweight_popup_document_unload(scope, popup_id);
-                if !self.lightweight_popup_navigation_attempt_is_current(navigation_task) {
-                    return false;
-                }
+            }
+            self.dispatch_lightweight_popup_document_unload(scope, popup_id);
+            if !self.lightweight_popup_navigation_attempt_is_current(navigation_task) {
+                return false;
             }
             navigation_state.reset_for_empty_document(target_url.clone());
             if !self.commit_lightweight_popup_document(
@@ -3064,10 +3103,15 @@ impl PageScriptHost {
                         window,
                         pending.target_url.as_str(),
                     );
-                    self.dispatch_lightweight_popup_document_unload(scope, popup_id);
-                    if !self.lightweight_popup_navigation_attempt_is_current(task) {
-                        return PopupDocumentLoadApplication::NotApplied;
-                    }
+                }
+                if self.dispatch_lightweight_popup_document_unload(scope, popup_id) {
+                    body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
+                }
+                if !self.lightweight_popup_navigation_attempt_is_current(task) {
+                    return PopupDocumentLoadApplication::Applied {
+                        body_activity,
+                        parser_completion: None,
+                    };
                 }
                 let mut loaded = resource.fetch_result.into_response();
                 let opener_sandbox = self
@@ -3466,30 +3510,6 @@ impl PageScriptHost {
         self.restore_window_message_source_scope(previous_message_source);
         restore_lightweight_popup_event_dispatch(popup_scope, previous);
         Some(result)
-    }
-
-    pub(crate) fn dispatch_lightweight_popup_document_unload(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        popup_id: u64,
-    ) {
-        let Some(document) = self.lightweight_popup_document_record_mut(popup_id) else {
-            return;
-        };
-        if document.unload_events_dispatched {
-            return;
-        }
-        // Mark before entering author callbacks: pagehide can call close(),
-        // whose queued destruction must not unload this Document a second time.
-        document.unload_events_dispatched = true;
-        let owner = document.owner;
-        let Some(window) = self.lightweight_popup_window(scope, popup_id) else {
-            return;
-        };
-        dispatch_pagehide_for_runtime_owner(scope, window);
-        if self.lightweight_popup_document_owner_is_current(owner) {
-            dispatch_unload_for_runtime_owner(scope, window);
-        }
     }
 
     pub(crate) fn dispatch_lightweight_popup_load_event(
@@ -5507,7 +5527,7 @@ fn lightweight_popup_close_callback<'s>(
     if !host.begin_lightweight_popup_close(popup_id) {
         return;
     }
-    dispatch_beforeunload_for_runtime_owner(scope, window);
+    host.dispatch_lightweight_popup_tree_beforeunload(scope, popup_id);
     set_object_slot(
         scope,
         window,
