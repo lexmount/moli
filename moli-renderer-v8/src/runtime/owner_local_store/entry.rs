@@ -441,7 +441,7 @@ impl LivePageEntry {
     pub(in crate::runtime) fn queue_navigation_follow_step(
         &mut self,
     ) -> Option<crate::page_task_queue::LocationNavigationKey> {
-        let key = self.pending_location_navigation_key()?;
+        let key = self.navigation_follow_key()?;
         self.cancel_location_navigation();
         self.renderer_navigation_follow = RendererNavigationFollowState::Queued {
             handoff: key.handoff,
@@ -451,6 +451,25 @@ impl LivePageEntry {
 
     pub(in crate::runtime) fn start_navigation_follow_step(&mut self) {
         self.renderer_navigation_follow = RendererNavigationFollowState::Following;
+    }
+
+    // Only the standalone adapter waits for a planned form submission.
+    // The scheduler still sees no pending request until the form task runs.
+    pub(in crate::runtime) fn navigation_follow_key(
+        &self,
+    ) -> Option<crate::page_task_queue::LocationNavigationKey> {
+        self.pending_location_navigation_key().or_else(|| {
+            if self.top_level_navigation_dispatch
+                != RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter
+            {
+                return None;
+            }
+            let vm = self.active_page_vm()?;
+            Some(crate::page_task_queue::LocationNavigationKey {
+                document: vm.document_lifecycle.identity(),
+                handoff: vm.vm().planned_top_level_form_handoff()?,
+            })
+        })
     }
 
     pub(in crate::runtime) fn pending_location_navigation_key(

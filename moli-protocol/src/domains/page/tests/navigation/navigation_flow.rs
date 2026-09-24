@@ -716,14 +716,10 @@ async fn renderer_location_reload_keeps_browser_navigation_headers() {
         take_response_by_id(&mut ctx, 20_111)["result"]["result"]["value"],
         json!("reload requested")
     );
-    // The evaluation reply can precede the scheduler turn that starts the load.
-    let headers = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        ctx.drive_owned_wait(request_rx.recv()),
-    )
-    .await
-    .expect("renderer reload should reach the server")
-    .expect("renderer reload request headers");
+    let headers = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx.recv())
+        .await
+        .expect("renderer reload should reach the server")
+        .expect("renderer reload request headers");
     let value = |name: &'static str| {
         headers
             .get(name)
@@ -871,6 +867,18 @@ async fn renderer_top_level_form_post_preserves_request_through_document_commit(
     let evaluation = take_response_by_id(&mut ctx, 20_202);
     assert_eq!(evaluation["result"]["result"]["value"], json!("submitted"));
 
+    wait_until_message(
+        &mut ctx,
+        "SID-POST",
+        "top-level POST Network request",
+        |message| {
+            message["method"] == json!("Network.requestWillBeSent")
+                && message["params"]["request"]["url"]
+                    == json!(format!("http://{addr}/submit?existing=1"))
+        },
+    )
+    .await;
+
     let (content_type, request_body) = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         ctx.drive_owned_wait(request_rx.recv()),
@@ -884,17 +892,6 @@ async fn renderer_top_level_form_post_preserves_request_through_document_commit(
     );
     assert_eq!(request_body, b"a+b=c%2Bd");
 
-    wait_until_message(
-        &mut ctx,
-        "SID-POST",
-        "top-level POST Network request",
-        |message| {
-            message["method"] == json!("Network.requestWillBeSent")
-                && message["params"]["request"]["url"]
-                    == json!(format!("http://{addr}/submit?existing=1"))
-        },
-    )
-    .await;
     let post_request = ctx
         .sent
         .iter()
