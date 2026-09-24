@@ -182,6 +182,7 @@ pub(crate) use mouse_click::common_flat_tree_ancestor;
 #[cfg(feature = "devtools")]
 pub(crate) use mouse_click::{HoverSample, MouseReleaseFollowUp};
 mod navigation;
+mod navigation_permissions;
 mod navigator_overrides;
 mod permissions;
 mod pointer_capture;
