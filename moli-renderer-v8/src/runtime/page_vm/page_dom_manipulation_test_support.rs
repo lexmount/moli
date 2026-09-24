@@ -28,6 +28,7 @@ pub(crate) enum PageDomManipulationTestFamily {
     ImageDecode,
     PopupDocumentLifecycle,
     ConnectedStyleEvent,
+    FormNavigation,
     TextTrackDefaultMode,
     TextTrackLoad,
     ViewTransitionUpdate,
@@ -79,6 +80,9 @@ impl PageDomManipulationTestFamily {
             ) | (
                 Self::ConnectedStyleEvent,
                 RendererPageDomManipulationOwner::ConnectedStyleEvent(_)
+            ) | (
+                Self::FormNavigation,
+                RendererPageDomManipulationOwner::FormNavigation(_)
             ) | (
                 Self::TextTrackDefaultMode,
                 RendererPageDomManipulationOwner::TextTrackDefaultMode(_)

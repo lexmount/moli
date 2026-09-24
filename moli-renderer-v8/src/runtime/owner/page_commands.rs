@@ -376,7 +376,8 @@ impl RendererOwnerHandle {
         capture_policy: super::RendererPageStateCapturePolicy,
     ) -> RenderRuntimeDispatchOutcome {
         if should_follow_pending_navigation
-            && entry.page_vm().vm().has_pending_location_navigation()
+            && (entry.page_vm().vm().has_pending_location_navigation()
+                || entry.has_planned_standalone_form_navigation())
         {
             return self.continue_live_page_pending_navigation(
                 token,
@@ -876,7 +877,8 @@ impl RendererOwnerHandle {
             Ok(PageVmRuntimeExpressionAwaitAdvance::Completed { payload }) => {
                 let reply = RendererPageReply::RuntimeEvaluationResult(payload);
                 if navigation_policy.follows_pending_navigation()
-                    && entry.page_vm().vm().has_pending_location_navigation()
+                    && (entry.page_vm().vm().has_pending_location_navigation()
+                        || entry.has_planned_standalone_form_navigation())
                 {
                     self.continue_live_page_pending_navigation(
                         token,
@@ -1044,10 +1046,30 @@ impl RendererOwnerHandle {
         };
         // A ready command can overtake this turn. Never take the pending
         // request belonging to the command that overtook us.
-        if expected != entry.pending_location_navigation_key() {
+        if expected != entry.navigation_follow_key() {
             return self
                 .finish_cancelled_navigation_observer(token, entry, expected, completion)
                 .await;
+        }
+        if matches!(
+            &completion,
+            LivePagePendingNavigationCompletion::ReplyWithSnapshot { .. }
+        ) && !entry.page_vm().vm().has_pending_location_navigation()
+            && entry.has_planned_standalone_form_navigation()
+        {
+            // The form's own DOM task starts navigation after evaluation
+            // finishes. Let the Page scheduler run it before taking a snapshot.
+            self.restore_live_page_entry(token, entry);
+            return RenderRuntimeDispatchOutcome::ContinueAfterPageWake {
+                turn: Box::new(RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
+                    token,
+                    expected,
+                    stage,
+                    follow_count,
+                    completion,
+                }),
+                wake_token: token,
+            };
         }
         entry.start_navigation_follow_step();
         let retire_page_on_failure = completion.retires_page_on_navigation_failure();

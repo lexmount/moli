@@ -105,8 +105,8 @@ fn constraint_validation_uses_only_unqualified_attributes() {
     );
 }
 
-#[test]
-fn submission_action_ignores_foreign_attributes_on_form_and_submitter() {
+#[tokio::test(flavor = "current_thread")]
+async fn submission_action_ignores_foreign_attributes_on_form_and_submitter() {
     for (mutation, expected) in [
         ("", "https://action-source.test/form?"),
         (
@@ -115,7 +115,7 @@ fn submission_action_ignores_foreign_attributes_on_form_and_submitter() {
         ),
         ("button.formAction = ''", "https://action-source.test/page?"),
     ] {
-        let mut vm = new_storage_html_test_vm("https://action-source.test/page");
+        let mut vm = new_storage_page_task_executor_test_vm("https://action-source.test/page");
         vm.eval(
             r#"
             const form = document.body.appendChild(document.createElement('form'));
@@ -128,6 +128,14 @@ fn submission_action_ignores_foreign_attributes_on_form_and_submitter() {
         .unwrap();
         vm.eval(mutation).unwrap();
         vm.eval("form.requestSubmit(button)").unwrap();
+        assert!(vm.take_pending_location_navigation_with_seed().is_none());
+        assert!(
+            vm.run_one_dom_manipulation_body_for_test(
+                crate::runtime::PageDomManipulationTestFamily::FormNavigation,
+            )
+            .await
+            .unwrap()
+        );
         let pending = vm
             .take_pending_location_navigation_with_seed()
             .expect("form navigation");

@@ -21,7 +21,6 @@ use super::navigation_entry_state::{
 use super::navigation_events::{
     NavigationDispatchOutcome, cancel_active_navigation_event,
     dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_data_and_intercept,
-    dispatch_navigation_navigate_event_with_form_data_and_outcome,
     dispatch_navigation_navigate_event_with_outcome, dispatch_popstate_event,
     finish_navigation_precommit, queue_hash_change_for_runtime_owner,
 };
@@ -1272,10 +1271,6 @@ fn begin_top_level_navigation<'s>(
             finish_navigation_precommit(scope, event);
         }
         if outcome.intercepted {
-            // FormData submissions handle interception in the Navigation API.
-            if event.form_data.is_some() {
-                return false;
-            }
             commit_intercepted_location_navigation(
                 scope,
                 navigation,

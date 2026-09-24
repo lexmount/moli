@@ -50,6 +50,8 @@ mod events;
 pub(crate) mod exposed_interfaces;
 mod file_api;
 mod form_data_runtime;
+mod form_navigation;
+pub(crate) use self::form_navigation::FormNavigationHistory;
 mod history_mutation;
 mod history_runtime;
 use moli_webapi::picture_in_picture;
