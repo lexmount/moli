@@ -60,7 +60,7 @@ pub(crate) fn install_window_location_history_navigation_runtime_state<'s>(
             anyhow::anyhow!("isolated History is missing its native Window history")
         })?
     } else {
-        let entries = build_history_entries_from_seed(&initial_seed);
+        let entries = build_history_entries_from_seed(scope, window, &initial_seed);
         let mut history = moli_history::WindowHistory::new(entries, initial_seed.current_index);
         set_history_activation(&mut history, initial_seed.activation.as_ref());
         std::rc::Rc::new(std::cell::RefCell::new(history))
