@@ -488,7 +488,7 @@ pub(crate) fn window_open_callback<'s>(
                 opened_popup.window,
                 parsed_features.geometry(),
             );
-        } else if url.is_none() {
+        } else if url.is_none() || !opened_popup.allows_navigation_activation(scope, host) {
             if suppress_opener {
                 rv.set(v8::null(scope).into());
             } else {
