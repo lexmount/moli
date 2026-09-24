@@ -450,6 +450,50 @@ pub(crate) fn process_post_parse_autofocus(
     true
 }
 
+pub(crate) fn reset_document_navigation_focus(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    user_initiated: bool,
+) {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(endpoint) = runtime.window_endpoint_for_document(document) else {
+        return;
+    };
+    let allowed = user_initiated
+        || runtime.window_has_transient_user_activation(endpoint.dispatch_scope())
+        || runtime
+            .document_permissions_policy_for_document_handle(document)
+            .is_some_and(|policy| policy.focus_without_user_activation_enabled());
+    if !allowed {
+        return;
+    }
+    // Navigation autofocus is a fresh search of this Document. The one-time
+    // post-parse autofocus processed flag does not apply to an intercepted navigation.
+    let focus_target = first_autofocus_delegate(runtime, document).or_else(|| {
+        runtime
+            .dom_host()
+            .document_body_handle_for_document(document)
+            .or_else(|| {
+                runtime
+                    .dom_host()
+                    .document_element_handle_for_document(document)
+            })
+    });
+    let target = focus_target.and_then(|element| focusable_area_for_element(runtime, element));
+    if let Some(target) = target {
+        update_focus(scope, runtime_ptr, Some(target));
+    } else {
+        let viewport = match endpoint {
+            PendingWindowMessageEndpoint::ChildWindow(container) => Some(container),
+            _ => None,
+        };
+        unsafe { &mut *runtime_ptr }.note_document_focused_area(document, None);
+        update_focus_with_selection(scope, runtime_ptr, viewport, FocusSelection::Preserve);
+    }
+    unsafe { &mut *runtime_ptr }.set_sequential_focus_starting_point(document, focus_target);
+}
+
 pub(super) fn run_dialog_focusing_steps(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -714,7 +758,9 @@ fn transition_focus(
     // still owns that focused element. Its element blur then runs in that Window.
     let window_before_blur =
         destination.frame_owner.is_some() && previous == destination.frame_owner;
-    runtime.mark_focus_changed();
+    if destination_handle.is_none() {
+        runtime.mark_focus_changed(previous, None);
+    }
     if window_before_blur {
         PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
         let runtime = unsafe { &*runtime_ptr };
@@ -745,7 +791,12 @@ fn transition_focus(
         if !window_before_blur {
             PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
         }
-        return unsafe { &*runtime_ptr }.is_focused_window(destination.window);
+        let runtime = unsafe { &mut *runtime_ptr };
+        let focused = runtime.is_focused_window(destination.window);
+        if focused {
+            runtime.mark_focus_changed(None, Some(frame));
+        }
+        return focused;
     }
     let Some(next) = next.filter(|&handle| {
         runtime.dom_host().owner_document_handle(handle) == destination_document
@@ -768,6 +819,7 @@ fn transition_focus(
         return false;
     }
     runtime.set_element_focus(next);
+    runtime.mark_focus_changed(None, Some(next));
     if is_text_control(runtime, next) {
         runtime.note_text_control_selection(next);
     }
@@ -920,12 +972,14 @@ pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
     }
     let runtime = unsafe { &*runtime_ptr };
     let active = runtime.active_element_handle();
+    let starting_point =
+        active.or_else(|| runtime.sequential_focus_starting_point(runtime.document_handle()));
     let order = sequential_focus_order(runtime, active);
     if order.is_empty() {
         return;
     }
     let reverse = event_boolean_property(scope, event, "shiftKey");
-    let next_handle = active
+    let next_handle = starting_point
         .and_then(|active| order.iter().position(|candidate| *candidate == active))
         .map(|index| {
             let next_index = if reverse {
@@ -936,7 +990,8 @@ pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
             order[next_index]
         })
         .or_else(|| {
-            active.and_then(|active| negative_shadow_scope_tab_target(runtime, active, reverse))
+            starting_point
+                .and_then(|active| negative_shadow_scope_tab_target(runtime, active, reverse))
         })
         .unwrap_or_else(|| order[if reverse { order.len() - 1 } else { 0 }]);
     update_focus(scope, runtime_ptr, Some(next_handle));

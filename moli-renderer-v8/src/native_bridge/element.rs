@@ -336,7 +336,7 @@ pub(crate) use focus::{
     initial_contenteditable_caret, perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
-    process_post_parse_autofocus, reset_focus_from_previous_handle, schedule_focus_blur_if_needed,
+    process_post_parse_autofocus, reset_document_navigation_focus, reset_focus_from_previous_handle, schedule_focus_blur_if_needed,
     update_focus,
 };
 pub(super) use focus::{node_blur_callback, node_focus_callback};

@@ -541,7 +541,7 @@ fn sync_detached_native_focus_for_style<'s>(
         return;
     }
     let runtime = unsafe { &mut *runtime_ptr };
-    runtime.mark_focus_changed();
+    runtime.mark_focus_changed(previous_handle, next_handle);
     if let Some(next) = next_handle {
         runtime.set_element_focus(next);
     } else {
