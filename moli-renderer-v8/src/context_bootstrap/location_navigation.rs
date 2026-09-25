@@ -138,7 +138,7 @@ pub(crate) fn navigate_location_object<'s>(
         && !context_host_ptr_for_navigation_owner(scope, owner).is_some_and(|host| {
             let host = unsafe { &*host };
             host.protocol_user_gesture_activation()
-                || host.window_has_transient_user_activation(location_navigation_initiator_scope(
+                || host.scope_has_transient_user_activation(location_navigation_initiator_scope(
                     scope, host,
                 ))
         });

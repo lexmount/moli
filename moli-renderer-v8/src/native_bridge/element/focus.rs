@@ -464,7 +464,7 @@ pub(crate) fn reset_document_navigation_focus(
         return;
     };
     let allowed = user_initiated
-        || runtime.window_has_transient_user_activation(endpoint.dispatch_scope())
+        || runtime.scope_has_transient_user_activation(endpoint.dispatch_scope())
         || runtime
             .document_permissions_policy_for_document_handle(document)
             .is_some_and(|policy| policy.focus_without_user_activation_enabled());

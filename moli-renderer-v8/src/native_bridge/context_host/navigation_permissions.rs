@@ -45,7 +45,7 @@ impl PageScriptHost {
                     && !self.window_user_activation_state(source).1
             } else {
                 !(sandbox.allows_top_navigation_by_user_activation
-                    && self.window_has_transient_user_activation(source))
+                    && self.scope_has_transient_user_activation(source))
             };
         }
         let mut accessible_ancestor = Some(target);
