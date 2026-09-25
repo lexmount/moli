@@ -213,6 +213,7 @@ impl WebStorageStore {
                 session,
             },
             mutation_subscribers: Mutex::new(Vec::new()),
+            event_recipients: Mutex::new(Vec::new()),
         }
     }
 }
