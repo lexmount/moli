@@ -945,7 +945,8 @@ impl PageScriptHost {
         let root = self
             .dom_host()
             .dom()
-            .document_element_handle_for_document(document);
+            .document_element_handle_for_document(document)
+            .unwrap_or(document);
         let owner = if let Some(frame) = member.frame {
             if self.child_browsing_context_document_handle(frame) != Some(document) {
                 return false;
@@ -954,7 +955,7 @@ impl PageScriptHost {
         } else {
             self.current_main_document_task_owner()
         };
-        member.owner == owner && Some(member.tree.source_root()) == root
+        member.owner == owner && member.tree.source_root() == root
     }
 
     pub(crate) fn published_frame_placement(
