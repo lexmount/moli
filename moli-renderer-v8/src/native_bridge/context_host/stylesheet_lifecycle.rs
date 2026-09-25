@@ -161,6 +161,13 @@ impl PageScriptHost {
                 runtime.request_main_parser_continuation_if_active();
             }
         } else {
+            if let Some((child, _)) = self.frame_owner_store
+                .current_child_document_task_target(owner.document_owner())
+                && let Some(document) = self.child_browsing_context_document_handle(child)
+                && let Some(top_document) = self.top_level_document_for_document(document)
+            {
+                self.queue_top_document_post_parse_autofocus(top_document);
+            }
             self.queue_child_parser_after_stylesheet_change(owner.document_owner());
         }
     }
