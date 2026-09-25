@@ -927,21 +927,19 @@ fn window_name_runtime_setter<'s>(
     let Some(next) = args.get(0).to_string(scope) else {
         return;
     };
-    let next = next.to_rust_string_lossy(scope);
+    let next_string = next.to_rust_string_lossy(scope);
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
         let host = unsafe { &mut *host_ptr };
         if let Some(handle) = child_context_handle_from_owner(scope, receiver) {
-            host.set_child_browsing_context_name(handle, next.clone());
+            host.set_child_browsing_context_name(handle, next_string.clone());
         } else {
             if host.browsing_context_is_closed() {
                 return;
             }
-            host.browsing_context_name().set(next.clone());
+            host.browsing_context_name().set(next_string.clone());
         }
     }
-    if let Some(value) = v8_string(scope, &next) {
-        set_private_value(scope, receiver, WINDOW_NAME_SLOT, value.into());
-    }
+    set_private_value(scope, receiver, WINDOW_NAME_SLOT, next.into());
 }
 
 fn window_status_runtime_getter<'s>(
