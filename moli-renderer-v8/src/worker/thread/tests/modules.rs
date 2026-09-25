@@ -13,7 +13,6 @@ mod runtime_errors;
 mod scheduling;
 mod service_worker_import;
 mod source_phase;
-mod specifiers;
 mod text;
 
 const WORKER_WASM_IMPORT_PM: &[u8] = &[
