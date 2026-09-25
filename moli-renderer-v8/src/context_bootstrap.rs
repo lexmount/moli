@@ -620,7 +620,7 @@ pub(crate) use self::trusted_types::{
     trusted_types_factory_getter,
 };
 pub(crate) use self::url_search_params_runtime::url_search_params_request_body;
-pub(crate) use self::web_storage::install_storage_aliases_for_window;
+pub(crate) use self::web_storage::{WebStorageEventRecipient, install_storage_aliases_for_window};
 pub(crate) use self::webassembly_runtime::{
     set_current_context_webassembly_default_prototype, webassembly_default_prototype_for_context,
 };
