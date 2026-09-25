@@ -304,7 +304,7 @@ impl PageScriptHost {
         browser_navigation_kind: BrowserNavigationRequestKind,
         source: Option<LocationNavigationSource>,
     ) {
-        self.cancel_planned_form_navigation_to(OwnerDispatchScope::Top);
+        self.cancel_planned_form_navigation_for_url(OwnerDispatchScope::Top, Some(&url));
         self.clear_pending_top_level_navigation();
         let handoff =
             handoff.unwrap_or_else(|| self.top_level_navigation_handoff_tx.next_handoff());
