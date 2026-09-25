@@ -436,8 +436,23 @@ impl ParserDomMutationConsumer for ContextDocumentParserOwner<'_, '_, '_> {
     }
 
     fn add_attrs_if_missing_for_parser(&mut self, node_id: DomHandle, attrs: Vec<Attribute>) {
-        for name in self.host.merge_parser_attributes(node_id, attrs) {
-            self.host.update_inline_handler(node_id, &name);
+        let handlers = self
+            .host
+            .dom_host()
+            .is_connected(node_id)
+            .then(|| {
+                crate::native_bridge::element::ParserAddedEventHandlers::capture(
+                    self.host.dom_host(),
+                    node_id,
+                    &attrs,
+                )
+            })
+            .flatten();
+        self.host
+            .dom_host_mut()
+            .add_attrs_if_missing_for_parser(node_id, attrs);
+        if let Some(handlers) = handlers {
+            handlers.initialize(self.scope, self.host);
         }
     }
 
