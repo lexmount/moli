@@ -79,8 +79,8 @@ pub(crate) use context_host::DetachedChildBrowsingContextDocumentSnapshot;
 #[cfg(test)]
 pub(crate) use context_host::install_isolated_window_world_for_context;
 pub(crate) use context_host::{
-    DocumentExecutionContext, ImageDecodeRequestId, IsolatedWindowWorld, IsolatedWindowWorldId,
-    PrebootstrappedChildDefaultContext, RuntimeObservableContextToken, WindowEventAccess,
+    DocumentExecutionContext, ImageDecodeRequestId, IsolatedWindowWorld,
+    PrebootstrappedChildDefaultContext, RuntimeObservableContextToken, WindowEventAccess, WindowSecurityOrigin,
     cross_origin_lightweight_popup_id, current_runtime_observable_context_token,
     defer_active_lightweight_popup_restore, enter_active_lightweight_popup_scope,
     enter_top_level_lightweight_popup_scope, install_child_window_proxy_access_check_handlers,
