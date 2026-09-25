@@ -1128,63 +1128,102 @@ pub(crate) fn target_origin_matches(
 pub(super) fn window_scroll_to_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    scroll_window_from_script(scope, &args, false);
-    rv.set_undefined();
+    window_scroll_callback(scope, args, rv, false);
 }
 
 pub(super) fn window_scroll_by_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    scroll_window_from_script(scope, &args, true);
-    rv.set_undefined();
+    window_scroll_callback(scope, args, rv, true);
 }
 
-fn scroll_window_from_script<'s>(
+fn window_scroll_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
     relative: bool,
 ) {
-    let Some(receiver_context) = args.this().get_creation_context(scope) else {
-        return;
-    };
-    let Some(coordinates) = crate::scroll_options::coordinates(scope, args) else {
-        return;
-    };
-    // Resolve offsets, bounds and scroll events against the same Window.
-    let scope = &mut v8::ContextScope::new(scope, receiver_context);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let runtime = unsafe { &*host_ptr };
-    let (document, root) = window_scroll_target(scope, runtime);
-    let global = scope.get_current_context().global(scope);
-    let resolve = || {
-        let (left, top) = window_scroll_position(scope, global);
-        coordinates.resolve(left, top, relative)
+    let receiver = crate::native_bridge::WindowOperationReceiver::capture_after_access_check(
+        scope,
+        args.this(),
+        unsafe { &*host_ptr },
+    );
+    // Conversion runs in the function's realm, before entering the receiver's
+    // Window. A getter can scroll, remove or navigate that Window.
+    let Some(options) = crate::scroll_options::try_coordinates(scope, &args)
+        .map_err(|error| webidl::throw_error(scope, &error))
+        .ok()
+    else {
+        return;
     };
-    // Compare and publish the applied position so a request past an edge
-    // can't schedule another scroll event at the same offset.
-    let (x, y) = if runtime.layout_policy().uses_real_layout() {
-        let Some(root) = root else { return };
-        match clamp_scroll_position(runtime, root, resolve) {
-            Ok(Some(position)) => position,
-            Ok(None) => return,
-            Err(error) => {
-                let operation = if relative { "scrollBy" } else { "scrollTo" };
-                throw_scroll_layout_error(scope, operation, error);
-                return;
-            }
-        }
+    let promise = if let Some(binding) = receiver.resolve_live_binding(unsafe { &*host_ptr }) {
+        binding
+            .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
+                let runtime = unsafe { &*host_ptr };
+                let (document, root) = window_scroll_target(scope, runtime);
+                let mut resolve = || {
+                    let (current_x, current_y) = current_window_scroll_position(scope);
+                    options.resolve(current_x, current_y, relative)
+                };
+                // Compare and publish the applied position so a request past an edge
+                // can't schedule another scroll event at the same offset.
+                let (x, y) = if runtime.layout_policy().uses_real_layout() {
+                    let Some(root) = root else {
+                        return resolved_scroll_promise(scope);
+                    };
+                    match clamp_scroll_position(runtime, root, &mut resolve) {
+                        Ok(Some(position)) => position,
+                        // A lightweight popup can have a live Window and root before
+                        // its first snapshot. Keep its own offsets until measurable.
+                        Ok(None)
+                            if matches!(
+                                dispatch_scope,
+                                OwnerDispatchScope::LightweightPopup(_)
+                            ) =>
+                        {
+                            let (x, y) = resolve();
+                            (x.max(0.0), y.max(0.0))
+                        }
+                        Ok(None) => return resolved_scroll_promise(scope),
+                        Err(error) => {
+                            let operation = if relative { "scrollBy" } else { "scrollTo" };
+                            throw_scroll_layout_error(scope, operation, error);
+                            return None;
+                        }
+                    }
+                } else {
+                    // Mock has no measured scroll range and stores synthetic offsets.
+                    let (x, y) = resolve();
+                    (x.max(0.0), y.max(0.0))
+                };
+                apply_window_scroll(scope, host_ptr, document, root, x, y);
+                resolved_scroll_promise(scope)
+            })
+            .flatten()
     } else {
-        // Mock has no measured scroll range and stores synthetic offsets.
-        let (x, y) = resolve();
-        (x.max(0.0), y.max(0.0))
+        // There is no active viewport after removal or Window replacement.
+        resolved_scroll_promise(scope)
     };
-    apply_window_scroll(scope, host_ptr, document, root, x, y);
+    if let Some(promise) = promise {
+        rv.set(v8::Local::new(scope, promise).into());
+    }
+}
+
+fn resolved_scroll_promise(scope: &mut v8::PinScope<'_, '_>) -> Option<v8::Global<v8::Promise>> {
+    // Scrolling currently completes synchronously. Successful operations use
+    // the receiver's realm; the binding rejects conversion errors in the
+    // function's realm before entering the receiver.
+    let resolver = v8::PromiseResolver::new(scope)?;
+    let undefined = v8::undefined(scope);
+    resolver.resolve(scope, undefined.into())?;
+    Some(v8::Global::new(scope, resolver.get_promise(scope)))
 }
 
 fn window_scroll_target(
@@ -1227,8 +1266,8 @@ fn apply_window_scroll(
     let mut changed =
         scrolling_element.is_some_and(|handle| host.set_scroll_position(handle, x, y));
     if !host.layout_policy().is_realtime() {
-        let global = scope.get_current_context().global(scope);
-        changed |= set_scroll_position(scope, global, x, y);
+        let window = current_scroll_window(scope);
+        changed |= set_scroll_position(scope, window, x, y);
     }
     if !changed {
         return;
@@ -1253,6 +1292,21 @@ impl GetComputedStyleArgs<'_> {
             moli_selector::get_computed_style_pseudo_element,
         )
     }
+}
+
+pub(crate) fn current_window_scroll_position(scope: &mut v8::PinScope<'_, '_>) -> (f64, f64) {
+    let window = current_scroll_window(scope);
+    window_scroll_position(scope, window)
+}
+
+fn current_scroll_window<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+    // Native dispatch scopes retain the receiver's canonical Window.
+    active_lightweight_popup_id(scope)
+        .and_then(|popup_id| {
+            let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+            unsafe { &*host_ptr }.lightweight_popup_window(scope, popup_id)
+        })
+        .unwrap_or_else(|| scope.get_current_context().global(scope))
 }
 
 pub(crate) fn window_get_computed_style_callback<'s>(
