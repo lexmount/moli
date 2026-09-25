@@ -20,8 +20,6 @@ pub(crate) use clipboard::perform_clipboard_key_default_action;
 pub(in crate::native_bridge) use click::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,
 };
-#[cfg(test)]
-pub(crate) use default_action::activate_handle_via_click;
 #[cfg(feature = "ace-protocol")]
 pub(crate) use default_action::activate_handle_via_click_with_detail_and_modifiers;
 pub(crate) use default_action::activate_handle_via_keyboard;
@@ -44,3 +42,6 @@ pub(crate) use targets::{
     NamedHyperlinkPopup, SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
     navigate_iframe_target,
 };
+
+#[cfg(test)]
+pub(crate) use default_action::activate_handle_via_click;

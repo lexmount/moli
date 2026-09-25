@@ -37,6 +37,7 @@ async fn window_open_named_iframes_use_receiver_lookup_and_entry_url() {
                     const expectedFrame = {call:?} === 'borrowed-to-top' ? earlier :
                         ({selection:?} === 'self' ? source :
                          {selection:?} === 'descendant' ? nested : earlier);
+                    const expectedOpener = {call:?} === 'borrowed-to-top' ? window : child;
                     globalThis.nameReads = 0;
                     Object.defineProperty(child, 'name', {{get() {{
                         ++nameReads; throw new Error('script-visible name read');
@@ -59,10 +60,10 @@ async fn window_open_named_iframes_use_receiver_lookup_and_entry_url() {
                     vm.eval(&format!(
                         "const opened = {expression}; \
                          JSON.stringify([opened === expectedFrame.contentWindow, \
-                         nameReads])"
+                         opened.opener === expectedOpener, nameReads])"
                     ))
                     .unwrap(),
-                    "[true,0]",
+                    "[true,true,0]",
                     "{selection}, {call}, navigate={navigate}",
                 );
                 if navigate {
@@ -89,4 +90,32 @@ async fn window_open_named_iframes_use_receiver_lookup_and_entry_url() {
             }
         }
     }
+}
+
+#[test]
+fn window_open_validates_its_receiver_before_converting_arguments() {
+    let mut vm = new_storage_test_vm("https://open-receiver.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const frame = document.createElement('iframe');
+                (document.body || document.documentElement || document).appendChild(frame);
+                const child = frame.contentWindow;
+                const revoked = Proxy.revocable(child, {}); revoked.revoke();
+                let conversions = 0;
+                const arg = {toString() { ++conversions; return ''; }};
+                const errors = [];
+                for (const method of [open, child.open]) {
+                    const TypeError = method === open ? window.TypeError : child.TypeError;
+                    for (const receiver of [{}, Object.create(child), new Proxy(child, {}), revoked.proxy]) {
+                        try { method.call(receiver, arg, arg, arg); errors.push(false); }
+                        catch (error) { errors.push(error instanceof TypeError); }
+                    }
+                }
+                return JSON.stringify([errors.every(Boolean), errors.length, conversions]);
+            })()"#,
+        )
+        .unwrap(),
+        "[true,8,0]",
+    );
 }

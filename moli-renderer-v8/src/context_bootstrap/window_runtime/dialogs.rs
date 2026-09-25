@@ -12,7 +12,7 @@ use crate::{
             SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
             navigate_iframe_target,
         },
-        entered_child_window_handle, lightweight_popup_id_from_window,
+        entered_child_window_handle,
     },
     runtime::{
         RendererPendingJavaScriptDialog, RendererPendingPopupActivation,
@@ -177,19 +177,29 @@ pub(crate) fn window_const_false_callback<'s>(
 pub(crate) fn window_open_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        rv.set(v8::null(scope).into());
+        return;
+    };
+    let receiver = crate::native_bridge::WindowOperationReceiver::capture_after_access_check(
+        scope,
+        args.this(),
+        unsafe { &*host_ptr },
+    );
     let Some(parsed) = webidl::parse_args::<WindowOpenArgs>(scope, &args) else {
         return;
     };
-    open_window(scope, args.this(), parsed, rv);
+    open_window(scope, args.this(), receiver, parsed, rv);
 }
 
 /// Both Window.open and the three-argument Document.open run the window open
 /// steps. The receiver selects the target, while URLs use the entry settings.
 pub(crate) fn open_window<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
+    window: v8::Local<'s, v8::Object>,
+    receiver: crate::native_bridge::WindowOperationReceiver,
     parsed: WindowOpenArgs,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -197,9 +207,13 @@ pub(crate) fn open_window<'s>(
         rv.set(v8::null(scope).into());
         return;
     };
+    let Some(receiver) = receiver.resolve_live_binding(unsafe { &*host_ptr }) else {
+        rv.set(v8::null(scope).into());
+        return;
+    };
     let entered_window = {
         let host = unsafe { &*host_ptr };
-        window_open_entered_window(scope, host).unwrap_or(receiver)
+        window_open_entered_window(scope, host).unwrap_or(window)
     };
     let special_target = SpecialBrowsingContextTarget::parse(&parsed.target_name);
     let entered_base_url = {
@@ -243,7 +257,7 @@ pub(crate) fn open_window<'s>(
         }
     }
     if special_target == Some(SpecialBrowsingContextTarget::Current) {
-        navigate_window_open_self(scope, receiver, url.as_ref().map(Url::as_str), &mut rv);
+        navigate_window_open_self(scope, window, url.as_ref().map(Url::as_str), &mut rv);
         return;
     }
     let parsed_features = WindowOpenFeatures::parse(&parsed.features);
@@ -316,12 +330,10 @@ pub(crate) fn open_window<'s>(
         return;
     }
     if !suppress_opener
-        && let Some(receiver_scope) =
-            super::super::navigation_window::runtime_window_dispatch_scope(scope, receiver)
         && let Some((target_handle, target_window)) = existing_named_child_window_for_window_open(
             scope,
             host_ptr,
-            receiver_scope,
+            receiver.dispatch_scope(),
             &parsed.target_name,
         )
     {
@@ -341,23 +353,23 @@ pub(crate) fn open_window<'s>(
             rv.set(v8::null(scope).into());
             return;
         }
-        let opener_child_handle = window_receiver_child_handle(scope, entered_window);
-        let opener_endpoint = opener_child_handle
-            .map(PendingWindowMessageEndpoint::ChildWindow)
-            .or_else(|| {
-                lightweight_popup_id_from_window(scope, entered_window)
-                    .map(PendingWindowMessageEndpoint::LightweightPopup)
-            })
-            .unwrap_or(PendingWindowMessageEndpoint::TopWindow);
+        let opener_endpoint = match receiver.dispatch_scope() {
+            OwnerDispatchScope::Top => PendingWindowMessageEndpoint::TopWindow,
+            OwnerDispatchScope::Child(handle) => PendingWindowMessageEndpoint::ChildWindow(handle),
+            OwnerDispatchScope::LightweightPopup(id) => {
+                PendingWindowMessageEndpoint::LightweightPopup(id)
+            }
+        };
         unsafe { &mut *host_ptr }.set_child_browsing_context_opener(
             scope,
             target_handle,
             opener_endpoint,
-            entered_window,
+            window,
         );
-        if url.as_deref().is_none_or(|url| {
-            navigate_iframe_target(scope, host_ptr, target_handle, url, None, None)
-        }) {
+        if url
+            .as_deref()
+            .is_none_or(|url| navigate_iframe_target(scope, host_ptr, target_handle, url, None))
+        {
             rv.set(target_window.into());
             return;
         }
@@ -759,7 +771,11 @@ fn existing_named_child_window_for_window_open<'s>(
         return None;
     }
     let host = unsafe { &mut *host_ptr };
-    let document = host.window_document_handle_for_dispatch_scope(receiver)?;
+    let document = match receiver {
+        OwnerDispatchScope::Top => host.document_handle(),
+        OwnerDispatchScope::Child(handle) => host.child_browsing_context_document_handle(handle)?,
+        OwnerDispatchScope::LightweightPopup(id) => host.lightweight_popup_document_handle(id)?,
+    };
     // Blink searches the receiver's frame tree. URL resolution and referrer
     // still use the entry Window, which may differ for a borrowed method.
     let handle = host

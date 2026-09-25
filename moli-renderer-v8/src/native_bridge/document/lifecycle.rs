@@ -271,7 +271,12 @@ pub(in crate::native_bridge) fn node_document_open_callback<'s>(
             return;
         };
         let scope = &mut v8::ContextScope::new(scope, context);
-        crate::context_bootstrap::open_window(scope, window, parsed, rv);
+        let receiver = crate::native_bridge::WindowOperationReceiver::capture_after_access_check(
+            scope,
+            window,
+            unsafe { &*runtime_ptr },
+        );
+        crate::context_bootstrap::open_window(scope, window, receiver, parsed, rv);
         return;
     }
     if !is_html_document(unsafe { &*runtime_ptr }, handle) {
