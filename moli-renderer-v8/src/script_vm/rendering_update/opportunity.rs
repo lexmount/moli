@@ -108,7 +108,12 @@ impl ScriptVm {
                     continue;
                 }
                 invoked = true;
-                invoke_animation_frame(scope, &callback, timestamp)?;
+                invoke_animation_frame(
+                    scope,
+                    &callback,
+                    timestamp,
+                    unsafe { &*host_ptr }.layout_policy().is_realtime(),
+                )?;
             }
         }
         // Mock and Lazy share all callback phases but never force a visual
@@ -217,8 +222,15 @@ fn invoke_animation_frame(
     scope: &mut v8::PinScope<'_, '_>,
     callback: &PreparedWebIdlCallbackExecution,
     timestamp: f64,
+    realtime: bool,
 ) -> Result<()> {
-    V8ExecutionWatchdog::with_lifecycle_budget(scope, "animation frame callback", |scope| {
+    use crate::v8_execution_watchdog::V8ExecutionWatchdogKind;
+    let kind = if realtime {
+        V8ExecutionWatchdogKind::LifecycleEvent
+    } else {
+        V8ExecutionWatchdogKind::AnimationFrameCallback
+    };
+    let result = V8ExecutionWatchdog::with_budget(scope, kind, |scope| {
         let arguments = [v8::Number::new(scope, timestamp).into()];
         let receiver = v8::undefined(scope).into();
         callback.invoke_and_report(
@@ -228,6 +240,15 @@ fn invoke_animation_frame(
             receiver,
             &arguments,
         );
-        Ok(())
-    })
+    });
+    if realtime {
+        return result.map_err(|timeout| {
+            anyhow!("animation frame callback exceeded {timeout:?} and was terminated")
+        });
+    }
+    // A timed-out callback on an on-demand page must not cancel the rest of the batch.
+    if result.is_err() {
+        tracing::warn!("animation frame callback exceeded its execution deadline");
+    }
+    Ok(())
 }
