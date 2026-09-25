@@ -1618,3 +1618,125 @@ fn child_viewport_focus_is_retired_when_its_container_is_removed() {
         .expect("child viewport retirement fixture");
     assert_eq!(result, "true:true:true");
 }
+
+#[test]
+fn reentrant_focus_handlers_preserve_the_completed_transition() {
+    // These event traces also match Chromium. In particular, a temporary focus
+    // that is blurred before the handler returns does not cancel the request.
+    for (source, event_type, action, expected) in [
+        (
+            "a",
+            "blur",
+            "c.focus()",
+            "blur:a:body:b|focus:c:c:null|focusin:c:c:null|focusout:a:c:null;c",
+        ),
+        (
+            "a",
+            "blur",
+            "b.focus()",
+            "blur:a:body:b|focus:b:b:null|focusin:b:b:null|focusout:a:b:null;b",
+        ),
+        (
+            "a",
+            "blur",
+            "a.focus()",
+            "blur:a:body:b|focus:a:a:null|focusin:a:a:null|focusout:a:a:null;a",
+        ),
+        (
+            "a",
+            "blur",
+            "c.focus(); c.blur()",
+            "blur:a:body:b|focus:c:c:null|focusin:c:c:null|blur:c:body:null|focusout:c:body:null|focusout:a:body:b|focus:b:b:a|focusin:b:b:a;b",
+        ),
+        (
+            "a",
+            "blur",
+            "c.focus(); a.addEventListener('focusout', () => c.blur(), {once:true})",
+            "blur:a:body:b|focus:c:c:null|focusin:c:c:null|focusout:a:c:null|blur:c:body:null|focusout:c:body:null;body",
+        ),
+        (
+            "a",
+            "focusout",
+            "c.focus()",
+            "blur:a:body:b|focusout:a:body:b|focus:c:c:null|focusin:c:c:null;c",
+        ),
+        (
+            "a",
+            "focusout",
+            "c.focus(); c.blur()",
+            "blur:a:body:b|focusout:a:body:b|focus:c:c:null|focusin:c:c:null|blur:c:body:null|focusout:c:body:null|focus:b:b:a|focusin:b:b:a;b",
+        ),
+        (
+            "b",
+            "focus",
+            "c.focus()",
+            "blur:a:body:b|focusout:a:body:b|focus:b:b:a|blur:b:body:c|focusout:b:body:c|focus:c:c:b|focusin:c:c:b;c",
+        ),
+        (
+            "b",
+            "focus",
+            "b.blur()",
+            "blur:a:body:b|focusout:a:body:b|focus:b:b:a|blur:b:body:null|focusout:b:body:null;body",
+        ),
+        (
+            "b",
+            "focus",
+            "b.remove()",
+            "blur:a:body:b|focusout:a:body:b|focus:b:b:a|blur:b:body:null|focusout:b:body:null;body",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://focus-reentry.test/");
+        let script = r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<input id=a><input id=b><input id=c>';
+  const a = document.getElementById('a'), b = document.getElementById('b'), c = document.getElementById('c');
+  a.focus();
+  const label = node => node === body ? 'body' : node?.id ?? 'null';
+  const events = [];
+  for (const node of [a, b, c]) for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([e.type, e.target.id, label(document.activeElement), label(e.relatedTarget)].join(':')));
+  /*SOURCE*/.addEventListener(/*TYPE*/, () => { /*ACTION*/ }, {once:true});
+  b.focus();
+  return events.join('|') + ';' + label(document.activeElement);
+})()
+"#
+            .replace("/*SOURCE*/", source)
+            .replace("/*TYPE*/", &serde_json::to_string(event_type).unwrap())
+            .replace("/*ACTION*/", action);
+        assert_eq!(
+            vm.eval(&script).expect("reentrant focus fixture"),
+            expected,
+            "{source} {event_type}: {action}"
+        );
+    }
+}
+
+#[test]
+fn shadow_root_active_element_tracks_focus_event_phases() {
+    let mut vm = new_storage_test_vm("https://shadow-focus-phases.test/");
+    let result = vm.eval(r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<div id=host></div>';
+  const host = document.getElementById('host');
+  const shadow = host.attachShadow({mode:'closed'});
+  shadow.innerHTML = '<input id=a><input id=b>';
+  const a = shadow.querySelector('#a'), b = shadow.querySelector('#b');
+  a.focus();
+  const events = [];
+  for (const node of [a, b]) for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([
+      type, document.activeElement === host, shadow.activeElement?.id ?? 'null', host.matches(':focus-within')
+    ].join(':')));
+  b.focus();
+  return events.join('|');
+})()
+"#).expect("shadow focus state fixture");
+    assert_eq!(
+        result,
+        "blur:false:null:true|focusout:false:null:true|focus:true:b:true|focusin:true:b:true"
+    );
+}
