@@ -871,6 +871,8 @@ fn transition_focus(
     runtime.set_element_focus(next);
     runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
+    let _ = crate::context_bootstrap::focus_text_control_selection(scope, runtime_ptr, next);
+    let runtime = unsafe { &mut *runtime_ptr };
     if is_text_control(runtime, next) {
         runtime.note_text_control_selection(next);
     }
