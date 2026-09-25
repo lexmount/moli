@@ -113,6 +113,7 @@ mod runtime;
 mod runtime_binding_data;
 mod scheduling;
 mod script_cleanup;
+mod script_continuation;
 mod script_execution;
 mod script_execution_control;
 mod script_provenance;
