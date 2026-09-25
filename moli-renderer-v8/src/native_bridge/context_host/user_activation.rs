@@ -214,4 +214,15 @@ mod tests {
         state.notify(now + TRANSIENT_ACTIVATION_MICROS);
         assert_eq!(state.state(), (true, true));
     }
+
+    #[test]
+    fn consumption_preserves_sticky_state_until_the_next_activation() {
+        let state = WindowUserActivationState::default();
+        let deadline = moli_time::monotonic_timestamp_micros() + TRANSIENT_ACTIVATION_MICROS;
+        state.notify(deadline);
+        state.consume_transient();
+        assert_eq!(state.state(), (false, true));
+        state.notify(deadline);
+        assert_eq!(state.state(), (true, true));
+    }
 }

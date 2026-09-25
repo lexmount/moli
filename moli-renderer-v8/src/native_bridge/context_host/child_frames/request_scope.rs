@@ -945,7 +945,7 @@ impl PageScriptHost {
         if target == root {
             return policy.allows_top_navigation
                 || (policy.allows_top_navigation_by_user_activation
-                    && self.window_has_transient_user_activation(source));
+                    && self.scope_has_transient_user_activation(source));
         }
         if let (OwnerDispatchScope::Child(source), OwnerDispatchScope::Child(target)) =
             (source, target)
