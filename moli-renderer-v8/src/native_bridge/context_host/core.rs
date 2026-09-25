@@ -440,6 +440,7 @@ impl PageScriptHost {
             web_storage_store: web_storage.local_storage(),
             web_storage_areas: HashMap::new(),
             session_storage_store: web_storage.session_storage(),
+            storage_event_recipients: HashMap::new(),
             indexed_db_manager: None,
             storage_bucket_store,
             stored_document_start_scripts: Vec::new(),
@@ -862,6 +863,7 @@ impl PageScriptHost {
         );
         self.initialize_realtime_document_fonts();
         self.request_realtime_rendering_opportunity();
+        self.refresh_storage_event_recipients();
     }
 
     pub(crate) fn page_websocket_sender(
