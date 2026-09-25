@@ -200,7 +200,7 @@ fn svg_element_is_non_renderable(element: &Element) -> bool {
     // Only directly renderable SVG elements can receive focus. Definitions,
     // effects, animation and unknown elements cannot opt in with display or
     // tabindex. Source <symbol> elements are not <use> shadow-tree instances.
-    element.namespace() == "http://www.w3.org/2000/svg"
+    element.namespace() == document::SVG_NS
         && !matches!(
             element.local_name(),
             "a" | "circle"
@@ -1483,17 +1483,13 @@ fn is_interactive_sequential_focusable_descendant(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-        return false;
-    };
-    if is_disabled_form_control(runtime, handle) {
+    if !is_focusable(runtime, handle) {
         return false;
     }
-    let is_interactive_element = matches!(
-        element.local_name(),
-        "a" | "button" | "input" | "select" | "textarea"
-    );
-    let has_non_negative_tab_index = element.explicit_tab_index().is_some_and(|value| value >= 0);
+    let dom = runtime.dom_host().dom();
+    let is_interactive_element = dom.has_default_focus_behavior(handle);
+    let has_non_negative_tab_index = dom.node(handle).and_then(Node::as_element)
+        .and_then(Element::explicit_tab_index).is_some_and(|value| value >= 0);
     (is_interactive_element || has_non_negative_tab_index)
         && sequential_tab_index_without_scroll_descendant_check(runtime, handle).is_some()
 }
@@ -1511,14 +1507,13 @@ fn default_sequential_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> 
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return -1;
     };
-    if element.namespace() != "http://www.w3.org/1999/xhtml" {
-        return -1;
-    }
-    match element.local_name() {
-        "a" | "button" | "input" | "select" | "textarea" => 0,
-        _ if runtime.dom_host().dom().is_contenteditable_host(handle) => 0,
-        _ if element_is_scrollable(runtime, handle) => 0,
-        _ => -1,
+    if (runtime.dom_host().dom().has_default_focus_behavior(handle) && !element.is_html_element("dialog"))
+        || runtime.dom_host().dom().is_contenteditable_host(handle)
+        || element_is_scrollable(runtime, handle)
+    {
+        0
+    } else {
+        -1
     }
 }
 
