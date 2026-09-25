@@ -19,6 +19,7 @@ impl DocumentRuntime {
         insertion_plan: &TreeInsertionPlan<'_>,
         profile: TreeMutationSourceProfile,
     ) {
+        self.queue_autofocus_candidates_in_subtrees(insertion_plan.insertion_roots);
         match profile.source {
             TreeMutationSideEffectSource::JsDomApi => {
                 self.dispatch_tree_insertion_immediate_side_effects_after_change(
