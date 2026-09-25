@@ -76,6 +76,32 @@ pub(crate) fn install_window_location_history_navigation_runtime_state<'s>(
     Ok(())
 }
 
+pub(crate) fn reset_window_location_runtime_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+    href: &str,
+) -> Result<()> {
+    // Creating/rebinding an isolated realm must never reset the Window's
+    // shared history or its structured-clone state.
+    if window_has_shared_history(scope, window) {
+        return Ok(());
+    }
+    if let Some(location) = crate::util::get_private_object(scope, window, WINDOW_LOCATION_SLOT) {
+        if super::location_runtime::location_belongs_to_current_local_window(scope, location) {
+            return install_location_runtime_state(scope, location, href);
+        }
+        if !super::location_runtime::location_owner_has_current_realm(scope, window) {
+            return Ok(());
+        }
+    }
+    // A replacement Document must not rebind the outgoing Location. Materialize
+    // the new wrapper on demand, just as on the initial Window.
+    let url =
+        v8_string(scope, href).ok_or_else(|| anyhow::anyhow!("failed to store Location URL"))?;
+    set_private_value(scope, window, WINDOW_LOCATION_SLOT, url.into());
+    Ok(())
+}
+
 pub(crate) fn reset_window_location_history_navigation_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
@@ -86,7 +112,7 @@ pub(crate) fn reset_window_location_history_navigation_runtime_state<'s>(
     if window_has_shared_history(scope, window) {
         return Ok(());
     }
-    super::location_runtime::sync_window_location_runtime_state(scope, window, href);
+    reset_window_location_runtime_state(scope, window, href)?;
 
     if native::window_history(scope, window).is_none() {
         return install_window_location_history_navigation_runtime_state(scope, window, href);
