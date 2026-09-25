@@ -136,6 +136,15 @@ pub(crate) fn sync_global_location_runtime_state(scope: &mut v8::PinScope<'_, '_
     sync_window_location_runtime_state(scope, global, href);
 }
 
+pub(crate) fn refresh_global_location_security_origin(scope: &mut v8::PinScope<'_, '_>) {
+    let global = scope.get_current_context().global(scope);
+    let Some(location) = crate::util::get_private_object(scope, global, WINDOW_LOCATION_SLOT)
+    else {
+        return;
+    };
+    super::origin::refresh_from_current_context(scope, location);
+}
+
 pub(crate) fn sync_window_location_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
