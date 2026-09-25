@@ -568,15 +568,25 @@ fn build_page_document_layout<'host>(
                 }
                 return Ok(None);
             }
+            let owner = runtime.current_child_document_task_owner(frame);
+            let visible = viewport.css_width > 0 && viewport.css_height > 0;
             let Some(root) = runtime
                 .dom_host()
                 .dom()
                 .document_element_handle_for_document(document)
             else {
-                return Ok(None);
+                let tree = FrozenLayoutTree::empty_viewport(document, viewport);
+                feedback.embedded.insert(
+                    document,
+                    DocumentLayoutPublication::new(Some(frame), owner, tree, None, None),
+                );
+                return Ok(Some(moli_layout::EmbeddedFrameSnapshot::new(
+                    (paint.is_some() && visible).then(|| {
+                        moli_layout::PaintSnapshot::new(viewport, moli_layout::PaintColor::TRANSPARENT)
+                    }),
+                    Vec::new(),
+                )));
             };
-            let owner = runtime.current_child_document_task_owner(frame);
-            let visible = viewport.css_width > 0 && viewport.css_height > 0;
             let retain_paint = feedback.screen.is_some() && owner.is_some() && visible;
             // A zero viewport still has observable geometry.
             let child_request = if let Some(paint) = paint
