@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn focus_events_use_the_target_windows_intrinsic_realm_and_view() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus-event-view.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    materialize_single_child_default_realm_for_test(&mut vm, "focus event realm");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const child = document.querySelector('iframe').contentWindow;
+    const target = child.document.body.appendChild(child.document.createElement('button'));
+    let valid = false;
+    target.addEventListener('focus', event => {
+        valid = event instanceof child.FocusEvent && event.view === child && event.isTrusted;
+    });
+    target.focus();
+    return valid;
+})()
+"#,
+        )
+        .expect("focus event realm probe should evaluate");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn focus_callbacks_can_redirect_or_cancel_a_transition() {
     for (listener, action, expected) in [
         (
