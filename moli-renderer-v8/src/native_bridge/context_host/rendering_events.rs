@@ -251,7 +251,7 @@ impl PageScriptHost {
                 })
             }
             RenderingEvent::PostParseAutofocus => {
-                super::super::element::process_post_parse_autofocus(scope, host_ptr)
+                super::super::element::process_post_parse_autofocus(scope, host_ptr, document)
             }
             RenderingEvent::AnimationStartScan(event_target) => {
                 super::super::element::dispatch_animation_start_scan(

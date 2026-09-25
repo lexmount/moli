@@ -19,8 +19,6 @@ impl DocumentRuntime {
         insertion_plan: &TreeInsertionPlan<'_>,
         profile: TreeMutationSourceProfile,
     ) {
-        let queued_autofocus_candidate =
-            self.queue_autofocus_candidates_in_subtrees(insertion_plan.insertion_roots);
         match profile.source {
             TreeMutationSideEffectSource::JsDomApi => {
                 self.dispatch_tree_insertion_immediate_side_effects_after_change(
@@ -38,15 +36,6 @@ impl DocumentRuntime {
                     profile,
                 );
             }
-        }
-        // Parser-time candidates use the DOMContentLoaded admission. Later
-        // insertions need another rendering update, including those made
-        // while subresources still delay load or from a load listener.
-        if queued_autofocus_candidate
-            && self.dom_content_loaded_dispatched()
-            && let Some(owner) = unsafe { &*host_ptr }.current_main_document_task_owner()
-        {
-            let _ = unsafe { &mut *host_ptr }.queue_main_document_post_parse_autofocus(owner);
         }
     }
 
