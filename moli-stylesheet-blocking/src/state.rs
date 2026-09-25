@@ -809,6 +809,11 @@ impl StylesheetBlockingState {
             .copied()
     }
 
+    /// Query script blockers for a particular embedding Document.
+    pub fn has_pending_entries_matching(&self, mut includes: impl FnMut(NodeId) -> bool) -> bool {
+        self.pending_operations().any(|operation| includes(operation.node_id()))
+    }
+
     pub fn invalidate_node(&mut self, node_id: NodeId) {
         self.owner_fetches.remove(&node_id);
         self.blocking_entries.remove(&node_id);

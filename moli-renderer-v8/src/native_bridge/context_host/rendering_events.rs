@@ -327,7 +327,7 @@ impl PageScriptHost {
                 })
             }
             RenderingEvent::PostParseAutofocus => {
-                super::super::element::process_post_parse_autofocus(scope, host_ptr)
+                super::super::element::process_post_parse_autofocus(scope, host_ptr, document)
             }
             RenderingEvent::Animation { style_changed, .. } => {
                 let dispatched = super::super::animation::service::dispatch_animation_update(
