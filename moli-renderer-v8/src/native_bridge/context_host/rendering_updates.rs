@@ -50,13 +50,21 @@ impl PageScriptHost {
         if !self.main_document_task_owner_is_current(owner) {
             return PostParseAutofocusAdmission::StaleOwner;
         }
-        if !super::super::element::post_parse_autofocus_is_pending(self) {
-            return PostParseAutofocusAdmission::NotNeeded;
-        }
         let target = WindowDocumentTaskTarget::new(
             WindowDocumentOwner::Frame(owner),
             OwnerDispatchScope::Top,
         );
+        self.queue_document_post_parse_autofocus(target, self.document_handle())
+    }
+
+    pub(super) fn queue_document_post_parse_autofocus(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        document: crate::document_runtime::DomHandle,
+    ) -> PostParseAutofocusAdmission {
+        if !super::super::element::post_parse_autofocus_is_pending(self, document) {
+            return PostParseAutofocusAdmission::NotNeeded;
+        }
         if self.queue_rendering_events(target, &[RenderingEvent::PostParseAutofocus]) {
             PostParseAutofocusAdmission::Published
         } else {
