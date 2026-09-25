@@ -780,7 +780,8 @@ fn transition_focus(
     // still owns that focused element. Its element blur then runs in that Window.
     let window_before_blur =
         destination.frame_owner.is_some() && previous == destination.frame_owner;
-    if destination_handle.is_none() {
+    let previous_document = previous.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
+    if destination_handle.is_none() || previous_document == destination_document {
         runtime.mark_focus_changed(previous, None);
     }
     if window_before_blur {
@@ -841,6 +842,7 @@ fn transition_focus(
         return false;
     }
     runtime.set_element_focus(next);
+    runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
     if is_text_control(runtime, next) {
         runtime.note_text_control_selection(next);
@@ -876,8 +878,11 @@ fn clear_element_focus_and_dispatch_blur(
     mut next: Option<DomHandle>,
 ) -> Option<DomHandle> {
     let runtime = unsafe { &mut *runtime_ptr };
+    let document = runtime.dom_host().owner_document_handle(previous);
     runtime.clear_element_focus(next);
-    let next_value = wrap_handle_value(scope, runtime_ptr, next);
+    runtime.set_focused_viewport_document(document);
+    let related = next.filter(|&handle| runtime.dom_host().owner_document_handle(handle) == document);
+    let next_value = wrap_handle_value(scope, runtime_ptr, related);
     dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
     if let Some(event) =
         construct_node_focus_event(scope, runtime_ptr, previous, "blur", next_value, false)
@@ -911,7 +916,10 @@ fn dispatch_element_focus_events(
     if !still_focused() {
         return false;
     }
-    let previous_value = wrap_handle_value(scope, runtime_ptr, previous);
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let document = dom.owner_document_handle(next_handle);
+    let related = previous.filter(|&handle| dom.owner_document_handle(handle) == document);
+    let previous_value = wrap_handle_value(scope, runtime_ptr, related);
     if selection == FocusSelection::Initialize
         && contenteditable_editing_host(unsafe { &*runtime_ptr }, next_handle) == Some(next_handle)
         && let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
