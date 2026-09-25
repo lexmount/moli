@@ -95,14 +95,46 @@ impl PageScriptHost {
         previous.is_some() || dispatch_focus
     }
 
+    pub(crate) fn construct_window_focus_event<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        runtime_ptr: *mut Self,
+        endpoint: PendingWindowMessageEndpoint,
+        event_type: &str,
+        related_target: Option<v8::Local<'s, v8::Value>>,
+        bubbles: bool,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let runtime = unsafe { &mut *runtime_ptr };
+        match endpoint {
+            PendingWindowMessageEndpoint::ChildWindow(child) => {
+                runtime
+                    .ensure_prebootstrapped_child_default_context(scope, child)
+                    .ok()?;
+            }
+            PendingWindowMessageEndpoint::LightweightPopup(popup) => {
+                runtime
+                    .ensure_lightweight_popup_execution_context(scope, popup)
+                    .then_some(())?;
+            }
+            PendingWindowMessageEndpoint::TopWindow => {}
+        }
+        let dispatch_scope = endpoint.dispatch_scope();
+        let owner = runtime.current_window_execution_context_owner(dispatch_scope)?;
+        let (_, context) = runtime.window_execution_context(scope, owner, dispatch_scope)?;
+        let scope = &mut v8::ContextScope::new(scope, context);
+        construct_focus_event(scope, event_type, related_target, bubbles)
+    }
+
     fn dispatch_window_focus_event(
         scope: &mut v8::PinScope<'_, '_>,
         runtime_ptr: *mut Self,
         endpoint: PendingWindowMessageEndpoint,
         event_type: &str,
     ) {
-        let event = construct_focus_event(scope, event_type, None, false)
-            .expect("Window focus transition must materialize its FocusEvent");
+        let Some(event) =
+            Self::construct_window_focus_event(scope, runtime_ptr, endpoint, event_type, None, false)
+        else {
+            return;
+        };
         let runtime = unsafe { &mut *runtime_ptr };
         match endpoint {
             PendingWindowMessageEndpoint::TopWindow => {
@@ -165,26 +197,59 @@ impl PageScriptHost {
             let Some(document) = self.dom_host().owner_document_handle(root) else {
                 continue;
             };
-            if self.autofocus_processed(document) || !self.document_allows_autofocus(document) {
+            let Some(top_document) = self.top_level_document_for_document(document) else {
                 continue;
-            }
-            if self
-                .queue_autofocus_candidates_in_subtrees(&[root])
-                .is_empty()
+            };
+            if self.autofocus_processed(top_document)
+                || !self.document_allows_autofocus(document)
+                || !self.queue_autofocus_candidates_in_subtree(top_document, root)
             {
                 continue;
             }
-            // Parsing admits after DOMContentLoaded and its checkpoint. Late
-            // insertion must also publish work without requiring an author rAF.
-            if document == self.document_handle() {
-                if self.dom_content_loaded_dispatched()
-                    && let Some(owner) = self.current_main_document_task_owner()
-                {
-                    let _ = self.queue_main_document_post_parse_autofocus(owner);
-                }
-            } else if let Some(popup_id) = self.lightweight_popup_id_for_document_handle(document) {
-                self.queue_lightweight_popup_post_parse_autofocus(popup_id);
+            self.queue_top_document_post_parse_autofocus(top_document);
+        }
+    }
+
+    pub(super) fn queue_top_document_post_parse_autofocus(&mut self, document: DomHandle) {
+        // Parsing admits after DOMContentLoaded and its checkpoint. Later
+        // insertion or child stylesheet completion also publishes rendering work.
+        if document == self.document_handle() {
+            if self.dom_content_loaded_dispatched()
+                && let Some(owner) = self.current_main_document_task_owner()
+            {
+                let _ = self.queue_main_document_post_parse_autofocus(owner);
             }
+        } else if let Some(popup_id) = self.lightweight_popup_id_for_document_handle(document) {
+            self.queue_lightweight_popup_post_parse_autofocus(popup_id);
+        }
+    }
+
+    pub(crate) fn autofocus_document_has_blocking_stylesheets(&self, document: DomHandle) -> bool {
+        if let Some(child) = self.child_browsing_context_host_for_document_handle(document) {
+            return self
+                .current_child_document_task_owner(child)
+                .is_some_and(|owner| {
+                    self.frame_document_stylesheets
+                        .has_pending(owner.document_owner())
+                });
+        }
+        self.has_blocking_stylesheets_for_document(document)
+    }
+
+    pub(crate) fn autofocus_ancestor_has_target(&self, mut document: DomHandle) -> bool {
+        loop {
+            if self.dom_host().document_target_element(document).is_some() {
+                return true;
+            }
+            let Some(PendingWindowMessageEndpoint::ChildWindow(container)) =
+                self.window_endpoint_for_document(document)
+            else {
+                return false;
+            };
+            let Some(parent) = self.dom_host().owner_document_handle(container) else {
+                return false;
+            };
+            document = parent;
         }
     }
 
@@ -207,6 +272,9 @@ impl PageScriptHost {
                 PendingWindowMessageEndpoint::TopWindow
                 | PendingWindowMessageEndpoint::LightweightPopup(_) => return Some(document),
                 PendingWindowMessageEndpoint::ChildWindow(container) => {
+                    if !self.dom_host().is_connected(container) {
+                        return None;
+                    }
                     document = self.dom_host().owner_document_handle(container)?;
                 }
             }
