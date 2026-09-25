@@ -1258,6 +1258,7 @@ pub(crate) struct PageScriptHost {
     focused_window: PendingWindowMessageEndpoint,
     focused_window_notified: bool,
     document_focus_changes: HashMap<DomHandle, focus::DocumentFocusChangeState>,
+    focused_viewport_document: Option<DomHandle>,
     /// The target policy remains available even when the current Document
     /// loader has been retired. Documents and dedicated Workers share its
     /// live interception eligibility, without local fallback values.
