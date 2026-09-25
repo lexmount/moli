@@ -188,6 +188,7 @@ impl DocumentRuntime {
             structural_mutation_depth: 0,
             dom_content_loaded_dispatched: false,
             autofocus_processed: false,
+            autofocus_candidates: Vec::new(),
             document_incarnation,
             document_input_stream_opened: false,
             next_document_write_external_script_load_id: 0,
@@ -198,6 +199,7 @@ impl DocumentRuntime {
         };
         // A prebuilt DOM can become script-observable before load discovery.
         runtime.prepare_document_svg_uses(runtime.dom_host.document_handle());
+        runtime.queue_autofocus_candidates_in_subtrees(&[document_handle]);
         runtime
     }
 
@@ -319,6 +321,7 @@ impl DocumentRuntime {
             structural_mutation_depth: _,
             dom_content_loaded_dispatched: _,
             autofocus_processed: _,
+            autofocus_candidates: _,
             document_incarnation: _,
             document_input_stream_opened: _,
             next_document_write_external_script_load_id: _,
