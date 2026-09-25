@@ -105,7 +105,12 @@ impl ScriptVm {
                     continue;
                 }
                 invoked = true;
-                invoke_animation_frame(scope, &callback, timestamp)?;
+                invoke_animation_frame(
+                    scope,
+                    &callback,
+                    timestamp,
+                    unsafe { &*host_ptr }.layout_policy().is_realtime(),
+                )?;
             }
         }
         // Mock and Lazy share all callback phases but never force a visual
@@ -204,8 +209,19 @@ fn invoke_animation_frame(
     scope: &mut v8::PinScope<'_, '_>,
     callback: &PreparedWebIdlCallbackExecution,
     timestamp: f64,
+    realtime: bool,
 ) -> Result<()> {
-    V8ExecutionWatchdog::with_lifecycle_budget(scope, "animation frame callback", |scope| {
+    use crate::v8_execution_watchdog::{V8ExecutionWatchdogKind, V8ExecutionWatchdogOutcome};
+    let watchdog = if realtime {
+        V8ExecutionWatchdog::arm_lifecycle(scope)
+    } else {
+        V8ExecutionWatchdog::arm(
+            V8ExecutionWatchdogKind::AnimationFrameCallback,
+            scope.thread_safe_handle(),
+            std::time::Duration::from_secs(8),
+        )
+    };
+    watchdog.with_callback_dispatch_budget(scope, |scope| {
         let arguments = [v8::Number::new(scope, timestamp).into()];
         let receiver = v8::undefined(scope).into();
         callback.invoke_and_report(
@@ -215,6 +231,13 @@ fn invoke_animation_frame(
             receiver,
             &arguments,
         );
-        Ok(())
-    })
+    });
+    if realtime {
+        return watchdog.finish_lifecycle("animation frame callback");
+    }
+    // A timed-out callback on an on-demand page must not cancel the rest of the batch.
+    if watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut {
+        tracing::warn!("animation frame callback exceeded its execution deadline");
+    }
+    Ok(())
 }
