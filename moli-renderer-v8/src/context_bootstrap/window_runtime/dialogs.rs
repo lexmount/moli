@@ -337,6 +337,8 @@ pub(crate) fn open_window<'s>(
             scope,
             host_ptr,
             source,
+            receiver.dispatch_scope(),
+            args.this(),
             target,
             url.as_deref(),
         ) {
