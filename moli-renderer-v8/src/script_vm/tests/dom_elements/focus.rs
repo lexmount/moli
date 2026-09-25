@@ -818,3 +818,26 @@ fn focus_within_tracks_modal_dialog_top_layer_membership() {
         r#"[[true,false,true,true,"rgb(255, 0, 0)"],[true,true,true,false,"rgb(0, 0, 0)"],[true,false,true,true,"rgb(255, 0, 0)"],[true,false,true,true,"rgb(255, 0, 0)"]]"#
     );
 }
+
+#[test]
+fn focus_event_related_targets_stay_in_the_events_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus-related-target.test/",
+        "<!doctype html><button id='outer'>Outer</button><iframe></iframe>",
+    );
+    materialize_single_child_default_realm_for_test(&mut vm, "focus event child document");
+    let result = vm.eval(r#"
+(() => {
+    const outer = document.querySelector('button');
+    const child = document.querySelector('iframe').contentDocument;
+    const inner = child.body.appendChild(child.createElement('button'));
+    const observed = [];
+    outer.focus();
+    outer.addEventListener('blur', event => observed.push(['blur', event.relatedTarget === null]));
+    inner.addEventListener('focus', event => observed.push(['focus', event.relatedTarget === null]));
+    inner.focus();
+    return JSON.stringify(observed);
+})()
+"#).expect("cross-document focus should dispatch events");
+    assert_eq!(result, r#"[["blur",true],["focus",true]]"#);
+}
