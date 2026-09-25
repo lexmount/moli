@@ -20,10 +20,12 @@ function popupRootFrame(hosts, index) {
     parent.postMessage({
       topHasOpener: top.opener !== null,
       topIsParent: top === parent,
+      parentTopIsTop: parent.top === top,
       topParentIsTop: top.parent === top,
       topSelfIsTop: top.self === top,
       topDocumentPath: read(() => new URL(top.document.URL).pathname),
       parentDocumentPath: read(() => new URL(parent.document.URL).pathname),
+      openerDocumentPath: read(() => new URL(top.opener.document.URL).pathname),
     }, '*');
   });
 }

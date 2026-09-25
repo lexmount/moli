@@ -62,6 +62,7 @@ async fn popup_root_window_preserves_nested_parent_top_identity_and_origin_check
             serde_json::json!({
                 "topHasOpener": true,
                 "topIsParent": hosts.len() == 2,
+                "parentTopIsTop": true,
                 "topParentIsTop": true,
                 "topSelfIsTop": true,
                 "topDocumentPath": top_path,
@@ -70,6 +71,7 @@ async fn popup_root_window_preserves_nested_parent_top_identity_and_origin_check
                 } else {
                     "SecurityError"
                 },
+                "openerDocumentPath": if *child == A { "/opener" } else { "SecurityError" },
             }),
             "{hosts:?}",
         );

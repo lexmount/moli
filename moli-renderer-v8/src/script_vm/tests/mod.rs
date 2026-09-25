@@ -31,6 +31,7 @@ mod native_drag_pointer_coordinates;
 mod native_drag_pointer_suppression;
 #[cfg(feature = "devtools")]
 mod native_drag_source_events;
+mod offline_audio_float;
 mod picture_in_picture_interfaces;
 #[cfg(feature = "devtools")]
 mod stationary_pointer;
