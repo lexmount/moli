@@ -409,7 +409,7 @@ pub(crate) fn post_parse_autofocus_is_pending(
     runtime: &PageScriptHost,
     document: DomHandle,
 ) -> bool {
-    !runtime.autofocus_processed(document) && !runtime.autofocus_candidates(document).is_empty()
+    !runtime.autofocus_processed(document) && runtime.next_autofocus_candidate(document).is_some()
 }
 
 pub(crate) fn process_post_parse_autofocus(
@@ -418,7 +418,8 @@ pub(crate) fn process_post_parse_autofocus(
     document: DomHandle,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
-    if runtime.autofocus_processed(document) || runtime.autofocus_candidates(document).is_empty() {
+    if runtime.autofocus_processed(document) || runtime.next_autofocus_candidate(document).is_none()
+    {
         return false;
     }
     if runtime.document_focused_area(document).is_some()
@@ -430,32 +431,37 @@ pub(crate) fn process_post_parse_autofocus(
         runtime.mark_autofocus_processed(document);
         return false;
     }
-    // A pending script-blocking stylesheet can still change focusability.
-    // Preserve the candidates until its resource and imports have settled.
-    if runtime.has_blocking_stylesheets_for_document(document) {
-        return false;
+    while let Some(candidate) = runtime.next_autofocus_candidate(document) {
+        let candidate_document = runtime.dom_host().owner_document_handle(candidate);
+        if !runtime.dom_host().is_connected(candidate)
+            || candidate_document.and_then(|doc| runtime.top_level_document_for_document(doc))
+                != Some(document)
+        {
+            runtime.pop_autofocus_candidate(document);
+            continue;
+        }
+        let candidate_document = candidate_document.expect("active candidate Document");
+        // The first remaining candidate keeps its place while its own Document
+        // waits for styles. An unrelated frame must not delay or overtake it.
+        if runtime.autofocus_document_has_blocking_stylesheets(candidate_document) {
+            return false;
+        }
+        runtime.pop_autofocus_candidate(document);
+        if runtime.autofocus_ancestor_has_target(candidate_document) {
+            continue;
+        }
+        let target = focusable_area_for_element(runtime, candidate)
+            .map(|target| delegated_focus_target(runtime, target).unwrap_or(target));
+        let Some(target) = target else {
+            continue;
+        };
+        // Focus listeners can replace the Document. Complete this Document's
+        // one-time autofocus state before running any author code.
+        runtime.mark_autofocus_processed(document);
+        update_focus(scope, runtime_ptr, Some(target));
+        return true;
     }
-    // Every examined candidate is consumed, including unfocusable elements.
-    // A later rendering opportunity must not retry them without reinsertion.
-    let target = runtime
-        .take_autofocus_candidates(document)
-        .into_iter()
-        .filter(|handle| {
-            runtime.dom_host().is_connected(*handle)
-                && runtime.dom_host().owner_document_handle(*handle) == Some(document)
-        })
-        .find_map(|candidate| {
-            focusable_area_for_element(runtime, candidate)
-                .map(|target| delegated_focus_target(runtime, target).unwrap_or(target))
-        });
-    let Some(target) = target else {
-        return false;
-    };
-    // Focus listeners can replace the Document. Complete this Document's
-    // one-time autofocus state before running any author code.
-    runtime.mark_autofocus_processed(document);
-    update_focus(scope, runtime_ptr, Some(target));
-    true
+    false
 }
 
 pub(crate) fn reset_document_navigation_focus(
@@ -842,6 +848,27 @@ fn transition_focus(
     dispatch_element_focus_events(scope, runtime_ptr, previous, next, selection)
 }
 
+fn construct_node_focus_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+    event_type: &str,
+    related_target: Option<v8::Local<'s, v8::Value>>,
+    bubbles: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let runtime = unsafe { &*runtime_ptr };
+    let document = runtime.dom_host().owner_document_handle(target)?;
+    let endpoint = runtime.window_endpoint_for_document(document)?;
+    PageScriptHost::construct_window_focus_event(
+        scope,
+        runtime_ptr,
+        endpoint,
+        event_type,
+        related_target,
+        bubbles,
+    )
+}
+
 fn clear_element_focus_and_dispatch_blur(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -852,14 +879,18 @@ fn clear_element_focus_and_dispatch_blur(
     runtime.clear_element_focus(next);
     let next_value = wrap_handle_value(scope, runtime_ptr, next);
     dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
-    if let Some(event) = construct_focus_event(scope, "blur", next_value, false) {
+    if let Some(event) =
+        construct_node_focus_event(scope, runtime_ptr, previous, "blur", next_value, false)
+    {
         let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
     }
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
         next = None;
     }
     let related_target = next_value.filter(|_| next.is_some());
-    if let Some(event) = construct_focus_event(scope, "focusout", related_target, true) {
+    if let Some(event) =
+        construct_node_focus_event(scope, runtime_ptr, previous, "focusout", related_target, true)
+    {
         let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
     }
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
@@ -892,13 +923,17 @@ fn dispatch_element_focus_events(
         let scope = &mut v8::ContextScope::new(scope, context);
         crate::context_bootstrap::focus_editing_host_selection(scope, next_handle);
     }
-    if let Some(event) = construct_focus_event(scope, "focus", previous_value, false) {
+    if let Some(event) =
+        construct_node_focus_event(scope, runtime_ptr, next_handle, "focus", previous_value, false)
+    {
         let _ = dispatch_public_event(scope, runtime_ptr, next_handle, event);
     }
     if !still_focused() {
         return false;
     }
-    if let Some(event) = construct_focus_event(scope, "focusin", previous_value, true) {
+    if let Some(event) =
+        construct_node_focus_event(scope, runtime_ptr, next_handle, "focusin", previous_value, true)
+    {
         let _ = dispatch_public_event(scope, runtime_ptr, next_handle, event);
     }
     if !still_focused() {
