@@ -316,11 +316,10 @@ impl DocumentRuntime {
         &mut self,
         node_id: DomHandle,
         attrs: Vec<crate::dom::native::Attribute>,
-    ) -> smallvec::SmallVec<[String; 2]> {
-        self.assert_active_parser_document_incarnation();
+    ) {
         let should_hide_nonce = !attrs.is_empty();
-        let handlers = self.merge_parser_attributes(node_id, attrs);
-        let dom_host = self.dom_host_mut();
+        let dom_host = self.dom_host_mut_for_active_parser_step();
+        dom_host.add_attrs_if_missing_for_parser(node_id, attrs);
         if should_hide_nonce
             && dom_host.is_connected(node_id)
             && let Some(nonce) = dom_host.get_attribute(node_id, "nonce")
@@ -329,28 +328,6 @@ impl DocumentRuntime {
             let _ = dom_host.set_attribute(node_id, "nonce", "");
             let _ = dom_host.set_cryptographic_nonce(node_id, Some(nonce));
         }
-        handlers
-    }
-
-    pub(crate) fn merge_parser_attributes(
-        &mut self,
-        node_id: DomHandle,
-        attrs: Vec<crate::dom::native::Attribute>,
-    ) -> smallvec::SmallVec<[String; 2]> {
-        let dom = self.dom_host_mut();
-        // A later <body> or <html> token can supply attributes on an already
-        // inserted element. Only new attributes get a listener slot here.
-        // Re-importing an existing one would replace an IDL assignment.
-        let handlers = attrs
-            .iter()
-            .filter(|attr| attr.namespace().is_empty() && attr.local_name().starts_with("on"))
-            .filter(|attr| {
-                dom.is_connected(node_id) && !dom.has_attribute_ns(node_id, None, attr.local_name())
-            })
-            .map(|attr| attr.local_name().to_owned())
-            .collect();
-        dom.add_attrs_if_missing_for_parser(node_id, attrs);
-        handlers
     }
 
     pub(crate) fn create_text_node_for_document_in_live_dom_host(

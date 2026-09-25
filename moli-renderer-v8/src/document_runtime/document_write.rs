@@ -268,11 +268,26 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
         node_id: DomHandle,
         attrs: Vec<crate::dom::native::Attribute>,
     ) {
-        let handlers = self
-            .runtime
+        // New live elements register handlers on insertion. A merge into an
+        // existing connected body has no insertion follow-up; detached fragment
+        // attributes also need registration without waiting for connection.
+        let window_handlers = if matches!(
+            self.target,
+            DocumentWriteParserMutationTarget::DetachedFragment { .. }
+        ) || self.runtime.dom_host().is_connected(node_id)
+        {
+            crate::native_bridge::element::ParserAddedEventHandlers::capture(
+                self.runtime.dom_host(),
+                node_id,
+                &attrs,
+            )
+        } else {
+            None
+        };
+        self.runtime
             .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
-        for name in handlers {
-            unsafe { &mut *self.host_ptr }.update_inline_handler(node_id, &name);
+        if let Some(handlers) = window_handlers {
+            handlers.initialize(self.scope, self.host_ptr);
         }
     }
 
