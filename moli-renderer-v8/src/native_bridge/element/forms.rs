@@ -31,7 +31,7 @@ use super::{
     dispatch_public_event, element_has_attribute, html_element_getter_receiver,
     html_element_setter_receiver, node_direct_text_content, parse_non_negative_dimension,
     reflected_element_attribute_handle, set_attribute_property_on_object_or_detached,
-    set_reflected_attribute, set_reflected_boolean_attribute, update_focus,
+    set_reflected_attribute, set_reflected_boolean_attribute,
 };
 use std::str::FromStr;
 

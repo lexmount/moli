@@ -216,14 +216,6 @@ pub(in crate::native_bridge) fn fieldset_disabled_setter_function<'s>(
         "disabled",
         args.get(0).boolean_value(scope),
     );
-    let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().has_attribute(handle, "disabled")
-        && let Some(active) = runtime.active_element_handle()
-        && node_contains(runtime, handle, active)
-        && super::owner::form_control_is_effectively_disabled(runtime, active)
-    {
-        update_focus(scope, runtime_ptr, None);
-    }
     rv.set_undefined();
 }
 
@@ -596,8 +588,6 @@ pub(in crate::native_bridge) fn output_default_value_setter_function<'s>(
     }
     rv.set_undefined();
 }
-
-use super::owner::node_contains;
 
 fn legend_fieldset_ancestor(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
     let mut current = runtime.dom_host().parent_node(handle);
