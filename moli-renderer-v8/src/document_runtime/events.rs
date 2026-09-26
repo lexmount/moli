@@ -379,6 +379,12 @@ impl DocumentRuntime {
         self.timeouts.has_ready_timer()
     }
 
+    // Rendering wakes are independent of callbacks queued by an API.
+    #[cfg(test)]
+    pub(crate) fn has_ready_callback_timer(&self) -> bool {
+        self.timeouts.has_ready_callback_timer()
+    }
+
     pub(crate) fn promote_due_timeouts(&mut self, now: std::time::Instant) {
         self.timeouts.promote_due(now);
     }
