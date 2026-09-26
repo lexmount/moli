@@ -358,7 +358,10 @@ async fn showing_popover_focuses_autofocus_descendant_before_toggle_event() {
         "beforetoggle:closed->open|button blur|focusTarget focus"
     );
 
-    assert!(!vm.has_ready_timeout());
+    assert!(
+        vm.next_timeout_deadline().is_none(),
+        "popover toggle must not create synthetic Page timers"
+    );
     assert!(
         vm.run_one_dom_manipulation_task_executor_turn(
             PageDomManipulationTestFamily::ElementToggle,
