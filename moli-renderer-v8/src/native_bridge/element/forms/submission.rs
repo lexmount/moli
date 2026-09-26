@@ -517,6 +517,7 @@ pub(in crate::native_bridge) fn reset_form_default_action(
             .collect::<Vec<_>>();
         (controls, plans)
     };
+    let mut changed_text_controls = Vec::new();
     let did_change =
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             let runtime = unsafe { &mut *runtime_ptr };
@@ -532,8 +533,12 @@ pub(in crate::native_bridge) fn reset_form_default_action(
                         let next_value = text_control_value(runtime, handle);
                         if next_value != previous_value {
                             let end = crate::util::utf16_len(&next_value) as u32;
-                            did_change |=
-                                runtime.dom_host_mut().set_selection_range(handle, end, end);
+                            let selection_changed =
+                                runtime.set_text_control_selection(handle, end, end, "none");
+                            did_change |= selection_changed;
+                            if runtime.text_control_has_selection_editor(handle) {
+                                changed_text_controls.push((handle, selection_changed));
+                            }
                         }
                     }
                     FormResetPlan::Checked { handle, checked } => {
@@ -579,6 +584,12 @@ pub(in crate::native_bridge) fn reset_form_default_action(
             }
             did_change
         });
+    for (handle, selection_changed) in changed_text_controls {
+        restore_focused_text_control_selection(scope, runtime_ptr, handle);
+        if selection_changed || unsafe { &*runtime_ptr }.active_element_handle() == Some(handle) {
+            queue_text_control_selection_change_event(scope, runtime_ptr, handle);
+        }
+    }
     match callback_timing {
         FormAssociatedResetCallbackTiming::Sync => {
             crate::custom_elements::dispatch_form_reset_callbacks_for_form(

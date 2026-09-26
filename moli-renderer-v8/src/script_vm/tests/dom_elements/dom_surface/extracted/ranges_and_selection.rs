@@ -2006,8 +2006,15 @@ fn select_all_shortcut_stays_in_the_focused_editor_or_modal_dialog() {
     for (setup, check, expected) in [
         (
             "field.focus()",
-            "[field.selectionStart, field.selectionEnd, getSelection().rangeCount].join()",
-            "0,3,0",
+            // The input owns the selected text. Its public DOM range stays collapsed
+            // just before the input, without selecting the surrounding document.
+            r#"(() => {
+                const sel = getSelection();
+                return [field.selectionStart, field.selectionEnd, sel.rangeCount,
+                        sel.isCollapsed, sel.anchorNode === document.body, sel.anchorOffset,
+                        String(sel)].join();
+            })()"#,
+            "0,3,1,true,true,1,abc",
         ),
         ("editor.focus()", "String(getSelection())", "Inside"),
         ("modal.showModal()", "String(getSelection())", "Dialog"),

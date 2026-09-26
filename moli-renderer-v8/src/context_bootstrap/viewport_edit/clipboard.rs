@@ -95,6 +95,11 @@ fn clipboard_selection_target(
     focus_target: DomHandle,
     document: DomHandle,
 ) -> Option<DomHandle> {
+    // A text control's composed range encloses the control. After focus
+    // moves, its parent is not the target of a document clipboard event.
+    if host.document_selected_text_control(document).is_some() {
+        return None;
+    }
     let dom = host.dom_host();
     let (start, end) = host
         .document_selection_snapshot(document)?

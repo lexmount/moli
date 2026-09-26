@@ -34,9 +34,9 @@ pub use host::{
     DomHost, DomMutationEffects, DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind,
     DomScriptMutationEffects, DomSlotAssignmentChange, DomSlotMutationEffects,
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
-    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomTreeMutationEffects,
-    LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
-    StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
+    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomTextareaValueChange,
+    DomTreeMutationEffects, LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger,
+    ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
     html_auto_directionality_root,
 };
 pub use host::{

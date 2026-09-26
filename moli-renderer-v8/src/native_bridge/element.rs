@@ -287,11 +287,11 @@ use event_handlers::{
 };
 pub(crate) use events::ClickEventSource;
 use events::construct_click_event;
+pub(crate) use events::construct_clipboard_event;
 #[cfg(test)]
 pub(crate) use events::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use events::construct_keyboard_event;
-pub(crate) use events::construct_clipboard_event;
 pub(crate) use events::{
     InputEventCoordinates, NodePublicEventDispatchOutcome, TextEditInputType,
     construct_command_event, construct_form_data_event, construct_input_event,
@@ -314,11 +314,13 @@ pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
 pub(crate) use focus::{
     clear_focused_element_if_unavailable, contenteditable_editing_host, focus_element,
-    focused_target_remains_focusable,
+    focus_text_control_preserving_selection, focused_target_remains_focusable,
     perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
-    process_post_parse_autofocus, reset_document_navigation_focus, reset_focus_from_previous_handle, schedule_focus_blur_if_needed, schedule_focused_element_check, update_focus,
+    process_post_parse_autofocus, reset_document_navigation_focus,
+    reset_focus_from_previous_handle, schedule_focus_blur_if_needed,
+    schedule_focused_element_check, update_focus,
 };
 pub(super) use focus::{node_blur_callback, node_focus_callback};
 #[cfg(feature = "devtools")]
@@ -434,8 +436,8 @@ pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
 pub(crate) use forms::{
     dispatch_text_control_event, is_text_control, is_text_control_user_editable,
     queue_text_control_selection_change_event, replace_text_control_selection,
-    replace_text_control_selection_for_insert_html, text_control_set_selection_range_internal,
-    text_control_value,
+    replace_text_control_selection_for_insert_html, restore_focused_text_control_selection,
+    text_control_set_selection_range_internal, text_control_value,
 };
 pub(crate) use forms::{form_control_is_effectively_disabled, input_files_for_object};
 pub(in crate::native_bridge) use forms::{

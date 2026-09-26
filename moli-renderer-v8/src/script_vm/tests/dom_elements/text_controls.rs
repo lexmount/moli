@@ -1227,6 +1227,126 @@ async fn text_control_selection_mutations_queue_select_event() {
     );
 }
 #[tokio::test]
+async fn unchanged_background_text_control_selections_do_not_queue_change_events() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://forms-selection-unchanged-events.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+if (!document.documentElement) document.appendChild(document.createElement('html'));
+if (!document.body) document.documentElement.appendChild(document.createElement('body'));
+globalThis.controls = [];
+for (const tag of ['input', 'textarea']) for (const connected of [true, false]) {
+  const control = document.createElement(tag);
+  if (connected) document.body.append(control);
+  control.value = 'abcdef';
+  control.setSelectionRange(0, 0);
+  controls.push(control);
+}
+'ready'
+"#,
+    )
+    .unwrap();
+    for _ in 0..32 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        vm.eval(
+            r#"
+globalThis.changes = [];
+controls.forEach((control, index) => {
+  control.addEventListener('selectionchange', () => changes.push(index));
+  control.setSelectionRange(0, 0);
+  control.selectionDirection = 'none';
+  control.value = '';
+  control.setRangeText('foo');
+});
+JSON.stringify(controls.map(c => [c.value, c.selectionStart, c.selectionEnd, c.selectionDirection]))
+"#
+        )
+        .unwrap(),
+        r#"[["foo",0,0,"none"],["foo",0,0,"none"],["foo",0,0,"none"],["foo",0,0,"none"]]"#
+    );
+    for _ in 0..32 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert_eq!(vm.eval("JSON.stringify(changes)").unwrap(), "[]");
+
+    vm.eval("controls[0].focus(); controls[0].setSelectionRange(3, 3)")
+        .unwrap();
+    for _ in 0..32 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    // A focused editor's value replacement changes the live selection even
+    // when the cached caret offset remains the same.
+    vm.eval("changes.length = 0; controls[0].value = 'bar'")
+        .unwrap();
+    assert_eq!(vm.eval("JSON.stringify(changes)").unwrap(), "[]");
+    for _ in 0..32 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert_eq!(vm.eval("JSON.stringify(changes)").unwrap(), "[0]");
+
+    vm.eval(
+        r#"
+globalThis.untouched = document.createElement('input');
+untouched.defaultValue = 'abc';
+document.body.append(untouched);
+untouched.focus();
+"ready"
+"#,
+    )
+    .unwrap();
+    for _ in 0..32 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    // Marking the value dirty without changing its text is not a value change.
+    vm.eval("changes.length = 0; untouched.addEventListener('selectionchange', () => changes.push('untouched')); untouched.setRangeText('')").unwrap();
+    for _ in 0..32 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert_eq!(vm.eval("JSON.stringify(changes)").unwrap(), "[]");
+}
+
+#[tokio::test]
 async fn text_control_clone_resets_selection_but_still_queues_select_event() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
