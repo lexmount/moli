@@ -335,7 +335,7 @@ pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
 pub(crate) use focus::{
     clear_focused_element_if_unavailable, contenteditable_editing_host, focus_element,
-    initial_contenteditable_caret, perform_access_key_default_action_for_dispatched_event,
+    perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
     process_post_parse_autofocus, reset_document_navigation_focus, reset_focus_from_previous_handle, schedule_focus_blur_if_needed,

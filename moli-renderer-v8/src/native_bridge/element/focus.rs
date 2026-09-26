@@ -1,4 +1,4 @@
-use crate::dom::native::{ContentEditableState, Element, FocusSupport, Node};
+use crate::dom::native::{Element, FocusSupport, Node};
 
 use super::super::{
     PageScriptHost, PendingWindowMessageEndpoint, document, node::node_runtime_and_handle_from_args,
@@ -8,10 +8,10 @@ use super::forms::{
     text_control_value,
 };
 use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
-use super::rendered_state::{ElementBoxState, ElementRenderedState, ElementRenderedStyle};
-use super::styles::{StyleMode, StyleObservation, style_property_value};
+use super::rendered_state::{ElementBoxState, ElementRenderedState};
+use super::styles::{StyleMode, style_property_value};
 use super::{
-    ClickEventSource, InputEventCoordinates, construct_focus_event, construct_interest_event,
+    ClickEventSource, InputEventCoordinates, construct_interest_event,
     dispatch_popover_show_events, dispatch_public_event,
     resolved_reflected_element_attribute_handle,
 };
@@ -22,7 +22,6 @@ use super::{
 use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomFocusOutcome;
-use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::{node_wrapper_from_handle, v8_string, v8str};
 
 struct SequentialFocusEntry {
@@ -176,8 +175,6 @@ pub(crate) fn initial_contenteditable_caret(
         };
     }
     (target, 0)
-}
-
 pub(super) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host().dom();
     if !dom.node(handle).is_some_and(Node::is_connected)
@@ -871,12 +868,14 @@ fn transition_focus(
     runtime.set_element_focus(next);
     runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
-    let _ = crate::context_bootstrap::focus_text_control_selection(scope, runtime_ptr, next);
+    if selection == FocusSelection::Initialize || is_text_control(runtime, next) {
+        let _ = crate::context_bootstrap::focus_element_selection(scope, runtime_ptr, next);
+    }
     let runtime = unsafe { &mut *runtime_ptr };
     if is_text_control(runtime, next) {
         runtime.note_text_control_selection(next);
     }
-    dispatch_element_focus_events(scope, runtime_ptr, previous, next, selection)
+    dispatch_element_focus_events(scope, runtime_ptr, previous, next)
 }
 
 fn construct_node_focus_event<'s>(
@@ -939,7 +938,6 @@ fn dispatch_element_focus_events(
     runtime_ptr: *mut PageScriptHost,
     previous: Option<DomHandle>,
     next_handle: DomHandle,
-    selection: FocusSelection,
 ) -> bool {
     let still_focused = || unsafe { &*runtime_ptr }.active_element_handle() == Some(next_handle);
     if !still_focused() {
@@ -949,17 +947,6 @@ fn dispatch_element_focus_events(
     let document = dom.owner_document_handle(next_handle);
     let related = previous.filter(|&handle| dom.owner_document_handle(handle) == document);
     let previous_value = wrap_handle_value(scope, runtime_ptr, related);
-    if selection == FocusSelection::Initialize
-        && contenteditable_editing_host(unsafe { &*runtime_ptr }, next_handle) == Some(next_handle)
-        && let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
-            scope,
-            runtime_ptr,
-            next_handle,
-        )
-    {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        crate::context_bootstrap::focus_editing_host_selection(scope, next_handle);
-    }
     if let Some(event) =
         construct_node_focus_event(scope, runtime_ptr, next_handle, "focus", previous_value, false)
     {
