@@ -168,7 +168,7 @@ impl PageScriptHost {
                 .is_some_and(Node::is_document_fragment)
         {
             let children = self.dom_host().child_handles(child).collect::<Vec<_>>();
-            if !self.live_ranges_is_empty() {
+            if self.needs_live_tree_boundary_updates(children.iter().copied()) {
                 // Inserting a fragment removes its children from the front.
                 removals.extend(children.into_iter().map(|root| LiveRangeRemoval {
                     parent: child,
@@ -182,7 +182,7 @@ impl PageScriptHost {
             .node(child)
             .and_then(Node::parent_node)
             .is_some()
-            && !self.live_ranges_is_empty()
+            && self.needs_live_tree_boundary_updates(std::iter::once(child))
         {
             removals.extend(LiveRangeRemoval::for_child(self.dom_host(), child));
         }
