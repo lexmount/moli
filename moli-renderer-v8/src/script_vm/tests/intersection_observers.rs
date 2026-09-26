@@ -1,6 +1,33 @@
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
+async fn rendering_observers_track_detached_native_targets_through_adoption() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://observer-detached-targets.test/");
+    let count: usize = vm
+        .eval(include_str!(
+            "../../../tests/fixtures/observer-detached-targets.js"
+        ))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(count, 3);
+    for index in 0..count {
+        let name = vm
+            .eval(&format!("__observerDetached.start({index})"))
+            .unwrap();
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
+        assert_eq!(
+            vm.eval("__observerDetached.result").unwrap(),
+            vm.eval("__observerDetached.expected").unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn intersection_observer_queues_preserve_target_order_and_reentrant_operations() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_storage_page_task_executor_test_vm("https://intersection-queues.test/");
