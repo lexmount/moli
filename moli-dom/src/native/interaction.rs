@@ -107,9 +107,22 @@ impl NativeDom {
             .find(|child| self.is_html_element_named(*child, "summary"))
     }
 
-    /// The nearest explicit editable element used by input and selection.
+    /// The outermost explicit editing host before a non-editable ancestor.
     pub fn contenteditable_editing_host(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
-        self.editable_ancestor(node_id, false)
+        let mut current = Some(node_id);
+        let mut editing_host = None;
+        while let Some(id) = current {
+            let node = self.node(id)?;
+            match node.as_element().map(Element::content_editable_state) {
+                Some(ContentEditableState::True | ContentEditableState::PlaintextOnly) => {
+                    editing_host = Some(id);
+                }
+                Some(ContentEditableState::False) => break,
+                _ => {}
+            }
+            current = node.parent_node_id();
+        }
+        editing_host
     }
 
     /// A document in design mode supplies the editing host unless an element
@@ -176,7 +189,11 @@ impl NativeDom {
             return false;
         };
         let native_behavior = match (element.namespace(), element.local_name()) {
-            (HTML_NS, "button" | "input" | "select" | "textarea" | "frame" | "iframe" | "dialog" | "object") => true,
+            (
+                HTML_NS,
+                "button" | "input" | "select" | "textarea" | "frame" | "iframe" | "dialog"
+                | "object",
+            ) => true,
             (HTML_NS, "audio" | "video") => element.has_attribute_ns("", "controls"),
             (HTML_NS, "summary") => self.details_for_main_summary(node_id).is_some(),
             ("http://www.w3.org/1998/Math/MathML", "a") => element.has_attribute_ns("", "href"),
