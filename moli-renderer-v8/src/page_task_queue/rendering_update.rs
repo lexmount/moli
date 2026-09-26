@@ -37,11 +37,12 @@ impl RendererPageRenderingUpdateTaskId {
     }
 }
 
-/// Only platform changes use a separate task. All rendering phases share
+/// Platform changes and observer delivery use separate tasks. All rendering phases share
 /// the frame admission, including on pages without a presentation clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageRenderingUpdateTaskKind {
     EnvironmentChange,
+    IntersectionObserverDelivery,
     FrameLifecycle,
 }
 

@@ -117,6 +117,7 @@ pub(super) struct FrameState {
     #[cfg(feature = "molio")]
     display_clock: Option<ViewportDisplayClock>,
     source_requested: bool,
+    document_requested: bool,
     video_frame_requested: bool,
     #[cfg(test)]
     now_for_test: Option<Instant>,
@@ -201,6 +202,7 @@ impl FrameState {
     }
 
     fn clear_source_requests(&mut self) {
+        self.document_requested = false;
         self.source_requested = false;
         self.video_frame_requested = false;
     }
@@ -300,6 +302,12 @@ impl PageScriptHost {
         completed: tokio::sync::oneshot::Sender<()>,
     ) {
         self.rendering.frame.borrow_mut().completed_for_test = Some(completed);
+    }
+
+    /// Request a frame for Document work without forcing a layout invalidation.
+    pub(super) fn request_document_frame(&self) {
+        self.rendering.frame.borrow_mut().document_requested = true;
+        self.refresh_rendering_opportunity();
     }
 
     /// Source commits register semantic demand; the stable Page source owns
@@ -429,7 +437,8 @@ impl PageScriptHost {
             frame.clear_cadence();
             return;
         }
-        let sample_all_intersections = frame.source_requested
+        let sample_all_intersections = frame.document_requested
+            || frame.source_requested
             || callbacks_pending
             || resize_pending
             || environment_pending
@@ -573,6 +582,7 @@ impl PageScriptHost {
         {
             clock.consumed = clock.tick;
         }
+        frame.document_requested = false;
         frame.phase = FramePhase::Running(RunningFrame {
             ticket: (id, target),
             documents,

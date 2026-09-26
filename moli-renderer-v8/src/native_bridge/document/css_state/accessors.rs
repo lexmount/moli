@@ -313,6 +313,7 @@ pub(in crate::native_bridge) fn apply_adopted_style_sheets_array_owner<'s>(
             super::sync_document_fonts_for_handle(scope, host, style_document);
         }
     }
+    crate::observer_runtime::queue_style_rendering_update(scope, host_ptr);
 }
 
 pub(crate) fn node_document_style_sheets_getter_function<'s>(

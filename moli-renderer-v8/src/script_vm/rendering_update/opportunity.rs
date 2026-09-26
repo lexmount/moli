@@ -18,32 +18,147 @@ impl ScriptVm {
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
     ) -> Result<bool> {
-        self.with_native_callback_scope(|scope, host_ptr| {
-            if !unsafe { &*host_ptr }.begin_rendering_opportunity(id, root)? {
-                return Ok(false);
-            }
-            // Only the owning Rc/raw pointer crosses callbacks. In particular,
-            // no registry, Host, style or layout RefCell guard survives JS.
-            let result =
-                Self::run_rendering_phases(scope, host_ptr, id, root).map(|mut invoked| {
-                    let mut index = 0;
-                    while let Some(target) =
-                        unsafe { &*host_ptr }.rendering_document(id, root, index)
-                    {
-                        index += 1;
-                        let checks = unsafe { &*host_ptr }.take_rendering_events(
-                            target,
-                            crate::native_bridge::RenderingEventPhase::FocusFixup,
-                        );
-                        for check in checks {
-                            invoked |= unsafe { &mut *host_ptr }
-                                .dispatch_rendering_event(scope, host_ptr, check);
-                        }
+        if !self
+            ._context_host
+            .borrow()
+            .begin_rendering_opportunity(id, root)?
+        {
+            return Ok(false);
+        }
+        let result = self
+            .with_native_callback_scope(|scope, host_ptr| {
+                Self::run_rendering_phases(scope, host_ptr, id, root)
+            })
+            .and_then(|mut invoked| {
+                let mut index = 0;
+                loop {
+                    let target = self
+                        ._context_host
+                        .borrow()
+                        .rendering_document(id, root, index);
+                    let Some(target) = target else {
+                        break;
+                    };
+                    index += 1;
+                    invoked |= self.finish_document_rendering_update(target)?;
+                }
+                Ok(invoked)
+            });
+        self._context_host
+            .borrow()
+            .finish_rendering_opportunity(id, root, result.is_ok());
+        result
+    }
+
+    fn finish_document_rendering_update(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+    ) -> Result<bool> {
+        let mut invoked = false;
+        let host = self._context_host.borrow();
+        let realtime = host.layout_policy().is_realtime();
+        let Some(animation_owner) =
+            host.current_window_execution_context_owner(target.dispatch_scope())
+        else {
+            return Ok(false);
+        };
+        drop(host);
+        if !realtime
+            && crate::observer_runtime::document_has_rendering_observers(
+                &mut self._context_host.borrow_mut(),
+                animation_owner,
+            )
+        {
+            // Keep a single deadline across callbacks, their microtasks, error
+            // reporting and repeated layout. A callback can keep adding deeper
+            // targets indefinitely even though each individual broadcast ends.
+            let watchdog = self.with_default_context_scope(|scope, _| {
+                Ok(crate::v8_execution_watchdog::V8ExecutionWatchdog::arm(
+                    crate::v8_execution_watchdog::V8ExecutionWatchdogKind::RenderingObservers,
+                    scope.thread_safe_handle(),
+                    crate::v8_execution_watchdog::SCRIPT_TURN_WATCHDOG_TIMEOUT,
+                ))
+            })?;
+            let mut depth = 0;
+            loop {
+                let current = self.with_default_context_scope(|scope, host_ptr| {
+                    if scope.is_execution_terminating() {
+                        return Ok(None);
                     }
-                    invoked
-                });
-            unsafe { &*host_ptr }.finish_rendering_opportunity(id, root, result.is_ok());
-            result
+                    let host = unsafe { &mut *host_ptr };
+                    Ok(host
+                        .resolve_current_rendering_update_context(scope, target)
+                        .map(|(document, _)| {
+                            host.top_level_document_for_document(document)
+                                .unwrap_or(document)
+                        }))
+                })?;
+                let Some(document) = current else {
+                    break;
+                };
+                let request = {
+                    let host = self._context_host.borrow();
+                    host.layout_policy().uses_real_layout().then(|| {
+                        moli_layout::LayoutPassRequest::new(
+                            host.layout_viewport_for_document(document),
+                            moli_layout::LayoutFlushReason::RenderingUpdate,
+                        )
+                    })
+                };
+                if let Some(request) = request {
+                    self.with_fresh_document_layout_pass(document, request, |_| Ok(()))?;
+                }
+                let broadcast = self.with_default_context_scope(|scope, host_ptr| {
+                    Ok(
+                        crate::context_bootstrap::broadcast_document_resize_observers(
+                            scope,
+                            host_ptr,
+                            target,
+                            animation_owner,
+                            depth,
+                        )?,
+                    )
+                })?;
+                invoked |= broadcast.invoked;
+                if let Some(next_depth) = broadcast.shallowest_depth {
+                    depth = next_depth;
+                } else {
+                    if broadcast.skipped {
+                        self.with_default_context_scope(|scope, host_ptr| {
+                            if !scope.is_execution_terminating() {
+                                crate::context_bootstrap::report_document_resize_observer_loop_error(scope, host_ptr, target);
+                            }
+                            Ok(())
+                        })?;
+                        invoked = true;
+                    }
+                    break;
+                }
+            }
+            if watchdog.disarm()
+                == crate::v8_execution_watchdog::V8ExecutionWatchdogOutcome::TimedOut
+            {
+                tracing::warn!("rendering observers exceeded their execution deadline");
+            }
+        }
+        self.with_native_callback_scope(|scope, host_ptr| {
+            let checks = unsafe { &*host_ptr }.take_rendering_events(
+                target,
+                crate::native_bridge::RenderingEventPhase::FocusFixup,
+            );
+            for check in checks {
+                invoked |=
+                    unsafe { &mut *host_ptr }.dispatch_rendering_event(scope, host_ptr, check);
+            }
+            if !realtime {
+                crate::observer_runtime::update_document_intersections(
+                    scope,
+                    host_ptr,
+                    target,
+                    animation_owner,
+                )?;
+            }
+            Ok(invoked)
         })
     }
 
