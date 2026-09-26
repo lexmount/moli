@@ -192,9 +192,12 @@ impl PageScriptHost {
             "layout policy can change only at an idle realtime boundary"
         );
         if !policy.uses_real_layout() {
-            self.document_layout_state
-                .borrow_mut()
-                .clear_latest_layout();
+            self.document_layout_state.borrow_mut().clear_latest_layout();
+            for document in self.live_lightweight_popup_documents() {
+                if let Some(cache) = self.lightweight_popup_layout_cache(document) {
+                    cache.borrow_mut().clear();
+                }
+            }
         }
         if self.layout_policy != policy {
             let mut state = self.document_layout_state.borrow_mut();
@@ -361,13 +364,27 @@ impl PageScriptHost {
         if frames.is_empty() {
             return;
         }
+        let documents = frames
+            .iter()
+            .filter_map(|frame| {
+                let document = self.dom_host().owner_document_handle(*frame)?;
+                self.top_level_document_for_document(document)
+            })
+            .collect::<std::collections::HashSet<_>>();
         let changed = {
             let mut state = self.document_layout_state.borrow_mut();
             let changed =
                 state.update_frame_viewports(frames.into_iter().map(|frame| (frame, None)));
-            state.clear_latest_layout();
+            if documents.contains(&self.document_handle()) {
+                state.clear_latest_layout();
+            }
             changed
         };
+        for document in documents {
+            if let Some(cache) = self.lightweight_popup_layout_cache(document) {
+                cache.borrow_mut().clear();
+            }
+        }
         if changed {
             self.style_viewport_generation
                 .set(self.style_viewport_generation.get().saturating_add(1));
@@ -578,6 +595,7 @@ impl PageScriptHost {
             state.retain_live_embedded_document_services(|candidate| {
                 self.child_browsing_context_host_for_document_handle(candidate)
                     .is_some()
+                    || self.lightweight_popup_document_is_open(candidate)
             });
             state.with_services_for_document(
                 document,
@@ -658,7 +676,17 @@ impl PageScriptHost {
         let metrics = pass.metrics;
         let viewport = pass.viewport;
         let work = pass.take_retained_layout();
-        {
+        if let Some(cache) = self.lightweight_popup_layout_cache(document) {
+            let mut cache = cache.borrow_mut();
+            cache.publish(
+                document,
+                DocumentLayoutPublication::new(None, None, pass.into_tree(), work, None),
+                embedded,
+            );
+            cache.set_pass_metrics(metrics);
+            drop(cache);
+            self.finish_layout_geometry_publication(document, viewport, None, true);
+        } else {
             let mut state = self.document_layout_state.borrow_mut();
             state.latest_layout.publish(
                 document,
@@ -672,8 +700,9 @@ impl PageScriptHost {
                 embedded,
             );
             state.discard_full_screen_paint();
+            drop(state);
+            self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);
         }
-        self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);
     }
 
     pub(super) fn finish_layout_geometry_publication(
@@ -704,13 +733,15 @@ impl PageScriptHost {
         let live_frames = self.child_browsing_context_handles_in_document_order();
         let frames = {
             let state = self.document_layout_state.borrow();
-            let tree = state
-                .latest_layout(document)
-                .expect("published Document has its local tree");
+            let popup_cache = self
+                .lightweight_popup_layout_cache(document)
+                .map(|cache| cache.borrow());
+            let cache = popup_cache.as_deref().unwrap_or(&state.latest_layout);
+            let tree = cache.get(document).expect("published Document has its local tree");
             self.collect_frame_layout_publication(
                 document,
                 tree,
-                |candidate| state.latest_layout.member(candidate),
+                |candidate| cache.member(candidate),
                 &live_frames,
                 true,
             )
@@ -766,10 +797,14 @@ impl PageScriptHost {
                 .set(self.style_viewport_generation.get().saturating_add(1));
         }
         #[cfg(feature = "devtools")]
-        self.document_layout_state
-            .borrow_mut()
-            .latest_layout
-            .set_frame_geometry(frames.geometry);
+        if let Some(cache) = self.lightweight_popup_layout_cache(document) {
+            cache.borrow_mut().set_frame_geometry(frames.geometry);
+        } else {
+            self.document_layout_state
+                .borrow_mut()
+                .latest_layout
+                .set_frame_geometry(frames.geometry);
+        }
         for (target, size) in sampled_viewports {
             self.sample_realtime_frame_viewport(target, size);
         }
@@ -918,8 +953,7 @@ impl PageScriptHost {
         }
         let value = self
             .with_latest_layout_tree_for_document(document, |tree| {
-                self.last_layout_pass_metrics
-                    .get()
+                self.latest_layout_pass_metrics_for_document(document)
                     .map(|metrics| inspect(tree, metrics))
             })
             .flatten();
@@ -945,6 +979,20 @@ impl PageScriptHost {
         document: DomHandle,
         inspect: impl FnOnce(&FrozenLayoutTree<DomHandle>) -> T,
     ) -> Option<T> {
+        if let Some(top) = self.top_level_document_for_document(document)
+            && let Some(cache) = self.lightweight_popup_layout_cache(top)
+        {
+            let root = self
+                .dom_host()
+                .dom()
+                .document_element_handle_for_document(document)
+                .unwrap_or(document);
+            return cache
+                .borrow()
+                .get(document)
+                .filter(|tree| tree.source_root() == root)
+                .map(inspect);
+        }
         let state = self.document_layout_state.borrow();
         let member = state.latest_layout.member(document)?;
         self.layout_member_is_live(document, member)
@@ -1260,9 +1308,28 @@ impl PageScriptHost {
         if geometry.is_empty() {
             return Ok(());
         }
-        self.document_layout_state
-            .borrow_mut()
-            .append_svg_geometry(document, root, geometry)
+        if let Some(top) = self.top_level_document_for_document(document)
+            && let Some(cache) = self.lightweight_popup_layout_cache(top)
+        {
+            cache.borrow_mut().append_svg_geometry(document, root, geometry)
+        } else {
+            self.document_layout_state
+                .borrow_mut()
+                .append_svg_geometry(document, root, geometry)
+        }
+    }
+
+    fn latest_layout_pass_metrics_for_document(
+        &self,
+        document: DomHandle,
+    ) -> Option<moli_layout::LayoutPassMetrics> {
+        if let Some(top) = self.top_level_document_for_document(document)
+            && let Some(cache) = self.lightweight_popup_layout_cache(top)
+        {
+            cache.borrow().pass_metrics()
+        } else {
+            self.last_layout_pass_metrics.get()
+        }
     }
 
     pub(crate) fn prepare_svg_point(
