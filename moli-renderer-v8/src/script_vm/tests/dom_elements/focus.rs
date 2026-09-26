@@ -1,31 +1,38 @@
 use super::*;
 
-#[test]
-fn fieldset_disabled_setter_preserves_focus_for_foreign_attribute() {
-    let mut vm = new_parsed_test_vm(
-        "https://fieldset-disabled-blur.test/",
-        "<!doctype html><body>",
-    );
-    let result = vm
-        .eval(
-            r#"
-        (() => {
-          const fieldset = document.createElement('fieldset');
-          const input = document.createElement('input');
-          fieldset.append(input);
-          document.body.append(fieldset);
-          fieldset.setAttributeNS('urn:other', 'disabled', '');
-          input.focus();
-          if (document.activeElement !== input) return false;
-          fieldset.disabled = false;
-          if (document.activeElement !== input) return false;
-          fieldset.disabled = true;
-          return document.activeElement !== input;
-        })()
-    "#,
-        )
+#[tokio::test(flavor = "current_thread")]
+async fn fieldset_disabled_setter_preserves_focus_for_foreign_attribute() {
+    let loader = crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+        .expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm("https://fieldset-disabled-blur.test/");
+    vm.eval(
+        r#"
+        const root = document.documentElement || document.appendChild(document.createElement('html'));
+        const body = document.body || root.appendChild(document.createElement('body'));
+        const fieldset = body.appendChild(document.createElement('fieldset'));
+        const input = fieldset.appendChild(document.createElement('input'));
+        fieldset.setAttributeNS('urn:other', 'disabled', '');
+        input.focus();
+        fieldset.disabled = false;
+        "#,
+    )
+    .unwrap();
+    let focused = "document.activeElement === input";
+    assert_eq!(vm.eval(focused).unwrap(), "true");
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
         .unwrap();
-    assert_eq!(result, "true");
+    assert_eq!(vm.eval(focused).unwrap(), "true");
+
+    // The control becomes disabled immediately. Focus is rechecked at the
+    // next rendering opportunity, just as for setAttribute("disabled", "").
+    vm.eval("fieldset.disabled = true").unwrap();
+    assert_eq!(vm.eval("input.matches(':disabled')").unwrap(), "true");
+    assert_eq!(vm.eval(focused).unwrap(), "true");
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement === body").unwrap(), "true");
 }
 
 #[test]
@@ -881,6 +888,100 @@ fn focus_transitions_revalidate_the_target_after_blur_handlers() {
             "{mutation}"
         );
     }
+}
+
+#[test]
+fn editing_host_focus_initializes_the_first_visible_dom_caret() {
+    let mut vm = new_storage_test_vm("https://editing-focus-selection.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../tests/fixtures/editing-host-focus-selection.js"
+        ))
+        .expect("editing focus should initialize a native caret"),
+        ""
+    );
+}
+
+#[test]
+fn editing_host_focus_preserves_selection_identity_and_native_host_semantics() {
+    let mut vm = new_storage_test_vm("https://editing-focus-retention.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../tests/fixtures/editing-host-focus-retention.js"
+        ))
+        .expect("editing focus should preserve existing host selections"),
+        ""
+    );
+}
+
+#[test]
+fn editing_host_focus_selection_uses_owner_realm_and_shadow_boundaries() {
+    let mut vm = new_storage_test_vm("https://editing-focus-realms.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../tests/fixtures/editing-host-focus-realms.js"
+        ))
+        .expect("editing focus should respect realms and shadow trees"),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn editing_host_focus_selectionchange_is_queued_and_coalesced() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://editing-focus-events.test/",
+        &loader,
+    );
+    assert_eq!(
+        vm.eval(r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<button id="reset"></button><div id="editor" contenteditable>abc</div><div id="other" contenteditable>def</div>';
+  globalThis.editingFocusEvents = [];
+  document.getElementById('editor').focus();
+  document.getElementById('other').focus();
+  document.getElementById('reset').focus();
+  document.getElementById('other').focus();
+  document.addEventListener('selectionchange', event => {
+    editingFocusEvents.push([event.target === document, event.bubbles, event.composed].join(':'));
+  });
+  return editingFocusEvents.length;
+})()
+"#).expect("selectionchange should not dispatch synchronously"),
+        "0"
+    );
+    for _ in 0..16 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .expect("selection tasks should run")
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        vm.eval("editingFocusEvents.join('|')").expect("event log"),
+        "true:false:false"
+    );
+    vm.eval(
+        "editingFocusEvents.length = 0; document.getElementById('reset').focus(); document.getElementById('other').focus();",
+    )
+    .expect("refocus should retain the range");
+    for _ in 0..16 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .expect("refocus tasks should run")
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        vm.eval("editingFocusEvents.length").expect("event log"),
+        "0"
+    );
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use crate::dom::forms::InputType;
-use crate::dom::native::{ContentEditableState, Element, FocusSupport, Node};
+use crate::dom::native::{Element, FocusSupport, Node};
 
 use super::super::{
     PageScriptHost, PendingWindowMessageEndpoint, document, node::node_runtime_and_handle_from_args,
@@ -19,7 +19,6 @@ use super::{element_has_attribute, label_control_handle, label_receives_programm
 use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomFocusOutcome;
-use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::{node_wrapper_from_handle, v8_string};
 use style::{
     computed_values::{flex_direction::T as FlexDirection, reading_flow::T as ReadingFlowMode},
@@ -180,8 +179,6 @@ pub(crate) fn initial_contenteditable_caret(
         };
     }
     (target, 0)
-}
-
 pub(super) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host().dom();
     if !dom.node(handle).is_some_and(Node::is_connected)
@@ -895,18 +892,14 @@ fn transition_focus(
     runtime.set_element_focus(next);
     runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
-    let _ = crate::context_bootstrap::focus_text_control_selection(scope, runtime_ptr, next);
+    if selection == FocusSelection::Initialize || is_text_control(runtime, next) {
+        let _ = crate::context_bootstrap::focus_element_selection(scope, runtime_ptr, next);
+    }
     let runtime = unsafe { &mut *runtime_ptr };
     if is_text_control(runtime, next) {
         runtime.note_text_control_selection(next);
     }
-    // Blink's relatedTarget never crosses a Document: a frame switch clears the
-    // old element and focuses the new one without one.
-    let previous_related = previous.filter(|&handle| {
-        runtime.dom_host().owner_document_handle(handle)
-            == runtime.dom_host().owner_document_handle(next)
-    });
-    dispatch_element_focus_events(scope, runtime_ptr, previous_related, next, selection)
+    dispatch_element_focus_events(scope, runtime_ptr, previous, next)
 }
 
 fn clear_element_focus_and_dispatch_blur(
@@ -964,7 +957,6 @@ fn dispatch_element_focus_events(
     runtime_ptr: *mut PageScriptHost,
     previous: Option<DomHandle>,
     next_handle: DomHandle,
-    selection: FocusSelection,
 ) -> bool {
     let still_focused = || unsafe { &*runtime_ptr }.active_element_handle() == Some(next_handle);
     if !still_focused() {
@@ -974,17 +966,6 @@ fn dispatch_element_focus_events(
     let document = dom.owner_document_handle(next_handle);
     let related = previous.filter(|&handle| dom.owner_document_handle(handle) == document);
     let previous_value = wrap_handle_value(scope, runtime_ptr, related);
-    if selection == FocusSelection::Initialize
-        && contenteditable_editing_host(unsafe { &*runtime_ptr }, next_handle) == Some(next_handle)
-        && let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
-            scope,
-            runtime_ptr,
-            next_handle,
-        )
-    {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        crate::context_bootstrap::focus_editing_host_selection(scope, next_handle);
-    }
     if let Some(event) = construct_element_focus_event(
         scope,
         runtime_ptr,
