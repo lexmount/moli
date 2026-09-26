@@ -2356,3 +2356,15 @@ fn sparse_dispatch_recomputes_visibility_across_a_closed_shadow_root() {
         .unwrap();
     assert_eq!(result, "2:main:main|2:button:button|2:main:main");
 }
+
+#[test]
+fn selection_range_membership_uses_native_document_relationships() {
+    let mut vm = new_storage_test_vm("https://selection-native-membership.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../../tests/fixtures/selection-native-membership.js"
+        ))
+        .expect("selection membership should ignore author relationship properties"),
+        ""
+    );
+}
