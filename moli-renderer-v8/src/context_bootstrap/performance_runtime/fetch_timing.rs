@@ -10,6 +10,7 @@ use url::Url;
 pub(crate) struct FetchResourceTiming {
     start_monotonic_millis: f64,
     initiator_type: &'static str,
+    response_start_monotonic_millis: std::cell::Cell<Option<f64>>,
     initiator_url: String,
 }
 
@@ -26,6 +27,7 @@ impl FetchResourceTiming {
         Self {
             start_monotonic_millis: moli_time::monotonic_epoch_millis(),
             initiator_type,
+            response_start_monotonic_millis: std::cell::Cell::new(None),
             initiator_url: crate::resource_initiator::current_url(scope, origin),
         }
     }
@@ -34,8 +36,17 @@ impl FetchResourceTiming {
         Self {
             start_monotonic_millis,
             initiator_type: "css",
+            response_start_monotonic_millis: std::cell::Cell::new(None),
             initiator_url: String::new(),
         }
+    }
+
+    fn now(&self) -> f64 {
+        moli_time::monotonic_epoch_millis().max(self.start_monotonic_millis)
+    }
+
+    pub(crate) fn response_started(&self) {
+        self.response_start_monotonic_millis.set(Some(self.now()));
     }
 
     pub(crate) fn completed(
@@ -69,6 +80,14 @@ impl FetchResourceTiming {
             entry.delivery_type.clear();
             entry.transfer_size = 0.0;
         }
+        entry.end_monotonic_millis = Some(self.now());
+        if metadata.timing_allow_passed {
+            entry.response_start_monotonic_millis = self.response_start_monotonic_millis.get();
+            entry.next_hop_protocol = head
+                .negotiated_http_version
+                .map(|version| version.protocol_name().to_owned())
+                .unwrap_or_default();
+        }
         if !metadata.timing_allow_passed {
             entry.delivery_type.clear();
             entry.transfer_size = 0.0;
@@ -79,11 +98,13 @@ impl FetchResourceTiming {
     }
 
     pub(crate) fn failed(&self, url: &Url) -> ResourcePerformanceEntry {
-        ResourcePerformanceEntry::from_network_failure(
+        let mut entry = ResourcePerformanceEntry::from_network_failure(
             url.as_str(),
             self.initiator_type,
             Some(self.start_monotonic_millis),
-        )
+        );
+        entry.end_monotonic_millis = Some(self.now());
+        entry
     }
 }
 
@@ -95,6 +116,7 @@ mod tests {
     #[test]
     fn completed_uses_the_response_snapshot_and_keeps_delivery_separate() {
         let timing = FetchResourceTiming {
+            response_start_monotonic_millis: std::cell::Cell::new(None),
             start_monotonic_millis: 42.0,
             initiator_type: "fetch",
             initiator_url: "https://page.test/script.js".to_owned(),
@@ -114,6 +136,7 @@ mod tests {
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         };
         let delivered = AsyncSubresourceFetchResponseFilter::service_worker(Default::default());

@@ -60,7 +60,7 @@ pub(in crate::context_bootstrap::performance_runtime) fn queue_pending_resource_
 ) {
     let global = scope.get_current_context().global(scope);
     let entries = ensure_private_array(scope, global, WINDOW_PERFORMANCE_PENDING_RESOURCES_SLOT, 0);
-    let record = v8::Array::new(scope, 11);
+    let record = v8::Array::new(scope, 14);
     let Some(name) = v8_string(scope, &entry.name) else {
         return;
     };
@@ -79,6 +79,9 @@ pub(in crate::context_bootstrap::performance_runtime) fn queue_pending_resource_
     let Some(initiator_url) = v8_string(scope, &entry.initiator_url) else {
         return;
     };
+    let Some(next_hop_protocol) = v8_string(scope, &entry.next_hop_protocol) else {
+        return;
+    };
     let start_time: v8::Local<'_, v8::Value> = entry
         .start_monotonic_millis
         .map(|value| v8::Number::new(scope, value).into())
@@ -94,6 +97,15 @@ pub(in crate::context_bootstrap::performance_runtime) fn queue_pending_resource_
         v8::Number::new(scope, entry.response_status).into(),
         content_type.into(),
         initiator_url.into(),
+        entry
+            .end_unix_millis
+            .map(|value| v8::Number::new(scope, value).into())
+            .unwrap_or_else(|| v8::undefined(scope).into()),
+        entry
+            .response_start_unix_millis
+            .map(|value| v8::Number::new(scope, value).into())
+            .unwrap_or_else(|| v8::undefined(scope).into()),
+        next_hop_protocol.into(),
         delivery_type.into(),
     ];
     for (index, value) in fields.into_iter().enumerate() {
@@ -131,7 +143,16 @@ pub(in crate::context_bootstrap::performance_runtime) fn take_pending_resource_e
                 response_status: array_number(scope, record, 7)?,
                 content_type: array_string(scope, record, 8)?,
                 initiator_url: array_string(scope, record, 9)?,
-                delivery_type: array_string(scope, record, 10)?,
+                end_unix_millis: record
+                    .get_index(scope, 10)
+                    .filter(|value| !value.is_undefined())
+                    .and_then(|value| value.number_value(scope)),
+                response_start_unix_millis: record
+                    .get_index(scope, 11)
+                    .filter(|value| !value.is_undefined())
+                    .and_then(|value| value.number_value(scope)),
+                next_hop_protocol: array_string(scope, record, 12)?,
+                delivery_type: array_string(scope, record, 13)?,
             })
         })
         .collect()
