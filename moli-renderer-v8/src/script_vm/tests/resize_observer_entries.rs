@@ -50,12 +50,14 @@ fn resize_observer_replaces_changed_boxes_at_the_end_and_ignores_duplicates() {
         observer.observe(first, {box: 'border-box'});
         observer.observe(second, {box: 'content-box'});
     "#).unwrap();
+    broadcast_published_resize_observations(&mut vm);
     assert_eq!(
         vm.eval("JSON.stringify(deliveries)").unwrap(),
         r#"[["border","content"]]"#
     );
     vm.eval("observer.observe(first, {box: 'border-box'})")
         .unwrap();
+    broadcast_published_resize_observations(&mut vm);
     assert_eq!(
         vm.eval("JSON.stringify(deliveries)").unwrap(),
         r#"[["border","content"]]"#
