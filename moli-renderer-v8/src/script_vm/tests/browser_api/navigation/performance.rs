@@ -931,13 +931,6 @@ fn performance_root_slots_ignore_reflection_and_spoofing() {
                   && descriptor.configurable === true
                   && !Object.prototype.hasOwnProperty.call(receiver, name);
               };
-              const capture = callback => {
-                try {
-                  return String(callback());
-                } catch (error) {
-                  return error.name;
-                }
-              };
               const timing = performance.timing;
               const navigation = performance.navigation;
               const eventCounts = performance.eventCounts;
@@ -1188,7 +1181,7 @@ fn host_event_timestamp_uses_performance_private_time_origin() {
 }
 
 #[test]
-fn performance_to_json_returns_declared_snapshot_objects() {
+fn performance_to_json_preserves_legacy_objects_and_declared_snapshots() {
     let mut vm = new_storage_test_vm("https://performance-json.test/");
 
     let result = vm
@@ -1208,7 +1201,8 @@ fn performance_to_json_returns_declared_snapshot_objects() {
                   Object.prototype.hasOwnProperty.call(object, name)
                 ].join(":");
               };
-              const json = JSON.parse(JSON.stringify(performance.toJSON()));
+              const json = performance.toJSON();
+              const snapshot = JSON.parse(JSON.stringify(json));
               const timeOriginDescriptor = Object.getOwnPropertyDescriptor(json, "timeOrigin");
               const timingDescriptor = Object.getOwnPropertyDescriptor(json, "timing");
               const navigationDescriptor = Object.getOwnPropertyDescriptor(json, "navigation");
@@ -1221,12 +1215,14 @@ fn performance_to_json_returns_declared_snapshot_objects() {
                 timeOriginEnumerable: timeOriginDescriptor && timeOriginDescriptor.enumerable === true,
                 timingEnumerable: timingDescriptor && timingDescriptor.enumerable === true,
                 navigationEnumerable: navigationDescriptor && navigationDescriptor.enumerable === true,
-                timingSnapshot: json.timing.navigationStart === timingJson.navigationStart,
-                navigationSnapshot: json.navigation.type === navigationJson.type,
+                timingSnapshot: snapshot.timing.navigationStart === timingJson.navigationStart,
+                navigationSnapshot: snapshot.navigation.type === navigationJson.type,
                 navigationEntrySnapshot: navigationEntryJson.type === navigationEntry.type
                   && navigationEntryJson.loadEventEnd === navigationEntry.loadEventEnd,
-                timingOwn: Object.prototype.hasOwnProperty.call(json.timing, "navigationStart"),
-                navigationOwn: Object.prototype.hasOwnProperty.call(json.navigation, "redirectCount"),
+                timingSameObject: json.timing === performance.timing,
+                navigationSameObject: json.navigation === performance.navigation,
+                timingOwn: Object.prototype.hasOwnProperty.call(timingJson, "navigationStart"),
+                navigationOwn: Object.prototype.hasOwnProperty.call(navigationJson, "redirectCount"),
                 toJsonDescriptors: [
                   methodSummary(PerformanceTiming.prototype, "toJSON"),
                   methodSummary(PerformanceNavigation.prototype, "toJSON"),
@@ -1240,7 +1236,7 @@ fn performance_to_json_returns_declared_snapshot_objects() {
 
     assert_eq!(
         result,
-        r#"{"timeOriginNumber":true,"timeOriginEnumerable":true,"timingEnumerable":true,"navigationEnumerable":true,"timingSnapshot":true,"navigationSnapshot":true,"navigationEntrySnapshot":true,"timingOwn":true,"navigationOwn":true,"toJsonDescriptors":["toJSON:function:toJSON:0:true:true:true:true","toJSON:function:toJSON:0:true:true:true:true","toJSON:function:toJSON:0:true:true:true:true"]}"#
+        r#"{"timeOriginNumber":true,"timeOriginEnumerable":true,"timingEnumerable":true,"navigationEnumerable":true,"timingSnapshot":true,"navigationSnapshot":true,"navigationEntrySnapshot":true,"timingSameObject":true,"navigationSameObject":true,"timingOwn":true,"navigationOwn":true,"toJsonDescriptors":["toJSON:function:toJSON:0:true:true:true:true","toJSON:function:toJSON:0:true:true:true:true","toJSON:function:toJSON:0:true:true:true:true"]}"#
     );
 }
 
