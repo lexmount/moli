@@ -5650,6 +5650,7 @@ dependencies = [
  "html5ever",
  "http",
  "httpdate",
+ "icu_segmenter",
  "idna",
  "indexmap",
  "kurbo",

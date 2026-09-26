@@ -31,12 +31,6 @@ struct SequentialFocusEntry {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FocusSelection {
-    Initialize,
-    Preserve,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadingFlowMode {
     SourceOrder,
     GridOrder,
@@ -527,7 +521,7 @@ pub(crate) fn reset_document_navigation_focus(
             _ => None,
         };
         unsafe { &mut *runtime_ptr }.note_document_focused_area(document, None);
-        update_focus_with_selection(scope, runtime_ptr, viewport, FocusSelection::Preserve);
+        update_focus_with_selection(scope, runtime_ptr, viewport, SelectionBehaviorOnFocus::Preserve);
     }
     unsafe { &mut *runtime_ptr }.set_sequential_focus_starting_point(document, focus_target);
 }
@@ -723,7 +717,7 @@ pub(crate) fn update_focus(
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
 ) -> bool {
-    update_focus_with_selection(scope, runtime_ptr, next, FocusSelection::Initialize)
+    update_focus_with_selection(scope, runtime_ptr, next, SelectionBehaviorOnFocus::Restore)
 }
 
 #[cfg(feature = "devtools")]
@@ -734,14 +728,35 @@ pub(crate) fn update_focus_preserving_selection(
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
 ) {
-    update_focus_with_selection(scope, runtime_ptr, next, FocusSelection::Preserve);
+    update_focus_with_selection(scope, runtime_ptr, next, SelectionBehaviorOnFocus::Preserve);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectionBehaviorOnFocus {
+    Restore,
+    Preserve,
+}
+
+pub(crate) fn focus_text_control_preserving_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+) {
+    if is_focusable(unsafe { &*runtime_ptr }, target) {
+        update_focus_with_selection(
+            scope,
+            runtime_ptr,
+            Some(target),
+            SelectionBehaviorOnFocus::Preserve,
+        );
+    }
 }
 
 fn update_focus_with_selection(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
-    selection: FocusSelection,
+    selection: SelectionBehaviorOnFocus,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let previous = runtime.active_element_handle();
@@ -776,7 +791,7 @@ pub(crate) fn reset_focus_from_previous_handle(
         runtime_ptr,
         Some(previous),
         destination,
-        FocusSelection::Preserve,
+        SelectionBehaviorOnFocus::Preserve,
     );
 }
 
@@ -785,7 +800,7 @@ fn transition_focus(
     runtime_ptr: *mut PageScriptHost,
     previous: Option<DomHandle>,
     destination: FocusDestination,
-    selection: FocusSelection,
+    selection: SelectionBehaviorOnFocus,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let source_window = runtime.focused_window_endpoint();
@@ -868,12 +883,12 @@ fn transition_focus(
     runtime.set_element_focus(next);
     runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
-    if selection == FocusSelection::Initialize || is_text_control(runtime, next) {
+    if selection == SelectionBehaviorOnFocus::Restore {
         let _ = crate::context_bootstrap::focus_element_selection(scope, runtime_ptr, next);
-    }
-    let runtime = unsafe { &mut *runtime_ptr };
-    if is_text_control(runtime, next) {
-        runtime.note_text_control_selection(next);
+        let runtime = unsafe { &mut *runtime_ptr };
+        if is_text_control(runtime, next) {
+            runtime.note_text_control_selection(next);
+        }
     }
     dispatch_element_focus_events(scope, runtime_ptr, previous, next)
 }
@@ -1812,7 +1827,7 @@ pub(in crate::native_bridge) fn node_blur_callback<'s>(
                 runtime_ptr,
                 runtime.active_element_handle(),
                 destination,
-                FocusSelection::Preserve,
+                SelectionBehaviorOnFocus::Preserve,
             );
         }
         rv.set_undefined();
