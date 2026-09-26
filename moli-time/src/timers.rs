@@ -278,6 +278,19 @@ impl<T> TimerScheduler<T> {
     }
 
 
+    pub fn next_ready_deadline_matching(
+        &self,
+        now: Instant,
+        mut predicate: impl FnMut(&T) -> bool,
+    ) -> Option<Instant> {
+        self.ready
+            .values()
+            .chain(self.delayed.range(..=(now, u64::MAX)).map(|(_, timer)| timer))
+            .filter(|timer| predicate(&timer.payload))
+            .map(|timer| timer.deadline)
+            .min()
+    }
+
     pub fn has_ready_from_schedule_ranges(
         &self,
         ranges: &[TimerScheduleRange],

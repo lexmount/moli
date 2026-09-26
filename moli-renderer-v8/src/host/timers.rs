@@ -821,6 +821,18 @@ impl HostTimeoutScheduler {
             .is_some_and(|time| time <= Instant::now())
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_ready_callback_timer(&self) -> bool {
+        self.scheduler
+            .next_ready_deadline_matching(Instant::now(), |task| {
+                !matches!(
+                    task.callback,
+                    ScheduledTimerCallback::AnimationFrameWake { .. }
+                )
+            })
+            .is_some()
+    }
+
     pub(crate) fn has_ready_from_schedule_ranges(&self, ranges: &[TimerScheduleRange]) -> bool {
         self.scheduler
             .has_ready_from_schedule_ranges(ranges, Instant::now())
