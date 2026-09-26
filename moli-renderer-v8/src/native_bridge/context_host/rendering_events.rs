@@ -8,6 +8,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RenderingEventPhase {
     Autofocus,
+    FocusFixup,
     Scroll,
     Animation,
     Fullscreen,
@@ -21,7 +22,9 @@ impl RenderingEventPhase {
     ) -> Option<RenderingUpdateTarget> {
         match self {
             Self::Scroll | Self::Fullscreen => host.rendering_document_target(target),
-            Self::Autofocus | Self::Animation => Some(RenderingUpdateTarget::Generation(target)),
+            Self::Autofocus | Self::FocusFixup | Self::Animation => {
+                Some(RenderingUpdateTarget::Generation(target))
+            }
         }
     }
 }
@@ -31,6 +34,7 @@ pub(super) enum RenderingEvent {
     DocumentScroll { end: bool },
     ElementScroll { element: DomHandle, end: bool },
     PostParseAutofocus,
+    FocusFixup,
     AnimationStartScan(EventTargetHandle),
     FullscreenError(DomHandle),
 }
@@ -39,6 +43,7 @@ impl RenderingEvent {
     fn phase(self) -> RenderingEventPhase {
         match self {
             Self::DocumentScroll { .. } | Self::ElementScroll { .. } => RenderingEventPhase::Scroll,
+            Self::FocusFixup => RenderingEventPhase::FocusFixup,
             Self::PostParseAutofocus => RenderingEventPhase::Autofocus,
             Self::AnimationStartScan(_) => RenderingEventPhase::Animation,
             Self::FullscreenError(_) => RenderingEventPhase::Fullscreen,
@@ -119,6 +124,17 @@ impl RenderingEvents {
 }
 
 impl PageScriptHost {
+    pub(crate) fn queue_focused_document_fixup(&self, _scope: &mut v8::PinScope<'_, '_>) {
+        if let Some(active) = self.active_element_handle()
+            && let Some(document) = self.dom_host().owner_document_handle(active)
+            && let Some(endpoint) = self.window_endpoint_for_document(document)
+            && let Some(target) = self
+                .current_window_document_task_target_for_dispatch_scope(endpoint.dispatch_scope())
+        {
+            self.queue_rendering_events(target, &[RenderingEvent::FocusFixup]);
+        }
+    }
+
     pub(super) fn queue_rendering_events(
         &self,
         target: WindowDocumentTaskTarget,
@@ -249,6 +265,9 @@ impl PageScriptHost {
                     )
                     .is_ok()
                 })
+            }
+            RenderingEvent::FocusFixup => {
+                super::super::element::apply_document_focus_fixup(scope, host_ptr, document)
             }
             RenderingEvent::PostParseAutofocus => {
                 super::super::element::process_post_parse_autofocus(scope, host_ptr, document)

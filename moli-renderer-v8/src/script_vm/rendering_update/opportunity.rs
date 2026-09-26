@@ -24,7 +24,24 @@ impl ScriptVm {
             }
             // Only the owning Rc/raw pointer crosses callbacks. In particular,
             // no registry, Host, style or layout RefCell guard survives JS.
-            let result = Self::run_rendering_phases(scope, host_ptr, id, root);
+            let result =
+                Self::run_rendering_phases(scope, host_ptr, id, root).map(|mut invoked| {
+                    let mut index = 0;
+                    while let Some(target) =
+                        unsafe { &*host_ptr }.rendering_document(id, root, index)
+                    {
+                        index += 1;
+                        let checks = unsafe { &*host_ptr }.take_rendering_events(
+                            target,
+                            crate::native_bridge::RenderingEventPhase::FocusFixup,
+                        );
+                        for check in checks {
+                            invoked |= unsafe { &mut *host_ptr }
+                                .dispatch_rendering_event(scope, host_ptr, check);
+                        }
+                    }
+                    invoked
+                });
             unsafe { &*host_ptr }.finish_rendering_opportunity(id, root, result.is_ok());
             result
         })
