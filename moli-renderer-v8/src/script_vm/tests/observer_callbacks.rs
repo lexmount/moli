@@ -331,8 +331,8 @@ fn mutation_observer_observe_validates_targets_and_receivers_without_prototypes(
     })()"#).unwrap(), "true");
 }
 
-fn observer_callback_test_vm(url: &str) -> StandaloneScriptVmHarness {
-    let mut vm = new_storage_test_vm(url);
+async fn observer_callback_test_vm(url: &str) -> crate::runtime::PageVmTaskExecutorTestHarness {
+    let mut vm = new_storage_page_task_executor_test_vm(url);
     vm.eval(
         r#"
 (() => {
@@ -347,13 +347,16 @@ fn observer_callback_test_vm(url: &str) -> StandaloneScriptVmHarness {
 "#,
     )
     .expect("observer callback child-realm setup should evaluate");
-    materialize_single_child_default_realm_for_test(&mut vm, "observer callback child-realm setup");
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("materialize observer callback child realm");
     vm
 }
 
-#[test]
-fn resize_observer_microtasks_use_the_receivers_realm_when_observe_is_borrowed() {
-    let mut vm = observer_callback_test_vm("https://resize-borrowed-observe.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn resize_observer_uses_the_receivers_realm_when_observe_is_borrowed() {
+    let mut vm = observer_callback_test_vm("https://resize-borrowed-observe.test/").await;
     vm.eval(
         r#"
         const child = __observerCallbackFrame.contentWindow;
@@ -366,12 +369,18 @@ fn resize_observer_microtasks_use_the_receivers_realm_when_observe_is_borrowed()
         "#,
     )
     .unwrap();
-    assert_eq!(vm.eval("log.join('|')").unwrap(), "child|gap|parent");
+    assert_eq!(vm.eval("log.join('|')").unwrap(), "gap");
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("log.join('|')").unwrap(), "gap|parent|child");
 }
 
-#[test]
-fn borrowed_performance_methods_use_receiver_timeline_and_entry_realms() {
-    let mut vm = observer_callback_test_vm("https://performance-borrowed-method-realms.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn borrowed_performance_methods_use_receiver_timeline_and_entry_realms() {
+    let mut vm =
+        observer_callback_test_vm("https://performance-borrowed-method-realms.test/").await;
     let source = format!(
         "({})(window, __observerCallbackFrame.contentWindow).then(result => globalThis.__borrowedTimeline = result, error => globalThis.__borrowedTimeline = {{ error: String(error) }});",
         include_str!("performance_timeline_borrowed_methods.js"),
@@ -384,9 +393,10 @@ fn borrowed_performance_methods_use_receiver_timeline_and_entry_realms() {
     );
 }
 
-#[test]
-fn borrowed_performance_observe_reads_and_delivers_the_observers_own_buffer() {
-    let mut vm = observer_callback_test_vm("https://performance-borrowed-buffered-observe.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn borrowed_performance_observe_reads_and_delivers_the_observers_own_buffer() {
+    let mut vm =
+        observer_callback_test_vm("https://performance-borrowed-buffered-observe.test/").await;
     vm.eval(
         r#"
 (() => {
@@ -412,9 +422,10 @@ fn borrowed_performance_observe_reads_and_delivers_the_observers_own_buffer() {
     );
 }
 
-#[test]
-fn borrowed_performance_delivery_survives_retirement_of_the_method_realm() {
-    let mut vm = observer_callback_test_vm("https://performance-method-realm-retirement.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn borrowed_performance_delivery_survives_retirement_of_the_method_realm() {
+    let mut vm =
+        observer_callback_test_vm("https://performance-method-realm-retirement.test/").await;
     vm.eval(
         r#"
 (() => {
@@ -465,9 +476,10 @@ new PerformanceObserver(list => {
     assert_eq!(common.finalizer_count(), 0);
 }
 
-#[test]
-fn performance_observer_registration_uses_its_own_global_with_a_foreign_callback_realm() {
-    let mut vm = observer_callback_test_vm("https://performance-observer-global-isolation.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn performance_observer_registration_uses_its_own_global_with_a_foreign_callback_realm() {
+    let mut vm =
+        observer_callback_test_vm("https://performance-observer-global-isolation.test/").await;
     vm.eval(
         r#"
 (() => {
@@ -496,9 +508,9 @@ fn performance_observer_registration_uses_its_own_global_with_a_foreign_callback
     );
 }
 
-#[test]
-fn document_preinsert_validation_precedes_mutation_and_adoption() {
-    let mut vm = observer_callback_test_vm("https://document-preinsert.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn document_preinsert_validation_precedes_mutation_and_adoption() {
+    let mut vm = observer_callback_test_vm("https://document-preinsert.test/").await;
     assert_eq!(
         vm.eval(include_str!("document_preinsert_validation.js"))
             .expect("Document pre-insert validation should precede mutation and adoption"),
@@ -577,9 +589,9 @@ fn queued_mutation_records_preserve_siblings_through_cross_document_moves() {
     assert_eq!(result, "true|true|true|1|true|1|true|true|true");
 }
 
-#[test]
-fn windowless_fragment_insertions_preserve_native_mutation_records() {
-    let mut vm = observer_callback_test_vm("https://windowless-fragments.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn windowless_fragment_insertions_preserve_native_mutation_records() {
+    let mut vm = observer_callback_test_vm("https://windowless-fragments.test/").await;
     assert_eq!(
         vm.eval(include_str!("windowless_fragment_mutations.js"))
             .expect("fragment insertion should preserve native mutation records"),
@@ -587,9 +599,10 @@ fn windowless_fragment_insertions_preserve_native_mutation_records() {
     );
 }
 
-#[test]
-fn observer_callbacks_use_webidl_callback_function_realm_receiver_and_proxy_semantics() {
-    let mut vm = observer_callback_test_vm("https://observer-callback-function-semantics.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn observer_callbacks_use_webidl_callback_function_realm_receiver_and_proxy_semantics() {
+    let mut vm =
+        observer_callback_test_vm("https://observer-callback-function-semantics.test/").await;
 
     let queued = vm
         .eval(
@@ -657,6 +670,10 @@ fn observer_callbacks_use_webidl_callback_function_realm_receiver_and_proxy_sema
         .expect("observer callback-function semantics should queue");
     assert_eq!(queued, "queued");
 
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("deliver rendering observers");
     let result = vm
         .eval(
             r#"
@@ -681,7 +698,7 @@ async fn intersection_entries_use_the_borrowed_callback_realm_in_both_layout_mod
         moli_page_types::LayoutPolicy::Mock,
         moli_page_types::LayoutPolicy::Lazy,
     ] {
-        let mut vm = observer_callback_test_vm("https://intersection-entry-realm.test/");
+        let mut vm = observer_callback_test_vm("https://intersection-entry-realm.test/").await;
         vm.set_layout_policy(policy);
         vm.eval(
             r#"
@@ -733,6 +750,11 @@ async fn intersection_entries_use_the_borrowed_callback_realm_in_both_layout_mod
         "#,
         )
         .unwrap();
+        let loader =
+            ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .expect("deliver Document intersection task");
         assert_eq!(
             vm.eval("JSON.stringify(rows)").unwrap(),
             r#"[{"callbackRealm":true,"observerRealm":true,"receiver":true,"arrayRealm":true,"entryRealm":true,"rectRealm":true,"target":true,"count":1,"argc":2}]"#,
@@ -755,7 +777,8 @@ async fn intersection_entries_project_targets_into_the_isolated_callback_world()
         moli_page_types::LayoutPolicy::Mock,
         moli_page_types::LayoutPolicy::Lazy,
     ] {
-        let mut vm = new_storage_test_vm("https://intersection-isolated-world.test/");
+        let mut vm =
+            new_storage_page_task_executor_test_vm("https://intersection-isolated-world.test/");
         vm.set_layout_policy(policy);
         vm.eval(
             r#"
@@ -791,6 +814,11 @@ async fn intersection_entries_project_targets_into_the_isolated_callback_world()
         "#,
         )
         .unwrap();
+        let loader =
+            ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .expect("deliver Document intersection task");
         assert_eq!(
             vm.eval_in_isolated_context(isolated, "JSON.stringify(rows)")
                 .unwrap(),
@@ -833,9 +861,9 @@ fn serialized_default_namespace_resets_are_local_to_the_nested_branch() {
     assert_eq!(result, "urn:root|true|urn:root|last|urn:root");
 }
 
-#[test]
-fn observer_callback_exceptions_are_reported_to_the_callback_relevant_window() {
-    let mut vm = observer_callback_test_vm("https://observer-callback-exception-realm.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn observer_callback_exceptions_are_reported_to_the_callback_relevant_window() {
+    let mut vm = observer_callback_test_vm("https://observer-callback-exception-realm.test/").await;
 
     vm.eval(
         r#"
@@ -880,6 +908,10 @@ fn observer_callback_exceptions_are_reported_to_the_callback_relevant_window() {
     )
     .expect("observer exception projection should queue");
 
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("deliver rendering observers");
     let result = vm
         .eval(
             "JSON.stringify(globalThis.__observerCallbackErrors.sort((a, b) => a.message.localeCompare(b.message)))",
@@ -891,9 +923,9 @@ fn observer_callback_exceptions_are_reported_to_the_callback_relevant_window() {
     );
 }
 
-#[test]
-fn observer_deliveries_retire_with_the_exact_observer_or_callback_realm() {
-    let mut vm = observer_callback_test_vm("https://observer-callback-retirement.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn observer_deliveries_retire_with_the_exact_observer_or_callback_realm() {
+    let mut vm = observer_callback_test_vm("https://observer-callback-retirement.test/").await;
 
     let queued = vm
         .eval(
@@ -963,6 +995,10 @@ fn observer_deliveries_retire_with_the_exact_observer_or_callback_realm() {
         .expect("observer retirement should queue");
     assert_eq!(queued, "true");
 
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("deliver rendering observers");
     let result = vm
         .eval("JSON.stringify(globalThis.__retiredObserverCallbacks)")
         .expect("retired observer callbacks should remain suppressed");
@@ -1058,9 +1094,9 @@ fn performance_observer_disconnect_retires_and_reobserve_restores_delivery() {
     assert_eq!(delivered, r#"["delivered-after-reobserve"]"#);
 }
 
-#[test]
-fn replacement_preserves_live_ranges_iterators_and_observer_snapshots() {
-    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn replacement_preserves_live_ranges_iterators_and_observer_snapshots() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/").await;
     assert_eq!(
         vm.eval(include_str!("node_replacement_live_state.js"))
             .expect("Replacement should update live views and retain static records"),
@@ -1070,7 +1106,7 @@ fn replacement_preserves_live_ranges_iterators_and_observer_snapshots() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn mutation_record_node_lists_are_native_readonly_snapshots() {
-    let mut vm = observer_callback_test_vm("https://mutation-record-node-lists.test/");
+    let mut vm = observer_callback_test_vm("https://mutation-record-node-lists.test/").await;
     vm.eval(include_str!("mutation_record_node_lists.js"))
         .expect("MutationRecord NodeList fixture should evaluate");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -1084,9 +1120,9 @@ async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     );
 }
 
-#[test]
-fn replacement_validates_native_nodes_before_mutation_and_adoption() {
-    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn replacement_validates_native_nodes_before_mutation_and_adoption() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/").await;
     assert_eq!(
         vm.eval(include_str!("node_replacement_validation.js"))
             .expect("Node validation must precede adoption and mutation"),
@@ -1166,9 +1202,9 @@ fn xml_serializer_ordinary_xmlns_preserves_native_attribute_namespace_identity()
     assert_eq!(vm.eval("__ordinaryXmlnsChecks.length").unwrap(), "324");
 }
 
-#[test]
-fn child_node_fragment_insertion_preserves_record_boundaries() {
-    let mut vm = observer_callback_test_vm("https://child-node-conversion.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn child_node_fragment_insertion_preserves_record_boundaries() {
+    let mut vm = observer_callback_test_vm("https://child-node-conversion.test/").await;
     assert_eq!(
         vm.eval(include_str!("child_node_fragment_insertion.js"))
             .expect("ChildNode insertion should preserve fragment and destination records"),
