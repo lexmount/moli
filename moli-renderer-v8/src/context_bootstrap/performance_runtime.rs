@@ -175,6 +175,9 @@ pub(crate) struct ResourcePerformanceEntry {
     initiator_type: String,
     initiator_url: String,
     start_monotonic_millis: Option<f64>,
+    end_monotonic_millis: Option<f64>,
+    response_start_monotonic_millis: Option<f64>,
+    next_hop_protocol: String,
     transfer_size: f64,
     encoded_body_size: f64,
     decoded_body_size: f64,
@@ -304,6 +307,9 @@ impl ResourcePerformanceEntry {
             initiator_type: initiator_type.to_owned(),
             initiator_url: String::new(),
             start_monotonic_millis,
+            end_monotonic_millis: None,
+            response_start_monotonic_millis: None,
+            next_hop_protocol: String::new(),
             transfer_size,
             encoded_body_size: body_size,
             decoded_body_size: body_size,
@@ -377,6 +383,9 @@ impl ResourcePerformanceEntry {
             initiator_type: initiator_type.to_owned(),
             initiator_url: String::new(),
             start_monotonic_millis,
+            end_monotonic_millis: None,
+            response_start_monotonic_millis: None,
+            next_hop_protocol: String::new(),
             transfer_size: 0.0,
             encoded_body_size: 0.0,
             decoded_body_size: 0.0,
@@ -423,18 +432,22 @@ fn append_resource_performance_entry<'s>(
     performance: v8::Local<'s, v8::Object>,
     entry: ResourcePerformanceEntry,
 ) {
-    let start_time = performance_clock(scope, performance).relative_millis(
+    let clock = performance_clock(scope, performance);
+    let start_time = clock.relative_millis(
         entry
             .start_monotonic_millis
             .unwrap_or_else(monotonic_epoch_millis),
     );
+    let end_time = entry
+        .end_monotonic_millis
+        .map(|end| clock.relative_millis(end).max(start_time));
     let resource = entries::create_performance_entry(
         scope,
         performance,
         "resource",
         entry.name.into(),
         start_time,
-        0.0,
+        end_time.map_or(0.0, |end| (end - start_time).max(0.0)),
         None,
     );
     initialize_resource_timing_slots(
@@ -465,6 +478,38 @@ fn append_resource_performance_entry<'s>(
             PERFORMANCE_RESOURCE_INITIATOR_URL_SLOT,
             value.into(),
         );
+    }
+    if let Some(end_time) = end_time {
+        set_performance_entry_slot_number(
+            scope,
+            resource,
+            PERFORMANCE_RESOURCE_FETCH_START_SLOT,
+            start_time,
+        );
+        set_performance_entry_slot_number(
+            scope,
+            resource,
+            PERFORMANCE_RESOURCE_RESPONSE_END_SLOT,
+            end_time,
+        );
+        if let Some(response_start) = entry.response_start_monotonic_millis {
+            let response_start = clock.relative_millis(response_start)
+                .clamp(start_time, end_time);
+            set_performance_entry_slot_number(
+                scope,
+                resource,
+                PERFORMANCE_RESOURCE_RESPONSE_START_SLOT,
+                response_start,
+            );
+        }
+        if let Some(protocol) = v8_string(scope, &entry.next_hop_protocol) {
+            set_private_value(
+                scope,
+                resource,
+                PERFORMANCE_RESOURCE_NEXT_HOP_PROTOCOL_SLOT,
+                protocol.into(),
+            );
+        }
     }
     push_performance_entry(scope, performance, resource);
 }
