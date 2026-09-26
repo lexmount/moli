@@ -677,10 +677,6 @@ fn performance_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !web_api_interfaces::Performance::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     if let Some(subobject) = super::lazy_subobjects::PerformanceSubobject::from_slot(slot) {
         match super::lazy_subobjects::ensure_performance_subobject(scope, args.this(), subobject) {
             Ok(value) => rv.set(value),
