@@ -2513,6 +2513,18 @@ fn light_tree_dispatch_keeps_original_wrappers_during_adoption() {
 }
 
 #[test]
+fn selection_range_membership_uses_native_document_relationships() {
+    let mut vm = new_storage_test_vm("https://selection-native-membership.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../../tests/fixtures/selection-native-membership.js"
+        ))
+        .expect("selection membership should ignore author relationship properties"),
+        ""
+    );
+}
+
+#[test]
 fn selection_shadow_direction_and_composed_boundaries_follow_native_mutations() {
     let mut vm = new_storage_test_vm("https://selection-shadow-state.test/");
     assert_eq!(
