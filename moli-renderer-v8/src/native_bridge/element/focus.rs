@@ -23,6 +23,10 @@ use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomFocusOutcome;
 use crate::util::{node_wrapper_from_handle, v8_string, v8str};
+use crate::v8_execution_watchdog::{
+    SCRIPT_TURN_WATCHDOG_TIMEOUT, V8ExecutionWatchdog, V8ExecutionWatchdogKind,
+    V8ExecutionWatchdogOutcome,
+};
 
 mod navigation;
 
@@ -658,6 +662,37 @@ pub(crate) fn schedule_focus_blur_if_needed(runtime: &mut PageScriptHost, active
     }
 }
 
+pub(crate) fn apply_document_focus_fixup(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(active) = runtime.active_element_handle() else {
+        return false;
+    };
+    if runtime.dom_host().owner_document_handle(active) != Some(document)
+        || is_focusable(runtime, active)
+    {
+        return false;
+    }
+    // The ordinary focus transition owns events, text-control change commits,
+    // viewport fallback, and retention of the sequential navigation origin.
+    // This runs outside an author animation callback or timer. Its change/blur
+    // handlers and cleanup microtasks still need their own execution budget.
+    let watchdog = V8ExecutionWatchdog::arm(
+        V8ExecutionWatchdogKind::FocusFixup,
+        scope.thread_safe_handle(),
+        SCRIPT_TURN_WATCHDOG_TIMEOUT,
+    );
+    update_focus(scope, runtime_ptr, None);
+    crate::script_cleanup::perform_callback_cleanup_checkpoint(scope);
+    if watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut {
+        tracing::warn!("focus fixup exceeded its execution deadline");
+    }
+    true
+}
+
 fn wrap_handle_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -990,6 +1025,7 @@ fn dispatch_element_focus_events(
         return false;
     }
     schedule_focus_blur_if_needed(unsafe { &mut *runtime_ptr }, next_handle);
+    unsafe { &mut *runtime_ptr }.queue_focused_document_fixup(scope);
     true
 }
 
