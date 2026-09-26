@@ -1267,6 +1267,7 @@ async fn history_worlds_child_mutations_share_only_the_child_window_history() {
         r##"
         history.replaceState({owner: 'top'}, '', '#top');
         const frame = document.createElement('iframe');
+        frame.srcdoc = '<p>History owner</p>';
         (document.body || document.documentElement || document).appendChild(frame);
         void frame.contentWindow;
         'created'
@@ -1281,8 +1282,6 @@ async fn history_worlds_child_mutations_share_only_the_child_window_history() {
         .await
         .unwrap()
     );
-    vm.eval("document.querySelector('iframe').srcdoc = '<p>child</p>';")
-        .unwrap();
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
@@ -1436,6 +1435,8 @@ async fn history_worlds_preserve_the_shared_backing_when_initial_child_window_is
     vm.eval(
         r#"
         const frame = document.createElement('iframe');
+        // Keep the initial empty Window pending until the srcdoc commit.
+        frame.srcdoc = '<p>pending initial load</p>';
         (document.body || document.documentElement || document).appendChild(frame);
         void frame.contentWindow;
     "#,
@@ -1515,7 +1516,7 @@ fn history_native_snapshot_survives_isolate_replacement_with_structured_values()
             history.scrollRestoration = 'manual';
             navigation.updateCurrentEntry({state: new Set([7n])});
             history.state.map.set('answer', 99n);
-            location.href = '/next';
+            navigation.navigate('/next', {history: 'push'});
             'queued'
         "##).unwrap();
         let pending = vm.take_pending_location_navigation_with_seed().unwrap();
@@ -1559,7 +1560,7 @@ fn history_native_snapshot_survives_isolate_replacement_with_structured_values()
 }
 
 #[test]
-fn history_restored_entries_keep_world_identity_and_refresh_reused_ids() {
+fn history_restored_sparse_entries_keep_world_identity_and_refresh_reused_ids() {
     const ENTRIES: &str = r#"JSON.stringify(navigation.entries()
         .filter(entry => entry.url.includes('#'))
         .map(entry => [entry.url, entry.id, entry.key, entry.index, entry.sameDocument,
@@ -1579,7 +1580,8 @@ fn history_restored_entries_keep_world_identity_and_refresh_reused_ids() {
         )
         .unwrap();
         let expected = vm.eval(ENTRIES).unwrap();
-        vm.eval("location.href = '/next'; 'queued'").unwrap();
+        vm.eval("navigation.navigate('/next', {history: 'push'}); 'queued'")
+            .unwrap();
         let mut seed = vm
             .take_pending_location_navigation_with_seed()
             .unwrap()
@@ -1592,7 +1594,13 @@ fn history_restored_entries_keep_world_identity_and_refresh_reused_ids() {
             .unwrap()
             .history_index;
         seed.activation = None;
-        // Snapshot order is not the history position stored in each snapshot.
+        // Snapshot positions may be sparse and do not follow serialization order.
+        // The current serialized position still fits in the dense vector, where
+        // using it as an offset would silently select the wrong entry.
+        seed.current_index *= 3;
+        for entry in &mut seed.entries {
+            entry.history_index *= 3;
+        }
         seed.entries.reverse();
         (seed, expected)
     };
@@ -1678,7 +1686,7 @@ fn history_native_fragment_navigation_preserves_structured_navigation_state() {
     "##,
     )
     .unwrap();
-    assert_eq!(vm.eval("String(history.state.value === 5n && navigation.currentEntry.getState().get('value') === 9n && retained.getState().get('value') === 9n)").unwrap(), "true");
+    assert_eq!(vm.eval("String(history.state === null && navigation.currentEntry.getState().get('value') === 9n && retained.getState().get('value') === 9n)").unwrap(), "true");
 }
 
 #[test]

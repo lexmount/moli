@@ -41,8 +41,9 @@ pub(crate) fn history_document_id_for_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<NavigationHistoryDocumentId> {
-    let entry = navigation_current_entry(scope, owner)?;
-    navigation_entry_document_id(scope, entry).map(NavigationHistoryDocumentId::from_serialized)
+    let owner = history_window_owner(scope, owner);
+    let history = native::window_history(scope, owner)?;
+    Some(history.borrow().current_entry()?.borrow().document.clone())
 }
 
 pub(super) fn sync_navigation_entry_seed_from_owner<'s>(

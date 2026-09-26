@@ -146,7 +146,7 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
             return;
         }
     }
-    let entries = build_history_entries_from_seed(scope, owner, entry_seed);
+    let (entries, current_index) = build_history_entries_from_seed(scope, owner, entry_seed);
     entry_wrappers::prune_for_window(scope, owner, &entries);
     {
         // Restoring native records invalidates the realm-local state caches.
