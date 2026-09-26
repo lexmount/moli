@@ -802,6 +802,12 @@ impl ScriptVm {
         self.document_runtime.has_ready_timeout()
     }
 
+    // Rendering wakes are independent of callbacks queued by an API.
+    #[cfg(test)]
+    pub(crate) fn has_ready_callback_timer(&self) -> bool {
+        self.document_runtime.has_ready_callback_timer()
+    }
+
     pub(crate) fn promote_due_timeouts(&mut self, now: Instant) {
         self.document_runtime.promote_due_timeouts(now);
     }
