@@ -28,14 +28,64 @@ pub(crate) enum PostParseAutofocusAdmission {
     RouteClosed,
 }
 
+pub(super) enum PendingRenderingUpdatePayload {
+    EnvironmentChange(PendingEnvironmentChange),
+    IntersectionObserverDelivery(super::WindowExecutionContextOwner),
+}
+
 pub(super) type RenderingUpdateState = WindowTaskLedger<
     RendererPageRenderingUpdateEventId,
     RendererPageRenderingUpdateTaskKind,
-    PendingEnvironmentChange,
+    PendingRenderingUpdatePayload,
     RenderingUpdateTarget,
 >;
 
 impl PageScriptHost {
+    pub(crate) fn resolve_current_rendering_update_context<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: WindowDocumentTaskTarget,
+    ) -> Option<(
+        crate::document_runtime::DomHandle,
+        v8::Local<'s, v8::Context>,
+    )> {
+        if scope.is_execution_terminating()
+            || !self.window_document_owner_is_current_for_dispatch_scope(
+                target.owner(),
+                target.dispatch_scope(),
+            )
+        {
+            return None;
+        }
+        let resolved = self.resolve_authorized_window_document_task_context(scope, target)?;
+        Some((resolved.document_handle, resolved.context))
+    }
+
+    pub(crate) fn queue_document_observer_update(
+        &self,
+        _scope: &mut v8::PinScope<'_, '_>,
+        dispatch_scope: OwnerDispatchScope,
+    ) {
+        if self
+            .current_window_document_task_target_for_dispatch_scope(dispatch_scope)
+            .is_some()
+        {
+            self.request_document_frame();
+        }
+    }
+
+    pub(crate) fn queue_document_intersection_delivery(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        owner: super::WindowExecutionContextOwner,
+    ) {
+        self.queue_rendering_update(
+            RenderingUpdateTarget::Generation(target),
+            RendererPageRenderingUpdateTaskKind::IntersectionObserverDelivery,
+            PendingRenderingUpdatePayload::IntersectionObserverDelivery(owner),
+        );
+    }
+
     /// Publish post-parse autofocus as a rendering update for the exact main
     /// Document after DOMContentLoaded or a subsequent candidate insertion.
     ///
@@ -296,7 +346,11 @@ impl PageScriptHost {
                     .unwrap_or_default()
                     .screen_orientation,
             };
-            self.publish_environment_change(target, change);
+            self.queue_rendering_update(
+                RenderingUpdateTarget::Generation(target),
+                RendererPageRenderingUpdateTaskKind::EnvironmentChange,
+                PendingRenderingUpdatePayload::EnvironmentChange(change),
+            );
         }
     }
 
@@ -343,13 +397,12 @@ impl PageScriptHost {
         Some(RenderingUpdateTarget::Generation(target))
     }
 
-    fn publish_environment_change(
+    pub(super) fn queue_rendering_update(
         &mut self,
-        target: WindowDocumentTaskTarget,
-        payload: PendingEnvironmentChange,
-    ) {
-        let target = RenderingUpdateTarget::Generation(target);
-        let kind = RendererPageRenderingUpdateTaskKind::EnvironmentChange;
+        target: RenderingUpdateTarget,
+        kind: RendererPageRenderingUpdateTaskKind,
+        payload: PendingRenderingUpdatePayload,
+    ) -> bool {
         let key = self.rendering_updates.insert(target, kind, payload);
         let task_id = RendererPageRenderingUpdateTaskId::Event(key);
         if self
@@ -357,7 +410,7 @@ impl PageScriptHost {
             .send(target, task_id, kind)
             .is_ok()
         {
-            return;
+            return true;
         }
 
         let removed = self.rendering_updates.remove_exact(key, target, kind);
@@ -368,6 +421,7 @@ impl PageScriptHost {
             ?kind,
             "retired rendering update after stable route closure"
         );
+        false
     }
 
     pub(crate) fn current_pending_rendering_update_task(
@@ -405,21 +459,46 @@ impl PageScriptHost {
         let Some(payload) = self.rendering_updates.remove_exact(key, target, kind) else {
             return Ok(None);
         };
-        let change = payload.into_payload();
         let target = target
             .generation()
-            .expect("environment tasks are generation-bound");
-        let mut dispatched =
-            self.dispatch_authorized_environment_change(scope, host_ptr, target, change)?;
-        // Hiding the page cancels frame admission. Deliver already due
-        // playback notifications (e.g. finish()) without running rAF or
-        // presenting a hidden frame. Future boundaries stay on the timeline.
-        if change.previous_activity.visible && !self.document_activity().visible {
-            for event in self.take_rendering_events(target, RenderingEventPhase::Animation) {
-                dispatched |= self.dispatch_rendering_event(scope, host_ptr, event);
+            .expect("rendering tasks are generation-bound");
+        let invoked = match payload.into_payload() {
+            PendingRenderingUpdatePayload::IntersectionObserverDelivery(owner) => {
+                let Some(resolved) =
+                    self.resolve_authorized_window_document_task_context(scope, target)
+                else {
+                    return Ok(Some(false));
+                };
+                let scope = &mut v8::ContextScope::new(scope, resolved.context);
+                let previous = target.dispatch_scope().enter(scope);
+                let watchdog = crate::v8_execution_watchdog::V8ExecutionWatchdog::arm(
+                    crate::v8_execution_watchdog::V8ExecutionWatchdogKind::RenderingObservers,
+                    scope.thread_safe_handle(),
+                    crate::v8_execution_watchdog::SCRIPT_TURN_WATCHDOG_TIMEOUT,
+                );
+                crate::observer_runtime::deliver_document_intersections(
+                    scope, host_ptr, owner, target,
+                );
+                watchdog.disarm();
+                target.dispatch_scope().restore(scope, previous);
+                true
             }
-        }
-        Ok(Some(dispatched))
+            PendingRenderingUpdatePayload::EnvironmentChange(change) => {
+                let mut dispatched =
+                    self.dispatch_authorized_environment_change(scope, host_ptr, target, change)?;
+                // Hiding the page cancels frame admission. Deliver already due
+                // playback notifications (e.g. finish()) without running rAF or
+                // presenting a hidden frame. Future boundaries stay on the timeline.
+                if change.previous_activity.visible && !self.document_activity().visible {
+                    for event in self.take_rendering_events(target, RenderingEventPhase::Animation)
+                    {
+                        dispatched |= self.dispatch_rendering_event(scope, host_ptr, event);
+                    }
+                }
+                dispatched
+            }
+        };
+        Ok(Some(invoked))
     }
 
     pub(crate) fn discard_pending_rendering_update_task(

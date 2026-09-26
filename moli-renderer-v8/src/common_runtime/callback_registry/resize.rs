@@ -31,8 +31,8 @@ impl CallbackRegistry {
         host: &PageScriptHost,
         id: CallbackRegistrationId,
         observer: v8::Local<'s, v8::Object>,
-    ) -> bool {
-        let Some(identity) = self
+    ) -> Option<WindowExecutionContextIdentity> {
+        let identity = self
             .lookup(
                 scope,
                 id,
@@ -40,29 +40,23 @@ impl CallbackRegistry {
                 CallbackRegistrationKind::ResizeObserver,
             )
             .filter(|binding| binding.is_current_window(host))
-            .and_then(|binding| binding.window_observer_identity())
-        else {
-            return false;
-        };
-        let Some(target) =
-            host.current_window_document_task_target_for_dispatch_scope(identity.dispatch_scope())
-        else {
-            return false;
-        };
+            .and_then(|binding| binding.window_observer_identity())?;
+        let target =
+            host.current_window_document_task_target_for_dispatch_scope(identity.dispatch_scope())?;
         let requested = host.layout_policy().is_realtime();
         if let Some(entry) = self.state.borrow_mut().active_resize.get_mut(&id) {
             if entry.target != target {
-                return false;
+                return None;
             }
             entry.requested = requested;
-            return true;
+            return Some(identity);
         }
         // Creating the root can run weak finalizers. Recheck the binding
         // after the allocation, outside any borrow of the registry.
         let root = Rc::new(v8::Global::new(scope, observer));
         let mut state = self.state.borrow_mut();
         if !state.bindings.contains_key(&id) {
-            return false;
+            return None;
         }
         state.active_resize.insert(
             id,
@@ -72,7 +66,7 @@ impl CallbackRegistry {
                 requested,
             },
         );
-        true
+        Some(identity)
     }
 
     pub(crate) fn deactivate_resize_observer(&self, id: CallbackRegistrationId) {
@@ -80,38 +74,61 @@ impl CallbackRegistry {
         drop(retired);
     }
 
-    pub(crate) fn active_resize_observer<'s>(
+    pub(crate) fn active_resize_observers<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        id: CallbackRegistrationId,
-    ) -> Option<v8::Local<'s, v8::Object>> {
-        let root = Rc::clone(&self.state.borrow().active_resize.get(&id)?.observer);
-        Some(v8::Local::new(scope, root.as_ref()))
-    }
-
-    pub(crate) fn resize_observers_for_realm<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-    ) -> Vec<(CallbackRegistrationId, v8::Local<'s, v8::Object>)> {
-        let Some(token) = crate::native_bridge::current_runtime_observable_context_token(scope)
-        else {
-            return Vec::new();
-        };
-        let roots = {
+        owner: Option<WindowExecutionContextOwner>,
+    ) -> Vec<v8::Local<'s, v8::Object>> {
+        let registrations: Vec<_> = {
             let state = self.state.borrow();
             state
                 .active_resize
                 .iter()
-                .filter_map(|(id, entry)| {
-                    let identity = state.bindings.get(id)?.window_observer_identity()?;
-                    (identity.realm_token() == token).then(|| (*id, Rc::clone(&entry.observer)))
+                .filter_map(|(id, root)| {
+                    Some((Rc::clone(&root.observer), state.bindings.get(id)?.clone()))
                 })
-                .collect::<Vec<_>>()
+                .collect()
         };
-        roots
+        registrations
             .into_iter()
-            .map(|(id, root)| (id, v8::Local::new(scope, root.as_ref())))
+            .filter_map(|(root, binding)| {
+                let identity = binding.window_identities()[0]?;
+                if owner.is_some_and(|owner| owner != identity.owner())
+                    || !binding.is_current(scope)
+                {
+                    return None;
+                }
+                Some(v8::Local::new(scope, root.as_ref()))
+            })
             .collect()
+    }
+
+    pub(crate) fn resize_observer_identities(&self) -> Vec<WindowExecutionContextIdentity> {
+        let bindings: Vec<_> = {
+            let state = self.state.borrow();
+            state
+                .active_resize
+                .keys()
+                .filter_map(|id| state.bindings.get(id).cloned())
+                .collect()
+        };
+        let mut identities = Vec::new();
+        for binding in bindings {
+            let Some(host_ptr) = binding.execution.window_host_ptr() else {
+                continue;
+            };
+            let [Some(observer), Some(callback)] = binding.window_identities() else {
+                continue;
+            };
+            let host = unsafe { &*host_ptr };
+            if host.window_execution_context_identity_is_current(observer)
+                && host.window_execution_context_identity_is_current(callback)
+                && !identities.contains(&observer)
+            {
+                identities.push(observer);
+            }
+        }
+        identities
     }
 
     pub(crate) fn register_realtime_resize_observer(

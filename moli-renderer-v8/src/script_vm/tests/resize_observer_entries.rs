@@ -77,12 +77,14 @@ fn resize_observer_replaces_changed_boxes_at_the_end_and_ignores_duplicates() {
         observer.observe(first, {box: 'border-box'});
         observer.observe(second, {box: 'content-box'});
     "#).unwrap();
+    broadcast_published_resize_observations(&mut vm);
     assert_eq!(
         vm.eval("JSON.stringify(deliveries)").unwrap(),
         r#"[["border","content"]]"#
     );
     vm.eval("observer.observe(first, {box: 'border-box'})")
         .unwrap();
+    broadcast_published_resize_observations(&mut vm);
     assert_eq!(
         vm.eval("JSON.stringify(deliveries)").unwrap(),
         r#"[["border","content"]]"#
@@ -381,21 +383,23 @@ first.observe(target);
     assert_eq!(vm.eval("log.join('|')").unwrap(), "first|second");
 }
 
-#[test]
-fn resize_observer_microtasks_keep_their_slots_across_cancellation_and_reentry() {
+#[tokio::test(flavor = "current_thread")]
+async fn resize_observers_keep_constructor_order_across_cancellation_and_reentry() {
     use moli_page_types::LayoutPolicy;
     for policy in [LayoutPolicy::Mock, LayoutPolicy::Lazy] {
-        let mut vm = new_storage_html_test_vm("https://resize-microtask-order.test/");
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        let mut vm = new_storage_page_task_executor_test_vm("https://resize-rendering-order.test/");
         vm.set_layout_policy(policy);
         vm.eval(
             r#"
             const target = document.body.appendChild(document.createElement('div'));
             target.style.cssText = 'width:10px;height:10px';
             const log = [];
+            let reentered = false;
             const first = new ResizeObserver(() => {
                 log.push('first');
                 first.disconnect();
-                if (log.length === 1) first.observe(target);
+                if (!reentered) { reentered = true; first.observe(target); }
             });
             const second = new ResizeObserver(() => log.push('second'));
             const last = new ResizeObserver(() => log.push('last'));
@@ -403,7 +407,7 @@ fn resize_observer_microtasks_keep_their_slots_across_cancellation_and_reentry()
         )
         .unwrap();
         if policy.uses_real_layout() {
-            refresh_layout_for_test(&mut vm);
+            vm.publish_layout_for_test().unwrap();
         }
         vm.eval(
             r#"
@@ -416,9 +420,13 @@ fn resize_observer_microtasks_keep_their_slots_across_cancellation_and_reentry()
         "#,
         )
         .unwrap();
+        assert_eq!(vm.eval("log.join('|')").unwrap(), "gap|end");
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
         assert_eq!(
             vm.eval("log.join('|')").unwrap(),
-            "first|gap|first|end|second",
+            "gap|end|first|second|first",
             "{policy:?}"
         );
         vm.eval(
@@ -432,17 +440,24 @@ fn resize_observer_microtasks_keep_their_slots_across_cancellation_and_reentry()
         "#,
         )
         .unwrap();
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
         assert_eq!(vm.eval("log.join('|')").unwrap(), "gap|last", "{policy:?}");
     }
 }
 
-#[test]
-fn resize_observer_microtasks_keep_an_active_wrapper_alive_until_the_last_unobserve() {
-    let mut vm = measurement_vm();
+#[tokio::test(flavor = "current_thread")]
+async fn resize_observers_keep_an_active_wrapper_alive_until_the_last_unobserve() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://resize-observer-lifetime.test/");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     let common = std::rc::Rc::clone(&vm._context_host.borrow().common);
     vm.eval(
         r#"
-        const target = document.getElementById('content');
+        const target = document.body.appendChild(document.createElement('div'));
+        target.style.cssText = 'width:80px;height:30px';
+        const deliveries = [];
         new ResizeObserver(([entry], self) => {
             deliveries.push(entry.contentRect.width);
             if (deliveries.length === 2) self.unobserve(target);
@@ -454,9 +469,16 @@ fn resize_observer_microtasks_keep_an_active_wrapper_alive_until_the_last_unobse
         .collect_renderer_document_isolate_garbage()
         .unwrap();
     assert_eq!(common.callbacks.len(), 1);
+    vm.publish_layout_for_test().unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
     vm.eval("target.style.width = '120px'").unwrap();
-    refresh_layout_for_test(&mut vm);
+    vm.publish_layout_for_test().unwrap();
     vm.eval("target.setAttribute('data-resample','yes')")
+        .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
         .unwrap();
     assert_eq!(vm.eval("deliveries.join('|')").unwrap(), "80|120");
     vm.renderer_document_isolate_ops()

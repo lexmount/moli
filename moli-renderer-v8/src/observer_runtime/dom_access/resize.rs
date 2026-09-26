@@ -31,15 +31,22 @@ pub(crate) fn retire_realtime_resize_observer_controller(
 
 pub(crate) fn activate_resize_observer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    host: &PageScriptHost,
+    host_ptr: *mut PageScriptHost,
     id: CallbackRegistrationId,
     observer: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let active = registry(host).activate_resize_observer(scope, host, id, observer);
-    if active && host.layout_policy().is_realtime() {
-        host.refresh_rendering_opportunity();
+    let mut access = ObserverHostAccess::new(host_ptr);
+    let Some(identity) =
+        access.read(|host| registry(host).activate_resize_observer(scope, host, id, observer))
+    else {
+        return false;
+    };
+    if access.read(|host| host.layout_policy().is_realtime()) {
+        access.read(PageScriptHost::refresh_rendering_opportunity);
+    } else {
+        access.mutate(|host| host.queue_document_observer_update(scope, identity.dispatch_scope()));
     }
-    active
+    true
 }
 
 pub(crate) fn deactivate_resize_observer(host: &PageScriptHost, id: CallbackRegistrationId) {
