@@ -1838,3 +1838,15 @@ fn standalone_event_targets_invoke_capture_before_bubble() {
         .unwrap();
     assert_eq!(result, "capture:2,capture2:2,bubble,capture:2,capture2:2");
 }
+
+#[test]
+fn selection_range_membership_uses_native_document_relationships() {
+    let mut vm = new_storage_test_vm("https://selection-native-membership.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../../tests/fixtures/selection-native-membership.js"
+        ))
+        .expect("selection membership should ignore author relationship properties"),
+        ""
+    );
+}
