@@ -1513,7 +1513,7 @@ fn perform_button_command_default_action(
             })
             && !is_disabled_form_control(runtime, target)
         {
-            let _ = apply_input_step(runtime, target, direction, 1.0);
+            let _ = apply_input_step(scope, runtime_ptr, target, direction, 1.0);
         }
         return true;
     }

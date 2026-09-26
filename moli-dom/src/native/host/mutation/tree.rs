@@ -118,6 +118,7 @@ impl DomHost {
         let next_sibling = self.node(child).and_then(Node::next_sibling);
         let focus_before_remove =
             self.focus_before_tree_change(parent, std::slice::from_ref(&child));
+        let previous_textarea_value = self.textarea_value_excluding_children(parent, &[]);
         let candidate_changes = if is_atomic_move {
             self.dom
                 .remove_child_preserving_state_with_stylesheet_candidate_changes(parent, child)
@@ -132,6 +133,12 @@ impl DomHost {
             self.forget_removed_tool_forms(&tool_forms);
             let mut effects = DomMutationEffects::changed();
             effects.tool_forms = tool_forms;
+            effects.record_textarea_value_change(
+                parent,
+                previous_textarea_value.as_deref(),
+                self.textarea_value_excluding_children(parent, &[])
+                    .as_deref(),
+            );
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             self.clear_popover_open_states(
                 owner_document,
@@ -196,12 +203,16 @@ impl DomHost {
         if self.node(child).and_then(Node::parent_node) != Some(parent) {
             return DomMutationEffects::default();
         }
+        let mut effects = DomMutationEffects::default();
+        let value = self.textarea_value_excluding_children(parent, &[]);
+        let after_removal = self.textarea_value_excluding_children(parent, &[child]);
+        effects.record_textarea_value_change(parent, value.as_deref(), after_removal.as_deref());
+        effects.record_textarea_value_change(parent, after_removal.as_deref(), value.as_deref());
         if !self.mutation_records_enabled() {
-            return DomMutationEffects::default();
+            return effects;
         }
         let previous_sibling = self.node(child).and_then(Node::prev_sibling);
         let next_sibling = self.node(child).and_then(Node::next_sibling);
-        let mut effects = DomMutationEffects::default();
         effects.mark_child_list_mutation(
             parent,
             &[],
@@ -398,6 +409,17 @@ impl DomHost {
             self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
         let previous_shadow_root = self.containing_shadow_root(child);
         let focus_before_insert = self.focus_before_tree_change(parent, &inserted_roots);
+        let removed_textarea_value = removal_record.as_ref().map(|(old_parent, removed, _, _)| {
+            (
+                *old_parent,
+                self.textarea_value_excluding_children(*old_parent, &[]),
+                self.textarea_value_excluding_children(*old_parent, removed),
+            )
+        });
+        let previous_textarea_value = match &removed_textarea_value {
+            Some((old_parent, _, after)) if *old_parent == parent => after.clone(),
+            _ => self.textarea_value_excluding_children(parent, &[]),
+        };
         let candidate_changes = if is_atomic_move {
             self.dom
                 .insert_before_preserving_state_with_stylesheet_candidate_changes(
@@ -497,6 +519,19 @@ impl DomHost {
             effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
+            if let Some((old_parent, before, after)) = removed_textarea_value {
+                effects.record_textarea_value_change(
+                    old_parent,
+                    before.as_deref(),
+                    after.as_deref(),
+                );
+            }
+            effects.record_textarea_value_change(
+                parent,
+                previous_textarea_value.as_deref(),
+                self.textarea_value_excluding_children(parent, &[])
+                    .as_deref(),
+            );
             if single_child_was_connected_before_insert && !self.is_connected(child) {
                 effects.mark_disconnected_root(child);
             }
@@ -726,6 +761,14 @@ impl DomHost {
                 let old = node.data_value().expect("character data");
                 let old_value = self.mutation_records_enabled().then(|| old.to_owned());
                 let changed = old != value;
+                let textarea = if changed && is_text {
+                    self.parent_node(handle).and_then(|parent| {
+                        self.textarea_value_excluding_children(parent, &[])
+                            .map(|value| (parent, value))
+                    })
+                } else {
+                    None
+                };
                 // Equal writes still produce mutation records. Avoid taking
                 // a mutable text reference, which invalidates title text.
                 if changed {
@@ -741,7 +784,16 @@ impl DomHost {
                         _ => unreachable!("validated character data"),
                     }
                 }
-                self.character_data_effects(handle, changed, is_text, old_value)
+                let mut effects = self.character_data_effects(handle, changed, is_text, old_value);
+                if changed && let Some((parent, before)) = textarea {
+                    effects.record_textarea_value_change(
+                        parent,
+                        Some(&before),
+                        self.textarea_value_excluding_children(parent, &[])
+                            .as_deref(),
+                    );
+                }
+                effects
             }
             NodeType::Element | NodeType::DocumentFragment => {
                 let children = self.child_handles(handle).collect::<Vec<_>>();
