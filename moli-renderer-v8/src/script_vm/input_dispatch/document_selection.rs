@@ -104,7 +104,7 @@ impl MouseSelectionTarget {
 #[derive(Clone, Copy)]
 pub(in crate::script_vm) struct PendingSelectionCollapse {
     target: MouseSelectionTarget,
-    selection: DocumentSelectionSnapshot,
+    selection: (DocumentSelectionSnapshot, u64),
 }
 
 impl PendingSelectionCollapse {
@@ -116,7 +116,7 @@ impl PendingSelectionCollapse {
     ) -> Result<(), moli_layout::LayoutError> {
         let host = unsafe { &*host_ptr };
         if self.target.is_current(host)
-            && host.document_selection_snapshot(self.target.document.handle) == Some(self.selection)
+            && host.mouse_selection_snapshot(self.target.document.handle) == Some(self.selection)
             && let Some(position) = self.target.caret_at(host, point)?
         {
             self.target.apply(scope, host_ptr, position, position);
@@ -133,7 +133,7 @@ pub(super) fn begin(
     hit: DomHandle,
     surface: InputSurfaceHit,
     point: moli_layout::LayoutPoint,
-    selection_before_focus: Option<DocumentSelectionSnapshot>,
+    selection_before_focus: Option<(DocumentSelectionSnapshot, u64)>,
     press: &mut PendingDragGesture,
 ) -> Result<Option<DocumentMouseSelection>, moli_layout::LayoutError> {
     use native_bridge::element::{
@@ -155,8 +155,8 @@ pub(super) fn begin(
     }
     let document = document.handle;
     let range = host
-        .document_selection_snapshot(document)
-        .filter(|selection| selection.start != selection.end);
+        .mouse_selection_snapshot(document)
+        .filter(|(selection, _)| selection.start != selection.end);
     // A range created by focus or focusin belongs to the page. A press
     // outside it still fires selectstart, but neither press nor release
     // should collapse it.
@@ -178,7 +178,7 @@ pub(super) fn begin(
         return Ok(None);
     }
     if let Some(selection) = range
-        && selection_contains_point(scope, host, selection, point)
+        && selection_contains_point(scope, host, selection.0, point)
     {
         press.deferred_caret =
             (!selected_on_focus).then_some(PendingSelectionCollapse { target, selection });

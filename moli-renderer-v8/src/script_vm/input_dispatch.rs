@@ -2096,14 +2096,14 @@ impl ScriptVm {
                             && mouse_dispatch_handle == hit
                             && runtime().layout_policy().is_realtime();
                         // Sample after mousedown handlers, immediately before focus callbacks.
-                        let selection_before_focus =
-                            if select_document_text {
-                                runtime().dom_host().owner_document_handle(hit).and_then(
-                                    |document| runtime().document_selection_snapshot(document),
-                                )
-                            } else {
-                                None
-                            };
+                        let selection_before_focus = if select_document_text {
+                            runtime()
+                                .dom_host()
+                                .owner_document_handle(hit)
+                                .and_then(|document| runtime().mouse_selection_snapshot(document))
+                        } else {
+                            None
+                        };
                         unsafe { &mut *runtime_ptr }.track_control_range_for_mouse_focus(hit);
                         perform_mouse_focus_default_action(scope, runtime_ptr, hit);
                         let untouched_range =
