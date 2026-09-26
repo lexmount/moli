@@ -317,6 +317,7 @@ pub(crate) use focus::focus_live_element_for_inspector;
 pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
 pub(crate) use focus::{
+    apply_document_focus_fixup,
     clear_focused_element_if_unavailable, contenteditable_editing_host, focus_element,
     focus_text_control_preserving_selection,
     focused_target_remains_focusable,
