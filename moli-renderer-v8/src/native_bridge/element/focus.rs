@@ -28,6 +28,7 @@ use style::{
     },
 };
 
+use crate::v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind};
 use crate::webidl;
 use moli_webapi::dom_options::FocusOptions;
 
@@ -494,7 +495,12 @@ pub(crate) fn reset_document_navigation_focus(
             _ => None,
         };
         unsafe { &mut *runtime_ptr }.note_document_focused_area(document, None);
-        update_focus_with_selection(scope, runtime_ptr, viewport, SelectionBehaviorOnFocus::Preserve);
+        update_focus_with_selection(
+            scope,
+            runtime_ptr,
+            viewport,
+            SelectionBehaviorOnFocus::Preserve,
+        );
     }
     unsafe { &mut *runtime_ptr }.set_sequential_focus_starting_point(document, focus_target);
 }
@@ -648,6 +654,35 @@ pub(crate) fn schedule_focused_element_check(runtime: &mut PageScriptHost) {
         return;
     };
     runtime.queue_focused_element_check(active);
+}
+
+pub(crate) fn apply_document_focus_fixup(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(active) = runtime.active_element_handle() else {
+        return false;
+    };
+    if runtime.dom_host().owner_document_handle(active) != Some(document)
+        || is_focusable(runtime, active)
+    {
+        return false;
+    }
+    // The ordinary focus transition owns events, text-control change commits,
+    // viewport fallback, and retention of the sequential navigation origin.
+    // This runs outside an author animation callback or timer. Its change/blur
+    // handlers and cleanup microtasks still need their own execution budget.
+    if V8ExecutionWatchdog::with_budget(scope, V8ExecutionWatchdogKind::FocusFixup, |scope| {
+        update_focus(scope, runtime_ptr, None);
+        crate::script_cleanup::perform_callback_cleanup_checkpoint(scope);
+    })
+    .is_err()
+    {
+        tracing::warn!("focus fixup exceeded its execution deadline");
+    }
+    true
 }
 
 fn wrap_handle_value<'s>(
@@ -821,7 +856,8 @@ fn transition_focus(
     // still owns that focused element. Its element blur then runs in that Window.
     let window_before_blur =
         destination.frame_owner.is_some() && previous == destination.frame_owner;
-    let previous_document = previous.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
+    let previous_document =
+        previous.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
     if destination_handle.is_none() || previous_document == destination_document {
         runtime.mark_focus_changed(previous, None);
     }
@@ -995,6 +1031,7 @@ fn dispatch_element_focus_events(
         return false;
     }
     schedule_focus_blur_if_needed(unsafe { &mut *runtime_ptr }, next_handle);
+    unsafe { &mut *runtime_ptr }.queue_focused_document_fixup(scope);
     true
 }
 
@@ -1472,8 +1509,11 @@ fn is_interactive_sequential_focusable_descendant(
     }
     let dom = runtime.dom_host().dom();
     let is_interactive_element = dom.has_default_focus_behavior(handle);
-    let has_non_negative_tab_index = dom.node(handle).and_then(Node::as_element)
-        .and_then(Element::explicit_tab_index).is_some_and(|value| value >= 0);
+    let has_non_negative_tab_index = dom
+        .node(handle)
+        .and_then(Node::as_element)
+        .and_then(Element::explicit_tab_index)
+        .is_some_and(|value| value >= 0);
     (is_interactive_element || has_non_negative_tab_index)
         && sequential_tab_index_without_scroll_descendant_check(runtime, handle).is_some()
 }
@@ -1491,7 +1531,8 @@ fn default_sequential_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> 
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return -1;
     };
-    if (runtime.dom_host().dom().has_default_focus_behavior(handle) && !element.is_html_element("dialog"))
+    if (runtime.dom_host().dom().has_default_focus_behavior(handle)
+        && !element.is_html_element("dialog"))
         || runtime.dom_host().dom().is_contenteditable_host(handle)
         || element_is_scrollable(runtime, handle)
     {

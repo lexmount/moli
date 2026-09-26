@@ -35,31 +35,36 @@ async fn fieldset_disabled_setter_preserves_focus_for_foreign_attribute() {
     assert_eq!(vm.eval("document.activeElement === body").unwrap(), "true");
 }
 
-#[test]
-fn fieldset_disabling_blurs_only_effectively_disabled_descendants() {
-    let mut vm = new_parsed_test_vm("https://fieldset.test/", "<!doctype html><body>");
-    let result = vm
-        .eval(
-            r###"
-    (() => {
-        const group = document.createElement('fieldset');
+#[tokio::test(flavor = "current_thread")]
+async fn fieldset_disabling_blurs_only_effectively_disabled_descendants() {
+    let loader = crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+        .expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm("https://fieldset.test/");
+    vm.eval(
+        r###"
+        const root = document.documentElement || document.appendChild(document.createElement('html'));
+        const body = document.body || root.appendChild(document.createElement('body'));
+        const group = body.appendChild(document.createElement('fieldset'));
         group.innerHTML = '<legend><input id=first></legend><legend><input id=later></legend>' +
                           '<a href="#target" id=link>link</a>';
-        document.body.append(group);
-        for (const id of ['first', 'link', 'later']) {
-            group.disabled = false;
-            const target = document.getElementById(id);
-            target.focus();
-            if (document.activeElement !== target) return 'initial ' + id;
-            group.disabled = true;
-            if ((document.activeElement === target) !== (id !== 'later')) return 'after ' + id;
-        }
-        return 'ok';
-    })()
-    "###,
-        )
+        "###,
+    )
+    .unwrap();
+    for id in ["first", "link", "later"] {
+        vm.eval(&format!(
+            "group.disabled = false; document.getElementById('{id}').focus()"
+        ))
         .unwrap();
-    assert_eq!(result, "ok");
+        let focused = format!("document.activeElement === document.getElementById('{id}')");
+        assert_eq!(vm.eval(&focused).unwrap(), "true", "initial {id}");
+        vm.eval("group.disabled = true").unwrap();
+        assert_eq!(vm.eval(&focused).unwrap(), "true", "before fixup {id}");
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
+        let expected = if id == "later" { "false" } else { "true" };
+        assert_eq!(vm.eval(&focused).unwrap(), expected, "after fixup {id}");
+    }
 }
 
 #[cfg(feature = "devtools")]
