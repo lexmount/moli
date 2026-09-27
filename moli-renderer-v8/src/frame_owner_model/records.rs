@@ -649,6 +649,7 @@ pub(crate) struct DocumentLifecycleRecord {
     child_load_delivery_admission: Option<FrameDocumentLoadDeliveryAdmissionId>,
     completion_sender: Option<RendererPageDocumentCompletionSender>,
     completion_check_queued: bool,
+    pub(super) child_fragment_load_timer: Option<moli_time::TimerId>,
     unload: DocumentUnloadEventProgress,
 }
 
@@ -672,6 +673,7 @@ impl DocumentLifecycleRecord {
             child_load_delivery_admission: None,
             completion_sender: None,
             completion_check_queued: false,
+            child_fragment_load_timer: None,
             unload: DocumentUnloadEventProgress::Pending,
         }
     }
@@ -1243,6 +1245,7 @@ impl DocumentLifecycleRecord {
         self.load = DocumentLoadEventProgress::Retired;
         self.child_load_delivery_admission = None;
         self.unbind_completion_sender();
+        self.child_fragment_load_timer = None;
         self.unload = DocumentUnloadEventProgress::Retired;
     }
 
