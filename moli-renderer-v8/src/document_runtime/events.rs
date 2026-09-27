@@ -102,7 +102,7 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'s, '_>,
         callback: v8::Local<'s, v8::Function>,
     ) -> bool {
-        self.queue_internal_task_after(scope, callback, 0)
+        self.queue_internal_task_after(scope, callback, 0).is_some()
     }
 
     pub(crate) fn queue_internal_task_after<'s>(
@@ -110,7 +110,7 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'s, '_>,
         callback: v8::Local<'s, v8::Function>,
         delay_ms: u64,
-    ) -> bool {
+    ) -> Option<moli_time::TimerId> {
         self.timeouts
             .queue_internal_task_after(scope, callback, delay_ms)
     }

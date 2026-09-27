@@ -159,13 +159,14 @@ pub(crate) fn navigate_location_object<'s>(
     );
 }
 
-pub(crate) fn navigate_location_object_for_form_fragment<'s>(
+pub(crate) fn navigate_location_object_for_element_fragment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     location: v8::Local<'s, v8::Object>,
     href: &str,
     kind: LocationNavigationKind,
     source_element: Option<v8::Local<'s, v8::Object>>,
     user_initiated: bool,
+    source_can_access_target: bool,
 ) {
     navigate_location_object_with_options(
         scope,
@@ -175,7 +176,7 @@ pub(crate) fn navigate_location_object_for_form_fragment<'s>(
         LocationNavigationOptions {
             source_element,
             user_initiated,
-            source_can_access_target: Some(source_element.is_some()),
+            source_can_access_target: Some(source_can_access_target),
             force_exact_same_document_navigation: true,
             ..LocationNavigationOptions::default()
         },
@@ -660,6 +661,15 @@ fn navigate_location_object_with_options<'s>(
         } else {
             child_browsing_context_handle_for_runtime_owner(scope, owner)
         };
+        let cross_origin_child =
+            child_handle
+                .filter(|_| !source_can_access_target)
+                .and_then(|handle| {
+                    let host_ptr = context_host_ptr_for_navigation_owner(scope, owner)?;
+                    let document =
+                        unsafe { &*host_ptr }.current_child_document_task_owner(handle)?;
+                    Some((handle, document))
+                });
         let replaces_initial_about_blank =
             super::navigation_window::navigation_document_is_initial_empty(scope, owner)
                 || child_handle.is_some_and(|handle| {
@@ -872,6 +882,16 @@ fn navigate_location_object_with_options<'s>(
                 Some(&current_href),
                 resolved.as_str(),
             );
+            if !intercepted
+                && let Some((handle, document_owner)) = cross_origin_child
+                && location_href_slot(scope, location).as_deref() == Some(resolved.as_str())
+            {
+                unsafe { &mut *host_ptr }.queue_cross_origin_child_fragment_load(
+                    scope,
+                    handle,
+                    document_owner,
+                );
+            }
         }
         if let Some(navigation) = navigation {
             if navigate_outcome
