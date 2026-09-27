@@ -1,7 +1,5 @@
 use super::super::constructors::illegal_constructor_callback;
-use super::super::navigation_window::{
-    runtime_window_dispatch_scope, runtime_window_owner,
-};
+use super::super::navigation_window::{runtime_window_dispatch_scope, runtime_window_owner};
 use super::helpers::{
     location_host_string, navigate_modified_location_url, parsed_location_url,
     require_location_href_slot, set_return_string, v8_value_to_string,
