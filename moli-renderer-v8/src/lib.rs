@@ -259,7 +259,7 @@ pub use runtime::{
     CompletedWorkerRuntimeInspectorCommandDispatch, DevToolsSessionKey,
     ExternalRawDocumentBodyStream, JsRuntime, JsRuntimeOwner, PageId, PendingHtmlPage,
     PendingRendererPageReplacement, PendingWorkerRuntimeInspectorSessionResponse,
-    PreparedRendererDocument, RendererAccessibilityPayloadsForObjectId,
+    PreparedRendererDocument, RendererAboutDocumentState, RendererAccessibilityPayloadsForObjectId,
     RendererActivityDiagnostics, RendererAgentAttachmentId, RendererAutofillAddressField,
     RendererAutofillCreditCard, RendererAutofillTriggerOutcome, RendererAutofillTriggerRequest,
     RendererAuxiliaryDocumentResponse, RendererAuxiliaryNavigationKind, RendererAuxiliaryWindow,
