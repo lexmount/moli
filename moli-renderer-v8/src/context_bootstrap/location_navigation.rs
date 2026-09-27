@@ -1166,6 +1166,11 @@ fn navigate_top_level_cross_document_location<'s>(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
+    if resolved.scheme() != "javascript"
+        && !unsafe { &mut *host_ptr }.dispatch_main_document_tree_beforeunload(scope)
+    {
+        return;
+    }
     let history_mutation = match kind {
         LocationNavigationKind::Assign => Some(NavigationHistoryMutation::Push),
         LocationNavigationKind::Replace => Some(NavigationHistoryMutation::Replace),
