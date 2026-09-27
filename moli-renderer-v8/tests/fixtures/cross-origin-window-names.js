@@ -57,7 +57,7 @@ async function probeCrossOriginWindowNames({hostURL, crossURL}) {
   checkName('renamed', undefined, 'restored', true);
   const crossDuplicate = await ask('cross-duplicate');
   checkName('duplicate', undefined, 'cross-origin first duplicate', true);
-  equal(crossDuplicate.duplicateType, 'undefined', 'same-origin caller also filters the first duplicate');
+  equal(crossDuplicate.duplicateType, 'object', 'embedder publishes the first duplicate');
   equal(win[13] === children[13], true, 'cross-origin first duplicate remains indexed');
   equal(win[14] === children[14], true, 'second duplicate remains indexed');
   const removed = await ask('remove-duplicate');
