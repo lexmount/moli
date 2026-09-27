@@ -101,6 +101,27 @@ async fn serve_document(mut socket: tokio::net::TcpStream) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_and_popup_documents_share_response_mime_and_charset_selection() -> Result<()> {
+    let server = DocumentMimeServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.origin).await?;
+    let observed = page
+        .evaluate_runtime_expression_with_await_async(
+            include_str!("../fixtures/document-response-mime.js"),
+            true,
+        )
+        .await?;
+    let observed: serde_json::Value = serde_json::from_str(
+        observed["value"]
+            .as_str()
+            .context("document MIME probe result")?,
+    )?;
+    assert_eq!(observed["errors"], serde_json::json!([]));
+    assert_eq!(observed["checked"], 64);
+    server.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn main_json_document_ignores_the_transport_charset() -> Result<()> {
     let server = DocumentMimeServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
