@@ -86,16 +86,11 @@ impl ChildBrowsingContextSnapshot {
         .with_fallback_base_url(fallback_base_url)
     }
 
-    pub(crate) fn srcdoc(
-        fallback_base_url: Url,
-        markup: String,
-        character_set: impl Into<String>,
-    ) -> Self {
-        Self::with_character_set(
+    pub(crate) fn srcdoc(fallback_base_url: Url, markup: String) -> Self {
+        // srcdoc supplies Unicode markup, serialized as UTF-8 for navigation.
+        Self::html(
             Url::parse("about:srcdoc").expect("static about:srcdoc should parse"),
             markup,
-            Some("text/html".to_owned()),
-            character_set,
         )
         .with_fallback_base_url(fallback_base_url)
     }

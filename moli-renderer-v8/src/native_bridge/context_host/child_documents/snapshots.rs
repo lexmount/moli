@@ -102,13 +102,11 @@ impl PageScriptHost {
                     ),
                 )
             }
-            ChildBrowsingContextBootstrap::Srcdoc { base_url, markup } => Some(
-                self.apply_page_csp_bypass_to_child_snapshot(ChildBrowsingContextSnapshot::srcdoc(
-                    base_url.clone(),
-                    markup.clone(),
-                    self.document_character_set().to_owned(),
-                )),
-            ),
+            ChildBrowsingContextBootstrap::Srcdoc { base_url, markup } => {
+                Some(self.apply_page_csp_bypass_to_child_snapshot(
+                    ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone()),
+                ))
+            }
             ChildBrowsingContextBootstrap::Url(url) => {
                 self.materialize_local_child_snapshot_for_navigation_url(handle, url)
             }
