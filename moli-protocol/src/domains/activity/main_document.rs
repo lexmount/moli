@@ -378,7 +378,7 @@ impl MainDocumentNavigationActivity {
         );
         let events = output.events_after_progress();
         for session_id in conn.subscribed_page_event_session_ids_for_owner(self.state.owner()) {
-            page::emit_navigation_frame_stop_after_download_background_events(
+            page::emit_navigation_frame_stop_without_commit_background_events(
                 events,
                 session_id.as_deref(),
                 &self.state.frame_id,
