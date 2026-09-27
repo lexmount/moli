@@ -15,6 +15,8 @@ mod image_load_delays;
 
 #[path = "fetch_behaviors/cache_timing.rs"]
 mod cache_timing;
+#[path = "fetch_behaviors/document_mime.rs"]
+mod document_mime;
 #[path = "fetch_behaviors/preload_as.rs"]
 mod preload_as;
 #[path = "fetch_behaviors/preload_lifecycle.rs"]
