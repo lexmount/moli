@@ -283,7 +283,7 @@ impl NavigationDocument {
         };
         let host = unsafe { &*host_ptr };
         match self {
-            Self::Top => top_level_navigation_document_has_opaque_origin(host.document_url()),
+            Self::Top => host.document_policy_container().sandbox.forces_opaque_origin || top_level_navigation_document_has_opaque_origin(host.document_url()),
             Self::Child(handle) => host.child_browsing_context_has_opaque_origin(handle),
             Self::LightweightPopup(id) => host
                 .lightweight_popup_origin(id)
