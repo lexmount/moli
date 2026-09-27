@@ -380,7 +380,7 @@ impl MainDocumentNavigationActivity {
         for session_id in
             conn.subscribed_page_event_session_ids_for_owner(&self.state.protocol_scope())
         {
-            page::emit_navigation_frame_stop_after_download_background_events(
+            page::emit_navigation_frame_stop_without_commit_background_events(
                 events,
                 session_id.as_deref(),
                 &self.state.frame_id,
