@@ -130,6 +130,8 @@ impl PageScriptHost {
         }
         let (kind, mode) = (script.kind, script.mode);
         let host = unsafe { &mut *host_ptr };
+        script.document_referrer_policy =
+            crate::context_bootstrap::document_referrer_policy_for_native_document(host, document);
         let queued = match script.kind {
             ScriptKind::Module => {
                 host.queue_child_module_root_for_current_document(child, node, script)
