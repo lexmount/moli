@@ -565,7 +565,7 @@ fn clipboard_access<'s>(
         return ClipboardAccess::Denied;
     };
     let host = unsafe { &mut *host };
-    let embedding_origin = moli_url::origin_ascii_serialization(host.document_url());
+    let embedding_origin = host.main_document_origin();
     let Some(requesting_origin) = host
         .storage_context_for_window_execution_context_identity(identity)
         .map(|context| context.storage_key().serialized_storage_key())
