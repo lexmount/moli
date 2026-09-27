@@ -275,23 +275,26 @@ pub(crate) async fn load_prepared_script_source_outcome_with_document_character_
     document_character_set: Option<&str>,
     request_resource_type: Option<moli_fetch::RequestResourceType>,
 ) -> PreparedScriptSourceLoadOutcome {
-    load_prepared_script_source_outcome_with_optional_load(
+    // Keep the request-preserving adapter out of callers' nested async frames.
+    Box::pin(load_prepared_script_source_outcome_with_request(
         script,
         request_origin,
         loader,
         document_character_set,
         request_resource_type,
         None,
-    )
+        None,
+    ))
     .await
 }
 
-async fn load_prepared_script_source_outcome_with_optional_load(
+async fn load_prepared_script_source_outcome_with_request(
     script: &PreparedScript,
     request_origin: &moli_url::WebOrigin,
     loader: &ResourceRequestClient,
     document_character_set: Option<&str>,
     request_resource_type: Option<moli_fetch::RequestResourceType>,
+    request: Option<moli_fetch::Request>,
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
 ) -> PreparedScriptSourceLoadOutcome {
     match &script.source {
@@ -310,7 +313,9 @@ async fn load_prepared_script_source_outcome_with_optional_load(
             muted_errors: false,
         },
         ScriptSource::External => {
-            let request = external_script_request(script, request_origin, request_resource_type);
+            let request = request.unwrap_or_else(|| {
+                external_script_request(script, request_origin, request_resource_type)
+            });
             load_external_script_source_outcome(
                 script,
                 request_origin,
@@ -439,10 +444,33 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome(
     service_worker: crate::network::ResourceServiceWorkerContext,
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
 ) -> PreparedScriptSourceLoadOutcome {
+    let request = external_script_request(script, request_origin, request_resource_type);
+    Box::pin(
+        load_service_worker_aware_external_script_source_outcome_with_request(
+            script,
+            request_origin,
+            loader,
+            document_character_set,
+            request,
+            service_worker,
+            resource_load,
+        ),
+    )
+    .await
+}
+
+pub(crate) async fn load_service_worker_aware_external_script_source_outcome_with_request(
+    script: &PreparedScript,
+    request_origin: &moli_url::WebOrigin,
+    loader: &ResourceRequestClient,
+    document_character_set: Option<&str>,
+    request: moli_fetch::Request,
+    service_worker: crate::network::ResourceServiceWorkerContext,
+    resource_load: Option<crate::network::loads::ResourceLoadLease>,
+) -> PreparedScriptSourceLoadOutcome {
     if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(script) {
         return outcome;
     }
-    let request = external_script_request(script, request_origin, request_resource_type);
     let response = Box::pin(loader.fetch_resource_text_with_service_worker(
         request,
         crate::types::SubresourceResourceType::Script,
@@ -717,7 +745,7 @@ fn script_fetch_request_metadata(
     }
 }
 
-fn script_fetch_resource_type(
+pub(crate) fn script_fetch_resource_type(
     kind: ScriptKind,
     mode: ScriptMode,
 ) -> moli_fetch::RequestResourceType {
