@@ -132,7 +132,7 @@ impl CommittedNavigationEntry {
         self.entry.cancel_location_navigation();
         let reused_initial_window = match commit {
             PageVmSourceDocumentCommit::ReplaceWindow(commit) => {
-                commit.detach();
+                commit.unload_and_detach();
                 None
             }
             PageVmSourceDocumentCommit::ReuseInitialWindow(window) => Some(window),
