@@ -48,6 +48,13 @@ impl PreparedCapturedNavigationResponse {
             .resource
             .fetch_result
             .into_parts_with_observation_journal();
+        if response_status_has_no_content(head.status) {
+            return Ok(no_content_navigation_from_response(
+                head,
+                network_observation_journal,
+                &self.body_progress_source,
+            ));
+        }
         if super::super::downloads::response_headers_indicate_download(&head.headers) {
             complete_auxiliary_download_response(&self.load_inputs, head.clone());
             let body = body
@@ -60,13 +67,6 @@ impl PreparedCapturedNavigationResponse {
                     network_observation_journal,
                     &self.body_progress_source,
                 ),
-            ));
-        }
-        if response_status_has_no_content(head.status) {
-            return Ok(no_content_navigation_from_response(
-                head,
-                network_observation_journal,
-                &self.body_progress_source,
             ));
         }
         if let Some(client) = self.resource.reserved_service_worker_client {
@@ -225,6 +225,7 @@ impl CdpConnection {
             redirect_chain: navigation.redirect_chain.clone(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             negotiated_http_version: None,
         }
     }
