@@ -19,6 +19,8 @@ use crate::{
 use serde::Serialize;
 use std::convert::TryFrom;
 
+const CROSS_ORIGIN_FRAGMENT_LOAD_DELAY_MS: u64 = 100;
+
 pub(in crate::native_bridge::context_host) struct ChildMetaRefreshState {
     timer_id: Option<u32>,
     owner: crate::frame_owner_model::FrameDocumentTaskOwner,
@@ -107,6 +109,45 @@ impl ChildFrameLoadDeliveryPhaseResult {
 }
 
 impl PageScriptHost {
+    pub(crate) fn queue_cross_origin_child_fragment_load(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
+    ) {
+        if !self
+            .frame_owner_store
+            .current_child_document_load_event_has_started(handle, owner)
+        {
+            return;
+        }
+        let Some(context) = self.child_browsing_context_relevant_context(scope, handle) else {
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let document_id = v8::BigInt::new_from_u64(scope, owner.document_id.0);
+        let Some(callback) = v8::Function::builder(child_fragment_load_callback)
+            .data(document_id.into())
+            .build(scope)
+        else {
+            return;
+        };
+        let runtime = unsafe { &mut *self.document_runtime };
+        // Coalesce repeated cross-origin navigations on the current Document.
+        // Its Window load has already started and follows its own lifecycle.
+        let Some(timer) =
+            runtime.queue_internal_task_after(scope, callback, CROSS_ORIGIN_FRAGMENT_LOAD_DELAY_MS)
+        else {
+            return;
+        };
+        if let Some(previous) =
+            self.frame_owner_store
+                .replace_child_fragment_load_timer(handle, owner, Some(timer))
+        {
+            runtime.cancel_timer(previous.get());
+        }
+    }
+
     pub(in crate::native_bridge::context_host) fn dispatch_ready_child_initial_empty_load_synchronously(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -863,6 +904,51 @@ impl PageScriptHost {
         self.frame_owner_store
             .release_current_child_document_load_delivery_task_reservation(admission)
     }
+}
+
+fn child_fragment_load_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(host_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
+    let context = scope.get_current_context();
+    let Some(super::OwnerDispatchScope::Child(handle)) =
+        host.window_dispatch_scope_for_context(scope, context)
+    else {
+        return;
+    };
+    let Some(owner) = host.current_child_document_task_owner(handle) else {
+        return;
+    };
+    let Ok(document_id) = v8::Local::<v8::BigInt>::try_from(args.data()) else {
+        return;
+    };
+    if (owner.document_id.0, true) != document_id.u64_value()
+        || host
+            .frame_owner_store
+            .replace_child_fragment_load_timer(handle, owner, None)
+            .is_none()
+        || !host.child_browsing_context_is_live(handle)
+    {
+        return;
+    }
+    let Some(event) = crate::native_bridge::element::construct_simple_event_for_target(
+        scope, host_ptr, handle, "load", false, false, false,
+    ) else {
+        return;
+    };
+    let runtime = unsafe { &mut *host.document_runtime };
+    let _ = runtime.dispatch_public_event_best_effort(
+        scope,
+        host_ptr,
+        EventTargetHandle::Node(handle),
+        event,
+        "cross-origin child fragment load event",
+    );
 }
 
 fn child_meta_refresh_callback<'s>(
