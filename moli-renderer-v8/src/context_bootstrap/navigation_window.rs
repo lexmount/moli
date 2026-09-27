@@ -283,7 +283,7 @@ impl NavigationDocument {
         };
         let host = unsafe { &*host_ptr };
         match self {
-            Self::Top => host.document_policy_container().sandbox.forces_opaque_origin || top_level_navigation_document_has_opaque_origin(host.document_url()),
+            Self::Top => host.main_document_origin() == "null",
             Self::Child(handle) => host.child_browsing_context_has_opaque_origin(handle),
             Self::LightweightPopup(id) => host
                 .lightweight_popup_origin(id)
@@ -390,14 +390,6 @@ pub(crate) fn replace_navigation_unload_event_active<'s>(
         v8::Boolean::new(scope, active).into(),
     );
     previous
-}
-
-pub(super) fn url_is_about_blank_document(url: &url::Url) -> bool {
-    moli_url::is_about_blank(url)
-}
-
-fn top_level_navigation_document_has_opaque_origin(url: &url::Url) -> bool {
-    !url_is_about_blank_document(url) && url.origin().ascii_serialization() == "null"
 }
 
 pub(super) fn navigation_document_base_url<'s>(
