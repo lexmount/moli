@@ -1179,6 +1179,8 @@ impl PageVm {
                     } => (requested_url, final_url),
                     _ => unreachable!("only a Document response reaches navigation commit"),
                 };
+                // Freeze the source document history before retiring the old realm.
+                self.vm_mut().publish_main_document_navigation_history()?;
                 if let Some(seed) = continuation.navigation_bootstrap_entry.take() {
                     let history = self
                         .vm()
