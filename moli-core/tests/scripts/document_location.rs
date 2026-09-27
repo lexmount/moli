@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn detached_document_locations_remain_null() -> Result<()> {
+async fn document_location_requires_a_fully_active_receiver_before_forwarding() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
     let mut page = browser
@@ -22,7 +22,7 @@ async fn detached_document_locations_remain_null() -> Result<()> {
             .expect("Document.location observations"),
     )?;
     assert_eq!(observed["failures"], serde_json::json!([]), "{observed}");
-    assert_eq!(observed["scenarios"].as_array().unwrap().len(), 4);
+    assert_eq!(observed["scenarios"].as_array().unwrap().len(), 12);
     server.shutdown().await;
     Ok(())
 }
