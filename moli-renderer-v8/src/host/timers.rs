@@ -283,26 +283,21 @@ impl fmt::Debug for HostTimeoutScheduler {
 impl HostTimeoutScheduler {
     /// Browser tasks share the Window task scheduler and its retirement checks,
     /// but are not JS timer handles that clearTimeout can cancel.
-    /// Returns whether the task was admitted by the owner and Realm checks.
     pub(crate) fn queue_internal_task_after<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         callback: v8::Local<'s, v8::Function>,
         delay_ms: u64,
-    ) -> bool {
+    ) -> Option<TimerId> {
         let receiver = scope.get_current_context().global(scope);
-        let Some(callback) = scheduled_timer_function(scope, callback, receiver) else {
-            return false;
-        };
-        let Some(owner) = scheduled_timer_owner_for_target(
+        let callback = scheduled_timer_function(scope, callback, receiver)?;
+        let owner = scheduled_timer_owner_for_target(
             scope,
             HostTimerOwner::Window,
             Some(receiver),
             scope.get_current_context(),
-        ) else {
-            return false;
-        };
-        self.scheduler.schedule_after(
+        )?;
+        Some(self.scheduler.schedule_after(
             ScheduledTimerTask {
                 callback: ScheduledTimerCallback::InternalFunction(callback),
                 owner,
@@ -311,8 +306,7 @@ impl HostTimeoutScheduler {
             },
             delay_ms,
             Instant::now(),
-        );
-        true
+        ))
     }
 
     pub(crate) fn queue_scheduler_task(
