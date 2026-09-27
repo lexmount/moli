@@ -360,6 +360,32 @@ fn content_type_charset_is_selected() {
 }
 
 #[test]
+fn html_document_uses_charset_from_the_selected_response_mime_type() {
+    for (second, expected, bom_text) in [
+        ("text/html", "GBK", "太平洋"),
+        ("application/xhtml+xml", "windows-1252", "é"),
+    ] {
+        let headers = [
+            (
+                "Content-Type".to_owned(),
+                b"text/html; charset=gbk".to_vec(),
+            ),
+            ("Content-Type".to_owned(), second.as_bytes().to_vec()),
+        ];
+        let mut decoder = DocumentStreamingDecoder::new(&headers);
+        let bytes = if expected == "GBK" {
+            gbk_bytes(bom_text)
+        } else {
+            b"\xe9".to_vec()
+        };
+        let mut decoded = decoder.push(&bytes).join("");
+        decoded.push_str(&decoder.finish().unwrap_or_default());
+        assert_eq!(decoded, bom_text);
+        assert_eq!(decoder.selected_encoding_name(), Some(expected));
+    }
+}
+
+#[test]
 fn meta_charset_is_selected_without_header_charset() {
     let headers: Vec<(String, Vec<u8>)> = vec![("Content-Type".to_owned(), b"text/html".to_vec())];
     let mut input = b"<!doctype html><meta charset=\"gbk\"><p>".to_vec();
