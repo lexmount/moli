@@ -139,6 +139,9 @@ impl DocumentStreamingDecoder {
         declaration_policy: DocumentDeclarationPolicy,
     ) -> Self {
         Self {
+            // Select the charset from the same extracted MIME record used to
+            // classify the document, including charset inheritance/reset
+            // across repeated Content-Type values.
             transport_encoding: moli_web_mime::extract_response_mime_type(headers)
                 .and_then(|mime| mime.parameter("charset").and_then(encoding_for_label)),
             fallback_encoding: fallback_encoding
