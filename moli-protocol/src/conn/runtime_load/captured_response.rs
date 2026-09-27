@@ -195,6 +195,7 @@ impl CdpConnection {
             redirect_chain: navigation.redirect_chain.clone(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             network_metadata: Default::default(),
         }
     }
