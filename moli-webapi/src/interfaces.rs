@@ -652,6 +652,12 @@ moli_webapi_declare::declare_web_api_catalog! {
     SVGFEFuncRElement: SVGComponentTransferFunctionElement;
     SVGFEBlendElement: SVGElement;
     SVGFEColorMatrixElement: SVGElement;
+    SVGFEComponentTransferElement: SVGElement;
+    SVGFEFloodElement: SVGElement;
+    SVGFEImageElement: SVGElement;
+    SVGFEMergeElement: SVGElement;
+    SVGFEMergeNodeElement: SVGElement;
+    SVGFETileElement: SVGElement;
     SVGFECompositeElement: SVGElement;
     SVGFEDisplacementMapElement: SVGElement;
     SVGFEMorphologyElement: SVGElement;
@@ -668,12 +674,12 @@ moli_webapi_declare::declare_web_api_catalog! {
     SVGStopElement: SVGElement;
     SVGElement: Element;
     SVGEllipseElement: SVGGeometryElement;
-    SVGFEComponentTransferElement: SVGElement;
-    SVGFEFloodElement: SVGElement;
-    SVGFEImageElement: SVGElement;
-    SVGFEMergeElement: SVGElement;
-    SVGFEMergeNodeElement: SVGElement;
-    SVGFETileElement: SVGElement;
+
+
+
+
+
+
     SVGForeignObjectElement: SVGGraphicsElement;
     SVGGElement: SVGGraphicsElement;
     SVGGeometryElement: SVGGraphicsElement;
