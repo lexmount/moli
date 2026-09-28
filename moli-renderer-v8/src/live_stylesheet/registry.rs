@@ -255,6 +255,7 @@ impl LiveStylesheetRegistry {
                 parsed_stylesheet: None,
                 successful,
                 origin_clean,
+                import_options: None,
             },
         )
     }
@@ -321,6 +322,12 @@ impl LiveStylesheetRegistry {
         };
         let child = Rc::new(child);
         child.set_origin_clean(response.origin_clean);
+        child.set_import_options(response.import_options.clone().unwrap_or_else(|| {
+            crate::stylesheet_blocking::StylesheetFetchOptions::for_import(
+                child.base_url().clone(),
+                None,
+            )
+        }));
         self.entries.borrow_mut().insert(id, Rc::downgrade(&child));
         if !parent.install_import_child(edge_id, child.clone(), response.successful) {
             self.entries.borrow_mut().remove(&id);
@@ -365,12 +372,17 @@ impl LiveStylesheetRegistry {
             }
         }
         let mut data_expansions = 0;
-        Some(self.install_import_graph_for_stylesheet(
-            &root,
-            &responses_by_rule,
-            &ancestors,
-            &mut data_expansions,
-        ))
+        Some(
+            self.install_import_graph_for_stylesheet(
+                &root,
+                &responses_by_rule,
+                &ancestors,
+                &mut data_expansions,
+                root.import_options()
+                    .and_then(|options| options.document_referrer_policy().map(str::to_owned))
+                    .as_deref(),
+            ),
+        )
     }
 
     fn install_import_graph_for_stylesheet(
@@ -382,6 +394,7 @@ impl LiveStylesheetRegistry {
         >,
         ancestors: &HashSet<url::Url>,
         data_expansions: &mut usize,
+        document_referrer_policy: Option<&str>,
     ) -> bool {
         enum ImportGraphTraversal {
             Visit {
@@ -459,6 +472,7 @@ impl LiveStylesheetRegistry {
                             parsed_stylesheet: None,
                             successful: false,
                             origin_clean: true,
+                            import_options: None,
                         },
                     );
                     continue;
@@ -485,6 +499,15 @@ impl LiveStylesheetRegistry {
                             parsed_stylesheet: None,
                             successful: true,
                             origin_clean: true,
+                            import_options: Some(
+                                crate::stylesheet_blocking::StylesheetFetchOptions::for_import(
+                                    request.url.clone(),
+                                    document_referrer_policy.map(str::to_owned),
+                                )
+                                .with_document_referrer_policy(
+                                    document_referrer_policy.map(str::to_owned),
+                                ),
+                            ),
                         },
                         None => LiveStylesheetImportResponse {
                             request_url: request.url.clone(),
@@ -492,6 +515,7 @@ impl LiveStylesheetRegistry {
                             css_text: String::new(),
                             parsed_stylesheet: None,
                             successful: false,
+                            import_options: None,
                             origin_clean: true,
                         },
                     })

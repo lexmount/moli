@@ -105,6 +105,7 @@ impl DocumentRuntime {
         for network_result in results {
             let ConnectedLoadNetworkResult {
                 resource_timing_initiator_type,
+                import_options,
                 consumed_preload_error,
                 stylesheet_fetch,
                 blocking_operation: _,
@@ -178,6 +179,7 @@ impl DocumentRuntime {
                 let mut font_sheet = None;
                 if is_import_graph_result {
                     let mut response = LiveStylesheetImportResponse {
+                        import_options: import_options.clone(),
                         request_url: request_url.clone(),
                         response_url: stylesheet_base_url,
                         css_text: stylesheet_text,
