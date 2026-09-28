@@ -387,7 +387,7 @@ fn external_script_source_load_outcome_from_resource(
                 web_security_disabled,
             )
         }
-        crate::network::ResourceResponseSource::ServiceWorker(filter) => match result {
+        crate::network::ResourceResponseSource::ServiceWorker { filter, .. } => match result {
             Ok(response) => external_script_source_load_outcome_from_response_inner(
                 script,
                 response,

@@ -35,7 +35,7 @@ pub(crate) use completion::{
 };
 pub(crate) use connected::ConnectedStyleLoadPrimeResult;
 pub(super) use import_graph::ConnectedStyleImportReadiness;
-pub(crate) use import_graph::fetch_complete_stylesheet_import_graph;
+pub(crate) use import_graph::{fetch_complete_stylesheet_import_graph, stylesheet_import_options};
 pub(super) use import_graph_projection::fetch_observed_stylesheet_import_graph;
 pub(crate) use import_graph_projection::live_stylesheet_import_responses;
 pub(super) use link_state::{LinkStyleSettlement, LinkStyleState, StylesheetCompletionState};

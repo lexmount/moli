@@ -115,8 +115,10 @@ impl ControlledResourceLoad {
             ServiceWorkerDirectFetchResult::Fallback => Ok(None),
             ServiceWorkerDirectFetchResult::Failure(error) => Err(error),
             ServiceWorkerDirectFetchResult::Response(response) => {
-                self.response_source =
-                    crate::network::ResourceResponseSource::ServiceWorker(response.response_filter);
+                self.response_source = crate::network::ResourceResponseSource::ServiceWorker {
+                    filter: response.response_filter,
+                    response_url: response.response_url,
+                };
                 Ok(Some((*response.response).into()))
             }
         }

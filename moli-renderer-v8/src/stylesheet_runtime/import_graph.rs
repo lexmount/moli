@@ -28,9 +28,14 @@ pub(in crate::document_runtime) enum ConnectedStyleImportReadiness {
     Pending(Vec<Url>),
 }
 
+struct PendingStylesheetImport {
+    url: Url,
+    options: StylesheetFetchOptions,
+}
+
 #[derive(Default)]
 struct ConnectedNetworkStyleImportGraph {
-    pending_urls: VecDeque<Url>,
+    pending_urls: VecDeque<PendingStylesheetImport>,
     requested_identities: HashSet<Url>,
 }
 
@@ -48,11 +53,14 @@ impl ConnectedNetworkStyleImportGraph {
         }
     }
 
-    fn extend(&mut self, urls: impl IntoIterator<Item = Url>) {
+    fn extend(&mut self, urls: impl IntoIterator<Item = Url>, options: &StylesheetFetchOptions) {
         for url in urls {
             let identity = import_url_identity(&url);
             if self.requested_identities.insert(identity) {
-                self.pending_urls.push_back(url);
+                self.pending_urls.push_back(PendingStylesheetImport {
+                    url,
+                    options: options.clone(),
+                });
             }
         }
     }
@@ -87,9 +95,36 @@ impl ConnectedNetworkStyleImportGraph {
             .collect()
     }
 
-    fn take_pending(&mut self) -> Vec<Url> {
+    fn take_pending(&mut self) -> Vec<PendingStylesheetImport> {
         self.pending_urls.drain(..).collect()
     }
+}
+
+pub(crate) fn stylesheet_import_options(
+    terminal: &crate::stylesheet_blocking::StylesheetFetchTerminal,
+    document_options: &StylesheetFetchOptions,
+) -> Option<StylesheetFetchOptions> {
+    let response = terminal.ready_response()?;
+    let inherits_document_policy = matches!(response.final_url.scheme(), "data" | "blob")
+        || (terminal.from_service_worker() && terminal.service_worker_response_url().is_none());
+    let policy =
+        moli_fetch::response_referrer_policy_from_headers(&response.headers).or_else(|| {
+            inherits_document_policy.then(|| {
+                moli_fetch::effective_referrer_policy(
+                    None,
+                    document_options.document_referrer_policy(),
+                )
+                .to_owned()
+            })
+        });
+    Some(
+        StylesheetFetchOptions::for_import(response.final_url.clone(), policy)
+            .with_document_referrer_policy(
+                document_options
+                    .document_referrer_policy()
+                    .map(str::to_owned),
+            ),
+    )
 }
 
 pub(crate) fn fetch_complete_stylesheet_import_graph(
@@ -97,7 +132,7 @@ pub(crate) fn fetch_complete_stylesheet_import_graph(
     document_url: Url,
     groups: Vec<StylesheetImportRequestGroup>,
 ) -> impl Future<Output = crate::stylesheet_blocking::StylesheetImportGraphFetchResult> + Send {
-    fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, groups, None)
+    fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, groups, None, None)
 }
 
 pub(super) fn stylesheet_import_readiness(
@@ -126,8 +161,10 @@ pub(super) fn fetch_stylesheet_import_graph(
     document_url: Url,
     groups: Vec<StylesheetImportRequestGroup>,
     root: Option<&crate::stylesheet_blocking::StylesheetFetch>,
+    options: Option<StylesheetFetchOptions>,
 ) -> impl Future<Output = crate::stylesheet_blocking::StylesheetImportGraphFetchResult> + Send {
-    let check_csp = stylesheet_fetcher.csp_context().is_some();
+    let document_options =
+        stylesheet_fetcher.prepare_stylesheet_fetch_options(StylesheetFetchOptions::default());
     let root_terminal = root.and_then(|fetch| fetch.terminal());
     let root_urls = root
         .zip(root_terminal.as_ref())
@@ -136,20 +173,20 @@ pub(super) fn fetch_stylesheet_import_graph(
                 .ready_response()
                 .map(|response| (fetch.key().request_url(), &response.final_url))
         });
+    let initial_options = options
+        .or_else(|| {
+            root_terminal
+                .as_deref()
+                .and_then(|terminal| stylesheet_import_options(terminal, &document_options))
+        })
+        .unwrap_or_else(|| document_options.clone());
     let mut successful = true;
     let mut data_expansions = 0;
     let mut groups: Vec<_> = groups
         .into_iter()
         .map(|mut group| {
             let mut graph = ConnectedNetworkStyleImportGraph::new(root_urls);
-            match stylesheet_import_readiness_with_budget(
-                check_csp,
-                std::mem::take(&mut group.urls),
-                &mut data_expansions,
-            ) {
-                ConnectedStyleImportReadiness::Ready(ready) => successful &= ready,
-                ConnectedStyleImportReadiness::Pending(urls) => graph.extend(urls),
-            }
+            graph.extend(std::mem::take(&mut group.urls), &initial_options);
             (group, graph)
         })
         .collect();
@@ -169,20 +206,13 @@ pub(super) fn fetch_stylesheet_import_graph(
     async move {
         let mut pending_results = join_all(initial_requests).await;
         while !pending_results.is_empty() {
-            for (index, mut result) in pending_results {
+            for (index, result) in pending_results {
                 successful &= result.terminal().is_ready();
+                let import_options = stylesheet_import_options(result.terminal(), &document_options);
+                let mut result = result.with_import_options(import_options.clone());
                 let (_, graph) = &mut groups[index];
                 let imports = graph.response_imports(&mut result, stylesheet_fetcher.quirks_mode());
-                match stylesheet_import_readiness_with_budget(
-                    check_csp,
-                    imports,
-                    &mut data_expansions,
-                ) {
-                    ConnectedStyleImportReadiness::Ready(nested_successful) => {
-                        successful &= nested_successful;
-                    }
-                    ConnectedStyleImportReadiness::Pending(urls) => graph.extend(urls),
-                }
+                graph.extend(imports, import_options.as_ref().unwrap_or(&document_options));
                 responses[index].1.push(result);
             }
             pending_results = join_all(prepare_import_requests(
@@ -210,7 +240,7 @@ fn prepare_import_requests(
 ) -> Vec<impl Future<Output = (usize, StylesheetImportNetworkResult)> + Send + use<>> {
     let mut pending = Vec::new();
     for (index, (group, graph)) in groups.iter_mut().enumerate() {
-        for url in graph.take_pending() {
+        for PendingStylesheetImport { url, options } in graph.take_pending() {
             let expansion = (url.scheme() == "data").then(|| {
                 *data_expansions += 1;
                 *data_expansions
@@ -230,7 +260,7 @@ fn prepare_import_requests(
                         .fetch_stylesheet_resource(
                             document_url.clone(),
                             url.clone(),
-                            StylesheetFetchOptions::default(),
+                            options,
                         )
                 };
                 Box::pin(async move {
