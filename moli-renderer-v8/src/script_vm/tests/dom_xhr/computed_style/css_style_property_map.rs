@@ -88,3 +88,45 @@ fn css_style_property_maps_retain_precise_unit_inputs_until_replacement() {
         "true"
     );
 }
+
+#[test]
+fn css_style_property_maps_retain_declared_units_until_the_declaration_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-declared-units.test/",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_declared_snapshots.js")).unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn css_style_property_maps_accept_percentage_units_without_weakening_type_checks() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-percentages.test/",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_percentage_writes.js")).unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn css_style_property_maps_reject_unsupported_unparsed_storage_atomically() {
+    let mut vm = new_storage_test_vm("https://css-style-map-unparsed.test/");
+    assert_eq!(vm.eval(r#"(() => {
+        const sheet = new CSSStyleSheet(); sheet.replaceSync('div { width: 2px; --x: old; }');
+        const el = document.createElement('div'); el.style.cssText = 'width: 2px; --x: old;';
+        for (const [style, map] of [[el.style, el.attributeStyleMap], [sheet.cssRules[0].style, sheet.cssRules[0].styleMap]]) {
+            for (const [property, parts] of [['width', ['red']], ['width', ['10px']], ['width', []], ['--x', []]]) {
+                const before = style.cssText;
+                try { map.set(property, new CSSUnparsedValue(parts)); return false; }
+                catch (e) { if (e.name !== 'NotSupportedError') throw e; }
+                if (style.cssText !== before) return false;
+            }
+        }
+        return true;
+    })()"#).unwrap(), "true");
+}

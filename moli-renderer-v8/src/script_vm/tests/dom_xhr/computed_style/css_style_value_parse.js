@@ -37,6 +37,7 @@
     ['cssFloat', 'left'], ['backgroundColor', 'red'], ['--', 'red'],
     ['width', '1deg'], ['width', '1px !important'], ['width', '1px;'],
     ['margin', '1px; color: red'], ['display', 'block inline grid'],
+    ['font', 'caption !important'], ['font', 'caption, menu'], ['font', '"caption"'],
     ['--custom', ''], ['--custom', ' '], ['--custom', '/**/'],
     ['--custom', 'a;b'], ['--custom', '!important'], ['--custom', ')'],
     ['width', 'var(ordinary)']
@@ -86,6 +87,13 @@
     equal(String(result), text, 'opaque serialization');
     equal(parseAll(property, text).length, 1, 'opaque property remains one value');
   }
+  for (const text of ['caption', 'icon', 'menu', 'message-box', 'small-caption', 'status-bar']) {
+    const result = parse('font', text.toUpperCase());
+    equal(Object.getPrototypeOf(result), CSSStyleValue.prototype, 'system font type');
+    equal(String(result), text, 'system font serialization');
+    equal(parseAll('font', text).map(String).join('|'), text, 'one system font value');
+  }
+  equal(String(parse('font', '/* font */ c\\61 ption/**/')), 'caption', 'escaped system font');
   const durations = parseAll('transition-duration', '1s, 2s, 3s');
   equal(Array.isArray(durations), true, 'parseAll sequence is array');
   equal(durations.map(String).join('|'), '1s|2s|3s', 'property-specific list');
