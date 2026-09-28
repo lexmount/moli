@@ -135,21 +135,30 @@ pub fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
     false
 }
 
+// Servo's Stylo configuration lacks system font shorthand parsing. Read the
+// entire CSS value so escaped identifiers, case and comments are handled.
+pub(crate) fn parse_system_font_shorthand(css_text: &str) -> Option<&'static str> {
+    let mut parser = Parser::new(css_text);
+    let name = parser.expect_ident_cloned().ok()?;
+    if !parser.is_exhausted() {
+        return None;
+    }
+    [
+        "caption",
+        "icon",
+        "menu",
+        "message-box",
+        "small-caption",
+        "status-bar",
+    ]
+    .into_iter()
+    .find(|keyword| name.eq_ignore_ascii_case(keyword))
+}
+
 /// FontFaceSet queries use the font shorthand grammar, without cascade or
 /// custom-property substitution. Keep parsing shared with CSS declarations.
 pub fn font_load_query_is_valid(query: &str) -> bool {
-    // Servo's Stylo configuration does not parse system fonts. Their entire
-    // shorthand syntax is one of these six identifiers; use CSS tokens so
-    // escapes, comments and case folding work without accepting trailing input.
-    let input = query;
-    let mut parser = Parser::new(input);
-    if let Ok(name) = parser.expect_ident_cloned()
-        && matches!(
-            name.to_ascii_lowercase().as_str(),
-            "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar"
-        )
-        && parser.is_exhausted()
-    {
+    if parse_system_font_shorthand(query).is_some() {
         return true;
     }
     if font_load_query_contains_css_wide_keyword(query) {
