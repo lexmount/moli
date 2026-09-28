@@ -2597,12 +2597,6 @@ pub(super) struct SvgAElementPrototypeDeclaration {
     )]
     rel: (),
     #[webapi(
-        accessor_property = "relList",
-        getter = html_rel_list_getter_function,
-        setter = html_rel_list_setter_function
-    )]
-    rel_list: (),
-    #[webapi(
         accessor_property = "hreflang",
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
@@ -2642,4 +2636,15 @@ pub(super) struct SvgMarkerElementPrototypeDeclaration {
         data = DomStringReflection::SvgMarkerOrient
     )]
     orient: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+pub(super) struct SvgAElementRelListPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "relList",
+        getter = html_rel_list_getter_function,
+        setter = svg_rel_list_setter_function
+    )]
+    rel_list: (),
 }

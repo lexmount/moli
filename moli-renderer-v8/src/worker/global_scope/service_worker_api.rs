@@ -103,7 +103,7 @@ fn build_service_worker_global_registration<'s>(
     Ok(registration)
 }
 
-fn service_worker_registration_onupdatefound_getter<'s>(
+pub(super) fn service_worker_registration_onupdatefound_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
@@ -118,7 +118,7 @@ fn service_worker_registration_onupdatefound_getter<'s>(
     );
 }
 
-fn service_worker_registration_onupdatefound_setter<'s>(
+pub(super) fn service_worker_registration_onupdatefound_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
