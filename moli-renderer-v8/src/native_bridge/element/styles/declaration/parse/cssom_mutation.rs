@@ -31,7 +31,14 @@ pub(super) fn parse_inline_declaration_entries(
 ) -> Vec<StyleEntry> {
     let mut entries: Vec<StyleEntry> = Vec::new();
     for declaration in declarations {
-        let name = canonical_style_property_name(declaration.name.trim());
+        let raw_name = declaration.name.trim();
+        let name = if raw_name.starts_with("--") {
+            raw_name.to_owned()
+        } else {
+            // CSS declaration names are case-insensitive, unlike IDL accessor
+            // names such as cssFloat. Normalize before resolving CSS aliases.
+            canonical_style_property_name(&raw_name.to_ascii_lowercase())
+        };
         if declaration.value.is_empty() && cssom_empty_specified_placeholder_property(&name) {
             entries.push(StyleEntry {
                 name,
@@ -132,6 +139,7 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property_with_
     name: &str,
     value: &str,
     priority: bool,
+    typed_values: Option<&moli_css_parse::CssDeclaredNumericValues>,
 ) -> InlineStylePropertyWrite {
     let custom = moli_css_parse::is_cssom_custom_property_name(name);
     if name != "all" && !custom && !inline_style_property_write_can_use_pdb_storage(name, value) {
@@ -215,6 +223,8 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property_with_
             let cleanup_names = style_property_mutation_cleanup_names_with_pdb(name);
             let compare_longhand = cleanup_names.is_empty() && !update_inline_style_base;
             let can_defer = !blocked
+                && typed_values.is_none()
+                && !current.block.has_typed_numeric_values()
                 && compare_longhand
                 && parsed.as_ref().map_or(current.parse_context.is_some(), |(property, context)| {
                     property.is_single_declaration() && context.is_some()
@@ -226,10 +236,18 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property_with_
                 && runtime.can_defer_cssom_attribute(handle);
             let mutate = |state: &mut CssInlineStyleDeclarationState| {
                 if let Some((parsed, context)) = parsed {
-                    if !state.block.apply_parsed_property(parsed, compare_longhand) {
+                    let mut changed = state.block.invalidate_typed_numeric_for_property(name);
+                    let declaration_changed = state.block.apply_parsed_property(parsed, compare_longhand);
+                    changed |= declaration_changed;
+                    if let Some(values) = typed_values {
+                        changed |= state.block.retain_typed_numeric_values(name, values.clone());
+                    }
+                    if !changed {
                         return false;
                     }
-                    state.parse_context = context;
+                    if declaration_changed {
+                        state.parse_context = context;
+                    }
                     for property in cleanup_names {
                         state.block.remove_property(&property);
                     }
@@ -388,6 +406,9 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property_with_
         new_entries,
         new_side_entries,
     );
+    if let Some(typed_values) = typed_values {
+        state.block.retain_typed_numeric_values(name, typed_values.clone());
+    }
     InlineStylePropertyWrite::from_attribute_write(commit_inline_property_state(
         scope,
         runtime_ptr,

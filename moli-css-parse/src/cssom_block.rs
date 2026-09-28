@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use crate::CssDeclaredNumericValues;
 use style::{
     moli_declaration_block::{
         CssDeclarationBlock as NativeBlock, CssDeclarationEntry, CssMutationProjection,
@@ -12,7 +15,10 @@ use style::{
 
 /// A writable CSSOM block or the immutable block already shared with Stylo.
 #[derive(Clone, Debug)]
-pub struct CssDeclarationBlock(BlockStorage);
+pub struct CssDeclarationBlock {
+    storage: BlockStorage,
+    pub(crate) typed_numeric: HashMap<&'static str, CssDeclaredNumericValues>,
+}
 
 #[derive(Clone, Debug)]
 enum BlockStorage {
@@ -28,17 +34,31 @@ impl Default for CssDeclarationBlock {
 
 impl PartialEq for CssDeclarationBlock {
     fn eq(&self, other: &Self) -> bool {
-        self.with_declarations(|left| other.with_declarations(|right| left == right))
+        self.typed_numeric == other.typed_numeric
+            && self.with_declarations(|left| other.with_declarations(|right| left == right))
     }
 }
 
 impl CssDeclarationBlock {
     pub fn new(block: PropertyDeclarationBlock) -> Self {
-        Self(BlockStorage::Owned(block))
+        Self { storage: BlockStorage::Owned(block), typed_numeric: HashMap::new() }
     }
 
     pub fn into_inner(self) -> PropertyDeclarationBlock {
-        match self.0 {
+        Self::owned_declarations(self.storage)
+    }
+
+    pub(crate) fn take_declarations(&mut self) -> PropertyDeclarationBlock {
+        let storage = std::mem::replace(&mut self.storage, BlockStorage::Owned(PropertyDeclarationBlock::new()));
+        Self::owned_declarations(storage)
+    }
+
+    pub(crate) fn set_declarations(&mut self, block: PropertyDeclarationBlock) {
+        self.storage = BlockStorage::Owned(block);
+    }
+
+    fn owned_declarations(storage: BlockStorage) -> PropertyDeclarationBlock {
+        match storage {
             BlockStorage::Owned(block) => block,
             BlockStorage::Published(block) => {
                 block.read_with(&SharedRwLock::read_only().read()).clone()
@@ -47,13 +67,13 @@ impl CssDeclarationBlock {
     }
 
     pub fn publish(&mut self) -> Arc<Locked<PropertyDeclarationBlock>> {
-        if let BlockStorage::Published(block) = &self.0 {
+        if let BlockStorage::Published(block) = &self.storage {
             return block.clone();
         }
         // A read-only Stylo lock permits use with the consuming style system's
         // read guard. No selector or stylesheet can mutate these declarations.
-        let block = Arc::new(SharedRwLock::read_only().wrap(std::mem::take(self).into_inner()));
-        self.0 = BlockStorage::Published(block.clone());
+        let block = Arc::new(SharedRwLock::read_only().wrap(self.take_declarations()));
+        self.storage = BlockStorage::Published(block.clone());
         block
     }
 
@@ -61,7 +81,7 @@ impl CssDeclarationBlock {
         &self,
         read: impl FnOnce(&PropertyDeclarationBlock) -> T,
     ) -> T {
-        match &self.0 {
+        match &self.storage {
             BlockStorage::Owned(block) => read(block),
             BlockStorage::Published(block) => {
                 read(block.read_with(&SharedRwLock::read_only().read()))
@@ -70,9 +90,9 @@ impl CssDeclarationBlock {
     }
 
     fn mutate<T>(&mut self, operation: impl FnOnce(&mut PropertyDeclarationBlock) -> T) -> T {
-        let mut block = std::mem::take(self).into_inner();
+        let mut block = self.take_declarations();
         let result = operation(&mut block);
-        *self = Self::new(block);
+        self.set_declarations(block);
         result
     }
 
@@ -143,16 +163,18 @@ impl CssDeclarationBlock {
         }) else {
             return CssMutationProjection::parse_error();
         };
-        if parsed.is_removal()
+        let change = if parsed.is_removal()
             && !self.with_declarations(|block| {
                 block
                     .first_declaration_to_remove(parsed.property())
                     .is_some()
-            })
-        {
-            return CssMutationProjection::removal(parsed.affected_names(), false);
-        }
-        self.mutate(|block| parsed.replace_with_projection(block))
+            }) {
+            CssMutationProjection::removal(parsed.affected_names(), false)
+        } else {
+            self.mutate(|block| parsed.replace_with_projection(block))
+        };
+        self.forget_typed_numeric_values(&change.affected_names);
+        change
     }
 
     pub fn apply_parsed_property(
@@ -181,7 +203,9 @@ impl CssDeclarationBlock {
         let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
             return CssRemoveResult::default();
         };
-        self.remove_property_by_id(&property)
+        let change = self.remove_property_by_id(&property);
+        self.invalidate_typed_numeric_for_property(name);
+        change
     }
 
     fn remove_property_by_id(&mut self, property: &PropertyId) -> CssRemoveResult {
