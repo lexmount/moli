@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use crate::CssDeclaredNumericValues;
 use cssparser::Parser;
 use style::{
     moli_declaration_block::{
@@ -16,7 +19,10 @@ use style::{
 
 /// A writable CSSOM block or the immutable block already shared with Stylo.
 #[derive(Clone, Debug)]
-pub struct CssDeclarationBlock(BlockStorage);
+pub struct CssDeclarationBlock {
+    storage: BlockStorage,
+    pub(crate) typed_numeric: HashMap<&'static str, CssDeclaredNumericValues>,
+}
 
 #[derive(Clone, Debug)]
 enum BlockStorage {
@@ -32,18 +38,22 @@ impl Default for CssDeclarationBlock {
 
 impl PartialEq for CssDeclarationBlock {
     fn eq(&self, other: &Self) -> bool {
-        self.with_declarations(|left| other.with_declarations(|right| left == right))
+        self.typed_numeric == other.typed_numeric
+            && self.with_declarations(|left| other.with_declarations(|right| left == right))
     }
 }
 
 impl CssDeclarationBlock {
     pub fn new(block: PropertyDeclarationBlock) -> Self {
-        Self(BlockStorage::Owned(block))
+        Self { storage: BlockStorage::Owned(block), typed_numeric: HashMap::new() }
     }
 
     /// Borrow the declaration already owned by a stylesheet rule.
     pub fn from_shared(block: Arc<Locked<PropertyDeclarationBlock>>, lock: SharedRwLock) -> Self {
-        Self(BlockStorage::Published(block, lock))
+        Self {
+            storage: BlockStorage::Published(block, lock),
+            typed_numeric: HashMap::new(),
+        }
     }
 
     /// Parse author source, including the text of a style attribute.
@@ -64,21 +74,34 @@ impl CssDeclarationBlock {
     }
 
     pub fn into_inner(self) -> PropertyDeclarationBlock {
-        match self.0 {
+        Self::owned_declarations(self.storage)
+    }
+
+    pub(crate) fn take_declarations(&mut self) -> PropertyDeclarationBlock {
+        let storage = std::mem::replace(&mut self.storage, BlockStorage::Owned(PropertyDeclarationBlock::new()));
+        Self::owned_declarations(storage)
+    }
+
+    pub(crate) fn set_declarations(&mut self, block: PropertyDeclarationBlock) {
+        self.storage = BlockStorage::Owned(block);
+    }
+
+    fn owned_declarations(storage: BlockStorage) -> PropertyDeclarationBlock {
+        match storage {
             BlockStorage::Owned(block) => block,
             BlockStorage::Published(block, lock) => block.read_with(&lock.read()).clone(),
         }
     }
 
     pub fn publish(&mut self) -> Arc<Locked<PropertyDeclarationBlock>> {
-        if let BlockStorage::Published(block, _) = &self.0 {
+        if let BlockStorage::Published(block, _) = &self.storage {
             return block.clone();
         }
         // A read-only Stylo lock permits use with the consuming style system's
         // read guard. No selector or stylesheet can mutate these declarations.
         let lock = SharedRwLock::read_only();
-        let block = Arc::new(lock.wrap(std::mem::take(self).into_inner()));
-        self.0 = BlockStorage::Published(block.clone(), lock);
+        let block = Arc::new(lock.wrap(self.take_declarations()));
+        self.storage = BlockStorage::Published(block.clone(), lock);
         block
     }
 
@@ -86,16 +109,16 @@ impl CssDeclarationBlock {
         &self,
         read: impl FnOnce(&PropertyDeclarationBlock) -> T,
     ) -> T {
-        match &self.0 {
+        match &self.storage {
             BlockStorage::Owned(block) => read(block),
             BlockStorage::Published(block, lock) => read(block.read_with(&lock.read())),
         }
     }
 
     fn mutate<T>(&mut self, operation: impl FnOnce(&mut PropertyDeclarationBlock) -> T) -> T {
-        let mut block = std::mem::take(self).into_inner();
+        let mut block = self.take_declarations();
         let result = operation(&mut block);
-        *self = Self::new(block);
+        self.set_declarations(block);
         result
     }
 
@@ -163,9 +186,16 @@ impl CssDeclarationBlock {
     }
 
     pub fn set_parsed_property(&mut self, mut parsed: ParsedCssomProperty) -> CssSetResult {
+        let typed_count = self.typed_numeric.len();
+        if typed_count != 0 {
+            self.forget_typed_numeric_values(&parsed.affected_names());
+        }
+        let typed_changed = self.typed_numeric.len() != typed_count;
         if parsed.is_removal() {
             return if self.remove_property_by_id(parsed.property()).changed {
                 CssSetResult::ChangedPropertySet
+            } else if typed_changed {
+                CssSetResult::ModifiedExisting
             } else {
                 CssSetResult::Unchanged
             };
@@ -174,7 +204,11 @@ impl CssDeclarationBlock {
         let changes =
             self.with_declarations(|block| parsed.prepare_cssom_update(block, &mut updates));
         if !changes {
-            return CssSetResult::Unchanged;
+            return if typed_changed {
+                CssSetResult::ModifiedExisting
+            } else {
+                CssSetResult::Unchanged
+            };
         }
         let existing = self.with_declarations(|block| {
             block
@@ -189,11 +223,28 @@ impl CssDeclarationBlock {
         }
     }
 
+    pub(crate) fn affected_names_for_property(name: &str) -> Option<Vec<String>> {
+        with_detached_style_context(|context| {
+            ParsedCssomProperty::parse(name, "", false, context)
+                .map(|property| property.affected_names())
+        })
+    }
+
+    pub fn restore_typed_numeric_values(&mut self, previous: &Self) {
+        if previous.has_typed_numeric_values()
+            && self.with_declarations(|current| previous.with_declarations(|old| current == old))
+        {
+            self.typed_numeric.clone_from(&previous.typed_numeric);
+        }
+    }
+
     pub fn remove_property(&mut self, name: &str) -> CssRemoveResult {
         let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
             return CssRemoveResult::default();
         };
-        self.remove_property_by_id(&property)
+        let change = self.remove_property_by_id(&property);
+        self.invalidate_typed_numeric_for_property(name);
+        change
     }
 
     fn remove_property_by_id(&mut self, property: &PropertyId) -> CssRemoveResult {
