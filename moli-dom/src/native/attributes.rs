@@ -50,7 +50,7 @@ impl NativeDom {
     ) -> Option<Vec<u16>> {
         let attribute = self.find_attribute_ns(node_id, namespace, local_name)?;
         let element = self.node(node_id)?.as_element()?;
-        Some(element.attribute_utf16_units(&attribute.name()).map_or_else(
+        Some(element.attribute_ns_utf16_units(attribute.namespace(), attribute.local_name()).map_or_else(
             || attribute.value().encode_utf16().collect(),
             <[u16]>::to_vec,
         ))
@@ -163,16 +163,39 @@ impl NativeDom {
         local_name: &str,
         value: &str,
     ) -> bool {
-        self.set_attribute_ns_with_prefix_mode(node_id, namespace, prefix, local_name, value, false)
+        self.set_attribute_ns_with_utf16_units(
+            node_id, namespace, prefix, local_name, value, None, false,
+        )
     }
 
-    pub(super) fn set_attribute_ns_with_prefix_mode(
+    pub fn set_attribute_ns_utf16_units(
         &mut self,
         node_id: NativeNodeId,
         namespace: Option<&str>,
         prefix: Option<&str>,
         local_name: &str,
         value: &str,
+        units: Vec<u16>,
+    ) -> bool {
+        self.set_attribute_ns_with_utf16_units(
+            node_id,
+            namespace,
+            prefix,
+            local_name,
+            value,
+            Some(units),
+            false,
+        )
+    }
+
+    pub(super) fn set_attribute_ns_with_utf16_units(
+        &mut self,
+        node_id: NativeNodeId,
+        namespace: Option<&str>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+        units: Option<Vec<u16>>,
         replace_existing_prefix: bool,
     ) -> bool {
         #[cfg(any(test, feature = "test-support"))]
@@ -184,11 +207,12 @@ impl NativeDom {
             .node_mut(node_id)
             .and_then(|node| node.data_mut().as_element_mut())
             .is_some_and(|element| {
-                element.set_attribute_ns_with_prefix_mode(
+                element.set_attribute_ns_with_utf16_units(
                     local_name.to_owned(),
                     namespace.to_owned(),
                     prefix.map(str::to_owned),
                     value.to_owned(),
+                    units,
                     replace_existing_prefix,
                 )
             });
