@@ -1,4 +1,5 @@
 use super::*;
+use crate::stylesheet_blocking::StylesheetFetcher;
 
 #[derive(Debug)]
 pub(crate) struct LinkedStylesheetImportGraphCompletion {
@@ -404,6 +405,7 @@ impl DocumentRuntime {
                     stylesheet_fetcher.clone(),
                     document_url,
                     urls,
+                    None,
                     Vec::new(),
                     Some(&fetch),
                 )

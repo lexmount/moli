@@ -391,6 +391,7 @@ pub struct StylesheetImportNetworkResult {
     pub(crate) terminal: StylesheetFetchTerminal,
     parsed_stylesheet: Option<StylesheetImportParsedResponse>,
     observed: Arc<AtomicBool>,
+    import_options: Option<crate::StylesheetFetchOptions>,
 }
 
 impl StylesheetImportNetworkResult {
@@ -405,6 +406,7 @@ impl StylesheetImportNetworkResult {
             terminal,
             parsed_stylesheet: None,
             observed: Arc::default(),
+            import_options: None,
         }
     }
 
@@ -426,6 +428,15 @@ impl StylesheetImportNetworkResult {
 
     pub fn terminal(&self) -> &StylesheetFetchTerminal {
         &self.terminal
+    }
+
+    pub fn with_import_options(mut self, options: Option<crate::StylesheetFetchOptions>) -> Self {
+        self.import_options = options;
+        self
+    }
+
+    pub fn import_options(&self) -> Option<&crate::StylesheetFetchOptions> {
+        self.import_options.as_ref()
     }
 
     pub(crate) fn claim_physical_observation(&self) -> bool {
