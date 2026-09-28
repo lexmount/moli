@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use document::DocumentKind;
 pub use document::{
-    Document, DocumentBaseUrlPolicyCheck, DocumentFragment, DocumentReadyState,
-    DocumentTitleSetterTarget, DocumentType,
+    Document, DocumentBaseUrlPolicyCheck, DocumentFragment, DocumentMetaReferrerPolicySource,
+    DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
 };
 pub use element::{
     Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgElementRef,
