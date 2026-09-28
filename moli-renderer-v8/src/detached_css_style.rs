@@ -26,7 +26,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 
 use crate::context_bootstrap::css_stylesheet_runtime::{
     remove_rule_style_property, replace_rule_style_css_text, set_rule_style_property,
-    with_rule_style_declarations,
+    set_rule_style_typed_property, with_rule_style_declarations,
 };
 
 const STYLE_RULE_OWNER: &str = "__moliStyleRuleOwner";
@@ -1798,10 +1798,41 @@ pub(crate) fn set_css_declaration_property<'s>(
     name: &str,
     value: &str,
 ) {
+    set_typed_css_declaration_property(scope, style, name, value, None);
+}
+
+pub(crate) fn css_declaration_typed_numeric_values<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    name: &str,
+) -> Option<moli_css_parse::CssDeclaredNumericValues> {
     if crate::native_bridge::element::is_live_style_declaration_object(scope, style) {
-        crate::native_bridge::element::set_style_property_from_object(
-            scope, style, name, value, false,
+        return crate::native_bridge::element::style_typed_numeric_values_from_object(
+            scope, style, name,
         );
+    }
+    let rule = style_rule_owner(scope, style)?;
+    with_rule_style_declarations(scope, rule, |block| block.typed_numeric_values(name).cloned())?
+}
+
+pub(crate) fn set_typed_css_declaration_property<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    name: &str,
+    value: &str,
+    typed_values: Option<moli_css_parse::CssDeclaredNumericValues>,
+) {
+    if crate::native_bridge::element::is_live_style_declaration_object(scope, style) {
+        crate::native_bridge::element::set_typed_style_property_from_object(
+            scope,
+            style,
+            name,
+            value,
+            false,
+            typed_values,
+        );
+    } else if let Some(rule) = style_rule_owner(scope, style) {
+        set_rule_style_typed_property(scope, rule, name, value, false, typed_values);
     } else if let Some(style) = lightweight_style_receiver(scope, style) {
         set_style_entry(scope, style, name, value, false);
         notify_style_changed(scope, style);

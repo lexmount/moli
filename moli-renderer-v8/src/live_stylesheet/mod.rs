@@ -504,6 +504,7 @@ pub(crate) struct StylesheetRuleWrapperBinding {
     isolated: bool,
     source_declaration_override: LiveStylesheetSourceDeclarationOverrideState,
     detached_source_declaration_override: Option<String>,
+    typed_declarations: Rc<RefCell<Option<moli_css_parse::CssDeclarationBlock>>>,
 }
 
 impl StylesheetRuleWrapperBinding {
@@ -523,6 +524,7 @@ impl StylesheetRuleWrapperBinding {
     pub(crate) fn child(&self, index: usize) -> Option<Self> {
         let mut binding = self.clone();
         binding.rule = self.rule.child_at(index, &self.shared_lock.read())?;
+        binding.typed_declarations = Rc::default();
         if binding.stylesheet_id.is_some() {
             binding.path.push(index);
         }
@@ -541,6 +543,7 @@ impl StylesheetRuleWrapperBinding {
 
     pub(crate) fn with_rule(mut self, rule: NativeStylesheetRule) -> Self {
         self.rule = rule;
+        self.typed_declarations = Rc::default();
         self
     }
 
@@ -634,10 +637,21 @@ impl StylesheetRuleWrapperBinding {
     }
 
     pub(crate) fn declarations(&self) -> Option<moli_css_parse::CssDeclarationBlock> {
-        Some(moli_css_parse::CssDeclarationBlock::from_shared(
+        let mut declarations = moli_css_parse::CssDeclarationBlock::from_shared(
             self.rule.declaration_block(&self.shared_lock)?,
             self.shared_lock.clone(),
-        ))
+        );
+        if let Some(previous) = self.typed_declarations.borrow().as_ref() {
+            declarations.restore_typed_numeric_values(previous);
+        }
+        Some(declarations)
+    }
+
+    pub(crate) fn retain_typed_declarations(
+        &self,
+        declarations: Option<moli_css_parse::CssDeclarationBlock>,
+    ) {
+        self.typed_declarations.replace(declarations);
     }
 
     fn source_declaration_override(&self) -> Option<String> {
@@ -1628,6 +1642,7 @@ impl LiveStylesheet {
             isolated: false,
             source_declaration_override: Rc::clone(&self.source_declaration_override),
             detached_source_declaration_override: None,
+            typed_declarations: Rc::default(),
         })
     }
 
@@ -1801,6 +1816,7 @@ impl LiveStylesheet {
                 if let Some(replacement) = replacement.as_ref() {
                     binding.rule = replacement.clone();
                     binding.shared_lock = self.stylesheet.shared_lock.clone();
+                    binding.retain_typed_declarations(None);
                 } else {
                     binding.mark_detached();
                 }

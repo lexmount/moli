@@ -137,7 +137,7 @@ pub(crate) fn css_rule_native_declarations<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<moli_css_parse::CssDeclarationBlock> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.declarations())?
+    with_css_rule_native_binding(scope, rule, StylesheetRuleWrapperBinding::declarations)?
 }
 
 pub(crate) fn css_rule_native_rule_type<'s>(

@@ -39,10 +39,14 @@ fn edit_rule_style_declarations<'s, R>(
                 edit(&mut block, context)
             });
         if changed {
+            let typed_block = block.has_typed_numeric_values().then(|| block.clone());
             sheet
                 .set_declarations(&path, rule_type, block.into_inner())
                 .ok()?;
             sync_css_style_sheet_change(scope, sheet_object);
+            let _ = with_css_rule_native_binding(scope, rule, |binding| {
+                binding.retain_typed_declarations(typed_block);
+            });
         }
         return Some(result);
     }
@@ -54,10 +58,12 @@ fn edit_rule_style_declarations<'s, R>(
             |context| edit(&mut block, context),
         );
         if changed {
+            let typed_block = block.has_typed_numeric_values().then(|| block.clone());
             binding
                 .native_rule()
                 .replace_declarations(binding.shared_lock(), block.into_inner())
                 .ok()?;
+            binding.retain_typed_declarations(typed_block);
         }
         return Some(result);
     }
@@ -84,11 +90,24 @@ pub(crate) fn set_rule_style_property<'s>(
     value: &str,
     priority: bool,
 ) {
+    set_rule_style_typed_property(scope, rule, name, value, priority, None);
+}
+
+pub(crate) fn set_rule_style_typed_property<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+    name: &str,
+    value: &str,
+    priority: bool,
+    typed_values: Option<moli_css_parse::CssDeclaredNumericValues>,
+) {
     edit_rule_style_declarations(scope, rule, |block, context| {
         let result = block.set_property_in_context(name, value, priority, context);
+        let typed_changed = result != CssSetResult::ParseError
+            && typed_values.is_some_and(|values| block.retain_typed_numeric_values(name, values));
         (
             (),
-            matches!(
+            typed_changed || matches!(
                 result,
                 CssSetResult::ChangedPropertySet | CssSetResult::ModifiedExisting
             ),

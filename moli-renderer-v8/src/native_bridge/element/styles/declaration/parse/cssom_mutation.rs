@@ -10,6 +10,7 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
     name: &str,
     value: &str,
     priority: bool,
+    typed_values: Option<moli_css_parse::CssDeclaredNumericValues>,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
@@ -38,7 +39,9 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
         && !crate::observer_runtime::observes_attribute_old_value(runtime_ptr, handle, "style");
     let mutate = |state: &mut CssInlineStyleDeclarationState| {
         let result = state.block.set_parsed_property(parsed);
-        if matches!(result, CssSetResult::Unchanged | CssSetResult::ParseError) {
+        let typed_changed = typed_values
+            .is_some_and(|values| state.block.retain_typed_numeric_values(name, values));
+        if !typed_changed && matches!(result, CssSetResult::Unchanged | CssSetResult::ParseError) {
             return false;
         }
         if update_base || state.parse_context.is_none() {
