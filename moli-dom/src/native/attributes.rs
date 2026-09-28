@@ -23,6 +23,29 @@ impl NativeDom {
             .find_attribute_ns(namespace.unwrap_or_default(), local_name)
     }
 
+    pub fn get_attribute_utf16_units(&self, node_id: NativeNodeId, name: &str) -> Option<Vec<u16>> {
+        let attribute = self.find_attribute(node_id, name)?;
+        let element = self.node(node_id)?.as_element()?;
+        Some(element.attribute_utf16_units(&attribute.name()).map_or_else(
+            || attribute.value().encode_utf16().collect(),
+            <[u16]>::to_vec,
+        ))
+    }
+
+    pub fn get_attribute_ns_utf16_units(
+        &self,
+        node_id: NativeNodeId,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) -> Option<Vec<u16>> {
+        let attribute = self.find_attribute_ns(node_id, namespace, local_name)?;
+        let element = self.node(node_id)?.as_element()?;
+        Some(element.attribute_utf16_units(&attribute.name()).map_or_else(
+            || attribute.value().encode_utf16().collect(),
+            <[u16]>::to_vec,
+        ))
+    }
+
     pub fn get_attribute(&self, node_id: NativeNodeId, name: &str) -> Option<String> {
         self.find_attribute(node_id, name)
             .map(|attribute| attribute.value().to_owned())
