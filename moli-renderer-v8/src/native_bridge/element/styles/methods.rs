@@ -54,12 +54,23 @@ pub(crate) fn style_set_property_callback<'s>(
 }
 
 /// Mutate the native declaration without consulting author-overridable JS methods.
-pub(crate) fn set_style_property_from_object<'s>(
+fn set_style_property_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     property: &str,
     value: &str,
     priority: bool,
+) {
+    set_typed_style_property_from_object(scope, style, property, value, priority, None);
+}
+
+pub(crate) fn set_typed_style_property_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    property: &str,
+    value: &str,
+    priority: bool,
+    typed_values: Option<moli_css_parse::CssDeclaredNumericValues>,
 ) {
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
         return;
@@ -70,22 +81,33 @@ pub(crate) fn set_style_property_from_object<'s>(
     if property.starts_with("--") && !moli_css_parse::is_cssom_custom_property_name(property) {
         return;
     }
-    set_live_inline_style_property(scope, runtime_ptr, handle, property, value, priority);
+    set_live_inline_style_property(
+        scope,
+        runtime_ptr,
+        handle,
+        InlineStylePropertyUpdate { name: property, value, priority, typed_values },
+    );
+}
+
+pub(super) struct InlineStylePropertyUpdate<'a> {
+    pub(super) name: &'a str,
+    pub(super) value: &'a str,
+    pub(super) priority: bool,
+    pub(super) typed_values: Option<moli_css_parse::CssDeclaredNumericValues>,
 }
 
 pub(super) fn set_live_inline_style_property(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    name: &str,
-    value: &str,
-    priority: bool,
+    property: InlineStylePropertyUpdate<'_>,
 ) {
+    let InlineStylePropertyUpdate { name, value, priority, typed_values } = property;
     moli_css_parse::ensure_stylo_browser_compat_prefs();
     if style::properties::PropertyId::parse_enabled_for_all_content(name).is_err() {
         return;
     }
-    if !set_inline_style_property(scope, runtime_ptr, handle, name, value, priority) {
+    if !set_inline_style_property(scope, runtime_ptr, handle, name, value, priority, typed_values) {
         crate::custom_elements::dispatch_unchanged_attribute_changed_callback(
             scope,
             runtime_ptr,
@@ -156,6 +178,23 @@ pub(crate) fn style_property_names_from_object<'s>(
     Some(style_property_names_with_context(
         runtime, handle, mode, context,
     ))
+}
+
+pub(crate) fn style_typed_numeric_values_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    property: &str,
+) -> Option<moli_css_parse::CssDeclaredNumericValues> {
+    let (runtime_ptr, handle, StyleMode::Inline) =
+        style_runtime_and_handle_from_object(scope, style).ok()?
+    else {
+        return None;
+    };
+    unsafe { &*runtime_ptr }
+        .element_inline_style_declaration_state(handle)?
+        .block
+        .typed_numeric_values(property)
+        .cloned()
 }
 
 /// Typed OM observes computed values, before CSSOM resolves percentages and
@@ -278,7 +317,12 @@ pub(crate) fn style_remove_property_callback<'s>(
         .filter(|state| state.block.property_is_declared(name))
         .and_then(|state| state.block.property_value(name))
         .unwrap_or_default();
-    set_live_inline_style_property(scope, runtime_ptr, handle, name, "", false);
+    set_live_inline_style_property(
+        scope,
+        runtime_ptr,
+        handle,
+        InlineStylePropertyUpdate { name, value: "", priority: false, typed_values: None },
+    );
     rv.set(
         v8_string(scope, &previous)
             .unwrap_or_else(|| v8::String::empty(scope))

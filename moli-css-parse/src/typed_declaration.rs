@@ -1,0 +1,222 @@
+//! Declaration-owned numeric values that CSSOM serialization cannot preserve.
+
+use std::sync::Arc;
+
+use style::properties::PropertyId;
+
+use crate::CssDeclarationBlock;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CssDeclaredUnitValue {
+    pub value: f64,
+    pub unit: String,
+}
+
+/// The operators exposed by CSSMathValue, in their native binding order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssMathOperator {
+    Sum,
+    Product,
+    Negate,
+    Invert,
+    Min,
+    Max,
+    Clamp,
+}
+
+impl CssMathOperator {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sum => "sum",
+            Self::Product => "product",
+            Self::Negate => "negate",
+            Self::Invert => "invert",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Clamp => "clamp",
+        }
+    }
+
+    pub fn arity(self) -> Option<usize> {
+        match self {
+            Self::Negate | Self::Invert => Some(1),
+            Self::Clamp => Some(3),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CssDeclaredMathNode {
+    Unit(CssDeclaredUnitValue),
+    Math(CssMathOperator, Vec<usize>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CssDeclaredNumericValue {
+    Unit(CssDeclaredUnitValue),
+    /// Index 0 is the root. A flat graph avoids recursive cloning and drops.
+    Math(Arc<[CssDeclaredMathNode]>),
+}
+
+/// Values supplied as Typed OM objects, indexed by declaration iteration.
+/// Missing entries use the native declaration's regular projection.
+pub type CssDeclaredNumericValues = Vec<Option<CssDeclaredNumericValue>>;
+
+impl CssDeclarationBlock {
+    pub fn has_typed_numeric_values(&self) -> bool {
+        !self.typed_numeric.is_empty()
+    }
+
+    pub fn typed_numeric_values(&self, name: &str) -> Option<&CssDeclaredNumericValues> {
+        if self.typed_numeric.is_empty() {
+            return None;
+        }
+        let key = typed_numeric_property_key(name)?;
+        self.typed_numeric.get(key)
+    }
+
+    /// Attach already-validated values without changing the native declaration.
+    pub fn retain_typed_numeric_values(
+        &mut self,
+        name: &str,
+        values: CssDeclaredNumericValues,
+    ) -> bool {
+        if values.iter().all(Option::is_none)
+            || values.iter().flatten().any(|value| {
+                matches!(value, CssDeclaredNumericValue::Unit(unit) if !unit.value.is_finite())
+            })
+            || !self.property_is_declared(name)
+        {
+            return false;
+        }
+        let Some(key) = typed_numeric_property_key(name) else {
+            return false;
+        };
+        self.typed_numeric.insert(key, values);
+        true
+    }
+
+    /// Compatibility declarations sometimes rebuild the native block. Carry
+    /// over only values whose declaration survived, excluding the property the
+    /// caller actually wrote (even if its serialization did not change).
+    pub fn retain_unaffected_typed_numeric_values(
+        &mut self,
+        previous: &Self,
+        changed_property: &str,
+    ) {
+        if previous.typed_numeric.is_empty() {
+            return;
+        }
+        let affected = Self::affected_names_for_property(changed_property).unwrap_or_default();
+        for (&name, value) in &previous.typed_numeric {
+            if name != changed_property
+                && !affected.iter().any(|affected| affected == name)
+                && self.property_is_declared(name)
+                && self.property_value(name) == previous.property_value(name)
+            {
+                self.typed_numeric.insert(name, value.clone());
+            }
+        }
+    }
+
+    /// A compatibility declaration stored alongside this block can override
+    /// its longhands without replacing the block itself.
+    pub fn invalidate_typed_numeric_for_property(&mut self, name: &str) -> bool {
+        let before = self.typed_numeric.len();
+        if before != 0
+            && let Some(affected) = Self::affected_names_for_property(name)
+        {
+            self.forget_typed_numeric_values(&affected);
+        }
+        self.typed_numeric.len() != before
+    }
+
+    pub(crate) fn forget_typed_numeric_values(&mut self, affected: &[String]) {
+        if self.typed_numeric.is_empty() {
+            return;
+        }
+        for name in affected {
+            self.typed_numeric.remove(name.as_str());
+        }
+    }
+}
+
+fn typed_numeric_property_key(name: &str) -> Option<&'static str> {
+    Some(
+        PropertyId::parse_enabled_for_all_content(name)
+            .ok()?
+            .longhand_id()?
+            .name(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CssSetResult, parse_declaration_block};
+
+    fn retain_unit(
+        block: &mut CssDeclarationBlock,
+        name: &str,
+        unit: CssDeclaredUnitValue,
+    ) -> bool {
+        block.retain_typed_numeric_values(name, vec![Some(CssDeclaredNumericValue::Unit(unit))])
+    }
+
+    fn typed_unit<'a>(
+        block: &'a CssDeclarationBlock,
+        name: &str,
+    ) -> Option<&'a CssDeclaredUnitValue> {
+        let [Some(CssDeclaredNumericValue::Unit(unit))] =
+            block.typed_numeric_values(name)?.as_slice()
+        else {
+            return None;
+        };
+        Some(unit)
+    }
+
+    #[test]
+    fn typed_numeric_follow_native_declaration_mutations() {
+        let mut block = parse_declaration_block("opacity: 25%; margin-left: 1px");
+        let percent = CssDeclaredUnitValue {
+            value: 25.0,
+            unit: "percent".into(),
+        };
+        assert!(retain_unit(&mut block, "opacity", percent.clone()));
+        assert!(retain_unit(
+            &mut block,
+            "margin-left",
+            CssDeclaredUnitValue {
+                value: 1.1234567891234567,
+                unit: "px".into(),
+            }
+        ));
+        let snapshot = block.clone();
+        assert_eq!(block.property_value("opacity").as_deref(), Some("0.25"));
+        block.set_property("color", "red", false);
+        assert_eq!(typed_unit(&block, "opacity"), Some(&percent));
+        assert_eq!(
+            block.set_property("opacity", "invalid", false),
+            CssSetResult::ParseError
+        );
+        assert_eq!(typed_unit(&block, "opacity"), Some(&percent));
+        block.set_property("margin", "2px", false);
+        assert!(typed_unit(&block, "margin-left").is_none());
+        assert_eq!(typed_unit(&block, "opacity"), Some(&percent));
+        block.set_property("opacity", "0.25", false);
+        assert!(typed_unit(&block, "opacity").is_none());
+        assert_eq!(typed_unit(&snapshot, "opacity"), Some(&percent));
+        assert!(retain_unit(&mut block, "opacity", percent));
+        block.remove_property("all");
+        assert!(block.typed_numeric.is_empty());
+        assert!(!retain_unit(
+            &mut block,
+            "opacity",
+            CssDeclaredUnitValue {
+                value: 1.0,
+                unit: "number".into(),
+            }
+        ));
+    }
+}
