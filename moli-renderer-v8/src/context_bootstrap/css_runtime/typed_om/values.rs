@@ -142,7 +142,7 @@ impl<'s> StyleValueFactory<'s> {
         Some(match value {
             TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
             TypedValue::Numeric(value) => self.numeric(scope, value, false)?,
-            TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
+            TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments, true),
             TypedValue::Transform(value) => transforms::from_native(scope, &value, self)?,
             TypedValue::Image(image) => StyleSnapshot::Image(Arc::new(image)).bind(scope)?,
         })

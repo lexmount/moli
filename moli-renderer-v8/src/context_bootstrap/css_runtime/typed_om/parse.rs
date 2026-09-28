@@ -94,6 +94,18 @@ fn parse_values<'s>(
     let args = webidl::parse_args::<ParseArgs>(scope, args)?;
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let property = &args.property;
+    if property.eq_ignore_ascii_case("font")
+        && let Some(keyword) = moli_css_parse::parse_system_font_shorthand(&args.css_text)
+    {
+        return Some(smallvec::smallvec![
+            values::bind(
+                scope,
+                StyleMapValue::Opaque(style::moli_declaration_block::OpaqueValue::text(keyword)),
+                "font",
+            )?
+            .into(),
+        ]);
+    }
     let url = base_url(scope).map(Into::into);
     let parsed = moli_css_parse::parse_typed_property(property, &args.css_text, url.as_ref());
     let Some(parsed) = parsed else {
@@ -108,8 +120,23 @@ fn parse_values<'s>(
         .unwrap_or(property);
     let mut result = values::StyleValueHandles::new();
     let mut factory = values::StyleValueFactory::default();
+    // Stylo supplies scalar precision. Math needs the original operands
+    // of the matching list item, including nested functions with commas.
+    let mut input = args
+        .css_text
+        .contains('(')
+        .then(|| Parser::new(&args.css_text));
     let visited = parsed.visit_style_values(&mut |item| {
-        let value = factory.bind(scope, item, name);
+        let source = input.as_mut().and_then(next_function_source);
+        let value = match (item, source) {
+            (StyleMapValue::Typed(style::typed_om::TypedValue::Numeric(value)), Some(text)) => {
+                math::from_declared(scope, text, value, &mut factory)
+            }
+            (StyleMapValue::Typed(style::typed_om::TypedValue::Unparsed(segments)), _) => {
+                Some(unparsed::from_native(scope, segments, false))
+            }
+            (value, _) => factory.bind(scope, value, name),
+        };
         let Some(value) = value else {
             return ControlFlow::Break(());
         };
@@ -134,6 +161,18 @@ fn parse_values<'s>(
     Some(result)
 }
 
+fn next_function_source<'i>(input: &mut Parser<'i>) -> Option<&'i str> {
+    input
+        .parse_until_after(cssparser::Delimiter::Comma, |item| {
+            let start = item.position();
+            let function = matches!(item.next(), Ok(Token::Function(_)));
+            while item.next_including_whitespace_and_comments().is_ok() {}
+            Ok::<_, cssparser::ParseError<()>>(function.then(|| item.slice_from(start)))
+        })
+        .ok()
+        .flatten()
+}
+
 fn numeric_parse_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -143,14 +182,7 @@ fn numeric_parse_callback<'s>(
         return;
     };
     crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let numeric = with_detached_style_context(|context| {
-        StyleMapValue::parse_numeric(&args.css_text, context)
-    });
-    let Some(value) = numeric else {
-        webidl::throw_dom_exception(scope, "SyntaxError", "Invalid CSS numeric expression");
-        return;
-    };
-    if let Some(object) = values::bind(scope, value, "") {
+    if let Some(object) = math::parse_numeric(scope, &args.css_text) {
         rv.set(object.into());
     }
 }

@@ -143,8 +143,8 @@ fn read<'s, T>(
     Some(from_text(text))
 }
 
-// Only allocate a replacement when a comment disappears or neighboring
-// tokens would otherwise merge. Even a single fragment can need a separator.
+// Leave untouched runs in the original string. Serialized and computed
+// values keep separators introduced by substitution, unlike parsed values.
 pub(super) fn without_comments(source: String, separate: bool) -> String {
     use cssparser::{Parser, Token, TokenSerializationType};
     let mut output = String::new();
@@ -160,11 +160,16 @@ pub(super) fn without_comments(source: String, separate: bool) -> String {
         let start = offset;
         let comment = matches!(token, Token::Comment(_));
         let next = token.serialization_type();
+        let numeric = matches!(
+            token,
+            Token::Number { .. } | Token::Percentage { .. } | Token::Dimension { .. }
+        )
+        .then(|| token.clone());
         offset += parser.position().byte_index();
+        let insert = !comment && separate && previous.needs_separator_when_before(next);
         if !comment {
-            let insert = separate && previous.needs_separator_when_before(next);
             previous = next;
-            if !insert {
+            if !insert && numeric.is_none() {
                 continue;
             }
         }
@@ -172,12 +177,16 @@ pub(super) fn without_comments(source: String, separate: bool) -> String {
             output.reserve(source.len());
         }
         output.push_str(&source[copied..start]);
-        copied = if comment {
-            offset
-        } else {
+        if insert {
             output.push_str("/**/");
-            start
-        };
+        }
+        if let Some(token) = numeric {
+            moli_css_parse::serialize_css_token(&token, &source[start..offset], &mut output)
+                .expect("writing to a string");
+            copied = offset;
+        } else {
+            copied = if comment { offset } else { start };
+        }
     }
     if copied == 0 {
         return source;

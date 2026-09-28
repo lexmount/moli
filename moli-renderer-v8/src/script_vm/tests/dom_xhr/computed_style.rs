@@ -87,3 +87,5 @@ mod cssom_write_conversion;
 
 mod css_computed_typed_values;
 mod cssom_identity;
+mod css_numeric_parse;
+mod css_numeric_serialization;
