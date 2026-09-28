@@ -3,7 +3,7 @@ use crate::custom_elements;
 use crate::dom::native::Attribute;
 use crate::native_bridge::element::{
     TrustedAttributeSetter, remove_live_element_attribute_ns_appending_to_current_reaction_queue,
-    set_live_element_attribute_ns_with_prefix_mode,
+    set_live_element_attribute_node_appending_to_current_reaction_queue,
     trusted_attribute_string_value,
 };
 use crate::native_bridge::node::node_runtime_and_handle_from_object_or_detached;
@@ -554,7 +554,7 @@ fn set_live_attribute_node_native(
 ) -> bool {
     // Attr already carries its exact namespace/local-name identity, including
     // mixed-case names attached to an element in an HTML document.
-    set_live_element_attribute_ns_with_prefix_mode(
+    set_live_element_attribute_node_appending_to_current_reaction_queue(
         scope,
         runtime_ptr,
         handle,
@@ -562,8 +562,7 @@ fn set_live_attribute_node_native(
         metadata.prefix.as_deref(),
         &metadata.local_name,
         &metadata.name,
-        &metadata.value,
-        true,
+        &crate::dom::native::DomStringValue::from(&metadata.value),
     )
 }
 
