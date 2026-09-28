@@ -118,6 +118,17 @@ pub enum FontLoadQuery {
     },
 }
 
+pub fn parse_system_font_shorthand(css_text: &str) -> Option<String> {
+    use style::values::specified::font::SystemFont;
+    use style_traits::ToCss;
+    Some(
+        Parser::new(css_text)
+            .parse_entirely(SystemFont::parse)
+            .ok()?
+            .to_css_string(),
+    )
+}
+
 /// Parse the entire shorthand once. FontFaceSet has no cascade for variable
 /// substitution and disallows reserved identifiers even inside family names.
 pub fn parse_font_load_query(query: &str) -> Option<FontLoadQuery> {

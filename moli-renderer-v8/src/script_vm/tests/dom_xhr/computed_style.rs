@@ -82,3 +82,5 @@ mod cssom_arguments;
 mod cssom_write_conversion;
 
 mod cssom_identity;
+mod css_numeric_parse;
+mod css_numeric_serialization;

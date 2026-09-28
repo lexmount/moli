@@ -72,7 +72,7 @@ pub(super) fn bind<'s>(
             unit.css_unit_name().to_owned(),
         ),
         TypedValue::Numeric(value) => math::from_native(scope, &value)?,
-        TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
+        TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments, true),
         TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
         TypedValue::Image(image) => {
             let object = CssImageValueObjectDeclaration::new().bind(scope).ok()?;

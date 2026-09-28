@@ -14,6 +14,7 @@ mod font_palette;
 mod font_selection;
 mod math;
 mod media;
+mod numeric_serialization;
 mod root_margin;
 mod stylesheet_imports;
 mod stylo_prefs;
@@ -33,7 +34,7 @@ pub use declaration::{
 };
 pub use font_face::{
     CssFontFamily, CssFontSource, FontLoadQuery, absolute_font_size_px, font_family_name_key,
-    parse_font_face_sources, parse_font_load_query,
+    parse_font_face_sources, parse_font_load_query, parse_system_font_shorthand,
 };
 pub use font_palette::CssFontPaletteValuesProperty;
 pub use font_selection::{FontSelectionCapabilities, FontSelectionRange};
@@ -43,6 +44,7 @@ pub use media::{
     delete_media_query_list_medium, media_list_matches, parse_media_query_list,
     parse_media_query_list_with_context, parse_source_size_list, screen_media_query_matches,
 };
+pub use numeric_serialization::{css_numeric_token_value, serialize_css_token};
 pub use root_margin::ObserverMargin;
 pub use style::moli_declaration_block::{CssRemoveResult, CssSetResult, ParsedCssomProperty};
 pub use style::moli_numeric::{

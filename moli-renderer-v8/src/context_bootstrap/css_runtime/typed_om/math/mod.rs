@@ -4,10 +4,12 @@ use crate::web_api_interfaces;
 mod conversion;
 mod graph;
 mod operations;
+mod parsing;
 mod reification;
 mod serialization;
 
 pub(super) use graph::read as snapshot;
+pub(super) use parsing::{from_declared, parse_numeric};
 pub(super) use reification::{from_calculation, from_expression, from_native};
 pub(super) use serialization::{serialize, serialize_transform_argument};
 use style::typed_om::numeric_type::{ALL_NUMERIC_BASE_TYPES, NUMERIC_BASE_TYPE_COUNT, NumericType};

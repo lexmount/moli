@@ -7,14 +7,15 @@ use style::typed_om::{UnparsedSegment, UnparsedValue};
 pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: UnparsedValue,
+    separate: bool,
 ) -> v8::Local<'s, v8::Object> {
     let mut frames = vec![(value.into_iter(), Vec::new(), None)];
     loop {
         let (parts, values, _) = frames.last_mut().expect("unparsed root frame");
         match parts.next() {
             Some(UnparsedSegment::String(text)) => {
-                let text = if text.contains("/*") {
-                    serialization::without_comments(&text, false)
+                let text = if text.contains("/*") || text.bytes().any(|b| b.is_ascii_digit()) {
+                    serialization::without_comments(&text, separate)
                 } else {
                     text
                 };
