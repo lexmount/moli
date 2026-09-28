@@ -30,8 +30,7 @@ pub(crate) fn style_set_property_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, args.this())
-    else {
+    let Ok((_, _, mode)) = style_runtime_and_handle_from_object(scope, args.this()) else {
         throw_style_declaration_method_illegal_invocation(scope, "setProperty");
         return;
     };
@@ -48,26 +47,46 @@ pub(crate) fn style_set_property_callback<'s>(
         );
         return;
     }
-    if parsed.property.starts_with("--")
-        && !moli_css_parse::is_cssom_custom_property_name(&parsed.property)
-    {
-        return;
-    }
-    let name = canonical_style_property_name(&parsed.property);
     if !parsed.priority.is_empty() && !parsed.priority.eq_ignore_ascii_case("important") {
         return;
     }
+    set_style_property_from_object(
+        scope,
+        args.this(),
+        &parsed.property,
+        &parsed.value,
+        parsed.priority.eq_ignore_ascii_case("important"),
+    );
+}
+
+/// Mutate the native declaration without consulting author-overridable JS methods.
+pub(crate) fn set_style_property_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    property: &str,
+    value: &str,
+    priority: bool,
+) {
+    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
+        return;
+    };
+    if mode == StyleMode::Computed {
+        return;
+    }
+    if property.starts_with("--") && !moli_css_parse::is_cssom_custom_property_name(property) {
+        return;
+    }
+    let name = canonical_style_property_name(property);
     if !supported_declared_property(&name) {
         return;
     }
-    let priority = parsed.priority.eq_ignore_ascii_case("important");
     set_live_inline_style_property(
         scope,
-        args.this(),
+        style,
         runtime_ptr,
         handle,
         &name,
-        &parsed.value,
+        value,
         priority,
     );
 }
@@ -234,7 +253,7 @@ pub(crate) fn style_get_property_value_callback<'s>(
     }
 }
 
-pub(crate) fn computed_style_property_value_from_object<'s>(
+pub(crate) fn style_property_value_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     property: &str,
@@ -242,9 +261,6 @@ pub(crate) fn computed_style_property_value_from_object<'s>(
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
         return None;
     };
-    if mode != StyleMode::Computed {
-        return None;
-    }
     if style_object_forces_empty_computed(scope, style, mode) {
         return Some(String::new());
     }
@@ -252,16 +268,13 @@ pub(crate) fn computed_style_property_value_from_object<'s>(
     read_live_style_property(scope, style, runtime, handle, mode, property)
 }
 
-pub(crate) fn computed_style_property_names_from_object<'s>(
+pub(crate) fn style_property_names_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
 ) -> Option<Vec<String>> {
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
         return None;
     };
-    if mode != StyleMode::Computed {
-        return None;
-    }
     if style_object_forces_empty_computed(scope, style, mode) {
         return Some(Vec::new());
     }
@@ -448,5 +461,33 @@ fn throw_style_declaration_method_illegal_invocation(
     throw_type_error(
         scope,
         &format!("Failed to execute '{method}' on 'CSSStyleDeclaration': Illegal invocation."),
+    );
+}
+
+/// Whether this native CSS declaration represents computed rather than specified style.
+pub(crate) fn style_declaration_is_computed<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) -> bool {
+    style_runtime_and_handle_from_object(scope, style)
+        .is_ok_and(|(_, _, mode)| mode == StyleMode::Computed)
+}
+
+pub(crate) fn clear_inline_style_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) {
+    let Ok((runtime_ptr, handle, StyleMode::Inline)) =
+        style_runtime_and_handle_from_object(scope, style)
+    else {
+        return;
+    };
+    let base_url = style_base_url(unsafe { &*runtime_ptr }, handle);
+    super::declaration::set_inline_style_css_text_with_pdb_storage(
+        scope,
+        runtime_ptr,
+        handle,
+        "",
+        &base_url,
     );
 }
