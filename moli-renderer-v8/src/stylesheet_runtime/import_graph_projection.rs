@@ -11,6 +11,7 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
     stylesheet_fetcher: crate::stylesheet_blocking::RendererStylesheetFetcher,
     document_url: Url,
     urls: Vec<Url>,
+    options: crate::stylesheet_blocking::StylesheetFetchOptions,
     source_owners: Vec<DomHandle>,
     linked_root: Option<&crate::stylesheet_blocking::StylesheetFetch>,
 ) -> (
@@ -27,6 +28,7 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
                 requests: None,
             }],
             linked_root,
+            options,
         )
         .await,
     );
@@ -39,10 +41,14 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
             let terminal = result.terminal();
             let origin_clean = terminal.origin_clean().unwrap_or(false);
             let parsed_stylesheet = result.parsed_stylesheet().cloned();
+            let import_options = result.import_options().cloned();
+            let import_options = result.import_options().cloned();
             let result = terminal.physical().as_result();
             ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "css",
+                import_options,
                 consumed_preload_error: terminal.is_consumed_preload_error(),
+                import_options,
                 stylesheet_fetch: None,
                 blocking_operation: None,
                 source_operation: None,
@@ -75,6 +81,7 @@ pub(crate) fn live_stylesheet_import_responses(
                     let terminal = result.terminal();
                     let ready_response = terminal.ready_response();
                     crate::live_stylesheet::LiveStylesheetImportResponse {
+                        import_options: result.import_options().cloned(),
                         request_url: result.request_url().clone(),
                         response_url: match terminal.physical() {
                             crate::stylesheet_blocking::StylesheetPhysicalOutcome::Response(
