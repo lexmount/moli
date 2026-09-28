@@ -55,11 +55,18 @@ pub(in crate::native_bridge::element::styles) fn set_style_entries_with_inline_b
     handle: DomHandle,
     entries: &[StyleEntry],
     inline_base_url: Option<&url::Url>,
+    property: &str,
 ) {
     let state = inline_style_declaration_state_from_entries(entries);
     let (css_text, override_text) = state.css_text_and_style_resolution_override();
-    let state =
+    let mut state =
         inline_style_declaration_state_from_serialized_entries(state, &css_text, inline_base_url);
+    if let Some(previous) = unsafe { &*runtime_ptr }.element_inline_style_declaration_state(handle)
+    {
+        state
+            .block
+            .retain_unaffected_typed_numeric_values(&previous.block, property);
+    }
     commit_inline_style_declaration(
         scope,
         runtime_ptr,
@@ -77,12 +84,25 @@ pub(in crate::native_bridge::element::styles) fn set_style_entries_if_changed_wi
     handle: DomHandle,
     entries: &[StyleEntry],
     inline_base_url: Option<&url::Url>,
+    property: &str,
+    typed_values: Option<moli_css_parse::CssDeclaredNumericValues>,
 ) -> bool {
     let state = inline_style_declaration_state_from_entries(entries);
     let (css_text, override_text) = state.css_text_and_style_resolution_override();
     let attribute_changed = style_string(unsafe { &*runtime_ptr }, handle) != css_text;
-    let state =
+    let mut state =
         inline_style_declaration_state_from_serialized_entries(state, &css_text, inline_base_url);
+    if let Some(previous) = unsafe { &*runtime_ptr }.element_inline_style_declaration_state(handle)
+    {
+        state
+            .block
+            .retain_unaffected_typed_numeric_values(&previous.block, property);
+    }
+    if let Some(typed_values) = typed_values {
+        state
+            .block
+            .retain_typed_numeric_values(property, typed_values);
+    }
     commit_inline_style_declaration(
         scope,
         runtime_ptr,

@@ -213,9 +213,12 @@ pub(crate) fn set_live_style_named_property_value<'s>(
         style,
         runtime_ptr,
         handle,
-        &property,
-        &value,
-        false,
+        super::methods::InlineStylePropertyUpdate {
+            name: &property,
+            value: &value,
+            priority: false,
+            typed_values: None,
+        },
     );
     true
 }
