@@ -711,10 +711,38 @@ impl DomHost {
         local_name: &str,
         value: &str,
     ) -> DomAttributeMutationOutcome {
-        self.mutate_attribute_ns(handle, namespace, prefix, local_name, Some(value), false)
+        self.mutate_attribute_ns(
+            handle,
+            namespace,
+            prefix,
+            local_name,
+            Some(value),
+            None,
+            false,
+        )
     }
 
-    /// Keep a replacement Attr at the same namespace and local-name position.
+    pub fn set_attribute_ns_utf16_units_mutation_outcome(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+        units: Vec<u16>,
+    ) -> DomAttributeMutationOutcome {
+        self.mutate_attribute_ns(
+            handle,
+            namespace,
+            prefix,
+            local_name,
+            Some(value),
+            Some(units),
+            false,
+        )
+    }
+
+    /// Attach an Attr's name and value at its namespace/local-name position.
     pub fn set_attribute_node_mutation_outcome(
         &mut self,
         handle: DomHandle,
@@ -722,8 +750,17 @@ impl DomHost {
         prefix: Option<&str>,
         local_name: &str,
         value: &str,
+        units: Vec<u16>,
     ) -> DomAttributeMutationOutcome {
-        self.mutate_attribute_ns(handle, namespace, prefix, local_name, Some(value), true)
+        self.mutate_attribute_ns(
+            handle,
+            namespace,
+            prefix,
+            local_name,
+            Some(value),
+            Some(units),
+            true,
+        )
     }
 
     fn mutate_attribute_ns(
@@ -733,6 +770,7 @@ impl DomHost {
         prefix: Option<&str>,
         local_name: &str,
         value: Option<&str>,
+        units: Option<Vec<u16>>,
         replace_existing_prefix: bool,
     ) -> DomAttributeMutationOutcome {
         let namespace = namespace.filter(|namespace| !namespace.is_empty());
@@ -747,12 +785,13 @@ impl DomHost {
             prior_value,
             value,
             |dom| match value {
-                Some(value) => dom.set_attribute_ns_with_prefix_mode(
+                Some(value) => dom.set_attribute_ns_with_utf16_units(
                     handle,
                     namespace,
                     prefix,
                     local_name,
                     value,
+                    units,
                     replace_existing_prefix,
                 ),
                 None => dom.remove_attribute_ns(handle, namespace, local_name),
@@ -830,7 +869,7 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) -> DomAttributeMutationOutcome {
-        self.mutate_attribute_ns(handle, namespace, None, local_name, None, false)
+        self.mutate_attribute_ns(handle, namespace, None, local_name, None, None, false)
     }
 
     pub fn remove_attribute(&mut self, handle: DomHandle, name: &str) -> bool {

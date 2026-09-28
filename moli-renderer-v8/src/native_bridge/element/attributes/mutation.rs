@@ -9,10 +9,9 @@ use super::super::super::{
 use super::super::{
     TrustedAttributeSetter, remove_live_element_attribute_appending_to_current_reaction_queue,
     remove_live_element_attribute_ns_appending_to_current_reaction_queue,
-    set_live_element_attribute_ns_appending_to_current_reaction_queue,
+    set_live_element_attribute_ns_utf16_units_appending_to_current_reaction_queue,
     set_live_element_attribute_utf16_units_appending_to_current_reaction_queue,
-    trusted_attribute_value_string, trusted_attribute_value_string16,
-    update_iframe_snapshot_navigation,
+    trusted_attribute_value_string16, update_iframe_snapshot_navigation,
 };
 use super::{
     AttributeNameArgs, AttributeNamespaceNameArgs, SetAttributeArgs, SetAttributeNsArgs,
@@ -117,8 +116,7 @@ pub(in crate::native_bridge) fn node_set_attribute_ns_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_method_receiver(scope, &args, "setAttributeNS")
-    else {
+    let Some((runtime_ptr, _)) = element_method_receiver(scope, &args, "setAttributeNS") else {
         rv.set_undefined();
         return;
     };
@@ -139,7 +137,11 @@ pub(in crate::native_bridge) fn node_set_attribute_ns_callback<'s>(
                 return;
             }
         };
-    let Some(value) = trusted_attribute_value_string(
+    let Some((runtime_ptr, handle)) = element_method_receiver(scope, &args, "setAttributeNS")
+    else {
+        return;
+    };
+    let Some(units) = trusted_attribute_value_string16(
         scope,
         Some((runtime_ptr, handle)),
         namespace.as_deref(),
@@ -150,8 +152,14 @@ pub(in crate::native_bridge) fn node_set_attribute_ns_callback<'s>(
         rv.set_undefined();
         return;
     };
+    let value = String::from_utf16_lossy(&units);
+    // Conversion may adopt the element into another native document.
+    let Some((runtime_ptr, handle)) = element_method_receiver(scope, &args, "setAttributeNS")
+    else {
+        return;
+    };
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let _ = set_live_element_attribute_ns_appending_to_current_reaction_queue(
+        let _ = set_live_element_attribute_ns_utf16_units_appending_to_current_reaction_queue(
             scope,
             runtime_ptr,
             handle,
@@ -160,6 +168,7 @@ pub(in crate::native_bridge) fn node_set_attribute_ns_callback<'s>(
             &local_name,
             &parsed.qualified_name,
             &value,
+            units,
         );
     });
     rv.set_undefined();
