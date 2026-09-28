@@ -247,12 +247,18 @@ impl Element {
     }
 
     pub fn attribute_utf16_units(&self, name: &str) -> Option<&[u16]> {
-        let qualified_name = self
+        let attribute = self
             .attributes
             .iter()
-            .find(|attribute| attribute.name_matches(name))
-            .map(Attribute::name)?;
-        self.rare_data.attribute_utf16_units(&qualified_name)
+            .find(|attribute| attribute.name_matches(name))?;
+        self.rare_data.attribute_utf16_units(attribute)
+    }
+
+    pub fn attribute_ns_utf16_units(&self, namespace: &str, local_name: &str) -> Option<&[u16]> {
+        let attribute = self.attributes.iter().find(|attribute| {
+            attribute.namespace() == namespace && attribute.local_name() == local_name
+        })?;
+        self.rare_data.attribute_utf16_units(attribute)
     }
 
     pub fn attribute_ns(&self, namespace: &str, local_name: &str) -> Option<&str> {
@@ -1399,18 +1405,17 @@ impl Element {
             // insertion paths). Once an attribute is matched by its existing qualified name, we
             // preserve its current namespace/prefix and only update the value. Callers that need
             // namespace/local-name replacement semantics must go through `set_attribute_ns()`.
-            let qualified_name = self.attributes[index].name();
             if self.attributes[index].value() == value
                 && self
                     .rare_data
-                    .attribute_utf16_units(&qualified_name)
+                    .attribute_utf16_units(&self.attributes[index])
                     .is_none()
             {
                 return false;
             }
             self.attributes[index].set_value(value);
             self.rare_data
-                .set_attribute_utf16_units(qualified_name, None);
+                .set_attribute_utf16_units(&self.attributes[index], None);
             let attribute_local_name = self.attributes[index].local_name.clone();
             self.sync_control_state_from_attribute(
                 attribute_local_name.as_ref(),
@@ -1448,16 +1453,17 @@ impl Element {
             .iter()
             .position(|attribute| attribute.name_matches(&local_name))
         {
-            let qualified_name = self.attributes[index].name();
             if self.attributes[index].value() == value
-                && self.rare_data.attribute_utf16_units(&qualified_name)
+                && self
+                    .rare_data
+                    .attribute_utf16_units(&self.attributes[index])
                     == value_utf16_units.as_deref()
             {
                 return false;
             }
             self.attributes[index].set_value(value);
             self.rare_data
-                .set_attribute_utf16_units(qualified_name, value_utf16_units);
+                .set_attribute_utf16_units(&self.attributes[index], value_utf16_units);
             let attribute_local_name = self.attributes[index].local_name.clone();
             self.sync_control_state_from_attribute(
                 attribute_local_name.as_ref(),
@@ -1470,18 +1476,13 @@ impl Element {
         let attribute = Attribute::new(local_name, namespace, prefix, value);
         let attribute_local_name = attribute.local_name.clone();
         self.attributes.push(attribute);
-        let qualified_name = self
+        let attribute = self
             .attributes
             .last()
-            .expect("new attribute must be present")
-            .name();
+            .expect("new attribute must be present");
         self.rare_data
-            .set_attribute_utf16_units(qualified_name, value_utf16_units);
-        self.sync_control_state_from_attribute(
-            attribute_local_name.as_ref(),
-            Some(&next_value),
-            true,
-        );
+            .set_attribute_utf16_units(attribute, value_utf16_units);
+        self.sync_control_state_from_attribute(attribute_local_name.as_ref(), Some(&next_value), true);
         true
     }
 
@@ -1492,23 +1493,46 @@ impl Element {
         prefix: Option<String>,
         value: String,
     ) -> bool {
+        self.set_attribute_ns_with_utf16_units(local_name, namespace, prefix, value, None)
+    }
+
+    pub fn set_attribute_ns_utf16_units(
+        &mut self,
+        local_name: String,
+        namespace: String,
+        prefix: Option<String>,
+        value: String,
+        units: Vec<u16>,
+    ) -> bool {
+        let units =
+            utf16_units_contain_unpaired_surrogate(&units).then(|| units.into_boxed_slice());
+        self.set_attribute_ns_with_utf16_units(local_name, namespace, prefix, value, units)
+    }
+
+    fn set_attribute_ns_with_utf16_units(
+        &mut self,
+        local_name: String,
+        namespace: String,
+        prefix: Option<String>,
+        value: String,
+        units: Option<Box<[u16]>>,
+    ) -> bool {
         self.synchronize_element_reference_attribute(&namespace, &local_name);
         let next_value = value.clone();
         if let Some(index) = self.attributes.iter().position(|attribute| {
             attribute.local_name() == local_name && attribute.namespace() == namespace
         }) {
-            let qualified_name = self.attributes[index].name();
             if self.attributes[index].value() == value
                 && self
                     .rare_data
-                    .attribute_utf16_units(&qualified_name)
-                    .is_none()
+                    .attribute_utf16_units(&self.attributes[index])
+                    == units.as_deref()
             {
                 return false;
             }
             self.attributes[index].set_value(value);
             self.rare_data
-                .set_attribute_utf16_units(qualified_name, None);
+                .set_attribute_utf16_units(&self.attributes[index], units);
             self.sync_control_state_from_attribute(&local_name, Some(&next_value), false);
             return true;
         }
@@ -1516,11 +1540,12 @@ impl Element {
         let attribute = Attribute::new(local_name, namespace, prefix, value);
         let attribute_local_name = attribute.local_name.clone();
         self.attributes.push(attribute);
-        self.sync_control_state_from_attribute(
-            attribute_local_name.as_ref(),
-            Some(&next_value),
-            true,
-        );
+        let attribute = self
+            .attributes
+            .last()
+            .expect("new attribute must be present");
+        self.rare_data.set_attribute_utf16_units(attribute, units);
+        self.sync_control_state_from_attribute(attribute_local_name.as_ref(), Some(&next_value), true);
         true
     }
 
@@ -1547,8 +1572,7 @@ impl Element {
         };
         let attribute = self.attributes.remove(index);
         self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
-        self.rare_data
-            .set_attribute_utf16_units(attribute.name(), None);
+        self.rare_data.set_attribute_utf16_units(&attribute, None);
         self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
         true
     }
@@ -1562,8 +1586,7 @@ impl Element {
         };
         let attribute = self.attributes.remove(index);
         self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
-        self.rare_data
-            .set_attribute_utf16_units(attribute.name(), None);
+        self.rare_data.set_attribute_utf16_units(&attribute, None);
         self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
         true
     }
