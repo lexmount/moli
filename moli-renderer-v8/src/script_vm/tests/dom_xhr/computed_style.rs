@@ -64,6 +64,7 @@ mod css_computed_background;
 mod css_computed_font;
 mod css_computed_map_enumeration;
 mod css_lifecycle;
+mod css_numeric_serialization;
 mod css_style_value_parse;
 mod css_unparsed;
 mod css_variable_fonts;
