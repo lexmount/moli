@@ -16,7 +16,8 @@ pub(crate) use moli_dom::native::inline_style::{
     parse_css_declaration_list, pdb_mutation_value_for_style_entry, scan_inline_css_text,
     serialize_css_style_entries, serialize_css_style_entries_with_pdb_block,
     serialize_text_decoration_shorthand_value, stylo_declaration_block_property_names,
-    stylo_mask_property_name, system_color_rgb, top_level_comma_separated_component_values,
+    stylo_mask_property_name, system_color_rgb, top_level_comma_separated_component_sources,
+    top_level_comma_separated_component_values,
     webkit_transform_origin_compat_property_name,
     webkit_transform_origin_compat_value_is_supported,
 };
