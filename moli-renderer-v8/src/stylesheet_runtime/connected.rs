@@ -1183,9 +1183,13 @@ impl DocumentRuntime {
                 .dom_host
                 .node(handle)
                 .is_some_and(|node| !node.flags().parser_created());
-            let stylesheet_fetcher = self
+            let mut stylesheet_fetcher = self
                 .stylesheet_fetcher_for_owner(handle, host_ptr)
                 .with_data_url_poll_on_admission(script_created && !host_ptr.is_null());
+            if let Some(policy) = document_referrer_policy.as_ref() {
+                stylesheet_fetcher =
+                    stylesheet_fetcher.with_document_referrer_policy(Some(policy.clone()));
+            }
             let document_url = stylesheet_fetcher
                 .resource_loader()
                 .fetch_context()
@@ -1391,9 +1395,12 @@ impl DocumentRuntime {
                         )
                     })
                     .unwrap_or(RequestResourceType::CssStyleSheet);
-                let fetcher = self
+                let mut fetcher = self
                     .stylesheet_fetcher_for_owner(handle, host_ptr)
                     .with_preload_metadata(request_resource_type, true);
+                if let Some(policy) = document_referrer_policy.as_ref() {
+                    fetcher = fetcher.with_document_referrer_policy(Some(policy.clone()));
+                }
                 let document_url = fetcher
                     .resource_loader()
                     .fetch_context()
