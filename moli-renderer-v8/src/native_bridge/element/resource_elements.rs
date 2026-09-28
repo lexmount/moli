@@ -2741,3 +2741,14 @@ pub(super) struct SvgMarkerElementPrototypeDeclaration {
     )]
     orient: (),
 }
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+pub(super) struct SvgAElementRelListPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "relList",
+        getter = html_rel_list_getter_function,
+        setter = svg_rel_list_setter_function
+    )]
+    rel_list: (),
+}
