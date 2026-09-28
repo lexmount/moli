@@ -680,6 +680,39 @@ impl DomHost {
         local_name: &str,
         value: &str,
     ) -> DomAttributeMutationOutcome {
+        self.set_attribute_ns_mutation_outcome_with_utf16_units(
+            handle, namespace, prefix, local_name, value, None,
+        )
+    }
+
+    pub fn set_attribute_ns_utf16_units_mutation_outcome(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+        units: Vec<u16>,
+    ) -> DomAttributeMutationOutcome {
+        self.set_attribute_ns_mutation_outcome_with_utf16_units(
+            handle,
+            namespace,
+            prefix,
+            local_name,
+            value,
+            Some(units),
+        )
+    }
+
+    fn set_attribute_ns_mutation_outcome_with_utf16_units(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+        units: Option<Vec<u16>>,
+    ) -> DomAttributeMutationOutcome {
         let namespace = namespace.filter(|namespace| !namespace.is_empty());
         let checked_radio_owner = if namespace.is_none() && local_name.eq_ignore_ascii_case("form")
         {
@@ -696,9 +729,13 @@ impl DomHost {
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let selected =
             self.selected_option_before_select_attribute_change(handle, namespace, local_name);
-        let changed = self
-            .dom
-            .set_attribute_ns(handle, namespace, prefix, local_name, value);
+        let changed = if let Some(units) = units {
+            self.dom
+                .set_attribute_ns_utf16_units(handle, namespace, prefix, local_name, value, units)
+        } else {
+            self.dom
+                .set_attribute_ns(handle, namespace, prefix, local_name, value)
+        };
         if changed {
             self.preserve_select_attribute_selection(selected);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
