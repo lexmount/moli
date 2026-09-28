@@ -9,7 +9,8 @@ pub(crate) use moli_dom::native::inline_style::{
     CssInlineStyleDeclarationState, CssStyleEntry, CssomStyleAttribute, InlineStyleParseContext,
     box_shorthand_value_components, compress_box_components, css_declaration_list_property_value,
     css_wide_keyword, mask_compat_property_name, parse_css_declaration_list,
-    serialize_css_style_entries, system_color_rgb, top_level_comma_separated_component_values,
+    serialize_css_style_entries, system_color_rgb, top_level_comma_separated_component_sources,
+    top_level_comma_separated_component_values,
 };
 
 #[derive(webidl::WebIdlArgs)]
