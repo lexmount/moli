@@ -151,6 +151,7 @@ impl DocumentRuntime {
                 .map(|document| document.quirks_mode())
                 .unwrap_or(style::context::QuirksMode::NoQuirks),
         )
+        .with_document_referrer_policy(self.current_document_referrer_policy())
     }
 
     pub(super) fn stylesheet_fetcher_for_owner(
@@ -195,7 +196,16 @@ impl DocumentRuntime {
                 .map(|document| document.quirks_mode())
                 .unwrap_or(style::context::QuirksMode::NoQuirks),
         )
-        .with_request_initiator_type(request_initiator_type);
+        .with_request_initiator_type(request_initiator_type)
+        .with_document_referrer_policy(
+                host.dom_host()
+                    .owner_document_handle(owner)
+                    .and_then(|document| {
+                        crate::context_bootstrap::document_referrer_policy_for_native_document(
+                            host, document,
+                        )
+                    }),
+            );
         if let crate::native_bridge::OwnerDispatchScope::Child(child) = scope
             && let Some(owner) = host.current_child_document_task_owner(child)
             && let Some(csp) = host.stylesheet_fetch_csp_context_for_owner(scope)
@@ -232,6 +242,7 @@ impl DocumentRuntime {
             request_resource_type,
             link_preload,
         )
+        .with_document_referrer_policy(self.current_document_referrer_policy())
     }
 
     fn stylesheet_service_worker_fetch_context(

@@ -39,6 +39,7 @@ pub(crate) struct RendererStylesheetFetcher {
     child_task_producer: Option<crate::page_task_queue::RendererPageStylesheetTaskProducer>,
     request_initiator_type: SubresourceRequestInitiatorType,
     quirks_mode: style::context::QuirksMode,
+    document_referrer_policy: Option<String>,
 }
 
 impl RendererStylesheetFetcher {
@@ -56,6 +57,11 @@ impl RendererStylesheetFetcher {
         initiator: SubresourceRequestInitiatorType,
     ) -> Self {
         self.request_initiator_type = initiator;
+        self
+    }
+
+    pub(crate) fn with_document_referrer_policy(mut self, policy: Option<String>) -> Self {
+        self.document_referrer_policy = policy;
         self
     }
 
@@ -87,6 +93,7 @@ impl RendererStylesheetFetcher {
             child_task_producer: None,
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             quirks_mode: style::context::QuirksMode::NoQuirks,
+            document_referrer_policy: None,
         }
     }
 
@@ -106,6 +113,7 @@ impl RendererStylesheetFetcher {
             child_task_producer: None,
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             quirks_mode: style::context::QuirksMode::NoQuirks,
+            document_referrer_policy: None,
         }
     }
 
@@ -151,6 +159,17 @@ impl RendererStylesheetFetcher {
 }
 
 impl StylesheetFetcher for RendererStylesheetFetcher {
+    fn prepare_stylesheet_fetch_options(
+        &self,
+        options: StylesheetFetchOptions,
+    ) -> StylesheetFetchOptions {
+        if options.document_referrer_policy().is_some() {
+            options
+        } else {
+            options.with_document_referrer_policy(self.document_referrer_policy.clone())
+        }
+    }
+
     fn resource_cache_scope(&self) -> u64 {
         self.loader.identity().value()
     }
@@ -187,6 +206,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
         url: Url,
         options: StylesheetFetchOptions,
     ) -> moli_stylesheet_blocking::PreparedStylesheetFetch {
+        let options = self.prepare_stylesheet_fetch_options(options);
         let request_origin = self.loader.fetch_context().request_origin();
         let request = stylesheet_readiness_request(
             &document_url,
@@ -465,7 +485,7 @@ pub(crate) fn apply_stylesheet_request_parameters(
         .with_browser_request_metadata(moli_fetch::BrowserRequestMetadata::Style)
         .with_subresource_request_metadata(moli_fetch::SubresourceRequestMetadata {
             referrer_policy: options.referrer_policy().map(str::to_owned),
-            document_referrer_policy: None,
+            document_referrer_policy: options.document_referrer_policy().map(str::to_owned),
             integrity: options.integrity().map(str::to_owned),
         })
 }
