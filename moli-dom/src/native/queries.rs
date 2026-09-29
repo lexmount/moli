@@ -221,7 +221,7 @@ impl NativeDom {
         })
     }
 
-    fn collect_matching_elements(
+    pub(super) fn collect_matching_elements(
         &self,
         root: NativeNodeId,
         include_root: bool,
