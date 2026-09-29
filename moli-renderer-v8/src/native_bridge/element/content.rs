@@ -1085,7 +1085,10 @@ fn append_rendered_text_node(
     fragment: DomHandle,
     value: &[u16],
 ) -> bool {
-    let text = runtime.create_text_node_with_utf16(Some(document), value.to_vec());
+    let text = runtime.create_text_node_for_document(
+        document,
+        moli_dom::native::DomStringValue::from_utf16(value),
+    );
     runtime
         .dom_host_mut()
         .append_child_without_mutation_effects(fragment, text)

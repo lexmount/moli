@@ -198,7 +198,7 @@ fn range_string_contents_handle(
         let handle = current?;
         let node = dom.node(handle)?;
         if matches!(node.node_type(), NodeType::Text | NodeType::CDataSection) {
-            let units = unsafe { &*host }.character_data_utf16_units(handle)?;
+            let units = node.character_data_value()?.utf16_units();
             let from = if handle == start {
                 start_offset as usize
             } else {

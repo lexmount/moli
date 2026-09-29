@@ -1,10 +1,8 @@
-use compact_str::CompactString;
+use super::super::DomStringValue;
 
 #[derive(Debug, Clone)]
 pub struct Text {
-    // Short runs fit in the existing String footprint. Long runs still have
-    // growable storage for incremental parsing and CharacterData.appendData.
-    data: CompactString,
+    data: DomStringValue,
 }
 
 impl From<&str> for Text {
@@ -26,81 +24,96 @@ impl From<String> for Text {
 }
 
 impl Text {
-    pub fn new(data: String) -> Self {
-        // An owned character token already paid for its allocation. Keep
-        // the buffer, including spare capacity for a following parser token.
-        // Borrowed text uses From<&str> and needs no allocation when short.
-        Self {
-            data: CompactString::from_string_buffer(data),
-        }
+    pub fn new(data: impl Into<DomStringValue>) -> Self {
+        Self { data: data.into() }
     }
 
     pub fn data(&self) -> &str {
+        self.data.as_str_lossy()
+    }
+
+    pub fn value(&self) -> &DomStringValue {
         &self.data
     }
 
-    pub fn set_data(&mut self, data: impl Into<String>) {
-        self.data = data.into().into();
+    pub(crate) fn value_mut(&mut self) -> &mut DomStringValue {
+        &mut self.data
+    }
+
+    pub fn set_data(&mut self, data: impl Into<DomStringValue>) {
+        self.data = data.into();
     }
 
     pub(crate) fn append_data(&mut self, data: &str) {
-        self.data.push_str(data);
+        self.data.append(&data.into());
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct CDataSection {
-    data: Box<str>,
+    data: DomStringValue,
 }
 
 impl CDataSection {
-    pub fn new(data: String) -> Self {
-        Self {
-            data: data.into_boxed_str(),
-        }
+    pub fn new(data: impl Into<DomStringValue>) -> Self {
+        Self { data: data.into() }
     }
 
     pub fn data(&self) -> &str {
+        self.data.as_str_lossy()
+    }
+
+    pub fn value(&self) -> &DomStringValue {
         &self.data
     }
 
-    pub fn set_data(&mut self, data: impl Into<String>) {
-        self.data = data.into().into_boxed_str();
+    pub(crate) fn value_mut(&mut self) -> &mut DomStringValue {
+        &mut self.data
+    }
+
+    pub fn set_data(&mut self, data: impl Into<DomStringValue>) {
+        self.data = data.into();
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct Comment {
-    data: Box<str>,
+    data: DomStringValue,
 }
 
 impl Comment {
-    pub fn new(data: String) -> Self {
-        Self {
-            data: data.into_boxed_str(),
-        }
+    pub fn new(data: impl Into<DomStringValue>) -> Self {
+        Self { data: data.into() }
     }
 
     pub fn data(&self) -> &str {
+        self.data.as_str_lossy()
+    }
+
+    pub fn value(&self) -> &DomStringValue {
         &self.data
     }
 
-    pub fn set_data(&mut self, data: impl Into<String>) {
-        self.data = data.into().into_boxed_str();
+    pub(crate) fn value_mut(&mut self) -> &mut DomStringValue {
+        &mut self.data
+    }
+
+    pub fn set_data(&mut self, data: impl Into<DomStringValue>) {
+        self.data = data.into();
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct ProcessingInstruction {
     target: Box<str>,
-    data: Box<str>,
+    data: DomStringValue,
 }
 
 impl ProcessingInstruction {
-    pub fn new(target: String, data: String) -> Self {
+    pub fn new(target: String, data: impl Into<DomStringValue>) -> Self {
         Self {
             target: target.into_boxed_str(),
-            data: data.into_boxed_str(),
+            data: data.into(),
         }
     }
 
@@ -109,11 +122,19 @@ impl ProcessingInstruction {
     }
 
     pub fn data(&self) -> &str {
+        self.data.as_str_lossy()
+    }
+
+    pub fn value(&self) -> &DomStringValue {
         &self.data
     }
 
-    pub fn set_data(&mut self, data: impl Into<String>) {
-        self.data = data.into().into_boxed_str();
+    pub(crate) fn value_mut(&mut self) -> &mut DomStringValue {
+        &mut self.data
+    }
+
+    pub fn set_data(&mut self, data: impl Into<DomStringValue>) {
+        self.data = data.into();
     }
 }
 
@@ -141,7 +162,11 @@ mod tests {
 
     #[test]
     fn text_preserves_utf8_across_inline_and_growable_storage() {
-        assert_eq!(std::mem::size_of::<Text>(), std::mem::size_of::<String>());
+        // One pointer holds the optional unpaired UTF-16 units alongside the inline string.
+        assert_eq!(
+            std::mem::size_of::<Text>(),
+            std::mem::size_of::<String>() + std::mem::size_of::<usize>()
+        );
         let mut text = Text::from("a\0字");
         assert!(!text.data.is_heap_allocated());
         let original = text.clone();

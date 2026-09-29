@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use compact_str::CompactString;
 use thin_vec::ThinVec;
 
 /// A DOMString with a UTF-8 view for parser, layout and serialization consumers.
@@ -8,16 +9,21 @@ use thin_vec::ThinVec;
 /// joins two previously unpaired surrogates into a scalar value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DomStringValue {
-    text: String,
+    text: CompactString,
     unpaired_units: ThinVec<u16>,
 }
 
 impl DomStringValue {
+    #[cfg(test)]
+    pub(super) fn is_heap_allocated(&self) -> bool {
+        self.text.is_heap_allocated() || !self.unpaired_units.is_empty()
+    }
+
     pub fn from_utf16(units: &[u16]) -> Self {
         match String::from_utf16(units) {
             Ok(text) => text.into(),
             Err(_) => Self {
-                text: String::from_utf16_lossy(units),
+                text: String::from_utf16_lossy(units).into(),
                 unpaired_units: units.iter().copied().collect(),
             },
         }
@@ -84,7 +90,7 @@ impl DomStringValue {
 impl From<String> for DomStringValue {
     fn from(text: String) -> Self {
         Self {
-            text,
+            text: CompactString::from_string_buffer(text),
             unpaired_units: ThinVec::new(),
         }
     }
@@ -92,7 +98,10 @@ impl From<String> for DomStringValue {
 
 impl From<&str> for DomStringValue {
     fn from(text: &str) -> Self {
-        text.to_owned().into()
+        Self {
+            text: text.into(),
+            unpaired_units: ThinVec::new(),
+        }
     }
 }
 

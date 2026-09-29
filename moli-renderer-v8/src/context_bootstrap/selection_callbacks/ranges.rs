@@ -73,7 +73,7 @@ fn selection_contains_node_boundary_points<'s>(
     if !dom.node(root)?.is_document() {
         return None;
     }
-    if dom.node(native.handle)?.data_value().is_some() {
+    if dom.node(native.handle)?.character_data_value().is_some() {
         return Some((node, 0, node, range_node_length(scope, node)?, true));
     }
 

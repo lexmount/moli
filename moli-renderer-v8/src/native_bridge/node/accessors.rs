@@ -140,9 +140,9 @@ fn set_node_string<'s>(
                 return;
             };
             if let Some(data) = native.data_value() {
-                let removed_count = runtime
-                    .character_data_utf16_override(node.handle)
-                    .map_or_else(|| data.encode_utf16().count(), <[u16]>::len);
+                // Each unpaired surrogate becomes one U+FFFD in the scalar view,
+                // so counting UTF-16 units here also preserves those offsets.
+                let removed_count = data.encode_utf16().count();
                 unsafe { &mut *node.runtime_ptr }.set_character_data_utf16_units_for_edit(
                     scope,
                     node.runtime_ptr,

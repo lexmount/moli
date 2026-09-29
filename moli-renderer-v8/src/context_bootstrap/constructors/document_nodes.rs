@@ -142,7 +142,10 @@ pub(in crate::context_bootstrap) fn text_constructor_callback<'s>(
     construct_node(scope, args, rv, "Text", |scope, args| {
         let parsed = webidl::parse_args::<TextConstructorArgs>(scope, args)?;
         create_node(scope, |host, document| {
-            host.create_text_node_with_utf16(Some(document), parsed.data.0)
+            host.create_text_node_for_document(
+                document,
+                moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
+            )
         })
     });
 }
@@ -155,7 +158,10 @@ pub(in crate::context_bootstrap) fn comment_constructor_callback<'s>(
     construct_node(scope, args, rv, "Comment", |scope, args| {
         let parsed = webidl::parse_args::<CommentConstructorArgs>(scope, args)?;
         create_node(scope, |host, document| {
-            host.create_comment_with_utf16(document, parsed.data.0)
+            host.create_comment_for_document(
+                document,
+                moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
+            )
         })
     });
 }
