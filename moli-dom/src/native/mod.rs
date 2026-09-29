@@ -3904,6 +3904,23 @@ mod tests {
     }
 
     #[test]
+    fn same_document_adoption_keeps_connected_nodes_connected() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let document = host.document_handle();
+        let element = host.create_element("div");
+        let text = host.create_text_node("text");
+        assert!(host.append_child(document, element));
+        assert!(host.append_child(element, text));
+        let (_, stylesheet_changes) = host
+            .adopt_node_with_stylesheet_owner_changes(document, element)
+            .unwrap();
+        assert!(stylesheet_changes.is_empty());
+        assert_eq!(host.owner_document_handle(text), Some(document));
+        assert!(host.is_connected(element));
+        assert!(host.is_connected(text));
+    }
+
+    #[test]
     fn cloned_dom_detaches_only_the_mutated_node_chunk() {
         let mut dom = NativeDom::new_html(test_url());
         let mut handles = Vec::new();

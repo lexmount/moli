@@ -169,7 +169,11 @@ impl DomHost {
         self.node(document_handle)
             .is_some_and(Node::is_document)
             .then_some(())?;
-        self.node(handle).filter(|node| !node.is_document())?;
+        let node = self.node(handle).filter(|node| !node.is_document())?;
+        // Same-document adoption has no ownership or stylesheet work.
+        if node.owner_document() == Some(document_handle) {
+            return Some((handle, Vec::new()));
+        }
         let previous_document = self.layout_document_for_mutation_target(handle);
         let mut owners = self
             .dom
