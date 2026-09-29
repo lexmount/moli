@@ -1,6 +1,4 @@
 mod attributes;
-mod string_value;
-pub use string_value::DomStringValue;
 mod document;
 mod element;
 mod host;
@@ -14,6 +12,7 @@ mod queries;
 mod scripts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod serialization_probe;
+mod string_value;
 
 use std::sync::Arc;
 
@@ -53,6 +52,7 @@ pub use node::{
 };
 pub use parser_construction::ParserConstruction;
 pub(crate) use queries::select_display_size;
+pub use string_value::DomStringValue;
 
 // Node IDs remain dense indexes, while immutable page snapshots share complete
 // chunks. A mutation detaches only its 256-node chunk, bounding copy-on-write
@@ -502,51 +502,60 @@ impl NativeDom {
         handle
     }
 
-    pub fn create_text_node(&mut self, data: &str) -> NativeNodeId {
+    pub fn create_text_node(
+        &mut self,
+        data: impl Into<crate::native::DomStringValue>,
+    ) -> NativeNodeId {
         self.create_text_node_for_document(self.document_node_id, data)
     }
 
     pub fn create_text_node_for_document(
         &mut self,
         owner_document: NativeNodeId,
-        data: &str,
+        data: impl Into<crate::native::DomStringValue>,
     ) -> NativeNodeId {
         self.create_node(
-            NodeData::Text(Text::new(data.to_owned())),
+            NodeData::Text(Text::new(data)),
             Some(owner_document),
             false,
             false,
         )
     }
 
-    pub fn create_cdata_section(&mut self, data: &str) -> NativeNodeId {
+    pub fn create_cdata_section(
+        &mut self,
+        data: impl Into<crate::native::DomStringValue>,
+    ) -> NativeNodeId {
         self.create_cdata_section_for_document(self.document_node_id, data)
     }
 
     pub fn create_cdata_section_for_document(
         &mut self,
         owner_document: NativeNodeId,
-        data: &str,
+        data: impl Into<crate::native::DomStringValue>,
     ) -> NativeNodeId {
         self.create_node(
-            NodeData::CDataSection(CDataSection::new(data.to_owned())),
+            NodeData::CDataSection(CDataSection::new(data)),
             Some(owner_document),
             false,
             false,
         )
     }
 
-    pub fn create_comment(&mut self, data: &str) -> NativeNodeId {
+    pub fn create_comment(
+        &mut self,
+        data: impl Into<crate::native::DomStringValue>,
+    ) -> NativeNodeId {
         self.create_comment_for_document(self.document_node_id, data)
     }
 
     pub fn create_comment_for_document(
         &mut self,
         owner_document: NativeNodeId,
-        data: &str,
+        data: impl Into<crate::native::DomStringValue>,
     ) -> NativeNodeId {
         self.create_node(
-            NodeData::Comment(Comment::new(data.to_owned())),
+            NodeData::Comment(Comment::new(data)),
             Some(owner_document),
             false,
             false,
@@ -673,7 +682,11 @@ impl NativeDom {
             .then_some(contents)
     }
 
-    pub fn create_processing_instruction(&mut self, target: &str, data: &str) -> NativeNodeId {
+    pub fn create_processing_instruction(
+        &mut self,
+        target: &str,
+        data: impl Into<crate::native::DomStringValue>,
+    ) -> NativeNodeId {
         self.create_processing_instruction_for_document(self.document_node_id, target, data)
     }
 
@@ -681,13 +694,10 @@ impl NativeDom {
         &mut self,
         owner_document: NativeNodeId,
         target: &str,
-        data: &str,
+        data: impl Into<crate::native::DomStringValue>,
     ) -> NativeNodeId {
         self.create_node(
-            NodeData::ProcessingInstruction(ProcessingInstruction::new(
-                target.to_owned(),
-                data.to_owned(),
-            )),
+            NodeData::ProcessingInstruction(ProcessingInstruction::new(target.to_owned(), data)),
             Some(owner_document),
             false,
             false,
@@ -1165,11 +1175,12 @@ mod tests {
             "DocumentType grew to {} bytes",
             size_of::<DocumentType>()
         );
-        // Growing text fits within the existing NodeData/Node size limits below.
-        assert_eq!(size_of::<Text>(), size_of::<String>());
-        assert_eq!(size_of::<CDataSection>(), 16);
-        assert_eq!(size_of::<Comment>(), 16);
-        assert_eq!(size_of::<ProcessingInstruction>(), 32);
+        // Lossless strings use one thin pointer for rare unpaired units. The
+        // full NodeData and Node arena bounds below remain unchanged.
+        assert_eq!(size_of::<Text>(), 24);
+        assert_eq!(size_of::<CDataSection>(), 24);
+        assert_eq!(size_of::<Comment>(), 24);
+        assert_eq!(size_of::<ProcessingInstruction>(), 40);
         assert!(
             size_of::<Attribute>() <= 40,
             "Attribute common record grew to {} bytes",

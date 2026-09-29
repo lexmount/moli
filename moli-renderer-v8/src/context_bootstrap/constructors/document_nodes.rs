@@ -113,7 +113,8 @@ pub(in crate::context_bootstrap) fn text_constructor_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(data) = crate::util::v8_string_from_utf16_units(scope, &parsed.data.0).map(Into::into)
+    let Some(data) =
+        crate::util::v8_string_from_utf16_units(scope, parsed.data.0.as_slice()).map(Into::into)
     else {
         rv.set_undefined();
         return;
@@ -144,7 +145,8 @@ pub(in crate::context_bootstrap) fn comment_constructor_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(data) = crate::util::v8_string_from_utf16_units(scope, &parsed.data.0).map(Into::into)
+    let Some(data) =
+        crate::util::v8_string_from_utf16_units(scope, parsed.data.0.as_slice()).map(Into::into)
     else {
         rv.set_undefined();
         return;
