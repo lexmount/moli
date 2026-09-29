@@ -1120,6 +1120,16 @@ async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     );
 }
 
+#[test]
+fn replacement_validates_native_nodes_before_mutation_and_adoption() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+    assert_eq!(
+        vm.eval(include_str!("node_replacement_validation.js"))
+            .expect("Node validation must precede adoption and mutation"),
+        "true"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn dom_implementation_derives_receiver_and_argument_conversion_in_each_document_realm() {
     let loader = static_http_loader(std::iter::empty::<String>());
