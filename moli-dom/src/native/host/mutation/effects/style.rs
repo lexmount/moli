@@ -47,6 +47,27 @@ impl DomStyleInvalidationInputs {
         }
     }
 
+    pub(super) fn coalesce_child_list_additions(&mut self, insertion: DomChildListMutation) {
+        let added_nodes = insertion.added_nodes();
+        if added_nodes.len() < 2 {
+            return;
+        }
+        let start = self
+            .child_list_mutations
+            .windows(added_nodes.len())
+            .rposition(|batch| {
+                batch.iter().zip(added_nodes).all(|(part, node)| {
+                    part.target() == insertion.target()
+                        && part.removed_nodes().is_empty()
+                        && part.added_nodes() == std::slice::from_ref(node)
+                })
+            });
+        if let Some(start) = start {
+            self.child_list_mutations
+                .splice(start..start + added_nodes.len(), [insertion]);
+        }
+    }
+
     pub(super) fn merge(&mut self, other: Self) {
         self.focus_state_changes.extend(other.focus_state_changes);
         for mutation in other.attribute_mutations {
