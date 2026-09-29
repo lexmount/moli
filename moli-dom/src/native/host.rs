@@ -49,8 +49,8 @@ pub use self::mutation::{
     DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind, DomScriptMutationEffects,
     DomSlotAssignmentChange, DomSlotMutationEffects, DomStyleInvalidationInputs,
     DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, DomStylesheetOwnerTransitions,
-    DomStylesheetOwnerTreeScopes, DomTextareaValueChange, DomToolFormChange, DomTreeMutationEffects,
-    ScriptPrepareTrigger, ScriptPrepareTriggerKind,
+    DomStylesheetOwnerTreeScopes, DomTextNormalizationStep, DomTextareaValueChange, DomToolFormChange,
+    DomTreeMutationEffects, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
 };
 
 use self::layout_tracking::{LayoutInputChange, TrackedLayoutChanges};
