@@ -125,7 +125,8 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         parent: DomHandle,
         children: &[DomHandle],
-    ) {
+        profile: TreeMutationSourceProfile,
+    ) -> bool {
         if children.len() > 1
             && self.observes_svg_use_source_content(parent)
             // These paths can synchronously observe each intermediate removal.
@@ -138,14 +139,11 @@ impl DocumentRuntime {
                 .child_browsing_context_host_candidate_handles_in_subtree_in_document_order(parent)
                 .is_empty()
         {
-            self.remove_children_with_combined_effects(scope, host_ptr, parent, children);
-        } else {
-            for &child in children {
-                self.remove_child_appending_to_current_reaction_queue(
-                    scope, host_ptr, parent, child,
-                );
-            }
+            return self.remove_children_with_combined_effects(scope, host_ptr, parent, children, profile);
         }
+        children.iter().all(|&child| {
+            self.remove_child_with_source_profile(scope, host_ptr, parent, child, profile)
+        })
     }
 
     /// Implements the DOM all-children removal used by `Document::open()`.
@@ -162,7 +160,13 @@ impl DocumentRuntime {
         parent: DomHandle,
     ) -> bool {
         let removed_children = self.dom_host.child_handles(parent).collect::<Vec<_>>();
-        self.remove_children_with_combined_effects(scope, host_ptr, parent, &removed_children)
+        self.remove_children_with_combined_effects(
+            scope,
+            host_ptr,
+            parent,
+            &removed_children,
+            TreeMutationSourceProfile::js_dom_api_appending_to_current_reaction_queue(),
+        )
     }
 
     fn remove_children_with_combined_effects(
@@ -171,6 +175,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         parent: DomHandle,
         children: &[DomHandle],
+        profile: TreeMutationSourceProfile,
     ) -> bool {
         let mut removal_plans = Vec::with_capacity(children.len());
         let mut removed_children = Vec::with_capacity(children.len());
@@ -200,7 +205,11 @@ impl DocumentRuntime {
         if removed_children.is_empty() {
             return false;
         }
-        combined_effects.coalesce_child_list_removals(parent, &removed_children);
+        if profile.suppress_observers {
+            combined_effects.suppress_child_list_mutations_for_target(parent);
+        } else {
+            combined_effects.coalesce_child_list_removals(parent, &removed_children);
+        }
 
         let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,
@@ -210,8 +219,6 @@ impl DocumentRuntime {
             prepublished_removals,
         );
         if changed {
-            let profile =
-                TreeMutationSourceProfile::js_dom_api_appending_to_current_reaction_queue();
             for removal_plan in &removal_plans {
                 self.dispatch_tree_removal_side_effects_after_change(
                     scope,
@@ -236,7 +243,10 @@ impl DocumentRuntime {
         let removal_plan = self.tree_removal_plan(host_ptr, parent, child);
         let prepublished_removals =
             self.break_on_dom_debugger_before_tree_removal(host_ptr, parent, child);
-        let effects = self.remove_child_effects_in_structural_scope(parent, child);
+        let mut effects = self.remove_child_effects_in_structural_scope(parent, child);
+        if source_profile.suppress_observers {
+            effects.suppress_child_list_mutations_for_target(parent);
+        }
         self.apply_tree_removal_node_iterator_plan_if_changed(host_ptr, &removal_plan, &effects);
         let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,
