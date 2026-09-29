@@ -22,7 +22,7 @@ impl DocumentRuntime {
             insertion_roots: roots,
             lifecycle_connected_roots_before_insert: Vec::new(),
             adoption: Default::default(),
-            focus_reset_handle_before_insert: None,
+            focus_removal: Default::default(),
             live_range_plan: None,
             node_iterator_plan: Vec::new(),
             subtree_plan: self.insertion_subtree_plan(roots),
