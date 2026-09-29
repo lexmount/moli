@@ -1,5 +1,6 @@
 use super::super::{dom_binding_timing_started, record_dom_binding_timing};
 use super::{
+    focus::TreeFocusRemovalPlan,
     node_iterators::NodeIteratorRemovalPlan,
     policy::{TreeMutationObserverPolicy, TreeMutationSourceProfile},
     resources::ImageRelevantMutationPlan,
@@ -16,7 +17,7 @@ pub(super) struct TreeRemovalPlan {
     pub(super) parent: DomHandle,
     pub(super) root: DomHandle,
     pub(super) lifecycle_connected_roots_before_remove: Vec<DomHandle>,
-    pub(super) focus_reset_handle_before_remove: Option<DomHandle>,
+    pub(super) focus_removal: TreeFocusRemovalPlan,
     pub(super) live_range_removal_index: Option<u32>,
     pub(super) live_range_previous_sibling: Option<DomHandle>,
     pub(super) node_iterator_plan: Option<NodeIteratorRemovalPlan>,
@@ -39,8 +40,7 @@ impl DocumentRuntime {
             .copied()
             .filter(|handle| self.is_custom_element_lifecycle_connected(*handle))
             .collect::<Vec<_>>();
-        let focus_reset_handle_before_remove = self
-            .focus_reset_handle_before_tree_change(roots, &lifecycle_connected_roots_before_remove);
+        let focus_removal = self.tree_focus_removal_plan(host_ptr, roots);
         let live_range_removal_index =
             if !unsafe { &mut *host_ptr }.needs_live_tree_boundary_updates(std::iter::once(root)) {
                 None
@@ -67,7 +67,7 @@ impl DocumentRuntime {
             parent,
             root,
             lifecycle_connected_roots_before_remove,
-            focus_reset_handle_before_remove,
+            focus_removal,
             live_range_removal_index,
             live_range_previous_sibling,
             node_iterator_plan,
@@ -135,9 +135,7 @@ impl DocumentRuntime {
             && self.observes_svg_use_source_content(parent)
             // These paths can synchronously observe each intermediate removal.
             && !unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints()
-            && self
-                .focus_reset_handle_before_tree_change(children, children)
-                .is_none()
+            && self.tree_focus_removal_plan(host_ptr, children).is_empty()
             && self
                 .dom_host
                 .child_browsing_context_host_candidate_handles_in_subtree_in_document_order(parent)
@@ -190,18 +188,13 @@ impl DocumentRuntime {
                 continue;
             }
             let removal_plan = self.tree_removal_plan(host_ptr, parent, child);
-            self.reset_focus_before_tree_removal(
-                scope,
-                host_ptr,
-                &removal_plan,
-                TreeMutationSourceProfile::js_dom_api_appending_to_current_reaction_queue(),
-            );
             prepublished_removals
                 .extend(self.break_on_dom_debugger_before_tree_removal(host_ptr, parent, child));
             let mut effects = self.remove_child_effects_in_structural_scope(parent, child);
             if !effects.did_change() {
                 continue;
             }
+            self.apply_tree_focus_removal_plan(host_ptr, &removal_plan.focus_removal);
             self.apply_tree_removal_node_iterator_plan_if_changed(
                 host_ptr,
                 &removal_plan,
@@ -215,7 +208,7 @@ impl DocumentRuntime {
         if removed_children.is_empty() {
             return false;
         }
-        if profile.suppress_observers {
+        if profile.suppresses_observers() {
             combined_effects.suppress_child_list_mutations_for_target(parent);
         } else {
             combined_effects.coalesce_child_list_removals(parent, &removed_children);
@@ -322,10 +315,12 @@ impl DocumentRuntime {
         }
         let started = dom_binding_timing_started();
         let removal_plan = self.tree_removal_plan(host_ptr, parent, child);
-        self.reset_focus_before_tree_removal(scope, host_ptr, &removal_plan, source_profile);
         let prepublished_removals =
             self.break_on_dom_debugger_before_tree_removal(host_ptr, parent, child);
         let mut effects = self.remove_child_effects_in_structural_scope(parent, child);
+        if effects.did_change() {
+            self.apply_tree_focus_removal_plan(host_ptr, &removal_plan.focus_removal);
+        }
         if source_profile.suppresses_observers() {
             effects.suppress_child_list_mutations_for_target(parent);
         }
