@@ -33,10 +33,10 @@ pub use host::{
     DomHost, DomMutationEffects, DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind,
     DomScriptMutationEffects, DomSlotAssignmentChange, DomSlotMutationEffects,
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
-    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomTextareaValueChange,
-    DomTreeMutationEffects, LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger,
-    ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
-    html_auto_directionality_root,
+    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomTextNormalizationStep,
+    DomTextareaValueChange, DomTreeMutationEffects, LayoutTargetChange, LayoutUpdateScope,
+    ScriptPrepareTrigger, ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots,
+    first_strong_text_direction, html_auto_directionality_root,
 };
 pub use host::{
     HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInclusion, ShadowRootInit,
