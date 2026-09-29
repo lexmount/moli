@@ -896,6 +896,16 @@ fn focus_transitions_revalidate_the_target_after_blur_handlers() {
 }
 
 #[test]
+fn removing_focused_nodes_resets_state_without_focus_update_events() {
+    let mut vm = new_storage_test_vm("https://focus-removal.test/");
+    assert_eq!(
+        vm.eval(include_str!("../../../../tests/fixtures/focus-removal.js"))
+            .expect("focus removal fixture"),
+        ""
+    );
+}
+
+#[test]
 fn editing_host_focus_initializes_the_first_visible_dom_caret() {
     let mut vm = new_storage_test_vm("https://editing-focus-selection.test/");
     assert_eq!(
@@ -1756,8 +1766,8 @@ fn tabindex_integer_parsing_controls_focus_across_html_svg_and_mathml() {
 
 #[test]
 fn child_focus_transitions_preserve_the_viewport_and_scope_related_targets() {
-    // The old element blurs while its Document still has the focused viewport.
-    // Moving between Documents does not expose relatedTarget across them.
+    // Cross-document transitions retain the old document's focused area;
+    // activeElement follows that area independently of the global input target.
     for (scenario, expected) in [
         (
             "same-child",
@@ -1765,15 +1775,15 @@ fn child_focus_transitions_preserve_the_viewport_and_scope_related_targets() {
         ),
         (
             "enter-child",
-            "blur:main:body:body:body:null|focusout:main:body:body:body:null|focus:b:one:b:body:null|focusin:b:one:b:body:null",
+            "blur:main:main:body:body:null|focusout:main:main:body:body:null|focus:b:one:b:body:null|focusin:b:one:b:body:null",
         ),
         (
             "leave-child",
-            "blur:a:one:body:body:null|focusout:a:one:body:body:null|focus:main:main:body:body:null|focusin:main:main:body:body:null",
+            "blur:a:one:a:body:null|focusout:a:one:a:body:null|focus:main:main:a:body:null|focusin:main:main:a:body:null",
         ),
         (
             "sibling-child",
-            "blur:a:one:body:body:null|focusout:a:one:body:body:null|focus:c:two:body:c:null|focusin:c:two:body:c:null",
+            "blur:a:one:a:body:null|focusout:a:one:a:body:null|focus:c:two:a:c:null|focusin:c:two:a:c:null",
         ),
     ] {
         let mut vm = new_storage_test_vm("https://child-focus-phases.test/");
@@ -1877,8 +1887,8 @@ fn child_viewport_focus_is_retired_when_its_container_is_removed() {
 
 #[test]
 fn reentrant_focus_handlers_preserve_the_completed_transition() {
-    // These event traces also match Chromium. In particular, a temporary focus
-    // that is blurred before the handler returns does not cancel the request.
+    // A temporary focus that is blurred before the handler returns does not
+    // cancel the request. Removal itself does not run focus update steps.
     for (source, event_type, action, expected) in [
         (
             "a",
@@ -1938,7 +1948,7 @@ fn reentrant_focus_handlers_preserve_the_completed_transition() {
             "b",
             "focus",
             "b.remove()",
-            "blur:a:body:b|focusout:a:body:b|focus:b:b:a|blur:b:body:null|focusout:b:body:null;body",
+            "blur:a:body:b|focusout:a:body:b|focus:b:b:a;body",
         ),
     ] {
         let mut vm = new_storage_test_vm("https://focus-reentry.test/");

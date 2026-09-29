@@ -33,7 +33,9 @@ impl DocumentRuntime {
         let host = unsafe { &*host_ptr };
         !host.has_dom_debugger_dom_breakpoints()
             && !self
-                .active_element_handle()
+                .dom_host
+                .owner_document_handle(child)
+                .and_then(|document| host.document_focused_area(document))
                 .is_some_and(|area| self.dom_host.shadow_including_contains(child, area))
     }
 

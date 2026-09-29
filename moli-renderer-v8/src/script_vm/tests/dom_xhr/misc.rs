@@ -1161,10 +1161,7 @@ fn node_move_before_preserves_focus_without_synchronous_focusout() {
         )
         .expect("moveBefore should preserve focus without synchronous focusout");
 
-    assert_eq!(
-        result,
-        "button.in/true/true/true|true|button.in,button.out,button.in"
-    );
+    assert_eq!(result, "button.in/true/true/true|true|button.in,button.in");
 }
 #[test]
 fn html_canvas_webgl_context_is_cached_and_kind_locked() {
@@ -2657,16 +2654,20 @@ fn moving_a_focused_controls_ancestor_preserves_focus_until_ordinary_reinsertion
   input.focus();
   const events = [];
   input.onblur = () => events.push('blur');
+  input.addEventListener('focusout', () => events.push('focusout'));
   right.moveBefore(box, null);
   events.push(document.activeElement === input);
+  // Ordinary removal resets the focused area without running focus update steps.
   left.append(box);
   events.push(document.activeElement === document.body);
+  input.focus();
+  input.blur();
   return events.join('|');
 })()
 "#,
         )
         .expect("compare focus when moving and reinserting an ancestor");
-    assert_eq!(result, "true|blur|true");
+    assert_eq!(result, "true|true|blur|focusout");
 }
 
 #[test]

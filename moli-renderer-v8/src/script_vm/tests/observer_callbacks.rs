@@ -606,6 +606,7 @@ fn append_existing_child_preserves_removal_effects_and_custom_element_reactions(
                 parent.append(wrapper);
                 input.focus();
                 input.onblur = () => events.push('blur');
+                input.onfocusout = () => events.push('focusout');
                 const range = document.createRange();
                 range.selectNodeContents(box);
                 events.length = 0;
@@ -618,7 +619,8 @@ fn append_existing_child_preserves_removal_effects_and_custom_element_reactions(
             "#,
         )
         .unwrap();
-    assert_eq!(result, "blur|disconnected|connected|true|true|true");
+    // Removal clears the focused area without dispatching blur or focusout.
+    assert_eq!(result, "disconnected|connected|true|true|true");
 }
 
 #[test]
