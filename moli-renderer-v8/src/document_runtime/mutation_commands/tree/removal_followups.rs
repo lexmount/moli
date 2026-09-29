@@ -21,10 +21,11 @@ impl DocumentRuntime {
         removal_plan: &TreeRemovalPlan,
         profile: TreeMutationSourceProfile,
     ) {
-        let active_to_blur = match profile.source {
-            TreeMutationSideEffectSource::JsDomApi => removal_plan.focus_reset_handle_before_remove,
-            TreeMutationSideEffectSource::ParserTreeSink => None,
-        };
+        self.preserve_selectedness_for_options_removed_from_select(
+            scope,
+            host_ptr,
+            &removal_plan.option_selectedness_before_remove,
+        );
         self.queue_selectedcontent_updates_after_tree_removal(
             scope,
             host_ptr,
@@ -35,11 +36,6 @@ impl DocumentRuntime {
             host_ptr,
             removal_plan,
         );
-        if let Some(active) = active_to_blur {
-            crate::native_bridge::element::reset_focus_from_previous_handle(
-                scope, host_ptr, active,
-            );
-        }
         self.dispatch_tree_removal_custom_element_reactions(scope, host_ptr, removal_plan, profile);
         self.queue_image_relevant_mutation_loads(
             scope,
@@ -113,6 +109,18 @@ impl DocumentRuntime {
         let reaction_groups = self.tree_removal_reaction_groups_after_change(removal_plan);
         match profile.reaction_policy {
             TreeReactionDispatchPolicy::DispatchNow => {
+                if removal_plan
+                    .lifecycle_connected_roots_before_remove
+                    .is_empty()
+                {
+                    custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+                        self.enqueue_custom_element_form_association_callbacks_in_subtree(
+                            scope,
+                            host_ptr,
+                            removal_plan.root,
+                        );
+                    });
+                }
                 let dispatches_removed_from_lifecycle =
                     !reaction_groups.removed_from_lifecycle_roots.is_empty();
                 if dispatches_removed_from_lifecycle {
@@ -190,6 +198,16 @@ impl DocumentRuntime {
                     host_ptr,
                     &reaction_groups.removed_from_lifecycle_roots,
                 );
+                if removal_plan
+                    .lifecycle_connected_roots_before_remove
+                    .is_empty()
+                {
+                    self.enqueue_custom_element_form_association_callbacks_in_subtree(
+                        scope,
+                        host_ptr,
+                        removal_plan.root,
+                    );
+                }
                 self.enqueue_custom_element_form_association_callbacks_for_form_owner_subtrees(
                     scope,
                     host_ptr,
