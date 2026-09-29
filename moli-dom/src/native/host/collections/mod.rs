@@ -11,25 +11,8 @@ impl DomHost {
         include_root: bool,
         mut predicate: impl FnMut(DomHandle) -> bool,
     ) -> Vec<DomHandle> {
-        if self.node(root).is_none() {
-            return Vec::new();
-        }
-
-        let mut stack = Vec::new();
-        if include_root {
-            stack.push(root);
-        } else {
-            stack.extend(self.child_handles_reversed(root));
-        }
-
-        let mut out = Vec::new();
-        while let Some(handle) = stack.pop() {
-            if self.node(handle).and_then(Node::as_element).is_some() && predicate(handle) {
-                out.push(handle);
-            }
-            stack.extend(self.child_handles_reversed(handle));
-        }
-        out
+        self.dom
+            .collect_matching_elements(root, include_root, |_, handle| predicate(handle))
     }
 
     pub fn child_element_nodes(&self, root: DomHandle) -> Vec<DomHandle> {
