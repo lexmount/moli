@@ -23,7 +23,10 @@ pub(in crate::native_bridge) fn node_create_text_node_callback<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let handle = runtime.create_text_node_for_document(document_handle, &parsed.data);
+    let handle = runtime.create_text_node_for_document(
+        document_handle,
+        moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
+    );
     runtime.capture_node_creation_stack_trace(scope, handle);
     set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), Some(handle));
 }
@@ -45,7 +48,10 @@ pub(in crate::native_bridge) fn node_create_comment_callback<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let handle = runtime.create_comment_for_document(document_handle, &parsed.data);
+    let handle = runtime.create_comment_for_document(
+        document_handle,
+        moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
+    );
     runtime.capture_node_creation_stack_trace(scope, handle);
     set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), Some(handle));
 }
@@ -86,13 +92,16 @@ pub(in crate::native_bridge) fn node_create_processing_instruction_callback<'s>(
     else {
         return;
     };
-    let Some(target) = validate_processing_instruction(scope, &parsed.target.0, &parsed.data)
+    let Some(target) = validate_processing_instruction(scope, &parsed.target.0, &parsed.data.0)
     else {
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let handle =
-        runtime.create_processing_instruction_for_document(document_handle, &target, &parsed.data);
+    let handle = runtime.create_processing_instruction_for_document(
+        document_handle,
+        &target,
+        moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
+    );
     runtime.capture_node_creation_stack_trace(scope, handle);
     set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), Some(handle));
 }
