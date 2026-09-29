@@ -341,7 +341,10 @@ fn populate_native_html_document_shell<'s>(
             "title",
             registry_association,
         )?;
-        let title_text = runtime.create_text_node_with_utf16(Some(document_handle), title);
+        let title_text = runtime.create_text_node_for_document(
+            document_handle,
+            moli_dom::native::DomStringValue::from_utf16(&title),
+        );
         Some((title_element, title_text))
     } else {
         None

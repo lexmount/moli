@@ -45,8 +45,11 @@ pub(in crate::native_bridge) fn bridge_create_detached_text_callback<'a>(
     let Some(parsed) = webidl::parse_args::<DetachedTextConstructorBridgeArgs>(scope, &args) else {
         return;
     };
-    let data = crate::dom::native::DomStringValue::from_utf16(&parsed.data.0);
-    match build_detached_text_object(scope, document, data) {
+    match build_detached_text_object(
+        scope,
+        document,
+        moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
+    ) {
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),
     }
@@ -69,7 +72,7 @@ pub(in crate::native_bridge) fn bridge_create_detached_comment_callback<'a>(
     match build_detached_comment_object(
         scope,
         document,
-        moli_dom::native::DomStringValue::from_utf16(&parsed.data.0),
+        moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
     ) {
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),

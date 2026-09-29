@@ -13,9 +13,9 @@ pub(in crate::native_bridge::document) fn build_detached_text_object<'s>(
 pub(in crate::native_bridge::document) fn build_detached_comment_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner_document: v8::Local<'s, v8::Object>,
-    data: DomStringValue,
+    data: impl Into<DomStringValue>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    build_detached_character_node(scope, owner_document, data, CharacterKind::Comment)
+    build_detached_character_node(scope, owner_document, data.into(), CharacterKind::Comment)
 }
 
 #[derive(Clone, Copy)]
@@ -48,19 +48,9 @@ fn build_detached_character_node<'s>(
     {
         define_detached_state(scope, object, state);
         let host = unsafe { &mut *runtime_ptr };
-        let handle = match (kind, data.as_str()) {
-            (CharacterKind::Text, Some(value)) => {
-                host.create_text_node_for_document(owner_document_handle, value)
-            }
-            (CharacterKind::Comment, Some(value)) => {
-                host.create_comment_for_document(owner_document_handle, value)
-            }
-            (CharacterKind::Text, None) => host.create_text_node_with_utf16(
-                Some(owner_document_handle),
-                data.utf16_units().into_owned(),
-            ),
-            (CharacterKind::Comment, None) => host
-                .create_comment_with_utf16(owner_document_handle, data.utf16_units().into_owned()),
+        let handle = match kind {
+            CharacterKind::Text => host.create_text_node_for_document(owner_document_handle, data),
+            CharacterKind::Comment => host.create_comment_for_document(owner_document_handle, data),
         };
         define_detached_native_handle(scope, object, handle);
     } else {
@@ -78,8 +68,9 @@ fn build_detached_character_node<'s>(
 pub(crate) fn build_detached_cdata_section_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner_document: v8::Local<'s, v8::Object>,
-    data: &str,
+    data: impl Into<moli_dom::native::DomStringValue>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let data = data.into();
     let context = owner_document.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let object = new_detached_node_object(scope, "CDATASection")?;
@@ -97,11 +88,8 @@ pub(crate) fn build_detached_cdata_section_object<'s>(
             .create_cdata_section_for_document(owner_document_handle, data);
         define_detached_native_handle(scope, object, handle);
     } else {
-        let _ = state.set(
-            scope,
-            v8str(scope, "data").into(),
-            v8_string(scope, data)?.into(),
-        );
+        let data = crate::util::v8_string_from_utf16_units(scope, &data.utf16_units())?;
+        let _ = state.set(scope, v8str(scope, "data").into(), data.into());
         define_detached_state(scope, object, state);
     }
     install_detached_character_data_instance_properties(scope, object);
@@ -112,8 +100,9 @@ pub(in crate::native_bridge::document) fn build_detached_processing_instruction_
     scope: &mut v8::PinScope<'s, '_>,
     owner_document: v8::Local<'s, v8::Object>,
     target: &str,
-    data: &str,
+    data: impl Into<moli_dom::native::DomStringValue>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let data = data.into();
     let context = owner_document.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let object = new_detached_node_object(scope, "ProcessingInstruction")?;
@@ -139,11 +128,8 @@ pub(in crate::native_bridge::document) fn build_detached_processing_instruction_
         );
         define_detached_native_handle(scope, object, handle);
     } else {
-        let _ = state.set(
-            scope,
-            v8str(scope, "data").into(),
-            v8_string(scope, data)?.into(),
-        );
+        let data = crate::util::v8_string_from_utf16_units(scope, &data.utf16_units())?;
+        let _ = state.set(scope, v8str(scope, "data").into(), data.into());
         define_detached_state(scope, object, state);
     }
     install_detached_processing_instruction_instance_properties(scope, object);
