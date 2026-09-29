@@ -2580,10 +2580,6 @@ impl PageScriptHost {
         &mut self.custom_element_reactions
     }
 
-    pub(crate) fn custom_element_reactions(&self) -> &CustomElementReactionCoordinator {
-        &self.custom_element_reactions
-    }
-
     pub(crate) fn enter_parser_pause(&mut self) -> crate::document_runtime::ParserPauseGuard {
         unsafe { &mut *self.document_runtime }.enter_parser_pause()
     }

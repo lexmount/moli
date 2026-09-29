@@ -89,13 +89,9 @@ impl DomMutationRecordBatch {
         });
     }
 
-    pub(super) fn coalesce_child_list_additions(
-        &mut self,
-        target: DomHandle,
-        added_nodes: &[DomHandle],
-        previous_sibling: Option<DomHandle>,
-        next_sibling: Option<DomHandle>,
-    ) {
+    pub(super) fn coalesce_child_list_additions(&mut self, insertion: DomChildListMutation) {
+        let target = insertion.target();
+        let added_nodes = insertion.added_nodes();
         if added_nodes.is_empty() {
             return;
         }
@@ -129,13 +125,7 @@ impl DomMutationRecordBatch {
         );
         self.records.push(DomMutationRecord {
             target,
-            kind: DomMutationRecordKind::ChildList(DomChildListMutation::new(
-                target,
-                added_nodes,
-                &[],
-                previous_sibling,
-                next_sibling,
-            )),
+            kind: DomMutationRecordKind::ChildList(insertion),
         });
     }
 
@@ -251,9 +241,8 @@ impl DomMutationEffects {
             .coalesce_child_list_removals(target, removed_nodes);
     }
 
-    /// Coalesces the per-child observer records produced while committing an
-    /// already-detached insertion batch. Style/tree payloads remain precise per
-    /// child; only the web-observable MutationObserver record is batched.
+    /// Coalesces an already-detached insertion batch for observer delivery and
+    /// style invalidation. Retains the sibling boundaries around the whole splice.
     pub fn coalesce_child_list_additions(
         &mut self,
         target: DomHandle,
@@ -261,12 +250,11 @@ impl DomMutationEffects {
         previous_sibling: Option<DomHandle>,
         next_sibling: Option<DomHandle>,
     ) {
-        self.observer_records.coalesce_child_list_additions(
-            target,
-            added_nodes,
-            previous_sibling,
-            next_sibling,
-        );
+        let insertion =
+            DomChildListMutation::new(target, added_nodes, &[], previous_sibling, next_sibling);
+        self.style.coalesce_child_list_additions(insertion.clone());
+        self.observer_records
+            .coalesce_child_list_additions(insertion);
     }
 }
 

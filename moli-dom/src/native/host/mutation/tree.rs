@@ -1059,6 +1059,8 @@ impl DomHost {
                     || node.as_element().is_some_and(|element| {
                         (element.is_html_element("div") || element.is_html_element("span"))
                             && element.custom_element_is_name().is_none()
+                            // Even a plain descendant can mask an external form owner by ID.
+                            && !element.has_attribute_ns("", "id")
                             && !element.popover_open()
                             && self.shadow_root_handle(handle).is_none()
                     })
