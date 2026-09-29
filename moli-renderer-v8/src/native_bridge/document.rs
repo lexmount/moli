@@ -1063,7 +1063,7 @@ pub(in crate::native_bridge) fn set_document_title_for_handle_appending_to_curre
         }
     };
 
-    let _ = runtime.set_text_content_value_appending_to_current_reaction_queue(
+    let _ = runtime.set_text_content_appending_to_current_reaction_queue(
         scope,
         runtime_ptr,
         title_handle,
