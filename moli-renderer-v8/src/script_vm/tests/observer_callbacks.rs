@@ -1193,6 +1193,16 @@ fn xml_serializer_ordinary_xmlns_preserves_native_attribute_namespace_identity()
 }
 
 #[test]
+fn child_node_fragment_insertion_preserves_record_boundaries() {
+    let mut vm = observer_callback_test_vm("https://child-node-conversion.test/");
+    assert_eq!(
+        vm.eval(include_str!("child_node_fragment_insertion.js"))
+            .expect("ChildNode insertion should preserve fragment and destination records"),
+        "true"
+    );
+}
+
+#[test]
 fn inner_html_batches_mixed_children_with_ranges_iterators_and_mutation_records() {
     let mut vm = new_parsed_test_vm(
         "https://replace-all.test/",
