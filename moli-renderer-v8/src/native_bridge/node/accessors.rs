@@ -66,7 +66,7 @@ pub(super) fn node_node_value_getter_function<'s>(
             runtime
                 .dom_host()
                 .node(node.handle)
-                .and_then(|node| character_data_string(scope, runtime, node))
+                .and_then(|node| character_data_string(scope, node))
         }
     };
     match value {
@@ -77,21 +77,10 @@ pub(super) fn node_node_value_getter_function<'s>(
 
 fn character_data_string<'s>(
     scope: &v8::PinScope<'s, '_>,
-    runtime: &PageScriptHost,
     node: &Node,
 ) -> Option<v8::Local<'s, v8::String>> {
-    // The DOM's UTF-8 representation is lossy for unpaired surrogates.
-    if let Some(units) = runtime.character_data_utf16_override(node.id()) {
-        v8_string_from_utf16_units(scope, units)
-    } else {
-        let data = node.data_value()?;
-        // V8 checks the byte length before decoding UTF-8. A longer byte
-        // sequence can still fit in a JavaScript string as UTF-16.
-        if data.len() > v8::String::MAX_LENGTH {
-            return v8_string_from_utf16_units(scope, &data.encode_utf16().collect::<Vec<_>>());
-        }
-        v8_string(scope, data)
-    }
+    let value = node.character_data_value()?;
+    v8_string_from_utf16_units(scope, &value.utf16_units())
 }
 
 #[derive(Clone, Copy)]
@@ -398,7 +387,7 @@ fn tree_text_content<'s>(
         return None;
     }
     if node.data_value().is_some() {
-        return character_data_string(scope, runtime, node);
+        return character_data_string(scope, node);
     }
     let Some(first) = node.first_child() else {
         return Some(v8::String::empty(scope));
@@ -407,9 +396,9 @@ fn tree_text_content<'s>(
         && let Some(child) = dom.node(first)
         && (child.is_text() || child.is_cdata_section())
     {
-        return character_data_string(scope, runtime, child);
+        return character_data_string(scope, child);
     }
-    v8_string_from_utf16_units(scope, &runtime.text_content_utf16_units(handle))
+    v8_string_from_utf16_units(scope, &node.text_content_utf16_units(dom.dom()))
 }
 
 pub(super) fn node_text_content_setter_function<'s>(
