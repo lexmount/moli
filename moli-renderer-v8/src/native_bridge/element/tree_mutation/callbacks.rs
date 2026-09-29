@@ -179,7 +179,10 @@ pub(in crate::native_bridge) fn node_insert_adjacent_text_callback<'s>(
     }
     let runtime = unsafe { &mut *runtime_ptr };
     let document = runtime.dom_host().owner_document_handle(target);
-    let handle = runtime.create_text_node_with_utf16(document, parsed.data.0);
+    let handle = runtime.create_text_node_from_utf16_units(
+        document,
+        widestring::U16String::from_vec(parsed.data.0),
+    );
     if !insert_adjacent_handle(scope, runtime_ptr, target, position, handle) {
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;

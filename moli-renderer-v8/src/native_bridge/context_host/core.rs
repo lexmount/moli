@@ -1,6 +1,5 @@
 use super::*;
 use crate::{context_bootstrap, page_task_queue::RendererPageModuleReactionEvent};
-use moli_dom::native::NodeType;
 
 fn slotchange_microtask_callback(
     scope: &mut v8::PinScope<'_, '_>,
@@ -558,7 +557,6 @@ impl PageScriptHost {
             pending_child_external_classic_document_scripts: HashMap::new(),
             pending_child_modulepreload_work_awaiting_realm: VecDeque::new(),
             pending_child_parser_preloads: Vec::new(),
-            character_data_utf16_overrides: HashMap::new(),
             child_meta_refresh_navigations: HashMap::new(),
             disconnected_shadow_roots: HashSet::new(),
             live_stylesheets: crate::live_stylesheet::LiveStylesheetRegistry::default(),
@@ -1563,87 +1561,25 @@ impl PageScriptHost {
         document: Option<DomHandle>,
         value: U16String,
     ) -> DomHandle {
-        let text = string_from_utf16_units_lossy(value.as_slice());
-        let handle = match document {
-            Some(document) => self.create_text_node_for_document(document, &text),
-            None => self.create_text_node(&text),
-        };
-        if utf16_units_contain_unpaired_surrogate(value.as_slice()) {
-            self.character_data_utf16_overrides.insert(handle, value);
+        let value = moli_dom::native::DomStringValue::from_utf16(value.as_slice());
+        match document {
+            Some(document) => self.create_text_node_for_document(document, value),
+            None => self.create_text_node(value),
         }
-        handle
     }
 
     pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
-        self.character_data_utf16_overrides
-            .get(&handle)
-            .map(|value| value.as_slice().to_vec())
-            .or_else(|| {
-                self.dom_host()
-                    .node(handle)
-                    .and_then(moli_dom::native::Node::data_value)
-                    .map(utf16_units)
-            })
+        self.dom_host()
+            .node(handle)?
+            .character_data_value()
+            .map(|value| value.utf16_units().into_owned())
     }
 
     pub(crate) fn text_content_utf16_units(&self, handle: DomHandle) -> Vec<u16> {
-        if let Some(units) = self.character_data_utf16_units(handle) {
-            return units;
-        }
         let host = self.dom_host();
-        let mut stack = host.child_handles_reversed(handle).collect::<Vec<_>>();
-        let mut units = Vec::new();
-        while let Some(child) = stack.pop() {
-            let Some(node) = host.node(child) else {
-                continue;
-            };
-            match node.node_type() {
-                moli_dom::native::NodeType::Text | moli_dom::native::NodeType::CDataSection => {
-                    units.extend(self.character_data_utf16_units(child).unwrap_or_default());
-                }
-                moli_dom::native::NodeType::Element
-                | moli_dom::native::NodeType::DocumentFragment => {
-                    stack.extend(host.child_handles_reversed(child));
-                }
-                _ => {}
-            }
-        }
-        units
-    }
-
-    pub(crate) fn remember_unpaired_character_data(&mut self, handle: DomHandle, units: Vec<u16>) {
-        self.character_data_utf16_overrides
-            .insert(handle, U16String::from_vec(units));
-    }
-
-    pub(crate) fn create_text_node_with_utf16(
-        &mut self,
-        document: Option<DomHandle>,
-        units: Vec<u16>,
-    ) -> DomHandle {
-        let value = string_from_utf16_units_lossy(&units);
-        let handle = match document {
-            Some(document) => self.create_text_node_for_document(document, &value),
-            None => self.create_text_node(&value),
-        };
-        if utf16_units_contain_unpaired_surrogate(&units) {
-            self.remember_unpaired_character_data(handle, units);
-        }
-        handle
-    }
-
-    pub(crate) fn create_comment_with_utf16(
-        &mut self,
-        document: DomHandle,
-        units: Vec<u16>,
-    ) -> DomHandle {
-        let value = string_from_utf16_units_lossy(&units);
-        let handle = self.create_comment_for_document(document, &value);
-        if utf16_units_contain_unpaired_surrogate(&units) {
-            self.character_data_utf16_overrides
-                .insert(handle, U16String::from_vec(units));
-        }
-        handle
+        host.node(handle)
+            .map(|node| node.text_content_utf16_units(host.dom()))
+            .unwrap_or_default()
     }
 
     pub(crate) fn set_character_data_utf16_units(
@@ -1674,86 +1610,14 @@ impl PageScriptHost {
         units: &[u16],
         force_mutation_record: bool,
     ) -> bool {
-        let old_value = force_mutation_record
-            .then(|| {
-                self.dom_host()
-                    .node(handle)
-                    .and_then(moli_dom::native::Node::node_value)
-                    .map(str::to_owned)
-            })
-            .flatten();
-        let value = string_from_utf16_units_lossy(units);
-        let changed = self.set_text_content(scope, host_ptr, handle, &value);
-        if !changed && force_mutation_record && self.dom_host().mutation_records_enabled() {
-            let runtime: &mut DocumentRuntime = self;
-            let _ =
-                runtime.queue_character_data_mutation_record(scope, host_ptr, handle, old_value);
-        }
-        if utf16_units_contain_unpaired_surrogate(units) {
-            self.character_data_utf16_overrides
-                .insert(handle, U16String::from_vec(units.to_vec()));
-        }
-        changed
-    }
-
-    pub(crate) fn split_text(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        handle: DomHandle,
-        offset: usize,
-        original: &[u16],
-    ) -> Option<DomHandle> {
-        let (left, right) = original.split_at(offset.min(original.len()));
-        let node = self.dom_host().node(handle)?;
-        let next_sibling = node.next_sibling();
-        let parent = node.parent_node();
-        let node_type = node.node_type();
-        let owner_document = self.dom_host().owner_document_handle(handle)?;
-
-        self.set_character_data_utf16_units(scope, host_ptr, handle, left);
-        let new_text = if node_type == NodeType::CDataSection {
-            let value = string_from_utf16_units_lossy(right);
-            let cdata = self.create_cdata_section_for_document(owner_document, &value);
-            if utf16_units_contain_unpaired_surrogate(right) {
-                self.character_data_utf16_overrides
-                    .insert(cdata, U16String::from_vec(right.to_vec()));
-            }
-            cdata
-        } else {
-            self.create_text_node_with_utf16(Some(owner_document), right.to_vec())
-        };
-        if let Some(parent) = parent {
-            let _ = self.insert_before(scope, host_ptr, parent, new_text, next_sibling);
-            context_bootstrap::live_ranges_text_split(
-                scope,
-                host_ptr,
-                handle,
-                new_text,
-                offset as u32,
-            );
-        } else {
-            context_bootstrap::live_ranges_character_data_edit(
-                scope,
-                handle,
-                offset as u32,
-                right.len() as u32,
-                0,
-            );
-        }
-        Some(new_text)
-    }
-
-    pub(crate) fn set_text_content(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        handle: DomHandle,
-        value: &str,
-    ) -> bool {
-        self.character_data_utf16_overrides.remove(&handle);
         let runtime: &mut DocumentRuntime = self;
-        runtime.set_text_content(scope, host_ptr, handle, value)
+        runtime.set_character_data_value(
+            scope,
+            host_ptr,
+            handle,
+            moli_dom::native::DomStringValue::from_utf16(units),
+            force_mutation_record,
+        )
     }
 
     pub(crate) fn push_current_inline_script(&mut self, handle: DomHandle) {
