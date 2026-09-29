@@ -1104,6 +1104,16 @@ fn performance_observer_disconnect_retires_and_reobserve_restores_delivery() {
     assert_eq!(delivered, r#"["delivered-after-reobserve"]"#);
 }
 
+#[test]
+fn replacement_preserves_live_ranges_iterators_and_observer_snapshots() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+    assert_eq!(
+        vm.eval(include_str!("node_replacement_live_state.js"))
+            .expect("Replacement should update live views and retain static records"),
+        "true"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     let mut vm = observer_callback_test_vm("https://mutation-record-node-lists.test/");
