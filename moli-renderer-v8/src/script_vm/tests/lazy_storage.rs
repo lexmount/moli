@@ -390,7 +390,7 @@ fn lazy_window_interface_feature_detection_does_not_materialize_constructors() {
 }
 
 #[test]
-fn window_wrapper_template_is_deferred_until_the_first_popup() {
+fn popup_realms_leave_the_bridge_window_template_lazy() {
     fn cached_template(vm: &mut ScriptVm) -> Option<v8::Global<v8::ObjectTemplate>> {
         vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
             Ok(crate::native_bridge::cached_window_wrapper_template(scope)
@@ -405,19 +405,44 @@ fn window_wrapper_template_is_deferred_until_the_first_popup() {
     assert!(cached_template(&mut vm).is_none());
     vm.eval("globalThis.first = open('about:blank#first');")
         .unwrap();
-    let first_template = cached_template(&mut vm).expect("first popup should build its template");
+    assert!(cached_template(&mut vm).is_none());
     assert_eq!(
         vm.eval(
             r#"(() => {
             const second = open('about:blank#second');
             return first !== second && first.opener === window && second.opener === window &&
+                first.Object !== Object && first.Object !== second.Object &&
                 first.location.hash === '#first' && second.location.hash === '#second';
         })()"#
         )
         .unwrap(),
         "true"
     );
-    assert_eq!(cached_template(&mut vm).unwrap(), first_template);
+    // Popups have their own global templates. The bridge still needs the
+    // separate Window wrapper template when it first wraps a Window.
+    assert!(cached_template(&mut vm).is_none());
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let bridge = crate::util::global_bridge_object(scope).unwrap();
+        let key = v8::String::new(scope, "window").unwrap();
+        assert!(bridge.get(scope, key.into()).unwrap().is_object());
+        let template = crate::native_bridge::cached_window_wrapper_template(scope).unwrap();
+        let global = scope.get_current_context().global(scope);
+        let first = v8::String::new(scope, "first").unwrap();
+        let popup =
+            v8::Local::<v8::Object>::try_from(global.get(scope, first.into()).unwrap()).unwrap();
+        let context = popup.get_creation_context(scope).unwrap();
+        assert_ne!(context, scope.get_current_context());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let popup_bridge = crate::util::global_bridge_object(scope).unwrap();
+        assert_ne!(popup_bridge, bridge);
+        assert!(popup_bridge.get(scope, key.into()).unwrap().is_object());
+        assert_eq!(
+            crate::native_bridge::cached_window_wrapper_template(scope),
+            Some(template)
+        );
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]
