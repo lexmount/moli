@@ -372,7 +372,7 @@ async fn dialog_request_close_ignores_recursive_cancel_and_queues_close() {
     );
 
     assert!(
-        !vm.has_ready_timeout(),
+        vm.next_timeout_deadline().is_none(),
         "dialog requestClose must not create synthetic Page timers"
     );
     assert!(
