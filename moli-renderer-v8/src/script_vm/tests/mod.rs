@@ -2521,6 +2521,7 @@ mod post_parse;
 
 mod popup_root_window;
 mod promise_jobs;
+mod push_interfaces;
 mod queue_microtask;
 
 mod svg_gradient_native_receivers;
