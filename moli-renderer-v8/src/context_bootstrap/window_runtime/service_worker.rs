@@ -4,6 +4,10 @@ use crate::context_bootstrap::navigator_runtime::{
     SERVICE_WORKER_OWNER_TOKEN_SLOT, service_worker_container_for_client,
     service_worker_owner_token_value,
 };
+use crate::context_bootstrap::service_worker_interfaces::{
+    CONTAINER_READY, NavigationPreloadManagerObjectDeclaration, REGISTRATION_UPDATE_VIA_CACHE,
+    ServiceWorkerObjectDeclaration, ServiceWorkerRegistrationObjectDeclaration, WORKER_STATE,
+};
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::OwnerDispatchScope;
 use crate::service_worker_runtime::{
@@ -18,9 +22,8 @@ use crate::types::ServiceWorkerRegistrationResult;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi::events::fallback::PlainEventDeclaration;
 use moli_webapi::worker_options::service_worker::ServiceWorkerRegistrationOptions;
-use moli_webapi_declare::{WebApiObject, WebApiObjectDeclaration};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiObjectDeclaration};
 use objects::{Binding, Registration, RegistrationAttributes, Worker};
 pub(crate) use objects::{
     PublishedWorker as PublishedServiceWorker, WindowObjects as ServiceWorkerWindowObjects,
@@ -48,45 +51,19 @@ const SERVICE_WORKER_ACTIVE_VIEWS_SLOT: &str = "__moliServiceWorkerActiveViews";
 const SERVICE_WORKER_CONTAINER_READY_RESOLVER_SLOT: &str =
     "__moliServiceWorkerContainerReadyResolver";
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::ServiceWorkerRegistration)]
-struct ServiceWorkerRegistrationObjectDeclaration<'scope> {
-    #[webapi(
-        accessor_property = "onupdatefound",
-        getter = simple_event_target_handler_getter_callback,
-        setter = simple_event_target_handler_setter_callback,
-        data = v8str(scope, "onupdatefound"),
-        setter_data = v8str(scope, "onupdatefound"),
-        enumerable
-    )]
-    onupdatefound: (),
-
-    #[webapi(data_property, readonly)]
-    scope: String,
-
-    #[webapi(accessor_property = "updateViaCache", getter = service_worker_update_via_cache_getter_callback)]
-    update_via_cache: (),
-
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::ServiceWorkerRegistration, enumerable)]
+struct ServiceWorkerRegistrationPrototypeDeclaration {
     #[webapi(accessor_property, getter = service_worker_registration_installing_getter_callback)]
     installing: (),
-
     #[webapi(accessor_property, getter = service_worker_registration_waiting_getter_callback)]
     waiting: (),
-
     #[webapi(accessor_property, getter = service_worker_registration_active_getter_callback)]
     active: (),
-
-    #[webapi(
-        method,
-        returns_promise,
-        receiver = web_api_interfaces::ServiceWorkerRegistration::is_instance,
-        callback = navigator_service_worker_update_callback,
-        length = 0
-    )]
-    update: (),
-
-    #[webapi(method, callback = navigator_service_worker_unregister_callback, length = 0)]
+    #[webapi(method, callback = navigator_service_worker_unregister_callback, length = 0, returns_promise)]
     unregister: (),
+    #[webapi(method, callback = navigator_service_worker_update_callback, length = 0, returns_promise)]
+    update: (),
 
     #[webapi(
         method = "showNotification",
@@ -103,18 +80,6 @@ struct ServiceWorkerRegistrationObjectDeclaration<'scope> {
         length = 0
     )]
     get_notifications: (),
-
-    #[webapi(data_property, readonly)]
-    sync: Option<v8::Local<'scope, v8::Object>>,
-
-    #[webapi(data_property = "periodicSync", readonly)]
-    periodic_sync: Option<v8::Local<'scope, v8::Object>>,
-
-    #[webapi(data_property = "pushManager", readonly)]
-    push_manager: Option<v8::Local<'scope, v8::Object>>,
-
-    #[webapi(data_property = "navigationPreload", readonly)]
-    navigation_preload: Option<v8::Local<'scope, v8::Object>>,
 }
 
 #[derive(WebApiObject)]
@@ -195,12 +160,13 @@ struct ServiceWorkerPushManagerDeclaration {
     permission_state: (),
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::NavigationPreloadManager)]
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::NavigationPreloadManager, enumerable)]
 struct ServiceWorkerNavigationPreloadManagerDeclaration {
     #[webapi(
         method,
         callback = service_worker_navigation_preload_manager_enable_callback,
+        returns_promise,
         length = 0
     )]
     enable: (),
@@ -208,6 +174,7 @@ struct ServiceWorkerNavigationPreloadManagerDeclaration {
     #[webapi(
         method,
         callback = service_worker_navigation_preload_manager_disable_callback,
+        returns_promise,
         length = 0
     )]
     disable: (),
@@ -215,6 +182,7 @@ struct ServiceWorkerNavigationPreloadManagerDeclaration {
     #[webapi(
         method = "setHeaderValue",
         callback = service_worker_navigation_preload_manager_set_header_value_callback,
+        returns_promise,
         length = 1
     )]
     set_header_value: (),
@@ -222,41 +190,41 @@ struct ServiceWorkerNavigationPreloadManagerDeclaration {
     #[webapi(
         method = "getState",
         callback = service_worker_navigation_preload_manager_get_state_callback,
+        returns_promise,
         length = 0
     )]
     get_state: (),
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::ServiceWorker)]
-struct ServiceWorkerObjectDeclaration {
-    #[webapi(
-        accessor_property = "onstatechange",
-        getter = simple_event_target_handler_getter_callback,
-        setter = simple_event_target_handler_setter_callback,
-        data = v8str(scope, "onstatechange"),
-        setter_data = v8str(scope, "onstatechange"),
-        enumerable
-    )]
-    onstatechange: (),
-    #[webapi(
-        accessor_property = "onerror",
-        getter = simple_event_target_handler_getter_callback,
-        setter = simple_event_target_handler_setter_callback,
-        data = v8str(scope, "onerror"),
-        setter_data = v8str(scope, "onerror"),
-        enumerable
-    )]
-    onerror: (),
-
-    #[webapi(data_property = "scriptURL", readonly)]
-    script_url: String,
-
-    #[webapi(accessor_property, getter = service_worker_state_getter_callback)]
-    state: (),
-
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::ServiceWorker, enumerable)]
+struct ServiceWorkerPrototypeDeclaration {
     #[webapi(method = "postMessage", callback = service_worker_post_message_callback, length = 1)]
     post_message: (),
+}
+
+pub(in crate::context_bootstrap) fn install_service_worker_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+    name: &str,
+) {
+    let prototype = template.prototype_template(scope);
+    match name {
+        "ServiceWorkerRegistration" => {
+            ServiceWorkerRegistrationPrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            )
+        }
+        "ServiceWorker" => {
+            ServiceWorkerPrototypeDeclaration::initialize_prototype_template(scope, prototype)
+        }
+        "NavigationPreloadManager" => {
+            ServiceWorkerNavigationPreloadManagerDeclaration::initialize_prototype_template(
+                scope, prototype,
+            )
+        }
+        _ => {}
+    }
 }
 
 fn bind_declared_service_worker_object<'s, D>(
@@ -1404,7 +1372,12 @@ fn service_worker_navigation_preload_manager_set_enabled<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
     enabled: bool,
 ) {
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    let Some(resolver) =
+        crate::context_bootstrap::service_worker_interfaces::receiver_promise_resolver(
+            scope,
+            args.this(),
+        )
+    else {
         return;
     };
     let promise = resolver.get_promise(scope);
@@ -1442,7 +1415,12 @@ fn service_worker_navigation_preload_manager_set_header_value_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    let Some(resolver) =
+        crate::context_bootstrap::service_worker_interfaces::receiver_promise_resolver(
+            scope,
+            args.this(),
+        )
+    else {
         return;
     };
     let promise = resolver.get_promise(scope);
@@ -1495,7 +1473,12 @@ fn service_worker_navigation_preload_manager_get_state_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    let Some(resolver) =
+        crate::context_bootstrap::service_worker_interfaces::receiver_promise_resolver(
+            scope,
+            args.this(),
+        )
+    else {
         return;
     };
     let promise = resolver.get_promise(scope);
@@ -1808,11 +1791,11 @@ fn service_worker_periodic_sync_manager_scope_from_this(
     url::Url::parse(&scope_string).ok()
 }
 
-fn service_worker_navigation_preload_manager_scope_from_this(
-    scope: &mut v8::PinScope<'_, '_>,
-    this: v8::Local<'_, v8::Object>,
+fn service_worker_navigation_preload_manager_scope_from_this<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    this: v8::Local<'s, v8::Object>,
 ) -> Option<url::Url> {
-    let value = object_own_hidden_value(
+    let value = get_private_value(
         scope,
         this,
         SERVICE_WORKER_NAVIGATION_PRELOAD_MANAGER_SCOPE_SLOT,
@@ -2079,13 +2062,24 @@ fn registration_record<'s>(
     }
 }
 
-fn service_worker_update_via_cache_getter_callback<'s>(
+pub(in crate::context_bootstrap) fn bound_service_worker_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    if let Some(record) = registration_record(scope, args.this()) {
-        rv.set(v8str(scope, record.attributes.borrow().update_via_cache).into());
+    object: v8::Local<'s, v8::Object>,
+    slot: &str,
+) -> Option<v8::Local<'s, v8::Value>> {
+    match slot {
+        REGISTRATION_UPDATE_VIA_CACHE => {
+            let record = registration_record(scope, object)?;
+            let update_via_cache = record.attributes.borrow().update_via_cache;
+            Some(v8str(scope, update_via_cache).into())
+        }
+        WORKER_STATE => {
+            let Binding::Worker(worker) = objects::binding(scope, object)? else {
+                return None;
+            };
+            Some(v8str(scope, worker.record.state().as_str()).into())
+        }
+        _ => None,
     }
 }
 
@@ -2150,14 +2144,20 @@ fn build_service_worker_registration_object<'s>(
     snapshot: &ServiceWorkerRegistrationSnapshot,
     record: Rc<Registration>,
 ) -> v8::Local<'s, v8::Object> {
-    ensure_service_worker_constructor(scope, "ServiceWorkerRegistration");
     let scope_url = snapshot.scope_url().as_str();
     let sync_manager = build_service_worker_sync_manager(scope, scope_url);
     let periodic_sync_manager = build_service_worker_periodic_sync_manager(scope, scope_url);
     let push_manager = build_service_worker_push_manager(scope, scope_url);
     let navigation_preload = build_service_worker_navigation_preload_manager(scope, scope_url);
+    let prototype = crate::context_bootstrap::ensure_intrinsic_interface_prototype(
+        scope,
+        "ServiceWorkerRegistration",
+    )
+    .expect("ServiceWorkerRegistration intrinsic prototype should be available");
     let declaration = ServiceWorkerRegistrationObjectDeclaration::new(
+        prototype,
         scope_url.to_owned(),
+        snapshot.update_via_cache().as_str(),
         sync_manager,
         periodic_sync_manager,
         push_manager,
@@ -2178,14 +2178,6 @@ fn build_service_worker_registration_object<'s>(
         registration_id.into(),
     );
     mark_service_worker_registration_event_target(scope, registration);
-    if let Some(scope_value) = v8_string(scope, scope_url) {
-        define_non_enumerable_value_property(
-            scope,
-            registration,
-            SERVICE_WORKER_REGISTRATION_SCOPE_SLOT,
-            scope_value.into(),
-        );
-    }
     let owner = service_worker_container_owner_scope(scope, container);
     service_worker_worker_set_owner_scope(scope, registration, owner);
     record
@@ -2263,11 +2255,15 @@ fn build_service_worker_navigation_preload_manager<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     scope_url: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    ensure_service_worker_constructor(scope, "NavigationPreloadManager");
-    let declaration = ServiceWorkerNavigationPreloadManagerDeclaration::new();
+    let prototype = crate::context_bootstrap::ensure_intrinsic_interface_prototype(
+        scope,
+        "NavigationPreloadManager",
+    )
+    .ok()?;
+    let declaration = NavigationPreloadManagerObjectDeclaration::new(prototype);
     let navigation_preload = bind_declared_service_worker_object(scope, &declaration);
     let scope_value = v8_string(scope, scope_url)?;
-    define_non_enumerable_value_property(
+    set_private_value(
         scope,
         navigation_preload,
         SERVICE_WORKER_NAVIGATION_PRELOAD_MANAGER_SCOPE_SLOT,
@@ -2340,12 +2336,11 @@ fn service_worker_push_subscription_unsubscribe_callback<'s>(
     let _ = resolver.resolve(scope, v8::Boolean::new(scope, unsubscribed).into());
 }
 
-fn service_worker_registration_scope_from_this(
-    scope: &mut v8::PinScope<'_, '_>,
-    registration: v8::Local<'_, v8::Object>,
+fn service_worker_registration_scope_from_this<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    registration: v8::Local<'s, v8::Object>,
 ) -> Option<url::Url> {
-    let value =
-        object_own_hidden_value(scope, registration, SERVICE_WORKER_REGISTRATION_SCOPE_SLOT)?;
+    let value = get_private_value(scope, registration, SERVICE_WORKER_REGISTRATION_SCOPE_SLOT)?;
     let scope_string = value.to_string(scope)?.to_rust_string_lossy(scope);
     url::Url::parse(&scope_string).ok()
 }
@@ -2393,16 +2388,6 @@ fn service_worker_push_subscription_scope_from_this(
     url::Url::parse(&scope_string).ok()
 }
 
-fn service_worker_state_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    if let Some(Binding::Worker(worker)) = objects::binding(scope, args.this()) {
-        rv.set(v8str(scope, worker.record.state().as_str()).into());
-    }
-}
-
 fn service_worker_view<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     container: v8::Local<'s, v8::Object>,
@@ -2415,8 +2400,14 @@ fn service_worker_view<'s>(
         return worker;
     }
     let scope = &mut v8::ContextScope::new(scope, context);
-    ensure_service_worker_constructor(scope, "ServiceWorker");
-    let declaration = ServiceWorkerObjectDeclaration::new(record.record.script_url().to_owned());
+    let prototype =
+        crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, "ServiceWorker")
+            .expect("ServiceWorker intrinsic prototype should be available");
+    let declaration = ServiceWorkerObjectDeclaration::new(
+        prototype,
+        record.record.script_url().to_owned(),
+        record.record.state().as_str(),
+    );
     let worker = bind_declared_service_worker_object(scope, &declaration);
     mark_service_worker_worker_event_target(scope, worker);
     if let Some(version_id) = record.record.version_id() {
@@ -2486,32 +2477,6 @@ fn ensure_container_objects<'s>(
     })
 }
 
-fn ensure_service_worker_constructor(scope: &mut v8::PinScope<'_, '_>, name: &'static str) {
-    if crate::util::global_constructor_object(scope, name).is_some() {
-        return;
-    }
-    let global = scope.get_current_context().global(scope);
-    let template = v8::FunctionTemplate::builder(illegal_constructor_callback)
-        .length(0)
-        .build(scope);
-    template.set_class_name(v8str(scope, name));
-    let Some(constructor) = template.get_function(scope) else {
-        return;
-    };
-    let _ = define_global_value(scope, global, name, constructor.into());
-    if let Some(prototype) = constructor
-        .get(scope, v8str(scope, "prototype").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        let _ = prototype.define_own_property(
-            scope,
-            v8::Symbol::get_to_string_tag(scope).into(),
-            v8str(scope, name).into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
-}
-
 pub(crate) fn initialize_service_worker_container<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     container: v8::Local<'s, v8::Object>,
@@ -2525,8 +2490,6 @@ pub(crate) fn initialize_service_worker_container<'s>(
     {
         return;
     }
-    ensure_service_worker_constructor(scope, "ServiceWorker");
-    ensure_service_worker_constructor(scope, "ServiceWorkerRegistration");
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
@@ -2537,12 +2500,7 @@ pub(crate) fn initialize_service_worker_container<'s>(
         resolver.into(),
     );
     let promise = resolver.get_promise(scope);
-    let _ = container.define_own_property(
-        scope,
-        v8str(scope, "ready").into(),
-        promise.into(),
-        v8::PropertyAttribute::NONE,
-    );
+    set_private_value(scope, container, CONTAINER_READY, promise.into());
     attach_service_worker_container(scope, container, Some(resolver));
 }
 
@@ -2622,6 +2580,25 @@ pub(in crate::context_bootstrap) fn refresh_lightweight_popup_service_worker_con
         );
         initialize_service_worker_container(scope, container);
     }
+}
+
+pub(in crate::context_bootstrap) fn navigator_service_worker_ready_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    if let Some(ready) = get_private_value(scope, args.this(), CONTAINER_READY) {
+        rv.set(ready);
+    }
+}
+
+pub(in crate::context_bootstrap) fn navigator_service_worker_start_messages_callback(
+    _scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments<'_>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // The current native client-message queue is enabled when the container is
+    // created. Calling startMessages again leaves that enabled state unchanged.
 }
 
 fn mark_service_worker_registration_event_target<'s>(
@@ -2766,7 +2743,13 @@ fn dispatch_service_worker_simple_event<'s>(
         ServiceWorkerInternalEventCallbackDispatchEffect::CallbackBodyDispatched
     };
     let event = v8::Object::new(scope);
-    let _ = PlainEventDeclaration::new(v8str(scope, event_type)).initialize(scope, event);
+    if let Ok(prototype) =
+        crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, "Event")
+    {
+        let _ = event.set_prototype(scope, prototype.into());
+    }
+    crate::context_bootstrap::initialize_event_object(scope, event, event_type, false, false);
+    crate::context_bootstrap::mark_event_trusted(scope, event);
     dispatch_simple_event_target_event(scope, target, event_type, event);
     callback_effect
 }
