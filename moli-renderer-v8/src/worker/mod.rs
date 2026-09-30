@@ -57,6 +57,7 @@ pub(crate) use global_scope::{
     forget_worker_message_port_wrapper,
     forward_nested_worker_error_after_owner_close,
     get_worker_state,
+    install_service_worker_interface_template_bindings,
     park_worker_message_port_task,
     queue_worker_font_task,
     register_worker_blob_read_task,
