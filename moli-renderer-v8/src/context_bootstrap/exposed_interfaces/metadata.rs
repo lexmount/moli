@@ -188,6 +188,8 @@ const SECURE_CONTEXT_ONLY_INTERFACE_NAMES: &[&str] = &[
     "MediaKeys",
     "MediaDeviceInfo",
     "InputDeviceInfo",
+    "Worklet",
+    "AudioWorklet",
     "ServiceWorker",
     "ServiceWorkerContainer",
     "ServiceWorkerRegistration",
