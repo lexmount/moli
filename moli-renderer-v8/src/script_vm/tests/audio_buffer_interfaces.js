@@ -10,9 +10,9 @@
     throw Error('expected exception');
   };
   const equal = (actual, expected) => actual.length === expected.length && expected.every((value, index) => Object.is(value, actual[index]));
-  
-  const realms = [['main', window], ['child', document.getElementById('child').contentWindow]];
-  
+  const popup = open();
+  const realms = [['main', window], ['child', document.getElementById('child').contentWindow], ['popup', popup]];
+  try {
     for (const [label, w] of realms) {
       const context = new w.AudioContext();
       const make = (channels = 2, length = 8) => new w.AudioBuffer({numberOfChannels: channels, length, sampleRate: 44100});
@@ -136,7 +136,8 @@
         }
       } finally { await context.close(); }
     }
-  
+  } finally { popup.close(); }
+
   await check('borrowed AudioBuffer methods copy across realms', () => {
     const child = document.getElementById('child').contentWindow;
     const buffer = new child.AudioBuffer({numberOfChannels: 1, length: 3, sampleRate: 8000});
