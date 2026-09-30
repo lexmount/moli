@@ -2664,3 +2664,4 @@ mod indexed_db_prototype_handlers;
 mod beacon_receiver_owner;
 
 mod child_history_committed_url;
+mod worklet_interfaces;
