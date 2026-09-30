@@ -186,6 +186,10 @@ moli_webapi_declare::declare_web_api_catalog! {
     GainNode: AudioNode;
     IIRFilterNode: AudioNode;
     PeriodicWave;
+    Gamepad;
+    GamepadButton;
+    GamepadEvent: Event;
+    GamepadHapticActuator;
     StereoPannerNode: AudioNode;
     WaveShaperNode: AudioNode;
     ConvolverNode: AudioNode;
@@ -366,14 +370,14 @@ moli_webapi_declare::declare_web_api_catalog! {
     GeolocationCoordinates;
     GeolocationPosition;
     GeolocationPositionError;
-    Gamepad;
-    GamepadButton;
-    GamepadEvent: Event;
 
 
 
 
-    GamepadHapticActuator;
+
+
+
+
     HTMLAllCollection;
     HTMLAnchorElement: HTMLElement;
     HTMLAreaElement: HTMLElement;
