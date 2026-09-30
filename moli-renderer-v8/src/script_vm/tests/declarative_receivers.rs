@@ -927,13 +927,14 @@ async fn navigator_declarations_preserve_receiver_checks_and_promise_identity_ac
         assert(charging.writable && charging.enumerable && charging.configurable, 'battery status descriptor');
         battery.charging = false;
         assert(!battery.charging && localBattery.charging, 'separate battery properties');
-        for (const [owner, target, keys] of [
+        const container = realm.ServiceWorkerContainer.prototype;
+        for (const [owner, target, keys, descriptorOwner = owner] of [
             [localConnection, nav.connection, ['onchange']],
             [localBattery, battery, ['onchargingchange', 'onchargingtimechange', 'ondischargingtimechange', 'onlevelchange']],
-            [realm.navigator.serviceWorker, nav.serviceWorker, ['onmessage', 'onmessageerror', 'oncontrollerchange']],
+            [realm.navigator.serviceWorker, nav.serviceWorker, ['onmessage', 'onmessageerror', 'oncontrollerchange'], container],
         ]) {
           for (const key of keys) {
-            const {get, set} = Object.getOwnPropertyDescriptor(owner, key);
+            const {get, set} = Object.getOwnPropertyDescriptor(descriptorOwner, key);
             check(realm, target, get);
             check(realm, target, set);
             const fn = () => {};
@@ -942,10 +943,10 @@ async fn navigator_declarations_preserve_receiver_checks_and_promise_identity_ac
             set.call(target, null);
           }
         }
-        const start = realm.navigator.serviceWorker.startMessages;
+        const start = container.startMessages;
         check(realm, nav.serviceWorker, start);
         assert(start.call(nav.serviceWorker) === undefined, 'foreign startMessages');
-        const controller = Object.getOwnPropertyDescriptor(realm.navigator.serviceWorker, 'controller').get;
+        const controller = Object.getOwnPropertyDescriptor(container, 'controller').get;
         check(realm, nav.serviceWorker, controller);
         assert(controller.call(nav.serviceWorker) === nav.serviceWorker.controller, 'foreign controller');
         for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent']) check(realm, battery, localBattery[name]);
