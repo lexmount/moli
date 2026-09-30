@@ -2566,6 +2566,7 @@ mod idb_database_native_receivers;
 
 mod internal_state_visibility;
 mod video_color_space;
+mod wake_lock_interfaces;
 mod wave_shaper_interfaces;
 mod web_lock_interface_exposure_interfaces;
 mod webgl_interfaces;
