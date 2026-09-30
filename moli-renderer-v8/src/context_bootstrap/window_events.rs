@@ -21,6 +21,14 @@ pub(crate) const SECURE_WINDOW_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "ondeviceorientationabsolute",
 ];
 
+pub(crate) fn window_event_handler_properties() -> impl Iterator<Item = &'static str> {
+    WINDOW_EVENT_HANDLER_PROPERTIES
+        .iter()
+        .chain(SECURE_WINDOW_EVENT_HANDLER_PROPERTIES)
+        .chain(SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES)
+        .copied()
+}
+
 pub(crate) const WINDOW_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onabort",
     "onafterprint",
@@ -164,7 +172,8 @@ pub(crate) use error::{
     dispatch_window_error_event_with_details, dispatch_window_report_error_message,
 };
 pub(crate) use install::{
-    clear_simple_window_event_handler_values, install_simple_window_event_handlers,
+    clear_simple_window_event_handler_values, install_secure_window_event_handler_accessors,
+    install_simple_window_event_handlers,
 };
 pub(crate) use install::{event_handler_property_is_exposed, realm_touch_events_enabled};
 pub(super) use install::{filter_touch_event_handlers, install_window_event_handler_templates};
