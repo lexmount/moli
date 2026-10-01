@@ -102,6 +102,10 @@ interfaces! {
     RTCTrackEvent: Event;
     EncodedAudioChunk;
     EncodedVideoChunk;
+    LargestContentfulPaint: PerformanceEntry;
+    PerformanceEventTiming: PerformanceEntry;
+    PerformancePaintTiming: PerformanceEntry;
+    PerformanceServerTiming;
     AbortController;
     AbortSignal: EventTarget;
     Scheduler;
@@ -505,10 +509,10 @@ interfaces! {
     PageTransitionEvent: Event;
     Path2D;
 
-    LargestContentfulPaint: PerformanceEntry;
-    PerformanceEventTiming: PerformanceEntry;
-    PerformancePaintTiming: PerformanceEntry;
-    PerformanceServerTiming;
+
+
+
+
     Performance: EventTarget;
     PerformanceEntry;
     PerformanceMark: PerformanceEntry;
