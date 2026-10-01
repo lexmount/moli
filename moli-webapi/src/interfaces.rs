@@ -107,12 +107,9 @@ moli_webapi_declare::declare_web_api_catalog! {
     MediaStreamAudioSourceNode: AudioNode;
     PannerNode: AudioNode;
     ScriptProcessorNode: AudioNode;
-    RTCDTMFToneChangeEvent: Event;
-    RTCRtpScriptTransform;
     RTCRtpScriptTransformer: EventTarget;
     RTCTransformEvent: Event;
     KeyFrameRequestEvent: Event;
-    RTCTrackEvent: Event;
     Report;
     CSPViolationReportBody: ReportBody;
     PermissionsPolicyViolationReportBody: ReportBody;
@@ -121,6 +118,20 @@ moli_webapi_declare::declare_web_api_catalog! {
     WebTransport;
     WebTransportSendGroup;
     WebTransportDatagramsWritable: WritableStream;
+    RTCCertificate;
+    RTCDTMFSender: EventTarget;
+    RTCDTMFToneChangeEvent: Event;
+    RTCDtlsTransport: EventTarget;
+    RTCError: DOMException;
+    RTCErrorEvent: Event;
+    RTCIceTransport: EventTarget;
+    RTCPeerConnectionIceErrorEvent: Event;
+    RTCRtpScriptTransform;
+    RTCRtpSender;
+    RTCRtpTransceiver;
+    RTCSctpTransport: EventTarget;
+    RTCStatsReport;
+    RTCTrackEvent: Event;
     AbortController;
     AbortSignal: EventTarget;
     Scheduler;
@@ -572,26 +583,26 @@ moli_webapi_declare::declare_web_api_catalog! {
     PushSubscription;
     PushSubscriptionOptions;
     QuotaExceededError: DOMException;
-    RTCCertificate;
+
     RTCDataChannel: EventTarget;
-    RTCDTMFSender: EventTarget;
-    RTCDtlsTransport: EventTarget;
-    RTCError: DOMException;
-    RTCErrorEvent: Event;
+
+
+
+
     RTCIceCandidate;
-    RTCIceTransport: EventTarget;
+
     RTCEncodedAudioFrame;
     RTCEncodedVideoFrame;
     RTCPeerConnection: EventTarget;
     RTCPeerConnectionIceEvent: Event;
     RTCDataChannelEvent: Event;
-    RTCPeerConnectionIceErrorEvent: Event;
+
     RTCRtpReceiver;
-    RTCRtpSender;
-    RTCRtpTransceiver;
-    RTCSctpTransport: EventTarget;
+
+
+
     RTCSessionDescription;
-    RTCStatsReport;
+
     RadioNodeList: NodeList;
     OpaqueRange: AbstractRange;
     Range: AbstractRange;
