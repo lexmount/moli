@@ -132,6 +132,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     RTCSctpTransport: EventTarget;
     RTCStatsReport;
     RTCTrackEvent: Event;
+    EncodedAudioChunk;
+    EncodedVideoChunk;
     AbortController;
     AbortSignal: EventTarget;
     Scheduler;
@@ -317,8 +319,6 @@ moli_webapi_declare::declare_web_api_catalog! {
     DynamicsCompressorNode: AudioNode;
     Element: Node;
     ElementInternals;
-    EncodedAudioChunk;
-    EncodedVideoChunk;
     ErrorEvent: Event;
     Event;
     EventCounts;
