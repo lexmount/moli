@@ -87,6 +87,11 @@ pub(crate) use backing_store::CanvasPixels;
 pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
 mod color;
+mod blob_serialization;
+pub(crate) use blob_serialization::{
+    CanvasBlobCallbackTask, CanvasBlobCallbackTaskEffect, CanvasBlobEncodeJob,
+    canvas_to_blob_callback,
+};
 mod constructors;
 mod context2d;
 mod helpers;
@@ -102,7 +107,7 @@ use moli_webapi::webgl;
 pub(crate) use transform::install_canvas_transform_bindings;
 
 pub(crate) use backing_store::{
-    attach_canvas_like_context_object, canvas_like_to_blob, canvas_like_to_data_url,
+    attach_canvas_like_context_object, canvas_like_to_data_url,
     reset_html_canvas_backing_store_for_dimension_assignment,
 };
 pub(crate) use constructors::{
