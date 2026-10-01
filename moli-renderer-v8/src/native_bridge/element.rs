@@ -239,8 +239,8 @@ pub(super) use attributes::{
 #[cfg(feature = "webgpu")]
 pub(crate) use canvas::display_canvas_placeholder;
 pub(crate) use canvas::{
-    canvas_dimensions, canvas_get_context_callback, canvas_to_blob_callback,
-    canvas_to_data_url_callback, canvas_transfer_control_to_offscreen_callback,
+    canvas_dimensions, canvas_get_context_callback, canvas_to_data_url_callback,
+    canvas_transfer_control_to_offscreen_callback,
 };
 pub(crate) use canvas::{
     html_canvas_height_getter_callback, html_canvas_height_setter_callback,
@@ -313,9 +313,8 @@ pub(crate) use focus::focus_live_element_for_inspector;
 pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
 pub(crate) use focus::{
-    apply_document_focus_fixup,
-    clear_focused_element_if_unavailable, contenteditable_editing_host, focus_element,
-    focus_text_control_preserving_selection, focused_target_remains_focusable,
+    apply_document_focus_fixup, clear_focused_element_if_unavailable, contenteditable_editing_host,
+    focus_element, focus_text_control_preserving_selection, focused_target_remains_focusable,
     perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
