@@ -41,6 +41,11 @@ pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean}
 #[cfg(feature = "webgpu")]
 pub(crate) use backing_store::{canvas_like_has_context, html_canvas_identity};
 mod color;
+mod blob_serialization;
+pub(crate) use blob_serialization::{
+    CanvasBlobCallbackTask, CanvasBlobCallbackTaskEffect, CanvasBlobEncodeJob,
+    canvas_to_blob_callback,
+};
 mod context2d;
 mod helpers;
 mod image_bitmap;
@@ -65,8 +70,8 @@ pub(crate) use round_rect::round_rect_callback;
 pub(crate) use transform::canvas_context_get_transform_callback;
 
 pub(crate) use backing_store::{
-    attach_canvas_like_context_object, canvas_context_owner_getter, canvas_like_to_blob,
-    canvas_like_to_data_url, reset_html_canvas_backing_store_for_dimension_assignment,
+    attach_canvas_like_context_object, canvas_context_owner_getter, canvas_like_to_data_url,
+    reset_html_canvas_backing_store_for_dimension_assignment,
 };
 pub(crate) use context2d::{
     canvas_context_begin_path_callback, canvas_context_clear_rect_callback,
