@@ -16,7 +16,7 @@ fn body_and_frameset_window_handlers_validate_native_interface_receivers() {
 
 #[test]
 fn body_handlers_reject_proxies_and_preserve_window_dispatch() {
-    let mut vm = new_storage_test_vm("https://body-handler-proxy.test/");
+    let mut vm = new_storage_page_task_executor_test_vm("https://body-handler-proxy.test/");
     vm.eval("globalThis.nativeBody = document.createElement('body')")
         .unwrap();
     assert_eq!(
