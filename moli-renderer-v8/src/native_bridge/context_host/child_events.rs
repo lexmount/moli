@@ -1,4 +1,5 @@
 use super::PageScriptHost;
+use crate::event_type::EventTypeKey;
 use crate::{
     context_bootstrap::{
         EventHandlerType, apply_event_handler_return_value, error_event_handler_arguments,
@@ -22,6 +23,215 @@ use crate::{
 };
 
 impl PageScriptHost {
+    fn child_window_event_requires_runtime_dispatch(
+        &self,
+        handle: DomHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) -> bool {
+        self.child_window_proxy_records.has_live_window(handle)
+            || self
+                .child_window_event_listeners
+                .get(&handle)
+                .and_then(|listeners| listeners.get(event_type))
+                .is_some_and(|listeners| !listeners.is_empty())
+    }
+
+    fn allocate_child_window_event_registration_id(&mut self) -> ChildWindowEventRegistrationId {
+        self.next_child_window_event_registration_id = self
+            .next_child_window_event_registration_id
+            .checked_add(1)
+            .expect("child window event registration id overflow");
+        ChildWindowEventRegistrationId(self.next_child_window_event_registration_id)
+    }
+
+    pub(crate) fn child_window_event_listener_callback_ids(
+        &self,
+        handle: DomHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+        capture: bool,
+    ) -> Vec<EventCallbackId> {
+        self.child_window_event_listeners
+            .get(&handle)
+            .and_then(|target_map| target_map.get(event_type))
+            .into_iter()
+            .flatten()
+            .filter(|entry| {
+                entry.registration_kind == ChildWindowEventRegistrationKind::EventListener
+                    && entry.capture == capture
+            })
+            .map(|entry| entry.callback_id)
+            .collect()
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn child_window_inspector_listener_snapshots(
+        &self,
+        target: ChildWindowEventTarget,
+    ) -> Vec<crate::host::EventListenerInspectorSnapshot> {
+        if !self.child_window_event_target_is_current(target) {
+            return Vec::new();
+        }
+        self.child_window_event_listeners
+            .get(&target.child_handle())
+            .into_iter()
+            .flat_map(|target_map| target_map.iter())
+            .flat_map(|(event_type, entries)| {
+                entries
+                    .iter()
+                    .filter(|entry| entry.local_window_id == Some(target.owner().local_window_id))
+                    .filter_map(|entry| {
+                        Some(crate::host::EventListenerInspectorSnapshot {
+                            registration_id: entry.registration_id.0,
+                            event_type: event_type.as_str_lossy().to_owned(),
+                            callback_id: entry.callback_state.callback_id()?,
+                            capture: entry.capture,
+                            once: entry.once,
+                            passive: false,
+                        })
+                    })
+            })
+            .collect()
+    }
+
+    pub(crate) fn insert_child_window_event_listener(
+        &mut self,
+        target: ChildWindowEventTarget,
+        event_type: &(impl EventTypeKey + ?Sized),
+        callback_id: EventCallbackId,
+        capture: bool,
+        once: bool,
+    ) {
+        let registration_id = self.allocate_child_window_event_registration_id();
+        self.child_window_event_listeners
+            .entry(target.child_handle())
+            .or_default()
+            .entry(event_type.to_event_type())
+            .or_default()
+            .push(ChildWindowEventListenerEntry {
+                registration_id,
+                callback_id,
+                registration_kind: ChildWindowEventRegistrationKind::EventListener,
+                local_window_id: Some(target.owner().local_window_id),
+                capture,
+                once,
+            });
+    }
+
+    pub(crate) fn set_child_window_event_handler_property<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+        handler_name: &str,
+        handler: Option<v8::Local<'s, v8::Function>>,
+        callback_relevant_context: v8::Local<'s, v8::Context>,
+    ) {
+        let Some(event_type) = child_window_event_type_from_handler_name(handler_name) else {
+            return;
+        };
+        let Some(handler) = handler else {
+            self.clear_child_window_event_handler_property(handle, event_type);
+            return;
+        };
+        let owner = self.frame_owner_current_child_snapshot(handle);
+        let local_window_id = owner.as_ref().map(|owner| owner.local_window_id);
+        let incumbent_context = scope
+            .get_incumbent_context()
+            .unwrap_or_else(|| scope.get_current_context());
+        let callback = v8::Local::<v8::Object>::from(handler);
+        let callback_id = self.register_event_callback(
+            scope,
+            callback,
+            callback_relevant_context,
+            incumbent_context,
+        );
+        self.capture_event_callback_initiator(scope, callback_id);
+        let previous_callback_id = self
+            .child_window_event_listeners
+            .get_mut(&handle)
+            .and_then(|target_map| target_map.get_mut(event_type))
+            .and_then(|entries| {
+                entries.iter_mut().find(|entry| {
+                    entry.registration_kind
+                        == ChildWindowEventRegistrationKind::EventHandlerProperty
+                })
+            })
+            .map(|entry| {
+                let previous_callback_id = entry.callback_id;
+                entry.callback_id = callback_id;
+                entry.local_window_id = local_window_id;
+                previous_callback_id
+            });
+        if let Some(previous_callback_id) = previous_callback_id {
+            self.release_event_callback(previous_callback_id);
+            return;
+        }
+        let registration_id = self.allocate_child_window_event_registration_id();
+        self.child_window_event_listeners
+            .entry(handle)
+            .or_default()
+            .entry(event_type.to_event_type())
+            .or_default()
+            .push(ChildWindowEventListenerEntry {
+                registration_id,
+                callback_id,
+                registration_kind: ChildWindowEventRegistrationKind::EventHandlerProperty,
+                local_window_id,
+                capture: false,
+                once: false,
+            });
+    }
+
+    pub(crate) fn child_window_event_handler_property_value<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+        handler_name: &str,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        let event_type = child_window_event_type_from_handler_name(handler_name)?;
+        self.child_window_event_listeners
+            .get(&handle)
+            .and_then(|target_map| target_map.get(event_type))
+            .and_then(|entries| {
+                entries.iter().find_map(|entry| {
+                    (entry.registration_kind
+                        == ChildWindowEventRegistrationKind::EventHandlerProperty)
+                        .then(|| self.event_callback_value(scope, entry.callback_id))
+                        .flatten()
+                })
+            })
+    }
+
+    pub(crate) fn clear_child_window_event_handler_property(
+        &mut self,
+        handle: DomHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) {
+        let Some(target_map) = self.child_window_event_listeners.get_mut(&handle) else {
+            return;
+        };
+        let Some(entries) = target_map.get_mut(event_type) else {
+            return;
+        };
+        let callback_id = entries
+            .iter()
+            .find(|entry| {
+                entry.registration_kind == ChildWindowEventRegistrationKind::EventHandlerProperty
+            })
+            .map(|entry| entry.callback_id);
+        entries.retain(|entry| {
+            entry.registration_kind != ChildWindowEventRegistrationKind::EventHandlerProperty
+        });
+        if entries.is_empty() {
+            target_map.shift_remove(event_type);
+        }
+        if target_map.is_empty() {
+            self.child_window_event_listeners.remove(&handle);
+        }
+        if let Some(callback_id) = callback_id {
+            self.release_event_callback(callback_id);
+        }
+    }
+
     pub(crate) fn current_child_window_event_target(
         &self,
         child_handle: DomHandle,
@@ -78,7 +288,7 @@ impl PageScriptHost {
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
         document: v8::Local<'s, v8::Object>,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         bubbles: bool,
         cancelable: bool,
     ) -> bool {
@@ -113,11 +323,119 @@ impl PageScriptHost {
         .is_ok()
     }
 
+    pub(crate) fn call_child_window_event_path_listeners<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: ChildWindowEventTarget,
+        event_type: &(impl EventTypeKey + ?Sized),
+        event: v8::Local<'s, v8::Object>,
+        capture_only: bool,
+        at_target: bool,
+    ) -> DispatchStatus {
+        if !self.child_window_event_target_is_current(target) {
+            return DispatchStatus::StopPropagation;
+        }
+        let Some(_window) = self.child_window_event_target_wrapper(scope, target) else {
+            return DispatchStatus::StopPropagation;
+        };
+        if at_target && !capture_only {
+            return DispatchStatus::Continue;
+        }
+        let registration_kind =
+            (!at_target && capture_only).then_some(ChildWindowEventRegistrationKind::EventListener);
+        let capture = (!at_target).then_some(capture_only);
+        let dispatch_slots = self.child_window_event_dispatch_slots(
+            target.child_handle(),
+            event_type,
+            registration_kind,
+            capture,
+        );
+        if dispatch_slots.is_empty() {
+            return DispatchStatus::Continue;
+        }
+
+        let previous_active_child_window =
+            enter_child_window_event_dispatch(scope, target.child_handle());
+        self.push_child_subresource_request_scope(target.child_handle());
+        let status = self.invoke_child_window_event_listeners(
+            scope,
+            target,
+            event_type,
+            event,
+            dispatch_slots,
+        );
+        self.pop_child_subresource_request_scope();
+        restore_child_window_event_dispatch(scope, previous_active_child_window);
+        status
+    }
+
+    fn invoke_child_window_event_listeners<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: ChildWindowEventTarget,
+        event_type: &(impl EventTypeKey + ?Sized),
+        event: v8::Local<'s, v8::Object>,
+        dispatch_slots: Vec<ChildWindowEventDispatchSlot>,
+    ) -> DispatchStatus {
+        let mut status = DispatchStatus::Continue;
+        for slot in dispatch_slots {
+            if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+                status = DispatchStatus::StopImmediate;
+                break;
+            }
+            let Some(ready) = self.prepare_child_window_event_listener_invocation(
+                scope,
+                target.child_handle(),
+                event_type,
+                slot,
+            ) else {
+                if let Some(callback_id) = self.remove_child_window_event_registration_by_id(
+                    target.child_handle(),
+                    event_type,
+                    slot.registration_id,
+                ) {
+                    self.unregister_abort_target_listener(callback_id);
+                    self.release_event_callback(callback_id);
+                }
+                continue;
+            };
+            if ready.once
+                && let Some(callback_id) = self.remove_child_window_event_registration_by_id(
+                    target.child_handle(),
+                    event_type,
+                    ready.registration_id,
+                )
+            {
+                self.unregister_abort_target_listener(callback_id);
+                self.release_event_callback(callback_id);
+            }
+            let registration_kind = ready.registration_kind;
+            let (invoked, returned) =
+                self.invoke_ready_child_window_event_listener(scope, ready, event_type, event);
+            if registration_kind == ChildWindowEventRegistrationKind::EventHandlerProperty {
+                apply_child_window_event_handler_return(scope, event_type, event, returned);
+            }
+            let callback_status = event_dispatch_status(scope, event);
+            if !invoked || !self.child_window_event_target_is_current(target) {
+                status = DispatchStatus::StopPropagation;
+                break;
+            }
+            if callback_status == DispatchStatus::StopImmediate {
+                status = DispatchStatus::StopImmediate;
+                break;
+            }
+            if callback_status == DispatchStatus::StopPropagation {
+                status = DispatchStatus::StopPropagation;
+            }
+        }
+        status
+    }
+
     pub(crate) fn dispatch_child_window_event<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         event: v8::Local<'s, v8::Object>,
     ) {
         self.dispatch_child_window_event_with_target_override(
@@ -129,7 +447,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         event: v8::Local<'s, v8::Object>,
         legacy_target_override: bool,
     ) {
@@ -163,7 +481,8 @@ impl PageScriptHost {
             window
         };
         if begin_at_target_dispatch(scope, target, window, event) {
-            ListenerDispatch::new(scope, self).invoke_at_target(
+            let slots = self.child_window_event_dispatch_slots(handle, event_type, None, None);
+            self.invoke_child_window_event_listeners(
                 scope,
                 dispatch_target,
                 false,
@@ -179,7 +498,7 @@ impl PageScriptHost {
     fn child_window_event_dispatch_slots(
         &self,
         handle: DomHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         registration_kind: Option<ChildWindowEventRegistrationKind>,
         capture: Option<bool>,
     ) -> Vec<ChildWindowEventDispatchSlot> {
@@ -207,7 +526,7 @@ impl PageScriptHost {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         slot: ChildWindowEventDispatchSlot,
     ) -> Option<ReadyChildWindowEventListenerInvocation> {
         let entry = self
@@ -240,14 +559,14 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         ready: ReadyChildWindowEventListenerInvocation,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         event: v8::Local<'s, v8::Object>,
     ) -> (bool, Option<v8::Global<v8::Value>>) {
         if !self.child_window_event_target_is_current(ready.target) {
             return (false, None);
         }
         if ready.registration_kind == ChildWindowEventRegistrationKind::EventHandlerProperty
-            && event_type == "beforeunload"
+            && event_type.is_type("beforeunload")
         {
             invoke_prepared_before_unload_event_handler(
                 scope,
@@ -285,14 +604,47 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, 'i>,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
-        invoke: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> R,
-    ) -> R {
-        let previous = enter_child_window_event_dispatch(scope, handle);
-        unsafe { &mut *host_ptr }.push_child_subresource_request_scope(handle);
-        let result = invoke(scope);
-        unsafe { &mut *host_ptr }.pop_child_subresource_request_scope();
-        restore_child_window_event_dispatch(scope, previous);
-        result
+        event_type: &(impl EventTypeKey + ?Sized),
+        registration_id: ChildWindowEventRegistrationId,
+    ) -> Option<EventCallbackId> {
+        let target_map = self.child_window_event_listeners.get_mut(&handle)?;
+        let entries = target_map.get_mut(event_type)?;
+        let position = entries
+            .iter()
+            .position(|entry| entry.registration_id == registration_id)?;
+        let callback_id = entries.remove(position).callback_id;
+        if entries.is_empty() {
+            target_map.shift_remove(event_type);
+        }
+        if target_map.is_empty() {
+            self.child_window_event_listeners.remove(&handle);
+        }
+        Some(callback_id)
+    }
+
+    pub(crate) fn remove_child_window_event_listener_by_id(
+        &mut self,
+        handle: DomHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+        callback_id: EventCallbackId,
+        capture: bool,
+    ) -> bool {
+        let registration_id = self
+            .child_window_event_listeners
+            .get(&handle)
+            .and_then(|target_map| target_map.get(event_type))
+            .and_then(|entries| {
+                entries.iter().find_map(|entry| {
+                    (entry.registration_kind == ChildWindowEventRegistrationKind::EventListener
+                        && entry.callback_id == callback_id
+                        && entry.capture == capture)
+                        .then_some(entry.registration_id)
+                })
+            });
+        registration_id.is_some_and(|registration_id| {
+            self.remove_child_window_event_registration_by_id(handle, event_type, registration_id)
+                .is_some()
+        })
     }
 
     pub(in crate::native_bridge::context_host) fn clear_child_window_event_listeners(
@@ -319,7 +671,7 @@ impl PageScriptHost {
     pub(crate) fn child_window_event_callback_identities_for_test(
         &self,
         handle: DomHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
     ) -> Vec<(
         Option<crate::native_bridge::WindowExecutionContextIdentity>,
         Option<crate::native_bridge::WindowExecutionContextIdentity>,
@@ -342,11 +694,11 @@ fn child_window_event_type_from_handler_name(name: &str) -> Option<&str> {
 fn child_window_event_callback_arguments<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     registration_kind: ChildWindowEventRegistrationKind,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
 ) -> Vec<v8::Local<'s, v8::Value>> {
     if registration_kind == ChildWindowEventRegistrationKind::EventHandlerProperty
-        && event_type == "error"
+        && event_type.is_type("error")
         && let Some(arguments) = error_event_handler_arguments(scope, event)
     {
         arguments.to_vec()
@@ -357,7 +709,7 @@ fn child_window_event_callback_arguments<'s>(
 
 fn apply_child_window_event_handler_return<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     returned: Option<v8::Global<v8::Value>>,
 ) {
@@ -365,7 +717,7 @@ fn apply_child_window_event_handler_return<'s>(
         return;
     };
     let returned = v8::Local::new(scope, returned);
-    let handler_type = if event_type == "error" && event_is_error_event(scope, event) {
+    let handler_type = if event_type.is_type("error") && event_is_error_event(scope, event) {
         EventHandlerType::OnErrorEventHandler
     } else {
         EventHandlerType::EventHandler
