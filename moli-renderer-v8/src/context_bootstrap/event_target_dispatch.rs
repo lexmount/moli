@@ -3,7 +3,7 @@ use super::{
     clear_event_composed_path, event_initialized, event_internal_bool_flag, event_is_dispatching,
     new_dom_exception_value, set_event_composed_path, set_event_internal_flag, set_event_trusted,
 };
-use crate::event_listener_args::EventType;
+use crate::event_type::EventType;
 use crate::util::{throw_type_error, v8str};
 use moli_webapi::events::state::{
     clear_event_dispatch_fields, set_event_dispatch_fields_for_targets,

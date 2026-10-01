@@ -2,9 +2,10 @@ use super::*;
 use crate::abort_signal_route::ResolvedAbortSignal;
 use crate::callback_invocation::CallbackInvocation;
 use crate::event_listener_args::{
-    AddEventListenerArgs, EventType, EventTypeKey, RemoveEventListenerArgs, parse_listener_args,
+    AddEventListenerArgs, RemoveEventListenerArgs, parse_listener_args,
 };
-use crate::native_bridge::WindowExecutionContextIdentity;
+use crate::event_type::{EventType, EventTypeKey};
+use crate::native_bridge::{WindowExecutionContextIdentity, lightweight_popup_id_from_window};
 use crate::util::{
     context_host_ptr_from_global_bridge, get_private_value, set_private_value, v8_string,
 };
@@ -105,7 +106,6 @@ pub(crate) struct SimpleObjectEventListenerSnapshot<'s> {
 #[cfg(feature = "devtools")]
 pub(crate) struct SimpleObjectEventListenerInspectorSnapshot<'s> {
     pub(crate) event_type: String,
-    key: EventType,
     registry: SimpleEventListenerRegistry<'s>,
     listener: SimpleObjectEventListenerSnapshot<'s>,
 }
@@ -119,7 +119,7 @@ impl<'s> SimpleObjectEventListenerInspectorSnapshot<'s> {
     ) -> Option<(String, SimpleObjectEventListenerSnapshot<'s>)> {
         let listener = if recheck {
             self.listener
-                .resolve_callback(scope, self.registry, &self.key)?
+                .current_in_registry(scope, self.registry, &self.event_type)?
         } else {
             self.listener
         };
@@ -137,7 +137,7 @@ struct SimpleObjectResolvedEventListener<'s> {
 }
 
 impl<'s> SimpleObjectEventListenerSnapshot<'s> {
-    pub(super) fn prepare_in_registry(
+    fn current_in_registry(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         registry: SimpleEventListenerRegistry<'s>,
@@ -160,7 +160,7 @@ impl<'s> SimpleObjectEventListenerSnapshot<'s> {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         registry: SimpleEventListenerRegistry<'s>,
-        event_type: &(impl EventTypeKey + ?Sized),
+        event_type: &str,
     ) -> Option<Self> {
         // Removing and re-adding the same callback creates a different entry.
         // The removed entry must stay inactive in an existing dispatch snapshot.
@@ -234,7 +234,7 @@ pub(super) fn simple_object_event_target_add_listener_for_target<'s>(
     simple_object_event_target_register_resolved_listener(
         scope,
         target,
-        &call.event_type,
+        call.event_type,
         listener,
         call.options.options,
         call.options.signal,
@@ -253,7 +253,7 @@ pub(super) fn simple_object_event_target_add_listener_for_target<'s>(
 pub(crate) fn simple_object_event_target_register_webidl_listener<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: String,
+    event_type: EventType,
     listener: webidl::WebIdlCallbackInterface,
     options: webidl::EventListenerOptions,
     signal: Option<ResolvedAbortSignal<'s>>,
@@ -263,20 +263,14 @@ pub(crate) fn simple_object_event_target_register_webidl_listener<'s>(
     };
     let listener = simple_object_event_listener_parts(scope, listener);
     simple_object_event_target_register_resolved_listener(
-        scope,
-        target,
-        &*event_type,
-        listener,
-        options,
-        signal,
-        registry,
+        scope, target, event_type, listener, options, signal, registry,
     );
 }
 
 fn simple_object_event_target_register_resolved_listener<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &(impl EventTypeKey + ?Sized),
+    event_type: EventType,
     listener: SimpleObjectResolvedEventListener<'s>,
     options: webidl::EventListenerOptions,
     signal: Option<ResolvedAbortSignal<'s>>,
@@ -285,7 +279,7 @@ fn simple_object_event_target_register_resolved_listener<'s>(
     if signal.is_some_and(|signal| signal.is_aborted(scope)) {
         return;
     }
-    let Some(listeners) = simple_object_event_listener_array(scope, registry, event_type, true)
+    let Some(listeners) = simple_object_event_listener_array(scope, registry, &event_type, true)
     else {
         return;
     };
@@ -314,7 +308,7 @@ fn simple_object_event_target_register_resolved_listener<'s>(
         None
     };
     if added_entry.is_some() {
-        ensure_simple_object_event_type_order(scope, registry, event_type);
+        ensure_simple_object_event_type_order(scope, registry, &event_type);
     }
     if let (Some(entry), Some(signal)) = (added_entry, signal)
         && !register_simple_object_abort_listener(
@@ -322,7 +316,7 @@ fn simple_object_event_target_register_resolved_listener<'s>(
             signal,
             target,
             entry,
-            event_type,
+            &event_type,
             listener.original,
             options.capture,
         )
@@ -330,7 +324,7 @@ fn simple_object_event_target_register_resolved_listener<'s>(
         simple_object_event_remove_listener_from_registry(
             scope,
             registry,
-            event_type,
+            &event_type,
             listener.original,
             options.capture,
         );
@@ -338,9 +332,9 @@ fn simple_object_event_target_register_resolved_listener<'s>(
     crate::context_bootstrap::media_queries::media_query_listeners_changed(
         scope,
         target,
-        event_type.label(),
+        &event_type,
     );
-    if event_type.label() == "message" {
+    if event_type.is_type("message") {
         crate::context_bootstrap::flush_pending_worker_messages_for_listener(scope, target);
     }
 }
@@ -470,10 +464,10 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn 
     create: bool,
 ) -> Option<v8::Local<'s, v8::Array>> {
     let registry = registry.0;
-    let key = event_type.to_v8(scope)?;
-    if let Some(listeners) = registry
-        .get(scope, key.into())
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+    if let Some(listeners) = event_type
+        .to_v8(scope)
+        .and_then(|key| registry.get(scope, key.into()))
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     {
         return Some(listeners);
     }
@@ -481,14 +475,14 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn 
         return None;
     }
     let listeners = v8::Array::new(scope, 0);
-    let _ = registry.set(scope, key.into(), listeners.into());
+    let _ = registry.set(scope, event_type.to_v8(scope)?.into(), listeners.into());
     Some(listeners)
 }
 
 pub(crate) fn simple_object_event_listeners_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
 ) -> Vec<SimpleObjectEventListenerSnapshot<'s>> {
     let Some(registry) = simple_object_event_listener_registry(scope, target) else {
         return Vec::new();
@@ -568,11 +562,26 @@ pub(crate) fn simple_event_target_inspector_listener_snapshots<'s>(
         for listener in
             simple_object_event_listeners_snapshot_in_registry(scope, registry, &event_type)
         {
+            let Some(listener) = listener.resolve_callback(scope, registry, &event_type) else {
+                continue;
+            };
+            let Some(callback) = listener.callback else {
+                continue;
+            };
+            let original = if listener.handler_slot.is_some() {
+                callback.into()
+            } else {
+                listener.original
+            };
             snapshots.push(SimpleObjectEventListenerInspectorSnapshot {
                 event_type: event_type.as_str_lossy().to_owned(),
-                key: event_type.clone(),
-                registry,
-                listener,
+                original,
+                callback,
+                relevant_context: listener.relevant_context,
+                is_callable: listener.is_callable,
+                capture: listener.capture,
+                once: listener.once,
+                passive: listener.passive,
             });
         }
     }
@@ -584,7 +593,7 @@ pub(crate) fn simple_event_target_inspector_listener_snapshots<'s>(
 pub(crate) fn simple_object_event_set_handler<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     handler_slot_name: &str,
     value: v8::Local<'s, v8::Value>,
 ) {
@@ -623,7 +632,7 @@ fn store_event_handler_value<'s>(
 pub(super) fn simple_object_event_set_handler_in_registry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     handler_slot_name: &str,
     value: v8::Local<'s, v8::Value>,
     registry: SimpleEventListenerRegistry<'s>,
@@ -734,7 +743,7 @@ fn handler_belongs_to_target<'s>(
 pub(crate) fn simple_object_event_remove_listener_value_for_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     listener: v8::Local<'s, v8::Value>,
     capture: bool,
 ) {
@@ -754,11 +763,14 @@ fn simple_object_event_remove_listener_from_registry<'s>(
     capture: bool,
 ) {
     let target = registry.1;
-    let Some(current) = simple_object_event_listener_array(scope, registry, event_type, false)
+    let registry = registry.0;
+    let Some(current) = event_type
+        .to_v8(scope)
+        .and_then(|key| registry.get(scope, key.into()))
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
         return;
     };
-    let registry = registry.0;
     let next = v8::Array::new(scope, 0);
     for index in 0..current.length() {
         let Some(candidate) = current.get_index(scope, index) else {
@@ -780,9 +792,7 @@ fn simple_object_event_remove_listener_from_registry<'s>(
         }
     }
     crate::context_bootstrap::media_queries::media_query_listeners_changed(
-        scope,
-        target,
-        event_type.label(),
+        scope, target, event_type,
     );
 }
 
