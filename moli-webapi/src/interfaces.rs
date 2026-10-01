@@ -108,6 +108,8 @@ interfaces! {
     PerformanceEventTiming: PerformanceEntry;
     PerformancePaintTiming: PerformanceEntry;
     PerformanceServerTiming;
+    ReportBody;
+    ReportingObserver;
     AbortController;
     AbortSignal: EventTarget;
     Scheduler;
@@ -572,7 +574,7 @@ interfaces! {
     ReadableStreamBYOBRequest;
     ReadableStreamDefaultController;
     ReadableStreamDefaultReader;
-    ReportBody;
+
     Request;
 
     ResizeObserver;
