@@ -220,6 +220,7 @@ pub(crate) enum RendererOwnerWakeSource {
     MiscPlatformApiTask,
     IntersectionObserverTask,
     FontLoadingTask,
+    CanvasBlobSerializationTask,
     /// One exact Window/realm history traversal entered the stable HTML
     /// history-traversal task source.
     NavigationAndTraversalTask,
