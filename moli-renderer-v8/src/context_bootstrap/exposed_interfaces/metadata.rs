@@ -44,6 +44,8 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "MIDIOutput",
     "MIDIOutputMap",
     "MIDIPort",
+    "VideoDecoder",
+    "VideoEncoder",
     "EventTarget",
     "Event",
     "CustomEvent",
@@ -240,6 +242,8 @@ const SECURE_CONTEXT_ONLY_INTERFACE_NAMES: &[&str] = &[
     "PaymentRequest",
     "PaymentRequestUpdateEvent",
     "PaymentResponse",
+    "VideoDecoder",
+    "VideoEncoder",
     "Worklet",
     "AudioWorklet",
     "ServiceWorker",
@@ -286,6 +290,8 @@ const WINDOW_AND_DEDICATED_WORKER_INTERFACE_NAMES: &[&str] = &[
     "VideoFrame",
     "AudioData",
     "VideoColorSpace",
+    "VideoDecoder",
+    "VideoEncoder",
 ];
 
 pub(in crate::context_bootstrap) const INDEXED_DB_INTERFACE_NAMES: &[&str] = &[
@@ -578,6 +584,9 @@ fn exposure_for_name(name: &str) -> ExposureSet {
         | "RTCEncodedVideoFrame"
         | "EncodedAudioChunk"
         | "EncodedVideoChunk" => ExposureSet::WINDOW_AND_DEDICATED_WORKER,
+        _ if WINDOW_AND_DEDICATED_WORKER_INTERFACE_NAMES.contains(&name) => {
+            ExposureSet::WINDOW_AND_DEDICATED_WORKER
+        }
         _ if WINDOW_DEDICATED_AND_SHARED_WORKER_INTERFACE_NAMES.contains(&name) => {
             ExposureSet::WINDOW_DEDICATED_AND_SHARED_WORKER
         }
