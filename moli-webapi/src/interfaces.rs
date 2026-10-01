@@ -134,6 +134,10 @@ moli_webapi_declare::declare_web_api_catalog! {
     RTCTrackEvent: Event;
     EncodedAudioChunk;
     EncodedVideoChunk;
+    LargestContentfulPaint: PerformanceEntry;
+    PerformanceEventTiming: PerformanceEntry;
+    PerformancePaintTiming: PerformanceEntry;
+    PerformanceServerTiming;
     AbortController;
     AbortSignal: EventTarget;
     Scheduler;
@@ -552,10 +556,10 @@ moli_webapi_declare::declare_web_api_catalog! {
     PageTransitionEvent: Event;
     Path2D;
 
-    LargestContentfulPaint: PerformanceEntry;
-    PerformanceEventTiming: PerformanceEntry;
-    PerformancePaintTiming: PerformanceEntry;
-    PerformanceServerTiming;
+
+
+
+
     Performance: EventTarget;
     PerformanceEntry;
     PerformanceMark: PerformanceEntry;
