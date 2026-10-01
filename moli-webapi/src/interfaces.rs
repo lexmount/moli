@@ -100,6 +100,9 @@ moli_webapi_declare::declare_web_api_catalog! {
     VideoColorSpace;
     VideoFrame;
     AudioData;
+
+    AudioListener;
+    AudioParamMap;
     MediaStreamAudioDestinationNode: AudioNode;
     MediaStreamAudioSourceNode: AudioNode;
     PannerNode: AudioNode;
@@ -137,8 +140,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     AudioBufferSourceNode: AudioScheduledSourceNode;
     AudioContext: BaseAudioContext;
     AudioDestinationNode: AudioNode;
-    AudioListener;
-    AudioParamMap;
+
+
     AudioNode: EventTarget;
     AudioScheduledSourceNode: AudioNode;
     AudioParam;
