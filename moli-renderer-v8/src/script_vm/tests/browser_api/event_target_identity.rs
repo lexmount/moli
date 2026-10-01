@@ -296,6 +296,17 @@ fn object_local_listener_identity_uses_all_domstring_code_units() {
 }
 
 #[test]
+fn event_listener_types_preserve_utf16_identity_on_native_event_targets() {
+    let mut vm = new_storage_html_test_vm("https://event-listener-type.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>';")
+        .unwrap();
+    assert_eq!(
+        vm.eval(include_str!("native_listener_types.js")).unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn borrowed_listener_methods_preserve_domstring_identity_across_native_wrappers() {
     let mut vm = new_storage_html_test_vm("https://event-listener-cross-realm-keys.test/");
     let result = vm.eval(r##"
