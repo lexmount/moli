@@ -21,8 +21,10 @@
   ];
   const frame = document.createElement('iframe');
   document.body.appendChild(frame);
+  const popup = open();
+  assert(popup !== null, 'popup fixture');
   try {
-    const realms = [window, frame.contentWindow];
+    const realms = [window, frame.contentWindow, popup];
     for (const [realmIndex, w] of realms.entries()) {
       for (const tag of ['body', 'frameset']) {
         const proto = (tag === 'body' ? w.HTMLBodyElement : w.HTMLFrameSetElement).prototype;
@@ -100,6 +102,7 @@
     globalThis.__bodyWindowHandlerResults = {total: rows.length, passed: rows.length - failures.length, failures, rows};
     return failures.length === 0;
   } finally {
+    popup.close();
     frame.remove();
   }
 })()
