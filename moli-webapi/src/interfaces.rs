@@ -100,6 +100,8 @@ interfaces! {
     RTCSctpTransport: EventTarget;
     RTCStatsReport;
     RTCTrackEvent: Event;
+    EncodedAudioChunk;
+    EncodedVideoChunk;
     AbortController;
     AbortSignal: EventTarget;
     Scheduler;
@@ -275,8 +277,6 @@ interfaces! {
     DynamicsCompressorNode: AudioNode;
     Element: Node;
     ElementInternals;
-    EncodedAudioChunk;
-    EncodedVideoChunk;
     ErrorEvent: Event;
     Event;
     EventCounts;
