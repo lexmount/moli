@@ -31,6 +31,8 @@ struct HtmlCanvasGetContextArgs {
 struct HtmlCanvasToBlobArgs {
     #[webidl(required, converter = "callback_function")]
     callback: webidl::WebIdlCallbackFunction,
+    #[webidl(converter = "dom_string", default = "image/png".to_owned())]
+    mime_type: String,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -313,17 +315,14 @@ pub(crate) fn canvas_to_blob_callback<'s>(
     let Some(parsed) = webidl::parse_args::<HtmlCanvasToBlobArgs>(scope, &args) else {
         return;
     };
-    // The IDL converts the optional MIME type even though PNG is the fallback
-    // for formats this encoder cannot produce. Quality is an unconverted any.
-    let mime = args.get(1);
-    if !mime.is_undefined() && mime.to_string(scope).is_none() {
-        return;
-    }
+    let quality = v8::Local::<v8::Number>::try_from(args.get(2))
+        .ok()
+        .map(|quality| quality.value());
     let callback = V8TracedWebIdlCallbackFunction::new(scope, parsed.callback).into_object();
     let context =
         node_relevant_context(scope, canvas).unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(blob) = canvas_like_to_blob(scope, canvas) else {
+    let Some(blob) = canvas_like_to_blob(scope, canvas, &parsed.mime_type, quality) else {
         return;
     };
     let data = v8::Array::new_with_elements(scope, &[callback.into(), blob]);

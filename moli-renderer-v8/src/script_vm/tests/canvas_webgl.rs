@@ -951,6 +951,35 @@ fn html_canvas_linear_gradient_surface_is_available_for_fingerprinting_scripts()
 }
 
 #[test]
+fn canvas_to_blob_encodes_jpeg_and_keeps_png_fallback() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-blob-encoding.test/");
+    vm.eval(
+        r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 2;
+  canvas.getContext('2d').fillRect(0, 0, 2, 2);
+  globalThis.blobEncoding = [];
+  canvas.toBlob(async blob => {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    blobEncoding[0] = [blob.type, ...bytes.slice(0, 3)];
+  }, 'IMAGE/JPEG', 0.75);
+  canvas.toBlob(async blob => {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    blobEncoding[1] = [blob.type, ...bytes.slice(0, 4)];
+  }, 'image/unsupported');
+})()
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("JSON.stringify(blobEncoding)")
+            .unwrap(),
+        r#"[["image/jpeg",255,216,255],["image/png",137,80,78,71]]"#
+    );
+}
+
+#[test]
 fn html_canvas_to_data_url_tracks_canvas_dimensions() {
     let mut vm = new_storage_test_vm("https://canvas-data-url-dimensions.test/");
 

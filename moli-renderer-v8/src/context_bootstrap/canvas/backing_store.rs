@@ -8,7 +8,9 @@ use crate::{
     document_runtime::DomHandle,
     native_bridge::{PageScriptHost, node_runtime_and_handle_from_object_or_detached},
 };
-use moli_canvas::{byte_len as canvas_byte_len, encode_data_url, encode_jpeg_data_url};
+use moli_canvas::{
+    byte_len as canvas_byte_len, encode_data_url, encode_jpeg_data_url, encode_jpeg_rgba8,
+};
 use moli_webapi_declare::WebApiObject;
 
 use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
@@ -164,6 +166,8 @@ pub(crate) fn canvas_like_to_data_url<'s>(
 pub(crate) fn canvas_like_to_blob<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
+    mime_type: &str,
+    quality: Option<f64>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     if !canvas_like_origin_clean(scope, canvas) {
         webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
@@ -171,8 +175,19 @@ pub(crate) fn canvas_like_to_blob<'s>(
     }
     let blob = canvas_like_pixels_copy(scope, canvas)
         .filter(|(_, width, height)| *width != 0 && *height != 0)
-        .and_then(|(bytes, width, height)| moli_image::encode_png_rgba8(width, height, &bytes).ok())
-        .and_then(|png| super::build_blob_object(scope, png.bytes, "image/png".to_owned()));
+        .and_then(|(bytes, width, height)| {
+            if mime_type.eq_ignore_ascii_case("image/jpeg") {
+                encode_jpeg_rgba8(bytes, width, height, quality)
+                    .map(|encoded| (encoded, "image/jpeg"))
+            } else {
+                moli_image::encode_png_rgba8(width, height, &bytes)
+                    .ok()
+                    .map(|encoded| (encoded.bytes, "image/png"))
+            }
+        })
+        .and_then(|(bytes, mime_type)| {
+            super::build_blob_object(scope, bytes, mime_type.to_owned())
+        });
     Some(
         blob.map(Into::into)
             .unwrap_or_else(|| v8::null(scope).into()),
