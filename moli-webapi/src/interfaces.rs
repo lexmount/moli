@@ -71,6 +71,9 @@ interfaces! {
     VideoColorSpace;
     VideoFrame;
     AudioData;
+
+    AudioListener;
+    AudioParamMap;
     MediaStreamAudioDestinationNode: AudioNode;
     MediaStreamAudioSourceNode: AudioNode;
     PannerNode: AudioNode;
@@ -107,8 +110,8 @@ interfaces! {
     AudioBufferSourceNode: AudioScheduledSourceNode;
     AudioContext: BaseAudioContext;
     AudioDestinationNode: AudioNode;
-    AudioListener;
-    AudioParamMap;
+
+
     AudioNode: EventTarget;
     AudioScheduledSourceNode: AudioNode;
     AudioParam;
