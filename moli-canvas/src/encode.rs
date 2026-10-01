@@ -19,7 +19,7 @@ pub fn encode_data_url(bytes: &[u8], width: u32, height: u32) -> Option<String> 
 }
 
 pub fn encode_jpeg_data_url(
-    mut bytes: Vec<u8>,
+    bytes: Vec<u8>,
     width: u32,
     height: u32,
     quality: Option<f64>,
@@ -27,6 +27,15 @@ pub fn encode_jpeg_data_url(
     if width == 0 || height == 0 {
         return Some("data:,".to_owned());
     }
+    encode_jpeg_rgba8(bytes, width, height, quality).map(|bytes| data_url("image/jpeg", bytes))
+}
+
+pub fn encode_jpeg_rgba8(
+    mut bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    quality: Option<f64>,
+) -> Option<Vec<u8>> {
     let quality = quality
         .filter(|quality| (0.0..=1.0).contains(quality))
         .map(|quality| (quality * 100.0).round() as u8)
@@ -37,8 +46,9 @@ pub fn encode_jpeg_data_url(
         pixel[3] = 255;
     }
     let image = moli_image::RgbaImage::try_new(width, height, bytes).ok()?;
-    let encoded = moli_image::encode_jpeg(&image, quality).ok()?;
-    Some(data_url("image/jpeg", encoded.bytes))
+    moli_image::encode_jpeg(&image, quality)
+        .ok()
+        .map(|jpeg| jpeg.bytes)
 }
 
 fn data_url(mime_type: &str, encoded: Vec<u8>) -> String {
