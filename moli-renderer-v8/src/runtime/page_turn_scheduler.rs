@@ -431,7 +431,8 @@ mod tests {
         page_resource_completion::RendererPageResourceCompletionOwner,
         page_task_queue::{
             RendererPageBitmapTaskId, RendererPageBitmapTaskOwner,
-            RendererPageBroadcastChannelDeliveryOwner, RendererPageChildFrameTaskOwner,
+            RendererPageBroadcastChannelDeliveryOwner, RendererPageCanvasBlobSerializationOwner,
+            RendererPageCanvasBlobSerializationTaskId, RendererPageChildFrameTaskOwner,
             RendererPageChildFrameTaskTarget, RendererPageChildModuleDependencyFetchStartOwner,
             RendererPageChildModuleScriptTerminalOwner,
             RendererPageChildRealmMaterializationTarget,
@@ -590,6 +591,24 @@ mod tests {
                     )),
                     OwnerDispatchScope::Top,
                 ),
+            ),
+        }
+    }
+    fn canvas_blob_serialization_descriptor(
+        ready_at: Instant,
+        order: u64,
+    ) -> RendererPageReadyDescriptor {
+        RendererPageReadyDescriptor::CanvasBlobSerialization {
+            ready: ready_metadata(ready_at, order),
+            owner: RendererPageCanvasBlobSerializationOwner::new(
+                RendererDocumentToken::new_for_testing(crate::PageId::new_for_testing(1), 1),
+                WindowExecutionContextIdentity::new(
+                    WindowExecutionContextOwner::Frame(LocalWindowId(7)),
+                    OwnerDispatchScope::Top,
+                    RuntimeObservableContextToken::from_raw(11),
+                    WindowExecutionContextAccessPolicy::EnforceWebOrigin,
+                ),
+                RendererPageCanvasBlobSerializationTaskId::new(order),
             ),
         }
     }
@@ -1359,6 +1378,7 @@ mod tests {
             misc_platform_api_descriptor,
             intersection_observer_descriptor,
             font_loading_descriptor,
+            canvas_blob_serialization_descriptor,
             history_traversal_descriptor,
             rendering_update_descriptor,
             media_element_event_descriptor,
