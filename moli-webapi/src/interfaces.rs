@@ -136,6 +136,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     PerformanceEventTiming: PerformanceEntry;
     PerformancePaintTiming: PerformanceEntry;
     PerformanceServerTiming;
+    ReportBody;
+    ReportingObserver;
     AbortController;
     AbortSignal: EventTarget;
     Scheduler;
@@ -603,7 +605,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     ReadableStreamBYOBRequest;
     ReadableStreamDefaultController;
     ReadableStreamDefaultReader;
-    ReportBody;
+
     Request;
 
     ResizeObserver;
