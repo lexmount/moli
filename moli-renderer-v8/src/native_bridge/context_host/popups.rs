@@ -6,6 +6,7 @@ use crate::content_security_policy::{
     ContentSecurityPolicy, ContentSecurityPolicyScriptElementRequest,
 };
 use crate::document_response_decoder::decode_document_response;
+use crate::event_type::EventTypeKey;
 use crate::{
     content_security_policy::content_security_policy_forces_opaque_origin,
     context_bootstrap::{

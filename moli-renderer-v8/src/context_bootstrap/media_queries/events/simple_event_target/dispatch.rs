@@ -4,7 +4,7 @@ pub(crate) use propagation::dispatch_simple_event_target_event_with_ancestors;
 use super::*;
 use crate::context_bootstrap::event_target_dispatch;
 use crate::context_bootstrap::shared_event_targets::resolve_event_target;
-use crate::event_listener_args::{EventType, EventTypeKey};
+use crate::event_type::{EventType, EventTypeKey};
 use crate::{
     callback_invocation::{CallbackInvocation, CallbackInvocationOutcome, CallbackInvoker},
     context_bootstrap::{EventHandlerType, apply_event_handler_return_value, error_event_handler_arguments},
@@ -45,15 +45,23 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn 
         return;
     }
     let event_type = EventType::from_v8(scope, key);
-    let dispatch_result =
-        dispatch_resolved_event(scope, target, &event_type, state, projected, projected, None, None);
+    let dispatch_result = dispatch_resolved_event(
+        scope,
+        target,
+        &event_type,
+        state,
+        projected,
+        projected,
+        None,
+        None,
+    );
     rv.set_bool(dispatch_result.uncanceled);
 }
 
 pub(crate) fn dispatch_simple_event_target_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
     dispatch_simple_event_target_event_collecting_errors(scope, target, event_type, event, None)
@@ -64,7 +72,7 @@ pub(crate) fn dispatch_simple_event_target_event_with_original_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     original_target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
     dispatch_object_event(
@@ -89,7 +97,7 @@ pub(crate) struct SimpleEventDispatchResult {
 pub(crate) fn dispatch_simple_event_target_event_collecting_errors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
 ) -> SimpleEventDispatchResult {
@@ -110,7 +118,7 @@ pub(crate) fn dispatch_simple_event_target_event_collecting_errors<'s>(
 pub(crate) fn dispatch_simple_event_target_event_with_checkpoint<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     checkpoint: fn(&mut v8::PinScope<'s, '_>),
 ) -> SimpleEventDispatchResult {
@@ -128,7 +136,7 @@ pub(crate) fn dispatch_simple_event_target_event_with_checkpoint<'s>(
 fn dispatch_object_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     original_target: Option<v8::Local<'s, v8::Object>>,
     callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
@@ -230,7 +238,7 @@ fn invoke_simple_event_listeners<'s>(
     let event = state.event;
     let mut dispatched = false;
     let mut did_listeners_throw = false;
-    let error_arguments = if event_type.label() == "error"
+    let error_arguments = if event_type.is_type("error")
         && moli_webapi_declare::WebApiInstance::resolve_any(
             scope,
             target,
@@ -284,8 +292,8 @@ fn invoke_simple_event_listeners<'s>(
         let callback_arguments = [callback_event.into()];
         let outcome = invoke_simple_event_listener_collecting_errors(
             scope,
-            event_type.label(),
-            &format!("simple event target {} listener", event_type.label()),
+            event_type,
+            &format!("simple event target {event_type} listener"),
             &listener,
             callback_target.into(),
             if listener.handler_slot.is_some() {
@@ -346,7 +354,7 @@ struct SimpleEventCallbackResult {
 #[allow(clippy::too_many_arguments)]
 fn invoke_simple_event_listener_collecting_errors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     callback_name: &str,
     listener: &SimpleObjectEventListenerSnapshot<'s>,
     callback_this: v8::Local<'s, v8::Value>,
@@ -393,7 +401,7 @@ fn simple_event_target_interface_name<'s>(
 #[allow(clippy::too_many_arguments)]
 fn invoke_simple_event_callback_with_invocation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     callback_name: &str,
     callback_target: v8::Local<'s, v8::Value>,
     relevant_context: v8::Local<'s, v8::Context>,

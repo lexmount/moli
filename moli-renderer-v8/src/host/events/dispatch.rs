@@ -6,7 +6,7 @@ impl EventPath<'_> {
         scope: &mut v8::PinScope<'s, '_>,
         host: *mut PageScriptHost,
         state: EventState<'s>,
-        event_type: Option<&str>,
+        event_type: Option<&EventType>,
     ) -> Result<PublicEventDispatchResult, String> {
         let node_dispatch = matches!(self.dispatch_target, EventTargetHandle::Node(_));
         let result = self.dispatch_inner(scope, host, state, event_type);
@@ -23,7 +23,7 @@ impl EventPath<'_> {
         scope: &mut v8::PinScope<'s, '_>,
         host: *mut PageScriptHost,
         state: EventState<'s>,
-        event_type: Option<&str>,
+        event_type: Option<&EventType>,
     ) -> Result<PublicEventDispatchResult, String> {
         unsafe { &*host }.debug_assert_not_in_structural_mutation("public event dispatch");
         if let EventTargetHandle::Node(node) = self.dispatch_target
@@ -43,7 +43,7 @@ impl EventPath<'_> {
         })?;
         normalize_public_event_record(scope, state, target_object.into(), event_type);
         // A listener may adopt the target before the keyboard default action.
-        let keyboard_document = if event_type == "keydown" {
+        let keyboard_document = if event_type.is_type("keydown") {
             self.dispatch_document(unsafe { &*host })
         } else {
             None

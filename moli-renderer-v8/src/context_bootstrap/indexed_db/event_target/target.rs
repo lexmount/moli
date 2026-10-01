@@ -1,5 +1,5 @@
 use super::*;
-use crate::event_listener_args::EventType;
+use crate::event_type::EventType;
 
 pub(crate) fn dispatch_indexed_db_event_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,

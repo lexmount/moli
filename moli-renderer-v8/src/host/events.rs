@@ -66,7 +66,7 @@ fn invoke_prepared_event_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
     invocation_target_in_shadow_tree: bool,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     callback_name: &str,
     callback: crate::native_bridge::PreparedEventCallback,
     target: EventTargetHandle,
@@ -497,7 +497,7 @@ fn invoke_listener_phase<'s>(
             tracing::info!(
                 target: "moli_cdp_nav_timing",
                 stage = "event_listener_batch_start",
-                event_type, ?target, ?filter, at_target,
+                event_type = %event_type, ?target, ?filter, at_target,
                 listener_count = ids.len(),
             );
         }
@@ -552,7 +552,7 @@ fn invoke_listener_phase<'s>(
                 host.release_event_callback(callback_id);
             }
 
-            if is_handler && target.is_window() && event_type == "beforeunload" {
+            if is_handler && target.is_window() && event_type.is_type("beforeunload") {
                 invoke_prepared_before_unload_event_handler(
                     scope,
                     host_ptr,
@@ -563,12 +563,12 @@ fn invoke_listener_phase<'s>(
                     prepared,
                     event,
                 );
-                if event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT) {
+                if state.flags(scope).immediate_propagation_stopped() {
                     return DispatchStatus::StopImmediate;
                 }
                 continue;
             }
-            let error_arguments = (is_handler && target.is_window() && event_type == "error")
+            let error_arguments = (is_handler && target.is_window() && event_type.is_type("error"))
                 .then(|| error_event_handler_arguments(scope, event))
                 .flatten();
             let arguments = [event.into()];
@@ -628,7 +628,7 @@ fn invoke_listener_phase<'s>(
                     target: "moli_cdp_nav_timing",
                     stage = if is_handler { "event_handler_property_invoked" } else { "event_listener_invoked" },
                     handler_name = name.as_str(),
-                    listener_id, event_type, ?target, ?filter, at_target, listener_index,
+                    listener_id, event_type = %event_type, ?target, ?filter, at_target, listener_index,
                     function_name = function_name.as_str(), script_id,
                     script_url = script_url.as_deref().unwrap_or(""),
                     line_number = line_number.map(u64::from),
@@ -742,7 +742,7 @@ pub(crate) fn report_event_callback_exception<'s>(
                 return;
             };
             Some(reporting_scope)
-        } else if event_type == "error" {
+        } else if event_type.is_type("error") {
             return;
         } else {
             None
@@ -750,7 +750,7 @@ pub(crate) fn report_event_callback_exception<'s>(
         let event = {
             let host = unsafe { &mut *host_ptr };
             host.child_browsing_context_window_wrapper(scope, handle)
-                .and_then(|window| event_listener_error_event_from_report(scope, window, report))
+                .and_then(|_| event_listener_error_event_from_report(scope, report))
         };
         if let Some(event) = event {
             dispatch_window_callback_exception(scope, host_ptr, Some((handle, event)), report);
@@ -860,9 +860,10 @@ fn stops_submit_or_reset_at_ancestor_form(
     host_ptr: *mut PageScriptHost,
     original_target: EventTargetHandle,
     current_target: EventTargetHandle,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
 ) -> bool {
-    if !matches!(event_type, "submit" | "reset") || current_target == original_target {
+    if !matches!(event_type.as_str(), Some("submit" | "reset")) || current_target == original_target
+    {
         return false;
     }
     let EventTargetHandle::Node(handle) = current_target else {
@@ -878,7 +879,7 @@ pub(crate) fn dispatch_host_event(
     host_ptr: *mut PageScriptHost,
     dispatch_target: EventTargetHandle,
     event_target: EventTargetHandle,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     bubbles: bool,
     cancelable: bool,
 ) -> std::result::Result<(), String> {
@@ -921,23 +922,23 @@ fn set_event_current_target(
 }
 
 /// Per-spec `(bubbles, cancelable)` defaults for host-dispatched events.
-pub(crate) fn host_event_defaults(event_type: &str) -> (bool, bool) {
-    match event_type {
+pub(crate) fn host_event_defaults(event_type: &(impl EventTypeKey + ?Sized)) -> (bool, bool) {
+    match event_type.as_str() {
         // Events that bubble per spec
-        "DOMContentLoaded" => (true, false),
-        "readystatechange" => (false, false),
-        "scroll" => (true, false),
-        "scrollend" => (true, false),
-        "visibilitychange" => (true, false),
+        Some("DOMContentLoaded") => (true, false),
+        Some("readystatechange") => (false, false),
+        Some("scroll") => (true, false),
+        Some("scrollend") => (true, false),
+        Some("visibilitychange") => (true, false),
         // Non-bubbling events (default)
-        "load" | "error" | "abort" | "unload" | "beforeunload" => (false, false),
+        Some("load" | "error" | "abort" | "unload" | "beforeunload") => (false, false),
         _ => (false, false),
     }
 }
 
 pub(crate) fn create_host_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     current_target: v8::Local<'s, v8::Value>,
     target: v8::Local<'s, v8::Value>,
     bubbles: bool,
@@ -956,13 +957,16 @@ pub(crate) fn create_host_event<'s>(
 
 fn construct_event_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     bubbles: bool,
     cancelable: bool,
 ) -> std::result::Result<v8::Local<'s, v8::Object>, String> {
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
-    construct_native_event(
+    let event_type = event_type
+        .to_v8(&scope)
+        .ok_or_else(|| "failed to allocate a host Event type".to_owned())?;
+    construct_native_event_with_type(
         &mut scope,
         event_type,
         EventInit {
@@ -1095,12 +1099,12 @@ fn normalize_public_event_record<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: EventState<'s>,
     default_target: v8::Local<'s, v8::Value>,
-    event_type: &str,
+    event_type: &EventType,
 ) {
     // Event Timing counts each eligible dispatch before any listener runs.
     // Public dispatchEvent() has already cleared trust, including on redispatch.
     let trusted = state.trusted(scope);
-    if trusted {
+    if trusted && let Some(event_type) = event_type.as_str() {
         crate::context_bootstrap::increment_performance_event_count(scope, state.event, event_type);
     }
     let target = state.get(scope, "target");

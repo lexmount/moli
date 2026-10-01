@@ -12,9 +12,9 @@ pub(crate) struct NativeEventDispatch<'event> {
     cancelable: bool,
 }
 
-impl NativeEventDispatch<'_> {
+impl NativeEventDispatch {
     pub(crate) fn event_type(&self) -> &str {
-        self.event_type
+        self.event_type.as_str_lossy()
     }
 }
 
@@ -120,7 +120,7 @@ impl DocumentRuntime {
             targets: &event.path,
             light_tree: None,
         }
-        .dispatch(scope, host_ptr, state, Some(event.event_type))
+        .dispatch(scope, host_ptr, state, Some(&event.event_type))
         .map(|_| ())
     }
 }

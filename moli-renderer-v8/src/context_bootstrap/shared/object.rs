@@ -1,7 +1,7 @@
 use super::*;
 pub(in crate::context_bootstrap) use crate::util::{
     array_contains_strict, array_push_value, get_own_static_property, get_private_value,
-    global_constructor_object, global_constructor_prototype, object_bool_property,
+    global_constructor_object, global_constructor_prototype,
     object_defined_string_property as object_string_property_defined, object_property_as_object,
     object_string_property, set_private_value,
 };

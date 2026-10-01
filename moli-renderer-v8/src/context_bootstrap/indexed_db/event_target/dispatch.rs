@@ -1,6 +1,6 @@
 use super::*;
 use crate::context_bootstrap::{dispatch_simple_event_target_event_with_ancestors, events};
-use crate::event_listener_args::EventTypeKey;
+use crate::event_type::EventTypeKey;
 
 pub(in crate::context_bootstrap::indexed_db) struct IdbEventDispatchResult {
     pub(in crate::context_bootstrap::indexed_db) uncanceled: bool,
