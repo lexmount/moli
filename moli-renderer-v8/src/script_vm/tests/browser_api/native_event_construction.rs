@@ -150,6 +150,28 @@ fn native_event_producers_bypass_author_constructors_dictionaries_and_indexed_se
 
 #[tokio::test]
 async fn native_ui_events_use_target_document_window_and_leave_synthetic_views_unchanged() {
+    let mut vm = native_ui_test_vm().await;
+    assert_eq!(
+        vm.eval(include_str!("native_ui_view.js")).unwrap(),
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults)").unwrap()
+    );
+}
+
+#[tokio::test]
+async fn native_activation_events_follow_target_documents_across_realms_and_adoption() {
+    let mut vm = native_ui_test_vm().await;
+    assert_eq!(
+        vm.eval(include_str!("native_activation_realms.js"))
+            .unwrap(),
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults)").unwrap()
+    );
+}
+
+async fn native_ui_test_vm() -> crate::runtime::PageVmTaskExecutorTestHarness {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
         "https://native-ui-target-window.test/",
@@ -178,12 +200,7 @@ async fn native_ui_events_use_target_document_window_and_leave_synthetic_views_u
     vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
         .await
         .unwrap();
-    assert_eq!(
-        vm.eval(include_str!("native_ui_view.js")).unwrap(),
-        "true",
-        "{}",
-        vm.eval("JSON.stringify(__uiEventResults)").unwrap()
-    );
+    vm
 }
 
 #[cfg(feature = "devtools")]
