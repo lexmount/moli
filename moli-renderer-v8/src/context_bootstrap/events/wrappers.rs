@@ -55,10 +55,10 @@ impl AttributeProjection {
         match self {
             Self::Value => Some(value),
             Self::Target => Some(match v8::Local::<v8::Object>::try_from(value) {
-                Ok(target) => crate::context_bootstrap::shared_event_targets::target_in_realm(
-                    scope, target, context,
-                )
-                .into(),
+                Ok(target) => {
+                    crate::context_bootstrap::event_worlds::target_in_realm(scope, target, context)
+                        .map(Into::into)?
+                }
                 Err(_) => value,
             }),
             Self::PlatformObject => {
