@@ -73,8 +73,8 @@ fn dispatch_public_event_result<'s>(
     target: DomHandle,
     event: v8::Local<'s, v8::Object>,
 ) -> std::result::Result<PublicEventDispatchResult, String> {
-    if crate::web_api_interfaces::InputEvent::is_instance(scope, event) {
-        // The editing command can run in a different Window from its target.
+    if crate::web_api_interfaces::UIEvent::is_instance(scope, event) {
+        // The UI event producer can run in a different Window from its target.
         let view = unsafe { &*runtime_ptr }
             .dom_host()
             .owner_document_handle(target)
@@ -89,7 +89,7 @@ fn dispatch_public_event_result<'s>(
             .unwrap_or_else(|| v8::null(scope).into());
         let backing = crate::context_bootstrap::event_backing(scope, event);
         if backing.create_data_property(scope, v8str(scope, "view").into(), view) != Some(true) {
-            return Err("failed to initialize native InputEvent view".to_owned());
+            return Err("failed to initialize native UIEvent view".to_owned());
         }
     }
     unsafe { &mut *runtime_ptr }.dispatch_public_event_best_effort(
