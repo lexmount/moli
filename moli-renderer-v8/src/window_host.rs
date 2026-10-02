@@ -1580,6 +1580,16 @@ fn mouse_event_relative_getter<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     }
+    if matches!(coordinate, MouseRelativeCoordinate::OffsetX | MouseRelativeCoordinate::OffsetY)
+        && crate::context_bootstrap::event_internal_bool_flag(
+            scope,
+            receiver,
+            crate::context_bootstrap::EVENT_MOUSE_POSITIONLESS_SLOT,
+        )
+    {
+        rv.set_double(0.0);
+        return;
+    }
     if let Some(value) = mouse_event_relative_coordinates(scope, receiver)
         .and_then(|coordinates| coordinates.get_index(scope, coordinate as u32))
         .and_then(|value| value.number_value(scope))
