@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use super::super::NativeDom;
 use super::super::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
 use super::super::node::{NativeNodeId, NodeData};
+use super::super::{DomStringValue, NativeDom};
 use html5ever::{LocalName, Namespace, Prefix};
 
 #[derive(Debug, Clone)]
@@ -166,12 +166,14 @@ impl Attribute {
     }
 }
 
+// HTML's "get HTML-aware text content" shares the same whitespace
+// folding for options and optgroup legends, but only the latter includes alt.
 pub(super) fn html_aware_text_content(
     dom: &NativeDom,
     handle: NativeNodeId,
-    include_alt: bool,
-) -> String {
-    let mut out = String::new();
+    include_alt_text: bool,
+) -> DomStringValue {
+    let mut out = Vec::new();
     let mut pending_space = false;
     let mut stack = vec![handle];
     while let Some(handle) = stack.pop() {
@@ -180,10 +182,10 @@ pub(super) fn html_aware_text_content(
         };
         match node.data() {
             NodeData::Text(text) => {
-                append_normalized_text(text.data(), &mut out, &mut pending_space)
+                append_normalized_text(text.value(), &mut out, &mut pending_space)
             }
             NodeData::CDataSection(cdata) => {
-                append_normalized_text(cdata.data(), &mut out, &mut pending_space)
+                append_normalized_text(cdata.value(), &mut out, &mut pending_space)
             }
             NodeData::Element(element)
                 if element.local_name() == "script"
@@ -192,8 +194,8 @@ pub(super) fn html_aware_text_content(
                         "http://www.w3.org/1999/xhtml" | "http://www.w3.org/2000/svg"
                     ) => {}
             NodeData::Element(element) if element.is_html_element("img") => {
-                if include_alt && let Some(alt) = element.attribute("alt") {
-                    append_normalized_text(alt, &mut out, &mut pending_space);
+                if include_alt_text && let Some(alt) = element.attribute_ns_dom_string("", "alt") {
+                    append_normalized_text(&alt, &mut out, &mut pending_space);
                 }
             }
             NodeData::Document(_) | NodeData::Element(_) | NodeData::DocumentFragment(_) => {
@@ -204,24 +206,20 @@ pub(super) fn html_aware_text_content(
             | NodeData::DocumentType(_) => {}
         }
     }
-    out
+    DomStringValue::from_utf16(&out)
 }
 
-fn append_normalized_text(text: &str, out: &mut String, pending_space: &mut bool) {
-    for (index, word) in text
-        .split(|character: char| character.is_ascii_whitespace())
-        .enumerate()
-    {
-        if index != 0 && !out.is_empty() {
-            *pending_space = true;
+fn append_normalized_text(text: &DomStringValue, out: &mut Vec<u16>, pending_space: &mut bool) {
+    for &unit in text.utf16_units().iter() {
+        if matches!(unit, 0x09 | 0x0a | 0x0c | 0x0d | 0x20) {
+            *pending_space = !out.is_empty();
+        } else {
+            if *pending_space {
+                out.push(0x20);
+                *pending_space = false;
+            }
+            out.push(unit);
         }
-        if word.is_empty() {
-            continue;
-        }
-        if std::mem::take(pending_space) {
-            out.push(' ');
-        }
-        out.push_str(word);
     }
 }
 
