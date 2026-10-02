@@ -61,6 +61,7 @@ fn mouse_clicks_and_contextmenu_use_pointer_event_defaults() {
             ["click", "PointerEvent", true, "mouse", 1, 0, 1, true],
             ["auxclick", "PointerEvent", true, "mouse", 1, 1, 1, true],
             ["contextmenu", "PointerEvent", true, "mouse", 1, 2, 0, true],
+            ["auxclick", "PointerEvent", true, "mouse", 1, 2, 1, true],
         ]),
     );
 }
@@ -100,6 +101,7 @@ fn pen_clicks_keep_pointer_identity_but_reset_device_properties() {
             ["dblclick", "MouseEvent", true, null, null, 0, 2, true],
             ["auxclick", "PointerEvent", true, "pen", 23, 1, 2, true],
             ["contextmenu", "PointerEvent", true, "pen", 31, 2, 0, true],
+            ["auxclick", "PointerEvent", true, "pen", 31, 2, 2, true],
         ]),
     );
 }

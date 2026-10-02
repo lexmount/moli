@@ -322,6 +322,10 @@ pub(crate) fn perform_auxiliary_link_default_action(
     modifiers: u8,
     pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
 ) -> Option<RendererPendingDownloadActivation> {
+    // All non-primary buttons dispatch auxclick. Only the middle button follows a link.
+    if button != 1 {
+        return None;
+    }
     let handle = hyperlink_activation_default_action_handle(unsafe { &*runtime_ptr }, target)?;
     anchor_click_default_action(
         scope,

@@ -28,7 +28,7 @@ pub(crate) use devtools::{
 use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
 pub(crate) use moli_webapi::events::subclasses::InputEventCoordinates;
 use moli_webapi::events::subclasses::{
-    MouseEventInit, PointerEventProperties, construct_native_pointer_click,
+    MouseEventInit, PointerEventProperties, construct_native_activation_pointer_event,
 };
 use moli_webapi::events::{construct_native_event, init::EventInit, state::mark_event_trusted};
 
@@ -576,7 +576,13 @@ pub(in crate::native_bridge::element) fn construct_click_event<'s>(
         } => (pointer_id, pointer_type, false),
         ClickEventSource::UserAgent | ClickEventSource::Script => (-1, "", true),
     };
-    let event = construct_native_pointer_click(scope, event_type, init, pointer_id, pointer_type)?;
+    let event = construct_native_activation_pointer_event(
+        scope,
+        event_type,
+        init,
+        pointer_id,
+        pointer_type,
+    )?;
     if positionless {
         moli_webapi::events::state::set_event_internal_flag(
             scope,
