@@ -8,7 +8,6 @@ use super::super::node::{node_is_element, node_runtime_and_handle_from_object_or
 use super::{
     remove_live_element_attribute_appending_to_current_reaction_queue,
     set_live_element_attribute_appending_to_current_reaction_queue,
-    set_live_element_attribute_utf16_units_appending_to_current_reaction_queue,
 };
 
 macro_rules! impl_reflection_callback_data {
@@ -1252,14 +1251,18 @@ pub(super) fn set_reflected_attribute_utf16(
 ) {
     let value = string_from_utf16_units_lossy(&units);
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let _ = set_live_element_attribute_utf16_units_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            name,
-            &value,
-            units,
-        );
+        let _ = unsafe { &mut *runtime_ptr }
+            .set_attribute_ns_utf16_units_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                handle,
+                None,
+                None,
+                name,
+                name,
+                &value,
+                units,
+            );
     });
 }
 
