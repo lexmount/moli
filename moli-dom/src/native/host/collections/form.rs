@@ -1,5 +1,6 @@
 use super::*;
 use crate::forms::{ButtonTypeState, InputType};
+use crate::native::DomStringValue;
 
 impl DomHost {
     // Only connected candidates participate in invalidation. Registration can
@@ -49,6 +50,10 @@ impl DomHost {
 
     pub fn option_value(&self, handle: DomHandle) -> Option<String> {
         self.dom.option_value(handle)
+    }
+
+    pub fn option_value_dom_string(&self, handle: DomHandle) -> Option<DomStringValue> {
+        self.dom.option_value_dom_string(handle)
     }
 
     pub fn input_datalist_handle(&self, handle: DomHandle) -> Option<DomHandle> {

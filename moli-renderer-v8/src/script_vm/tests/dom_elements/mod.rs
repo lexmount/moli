@@ -13,6 +13,7 @@ mod focus;
 mod form_data_brands;
 mod live_document;
 mod mathml_anchor;
+mod option_select_values;
 mod text_control_values;
 mod text_controls;
 #[cfg(feature = "devtools")]
