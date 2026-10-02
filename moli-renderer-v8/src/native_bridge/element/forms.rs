@@ -31,7 +31,8 @@ use super::{
     dispatch_public_event, element_has_attribute, html_element_getter_receiver,
     html_element_setter_receiver, node_direct_text_content, parse_non_negative_dimension,
     reflected_element_attribute_handle, set_attribute_property_on_object_or_detached,
-    set_reflected_attribute, set_reflected_boolean_attribute,
+    set_dom_string_attribute_property_on_object, set_reflected_attribute,
+    set_reflected_boolean_attribute, set_usv_string_attribute_property_on_object,
 };
 use std::str::FromStr;
 
@@ -67,26 +68,6 @@ pub(in crate::native_bridge::element) fn form_dom_string_property_value<'s>(
         &options,
     ) {
         Ok(value) => Some(value.0),
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            None
-        }
-    }
-}
-
-fn form_dom_string_property_utf16_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-    owner: &'static str,
-    member: &'static str,
-) -> Option<crate::dom::native::DomStringValue> {
-    use crate::dom::native::DomStringValue;
-    match webidl::convert::<webidl::DomString16>(
-        scope,
-        value,
-        webidl::Context::member(owner, member),
-    ) {
-        Ok(value) => Some(DomStringValue::from_utf16(&value.0)),
         Err(error) => {
             webidl::throw_error(scope, &error);
             None

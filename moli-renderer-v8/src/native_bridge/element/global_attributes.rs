@@ -19,7 +19,8 @@ use super::super::{
 use super::reflection::{
     DomStringReflection, ElementReflectionInterface, NullToEmptyDomStringReflection,
     UnsignedLongReflection, UsvStringReflection, element_reflection_receiver_or_throw,
-    remove_reflected_attribute,
+    property_dom_string_utf16_value, remove_reflected_attribute, set_reflected_attribute_utf16,
+    usv_string_attribute_property_getter_from_object_or_detached,
 };
 use super::{
     attribute_property_getter_from_object_or_detached,
@@ -252,13 +253,19 @@ pub(in crate::native_bridge) fn dom_string_reflection_setter_function<'s>(
                 descriptor.interface,
                 descriptor.member,
                 local_name,
-            ) && let Some(value) = property_dom_string_value(
+            ) && let Some(units) = property_dom_string_utf16_value(
                 scope,
                 args.get(0),
                 descriptor.interface,
                 descriptor.member,
             ) {
-                set_reflected_attribute(scope, runtime_ptr, handle, descriptor.attribute, &value);
+                set_reflected_attribute_utf16(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    descriptor.attribute,
+                    units,
+                );
             }
         } else {
             set_html_dom_string_attribute_for_receiver(
@@ -291,6 +298,23 @@ pub(in crate::native_bridge) fn usv_string_reflection_setter_function<'s>(
         );
     }
     rv.set_undefined();
+}
+
+pub(in crate::native_bridge) fn usv_string_reflection_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some(descriptor) = UsvStringReflection::descriptor_from_callback_data(scope, args.data())
+    else {
+        return;
+    };
+    usv_string_attribute_property_getter_from_object_or_detached(
+        scope,
+        args.this(),
+        descriptor.attribute,
+        rv,
+    );
 }
 
 pub(in crate::native_bridge) fn html_as_getter_function<'s>(
@@ -678,14 +702,6 @@ pub(in crate::native_bridge) fn html_download_getter_function<'s>(
     html_dom_string_attribute_getter(scope, args, "download", rv);
 }
 
-pub(in crate::native_bridge) fn html_ping_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    html_dom_string_attribute_getter(scope, args, "ping", rv);
-}
-
 pub(in crate::native_bridge) fn html_hreflang_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1033,7 +1049,7 @@ pub(super) fn set_dom_string_treat_null_as_empty_on_object<'s>(
     let options = webidl::StringOptions {
         treat_null_as_empty_string: true,
     };
-    let value = match webidl::convert_with_options::<webidl::DomString>(
+    let units = match webidl::convert_with_options::<webidl::DomString16>(
         scope,
         value,
         webidl::Context::member(owner, property),
@@ -1045,7 +1061,7 @@ pub(super) fn set_dom_string_treat_null_as_empty_on_object<'s>(
             return;
         }
     };
-    set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value);
+    set_reflected_attribute_utf16(scope, runtime_ptr, handle, attribute, units);
 }
 
 pub(in crate::native_bridge) fn null_to_empty_dom_string_reflection_getter_function<'s>(
@@ -1536,10 +1552,10 @@ fn set_html_target_for_receiver<'s>(
     else {
         return;
     };
-    let Some(value) = property_dom_string_value(scope, value, owner, "target") else {
+    let Some(units) = property_dom_string_utf16_value(scope, value, owner, "target") else {
         return;
     };
-    set_reflected_attribute(scope, runtime_ptr, handle, "target", &value);
+    set_reflected_attribute_utf16(scope, runtime_ptr, handle, "target", units);
 }
 
 pub(in crate::native_bridge) fn anchor_target_setter_function<'s>(

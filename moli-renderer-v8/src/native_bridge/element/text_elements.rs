@@ -113,9 +113,9 @@ pub(super) struct HtmlAnchorElementPrototypeDeclaration {
     href_translate: (),
     #[webapi(
         accessor_property,
-        getter = html_ping_getter_function,
+        getter = usv_string_reflection_getter_function,
         setter = usv_string_reflection_setter_function,
-        setter_data = UsvStringReflection::AnchorPing
+        data = UsvStringReflection::AnchorPing
     )]
     ping: (),
     #[webapi(

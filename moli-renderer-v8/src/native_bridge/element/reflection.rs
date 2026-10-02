@@ -1,6 +1,6 @@
 use crate::custom_elements;
 use crate::document_runtime::DomHandle;
-use crate::util::{string_from_utf16_units_lossy, v8_string, v8_value_to_dom_string_u16};
+use crate::util::{string_from_utf16_units_lossy, v8_string, v8_string_from_utf16_units};
 use crate::webidl;
 pub(super) use crate::webidl::dom_string_property_value as property_dom_string_value;
 
@@ -1072,12 +1072,14 @@ pub(super) enum UsvStringReflection {
     AreaPing,
     FrameLongDesc,
     IframeLongDesc,
+    ImageSrcset,
     LinkImageSrcset,
     ModCite,
     ObjectCodeBase,
     ObjectData,
     SvgAnchorPing,
     QuoteCite,
+    SourceSrcset,
     Count,
 }
 
@@ -1097,6 +1099,10 @@ const USV_STRING_REFLECTION_DESCRIPTORS: &[(UsvStringReflection, ReflectedAttrib
     (
         UsvStringReflection::IframeLongDesc,
         ReflectedAttributeDescriptor::new("HTMLIFrameElement", "longdesc", "longDesc"),
+    ),
+    (
+        UsvStringReflection::ImageSrcset,
+        ReflectedAttributeDescriptor::new("HTMLImageElement", "srcset", "srcset"),
     ),
     (
         UsvStringReflection::LinkImageSrcset,
@@ -1121,6 +1127,10 @@ const USV_STRING_REFLECTION_DESCRIPTORS: &[(UsvStringReflection, ReflectedAttrib
     (
         UsvStringReflection::QuoteCite,
         ReflectedAttributeDescriptor::new("HTMLQuoteElement", "cite", "cite"),
+    ),
+    (
+        UsvStringReflection::SourceSrcset,
+        ReflectedAttributeDescriptor::new("HTMLSourceElement", "srcset", "srcset"),
     ),
 ];
 
@@ -1431,21 +1441,21 @@ pub(in crate::native_bridge) fn set_reflected_attribute(
     mutate_reflected_attribute(scope, runtime_ptr, handle, name, Some(value));
 }
 
-fn set_reflected_attribute_utf16_units(
+pub(super) fn set_reflected_attribute_utf16(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut super::super::PageScriptHost,
     handle: DomHandle,
     name: &str,
-    value: &str,
     units: Vec<u16>,
 ) {
+    let value = string_from_utf16_units_lossy(&units);
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         let _ = set_live_element_attribute_utf16_units_appending_to_current_reaction_queue(
             scope,
             runtime_ptr,
             handle,
             name,
-            value,
+            &value,
             units,
         );
     });
@@ -1545,11 +1555,10 @@ pub(super) fn set_usv_string_attribute_property_on_object<'s>(
     owner: &'static str,
     property: &'static str,
 ) {
-    let Some(value) = property_usv_string_value(scope, value, owner, property) else {
+    let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, object) else {
         return;
     };
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
+    let Some(value) = property_usv_string_value(scope, value, owner, property) else {
         return;
     };
     set_reflected_attribute(scope, runtime_ptr, handle, name, &value);
@@ -1566,10 +1575,10 @@ pub(super) fn set_dom_string_attribute_property_on_object<'s>(
     let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, object) else {
         return;
     };
-    let Some(value) = property_dom_string_value(scope, value, owner, property) else {
+    let Some(units) = property_dom_string_utf16_value(scope, value, owner, property) else {
         return;
     };
-    set_reflected_attribute(scope, runtime_ptr, handle, name, &value);
+    set_reflected_attribute_utf16(scope, runtime_ptr, handle, name, units);
 }
 
 pub(super) fn set_nullable_dom_string_attribute_property_on_object<'s>(
@@ -1587,10 +1596,10 @@ pub(super) fn set_nullable_dom_string_attribute_property_on_object<'s>(
         remove_reflected_attribute(scope, runtime_ptr, handle, name);
         return;
     }
-    let Some(value) = property_dom_string_value(scope, value, owner, property) else {
+    let Some(units) = property_dom_string_utf16_value(scope, value, owner, property) else {
         return;
     };
-    set_reflected_attribute(scope, runtime_ptr, handle, name, &value);
+    set_reflected_attribute_utf16(scope, runtime_ptr, handle, name, units);
 }
 
 pub(super) fn return_reflected_string<'s>(
@@ -1601,35 +1610,23 @@ pub(super) fn return_reflected_string<'s>(
     missing: Option<&str>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let value = runtime
+    let element = runtime
         .dom_host()
         .node(handle)
-        .and_then(|node| node.as_element())
-        .and_then(|element| element.attribute(name))
-        .or(missing);
-    if let Some(value) = value.and_then(|value| v8_string(scope, value)) {
+        .and_then(|node| node.as_element());
+    let value = if let Some(units) = element.and_then(|el| el.attribute_ns_utf16_units("", name)) {
+        v8_string_from_utf16_units(scope, units)
+    } else {
+        element
+            .and_then(|el| el.attribute(name))
+            .or(missing)
+            .and_then(|value| v8_string(scope, value))
+    };
+    if let Some(value) = value {
         rv.set(value.into());
     } else {
         rv.set_null();
     }
-}
-
-pub(super) fn set_dom_string_attribute_property_utf16_on_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    name: &str,
-    value: v8::Local<'s, v8::Value>,
-) {
-    let Some(units) = v8_value_to_dom_string_u16(scope, value, false) else {
-        return;
-    };
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
-        return;
-    };
-    let units = units.into_vec();
-    let value = string_from_utf16_units_lossy(&units);
-    set_reflected_attribute_utf16_units(scope, runtime_ptr, handle, name, &value, units);
 }
 
 pub(super) fn attribute_property_getter_from_object_or_detached<'s>(
@@ -1642,6 +1639,26 @@ pub(super) fn attribute_property_getter_from_object_or_detached<'s>(
         return;
     };
     return_reflected_string(scope, unsafe { &*runtime_ptr }, handle, name, Some(""), rv);
+}
+
+pub(super) fn usv_string_attribute_property_getter_from_object_or_detached<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    name: &str,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, object) else {
+        return;
+    };
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute(handle, name)
+        .unwrap_or_default();
+    let Some(value) = v8_string(scope, &value) else {
+        rv.set_null();
+        return;
+    };
+    rv.set(value.into());
 }
 
 pub(super) fn nullable_attribute_property_getter_from_object_or_detached<'s>(
@@ -1677,6 +1694,25 @@ pub(super) fn property_string_value(
     value: v8::Local<'_, v8::Value>,
 ) -> Option<String> {
     Some(value.to_string(scope)?.to_rust_string_lossy(scope))
+}
+
+pub(super) fn property_dom_string_utf16_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    owner: &'static str,
+    property: &'static str,
+) -> Option<Vec<u16>> {
+    match webidl::convert::<webidl::DomString16>(
+        scope,
+        value,
+        webidl::Context::member(owner, property),
+    ) {
+        Ok(value) => Some(value.0),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            None
+        }
+    }
 }
 
 pub(super) fn property_usv_string_value<'s>(

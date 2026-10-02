@@ -304,10 +304,9 @@ pub(crate) use events::{TouchEventPoint, construct_touch_event_with_points};
 pub(crate) use events::{construct_drag_event_with_related_target, construct_pointer_event};
 #[cfg(feature = "devtools")]
 pub(crate) use events::{
-    construct_drop_input_event,
-    construct_mouse_event_for_target, construct_mouse_event_with_detail_for_target,
-    construct_mouse_event_with_related_target_for_target,
-    construct_wheel_event_for_target,
+    construct_drop_input_event, construct_mouse_event_for_target,
+    construct_mouse_event_with_detail_for_target,
+    construct_mouse_event_with_related_target_for_target, construct_wheel_event_for_target,
 };
 pub(crate) use events::{construct_element_focus_event, construct_window_focus_event};
 #[cfg(feature = "devtools")]
@@ -502,14 +501,14 @@ pub(super) use global_attributes::{
     html_margin_height_getter_function, html_margin_width_getter_function,
     html_media_getter_function, html_name_getter_function, html_name_setter_function,
     html_no_href_getter_function, html_no_resize_getter_function, html_no_resize_setter_function,
-    html_no_shade_getter_function, html_no_shade_setter_function, html_ping_getter_function,
-    html_rel_getter_function, html_rel_setter_function, html_scrolling_getter_function,
-    html_shape_getter_function, html_size_getter_function, html_sizes_getter_function,
-    html_true_speed_getter_function, html_true_speed_setter_function, html_type_getter_function,
-    html_use_map_getter_function, html_value_getter_function, html_value_type_getter_function,
-    html_version_getter_function, html_vspace_getter_function, html_width_getter_function,
-    image_decoding_setter_function, image_long_desc_setter_function, image_lowsrc_setter_function,
-    link_target_getter_function, link_target_setter_function, node_access_key_getter_function,
+    html_no_shade_getter_function, html_no_shade_setter_function, html_rel_getter_function,
+    html_rel_setter_function, html_scrolling_getter_function, html_shape_getter_function,
+    html_size_getter_function, html_sizes_getter_function, html_true_speed_getter_function,
+    html_true_speed_setter_function, html_type_getter_function, html_use_map_getter_function,
+    html_value_getter_function, html_value_type_getter_function, html_version_getter_function,
+    html_vspace_getter_function, html_width_getter_function, image_decoding_setter_function,
+    image_long_desc_setter_function, image_lowsrc_setter_function, link_target_getter_function,
+    link_target_setter_function, node_access_key_getter_function,
     node_access_key_label_getter_function, node_access_key_setter_function,
     node_allow_fullscreen_getter_function, node_allow_fullscreen_setter_function,
     node_autocapitalize_getter_function, node_autocapitalize_setter_function,
@@ -540,7 +539,7 @@ pub(super) use global_attributes::{
     table_cell_no_wrap_getter_function, table_cell_no_wrap_setter_function,
     table_cell_scope_getter_function, table_ch_getter_function, table_ch_off_getter_function,
     table_v_align_getter_function, unsigned_long_reflection_setter_function,
-    usv_string_reflection_setter_function,
+    usv_string_reflection_getter_function, usv_string_reflection_setter_function,
 };
 use html_elements::{
     body_background_getter_function, body_background_setter_function, li_value_getter_function,
@@ -647,7 +646,7 @@ use reflection::{
     property_dom_string_value, property_string_value, property_usv_string_value,
     remove_reflected_attribute, set_attribute_property_on_object_or_detached,
     set_boolean_attribute_property_on_object_or_detached,
-    set_dom_string_attribute_property_on_object, set_dom_string_attribute_property_utf16_on_object,
+    set_dom_string_attribute_property_on_object,
     set_nullable_dom_string_attribute_property_on_object, set_reflected_boolean_attribute,
     set_usv_string_attribute_property_on_object,
 };
@@ -1181,7 +1180,14 @@ fn element_id_setter_function<'s>(
     if element_setter_receiver(scope, args.this(), "id").is_none() {
         return;
     }
-    set_dom_string_attribute_property_utf16_on_object(scope, args.this(), "id", args.get(0));
+    set_dom_string_attribute_property_on_object(
+        scope,
+        args.this(),
+        "id",
+        args.get(0),
+        "Element",
+        "id",
+    );
     rv.set_undefined();
 }
 
