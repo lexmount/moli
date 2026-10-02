@@ -33,7 +33,7 @@ pub(in crate::native_bridge) fn form_action_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_usv_string_attribute_property_on_object(
         scope,
         args.this(),
         "action",
@@ -57,7 +57,7 @@ pub(in crate::native_bridge) fn form_accept_charset_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "accept-charset",
@@ -97,7 +97,7 @@ pub(in crate::native_bridge) fn form_autocomplete_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "autocomplete",
@@ -136,7 +136,7 @@ pub(in crate::native_bridge) fn form_enctype_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "enctype",
@@ -160,7 +160,7 @@ pub(in crate::native_bridge) fn form_encoding_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "enctype",
@@ -534,7 +534,7 @@ pub(in crate::native_bridge) fn form_name_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "name",
@@ -553,14 +553,13 @@ pub(in crate::native_bridge) fn form_target_getter_function<'s>(
     let Some((runtime_ptr, handle)) =
         html_element_getter_receiver(scope, args.this(), "HTMLFormElement", "target", "form")
     else {
-        rv.set_empty_string();
         return;
     };
-    let value = (unsafe { &*runtime_ptr })
+    let units = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "target")
+        .get_attribute_ns_utf16_units(handle, None, "target")
         .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = v8_string_from_utf16_units(scope, &units) else {
         rv.set_null();
         return;
     };
@@ -583,19 +582,19 @@ pub(in crate::native_bridge) fn form_target_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) =
-        html_element_setter_receiver(scope, args.this(), "HTMLFormElement", "target", "form")
-    else {
-        rv.set_undefined();
+    if html_element_setter_receiver(scope, args.this(), "HTMLFormElement", "target", "form")
+        .is_none()
+    {
         return;
-    };
-    let Some(value) =
-        form_dom_string_property_value(scope, args.get(0), "HTMLFormElement", "target", false)
-    else {
-        rv.set_undefined();
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, "target", &value);
+    }
+    set_dom_string_attribute_property_on_object(
+        scope,
+        args.this(),
+        "target",
+        args.get(0),
+        "HTMLFormElement",
+        "target",
+    );
     rv.set_undefined();
 }
 
