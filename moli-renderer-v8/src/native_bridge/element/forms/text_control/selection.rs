@@ -14,7 +14,7 @@ use crate::native_bridge::element::{
 use crate::util::{
     utf16_next_scalar_boundary, utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after,
 };
-use crate::util::{utf16_replace_units_range_lossy, utf16_units, v8str};
+use crate::util::{utf16_units, v8str};
 use crate::webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -30,8 +30,8 @@ struct TextControlSetSelectionRangeArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "setRangeText")]
 struct TextControlSetRangeTextArgs {
-    #[webidl(required)]
-    replacement: String,
+    #[webidl(required, converter = "raw")]
+    replacement: webidl::DomString16,
     start: Option<u32>,
     end: Option<u32>,
     selection_mode: Option<String>,
@@ -313,8 +313,8 @@ fn replace_text_control_selection_with_events(
     {
         return false;
     }
-    let value = text_control_value(runtime, handle);
-    let value_units = utf16_units(&value);
+    let value = text_control_value_dom_string(runtime, handle);
+    let value_units = value.utf16_units();
     let (start, end) = runtime
         .text_control_selection(handle)
         .map(|selection| {
@@ -381,12 +381,8 @@ fn replace_text_control_selection_with_events(
         // empty scripted input insertion must not turn those into an input event.
         return true;
     }
-    let next_value = utf16_replace_units_range_lossy(
-        &value_units,
-        start,
-        end.saturating_sub(start),
-        &replacement_units,
-    );
+    let next_value =
+        value.replace_utf16_range(start, end.saturating_sub(start), &replacement_units);
 
     let runtime = unsafe { &mut *runtime_ptr };
     let changed = runtime.set_input_value_from_user_edit(handle, &next_value);
@@ -413,13 +409,14 @@ fn replace_text_control_selection_with_events(
                 | TextEditInputType::InsertCompositionText
                 | TextEditInputType::InsertFromViewportPaste
         )
+        && let (Some(before), Some(after)) = (value.as_str(), next_value.as_str())
     {
         crate::context_bootstrap::viewport_edit::ControlHistory::record(
             runtime,
             handle,
-            value,
+            before.to_owned(),
             start..end,
-            next_value,
+            after.to_owned(),
             caret as usize,
         );
     }
@@ -754,8 +751,8 @@ pub(in crate::native_bridge) fn text_control_set_range_text_callback<'s>(
         return;
     }
 
-    let value = text_control_value(runtime, handle);
-    let value_units = utf16_units(&value);
+    let value = text_control_value_dom_string(runtime, handle);
+    let value_units = value.utf16_units();
     let value_len = value_units.len() as u32;
     let (current_start, current_end) = current_selection_or_end(runtime, handle, value_len);
     let start = parsed.start.unwrap_or(current_start);
@@ -773,10 +770,9 @@ pub(in crate::native_bridge) fn text_control_set_range_text_callback<'s>(
     let start = start.min(value_len);
     let end = end.min(value_len);
 
-    let replacement_units = utf16_units(&parsed.replacement);
+    let replacement_units = parsed.replacement.0;
     let replacement_len = replacement_units.len() as u32;
-    let next_value = utf16_replace_units_range_lossy(
-        &value_units,
+    let next_value = value.replace_utf16_range(
         start as usize,
         end.saturating_sub(start) as usize,
         &replacement_units,
@@ -790,7 +786,7 @@ pub(in crate::native_bridge) fn text_control_set_range_text_callback<'s>(
 
     let runtime = unsafe { &mut *runtime_ptr };
     let _ = runtime.set_input_value(handle, &next_value);
-    let value_changed = text_control_value(runtime, handle) != value;
+    let value_changed = text_control_value_dom_string(runtime, handle) != value;
     let replacement_end = start + replacement_len;
     let (next_start, next_end) = match mode {
         "select" => (start, replacement_end),
