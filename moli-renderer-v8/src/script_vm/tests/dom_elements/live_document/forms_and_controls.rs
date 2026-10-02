@@ -1522,7 +1522,7 @@ fn input_popover_target_tracks_explicit_references_and_content_attributes() {
   input.popoverTargetElement = null;
   check(!input.hasAttribute("popovertarget") && input.popoverTargetElement === null, "null removes attribute");
   for (const control of [input, document.createElement("button")]) {
-    for (const value of [null, undefined, "ShOw", "HiDe", "unknown", "\ud83d\udcda"]) {
+    for (const value of [null, undefined, "ShOw", "HiDe", "unknown", "\ud83d\udcda", "\ud800"]) {
       control.popoverTargetAction = value;
       check(control.getAttribute("popovertargetaction") === String(value), "preserve DOMString");
       const expected = value === "ShOw" ? "show" : value === "HiDe" ? "hide" : "toggle";

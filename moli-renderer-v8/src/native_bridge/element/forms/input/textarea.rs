@@ -29,15 +29,17 @@ fn set_textarea_dom_string_attribute_on_receiver<'s>(
     value: v8::Local<'s, v8::Value>,
     property: &'static str,
 ) {
-    let Some((runtime_ptr, handle)) = textarea_setter_receiver(scope, receiver, property) else {
+    if textarea_setter_receiver(scope, receiver, property).is_none() {
         return;
-    };
-    let Some(value) =
-        form_dom_string_property_value(scope, value, "HTMLTextAreaElement", property, false)
-    else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value);
+    }
+    set_dom_string_attribute_property_on_object(
+        scope,
+        receiver,
+        attribute,
+        value,
+        "HTMLTextAreaElement",
+        property,
+    );
 }
 
 fn textarea_boolean_attribute_getter<'s>(

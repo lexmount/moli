@@ -45,15 +45,17 @@ fn set_input_dom_string_attribute_on_receiver<'s>(
     value: v8::Local<'s, v8::Value>,
     property: &'static str,
 ) {
-    let Some((runtime_ptr, handle)) = input_setter_receiver(scope, object, property) else {
+    if input_setter_receiver(scope, object, property).is_none() {
         return;
-    };
-    let Some(value) =
-        form_dom_string_property_value(scope, value, "HTMLInputElement", property, false)
-    else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value);
+    }
+    set_dom_string_attribute_property_on_object(
+        scope,
+        object,
+        attribute,
+        value,
+        "HTMLInputElement",
+        property,
+    );
 }
 
 fn input_boolean_attribute_getter<'s>(

@@ -33,7 +33,7 @@ pub(in crate::native_bridge) fn form_action_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_dom_string_attribute_property_on_object(
+    set_usv_string_attribute_property_on_object(
         scope,
         args.this(),
         "action",
