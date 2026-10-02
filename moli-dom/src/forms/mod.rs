@@ -7,7 +7,7 @@ mod validity;
 
 pub use button_type::ButtonTypeState;
 pub(crate) use input_type::{
-    InputValueSanitizationContext, sanitize_input_value_for_type_with_context,
+    InputValueSanitizationContext, sanitize_input_dom_string_for_type_with_context,
 };
 pub use input_type::{
     email_value_type_mismatch, form_control_type_supports_intrinsic_validation,
