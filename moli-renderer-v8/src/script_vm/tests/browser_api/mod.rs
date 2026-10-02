@@ -46,6 +46,7 @@ mod event_constructor_type;
 mod event_handlers;
 mod event_listener_options;
 mod event_listener_type;
+mod event_prototype_attributes;
 mod events_selection_storage;
 mod font_face_event_init;
 mod fontface_descriptors;
@@ -156,8 +157,6 @@ mod error_event_init;
 mod window_current_event_private;
 
 mod video_codec_support;
-
-mod event_prototype_attributes;
 
 mod borrowed_receivers;
 mod event_target_identity;
