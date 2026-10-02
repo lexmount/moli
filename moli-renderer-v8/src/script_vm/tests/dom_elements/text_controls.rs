@@ -1661,7 +1661,7 @@ fn input_file_value_setter_rejects_non_empty_values() {
 }
 
 #[test]
-fn input_type_change_preserves_clean_default_value_source() {
+fn input_type_change_tracks_default_values_and_preserves_focus() {
     let mut vm = new_storage_test_vm("https://forms-input-type-clean-value.test/");
 
     let result = vm
