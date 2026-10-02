@@ -1226,7 +1226,6 @@ fn serialize_form_submission_entries(
     let Some(form) = wrap_handle_object(scope, runtime_ptr, form_handle) else {
         return Vec::new();
     };
-    let submitter = submitter.and_then(|handle| wrap_handle_object(scope, runtime_ptr, handle));
     let mut entries =
         construct_form_data_entries_for_form(scope, runtime_ptr, form_handle, form, submitter)
             .unwrap_or_default();
