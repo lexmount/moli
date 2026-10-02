@@ -1193,16 +1193,21 @@ impl DomHost {
         }
     }
 
-    pub fn set_select_value(&mut self, handle: DomHandle, value: &str) -> bool {
+    pub fn set_select_value(
+        &mut self,
+        handle: DomHandle,
+        value: impl Into<DomStringValue>,
+    ) -> bool {
         if !self.is_html_element_named(handle, "select") {
             return false;
         }
 
+        let value = value.into();
         let options = self.select_option_elements(handle);
         let mut matched = false;
         let mut did_change = false;
         for option in options {
-            if !matched && self.option_value(option).as_deref() == Some(value) {
+            if !matched && self.option_value_dom_string(option).as_ref() == Some(&value) {
                 matched = true;
                 did_change |= self.set_selected_state(option, true);
             } else if let Some(element) = self.node(option).and_then(Node::as_element)
