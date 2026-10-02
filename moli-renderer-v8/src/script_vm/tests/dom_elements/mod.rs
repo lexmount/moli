@@ -12,6 +12,7 @@ mod focus;
 mod form_data_brands;
 mod live_document;
 mod mathml_anchor;
+mod text_control_values;
 mod text_controls;
 #[cfg(feature = "devtools")]
 mod viewport_input;

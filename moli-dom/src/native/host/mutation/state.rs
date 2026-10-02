@@ -264,14 +264,29 @@ impl DomHost {
         did_change
     }
 
-    pub fn set_input_value(&mut self, handle: DomHandle, value: &str) -> bool {
+    pub fn set_input_value(
+        &mut self,
+        handle: DomHandle,
+        value: impl Into<crate::native::DomStringValue>,
+    ) -> bool {
+        let value = value.into();
         // Reflected writes also change attribute selectors and serialized markup.
         if self
             .node(handle)
             .and_then(Node::as_element)
             .is_some_and(|element| element.input_value_reflects_content_attribute())
         {
-            return self.set_attribute_ns(handle, None, None, "value", value);
+            return self
+                .set_attribute_ns_utf16_units_mutation_outcome(
+                    handle,
+                    None,
+                    None,
+                    "value",
+                    value.as_str_lossy(),
+                    value.utf16_units().into_owned(),
+                )
+                .into_effects()
+                .did_change();
         }
         let has_connected_datalist =
             self.is_connected(handle) && self.input_datalist_handle(handle).is_some();
@@ -296,7 +311,7 @@ impl DomHost {
     pub fn set_input_value_with_dirty(
         &mut self,
         handle: DomHandle,
-        value: &str,
+        value: impl Into<crate::native::DomStringValue>,
         dirty: bool,
     ) -> bool {
         let has_connected_datalist =
@@ -319,7 +334,11 @@ impl DomHost {
         did_change
     }
 
-    pub fn set_input_value_from_user_edit(&mut self, handle: DomHandle, value: &str) -> bool {
+    pub fn set_input_value_from_user_edit(
+        &mut self,
+        handle: DomHandle,
+        value: impl Into<crate::native::DomStringValue>,
+    ) -> bool {
         let has_connected_datalist =
             self.is_connected(handle) && self.input_datalist_handle(handle).is_some();
         let did_change = {

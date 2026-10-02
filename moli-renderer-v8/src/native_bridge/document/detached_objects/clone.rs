@@ -930,8 +930,8 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
                 .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?
             };
             clone_element_attributes(scope, node, cloned);
-            copy_live_script_already_started_to_clone(scope, node, cloned);
             copy_input_or_textarea_state_to_clone(scope, node, cloned);
+            copy_live_script_already_started_to_clone(scope, node, cloned);
             if deep {
                 if clone_template_content_if_present(
                     scope,
