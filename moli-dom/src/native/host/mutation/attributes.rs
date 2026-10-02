@@ -1,7 +1,50 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::native::DomStringValue;
 use crate::native::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
+use moli_html_input_type::InputType;
+
+struct InputValueAttributeChange {
+    previous: Option<Arc<str>>,
+    current: DomStringValue,
+}
+
+#[derive(Default)]
+struct SlotAttributeMutationSnapshots {
+    host_child_assignments: Vec<(DomHandle, Vec<DomHandle>)>,
+    shadow_slot: Option<(DomHandle, String, Vec<DomHandle>)>,
+    shadow_assignments: Vec<(DomHandle, Vec<DomHandle>)>,
+}
+
+impl SlotAttributeMutationSnapshots {
+    fn record(self, host: &DomHost, effects: &mut DomMutationEffects, handle: DomHandle) {
+        host.record_host_child_slot_changes_from_snapshots(effects, self.host_child_assignments);
+        if let Some((shadow_root, prior_name, prior_assigned_nodes)) = self.shadow_slot {
+            host.record_slot_assignment_changes_from_snapshots(effects, self.shadow_assignments);
+            host.record_slot_changes_for_shadow_tree_slot_name_change(
+                effects,
+                shadow_root,
+                handle,
+                &prior_name,
+                &prior_assigned_nodes,
+            );
+        }
+    }
+}
+
+impl InputValueAttributeChange {
+    fn record(self, effects: &mut DomMutationEffects, handle: DomHandle, records_enabled: bool) {
+        effects.mark_attribute_change(
+            handle,
+            "value",
+            None,
+            self.previous,
+            Some(self.current.as_str_lossy()),
+            records_enabled,
+        );
+    }
+}
 
 struct AttributeBeforeMutation {
     local_name: String,
@@ -274,6 +317,68 @@ impl DomHost {
         }
     }
 
+    fn slot_attribute_mutation_snapshots(
+        &self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+        prior_value: Option<&str>,
+        value: &str,
+    ) -> SlotAttributeMutationSnapshots {
+        if namespace.is_some_and(|namespace| !namespace.is_empty()) {
+            return SlotAttributeMutationSnapshots::default();
+        }
+        let host_child_assignments = if local_name == "slot" {
+            self.parent_node(handle)
+                .map(|parent| {
+                    self.slot_assignment_snapshots_for_host_child_names(
+                        parent,
+                        handle,
+                        &[prior_value.unwrap_or_default(), value],
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let shadow_slot = self.shadow_tree_slot_name_change(handle, local_name);
+        let shadow_assignments = shadow_slot
+            .as_ref()
+            .map(|(shadow_root, prior_name, _)| {
+                self.slot_assignment_snapshots_for_shadow_slot_names(
+                    *shadow_root,
+                    &[prior_name, value],
+                )
+            })
+            .unwrap_or_default();
+        SlotAttributeMutationSnapshots {
+            host_child_assignments,
+            shadow_slot,
+            shadow_assignments,
+        }
+    }
+
+    fn input_type_value_attribute_change(
+        &self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+        value: Option<&str>,
+    ) -> Option<InputValueAttributeChange> {
+        if namespace.is_some_and(|namespace| !namespace.is_empty()) || local_name != "type" {
+            return None;
+        }
+        let element = self.node(handle)?.as_element()?;
+        let current = element.input_type_change_value_attribute(
+            element.input_type(),
+            InputType::from_attribute_value(value),
+        )?;
+        Some(InputValueAttributeChange {
+            previous: element.attribute_ns("", "value").map(Arc::from),
+            current,
+        })
+    }
+
     pub fn explicit_element_references(
         &self,
         handle: DomHandle,
@@ -474,31 +579,15 @@ impl DomHost {
                 None
             };
         let records_enabled = self.mutation_records_enabled();
-        let host_child_slot_assignment_snapshots = if content_name == Some("slot")
-            && let Some(parent) = self.parent_node(handle)
-        {
-            self.slot_assignment_snapshots_for_host_child_names(
-                parent,
-                handle,
-                &[
-                    prior_value.as_deref().unwrap_or_default(),
-                    value.unwrap_or_default(),
-                ],
-            )
-        } else {
-            Vec::new()
-        };
-        let prior_shadow_slot_name =
-            content_name.and_then(|name| self.shadow_tree_slot_name_change(handle, name));
-        let shadow_slot_assignment_snapshots = prior_shadow_slot_name
-            .as_ref()
-            .map(|(shadow_root, prior_name, _)| {
-                self.slot_assignment_snapshots_for_shadow_slot_names(
-                    *shadow_root,
-                    &[prior_name.as_str(), value.unwrap_or_default()],
-                )
-            })
-            .unwrap_or_default();
+        let slot_changes = self.slot_attribute_mutation_snapshots(
+            handle,
+            namespace,
+            local_name,
+            prior_value.as_deref(),
+            value.unwrap_or_default(),
+        );
+        let input_value_change =
+            self.input_type_value_attribute_change(handle, namespace, local_name, value);
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let open_popover = content_name == Some("popover")
             && self
@@ -553,25 +642,10 @@ impl DomHost {
                 value,
                 records_enabled,
             );
-            if content_name == Some("slot") {
-                self.record_host_child_slot_changes_from_snapshots(
-                    &mut effects,
-                    host_child_slot_assignment_snapshots,
-                );
+            if let Some(change) = input_value_change {
+                change.record(&mut effects, handle, records_enabled);
             }
-            if let Some((shadow_root, prior_name, prior_assigned_nodes)) = prior_shadow_slot_name {
-                self.record_slot_assignment_changes_from_snapshots(
-                    &mut effects,
-                    shadow_slot_assignment_snapshots,
-                );
-                self.record_slot_changes_for_shadow_tree_slot_name_change(
-                    &mut effects,
-                    shadow_root,
-                    handle,
-                    &prior_name,
-                    &prior_assigned_nodes,
-                );
-            }
+            slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
             effects
         } else if let Some(value) = value

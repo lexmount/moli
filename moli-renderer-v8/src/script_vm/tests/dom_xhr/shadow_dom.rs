@@ -1520,6 +1520,7 @@ fn html_slot_element_slotchange_mutation_observer_delivery_keeps_later_signal() 
     assert_eq!(sync_log, "");
     assert_eq!(async_log, "mo1:0|slot:1|mo2:1|slot:2");
 }
+
 #[test]
 fn html_slot_element_slotchange_preserves_reassignment_signal_order() {
     let mut vm = new_storage_test_vm("https://html-slotchange-reassignment-order.test/");
