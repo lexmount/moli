@@ -256,7 +256,7 @@ pub fn construct_native_pointer_event<'s>(
     )
 }
 
-pub fn construct_native_pointer_click<'s>(
+pub fn construct_native_activation_pointer_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,
     mouse: MouseEventInit<'s>,

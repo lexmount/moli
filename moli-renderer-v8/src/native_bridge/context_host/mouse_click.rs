@@ -24,10 +24,7 @@ pub(super) struct MouseInputState {
 
 pub(crate) enum MouseReleaseFollowUp {
     ActivateViaClick(DomHandle),
-    DispatchEvent {
-        name: &'static str,
-        target: DomHandle,
-    },
+    Auxiliary(DomHandle),
 }
 
 impl PageScriptHost {
@@ -169,8 +166,16 @@ impl PageScriptHost {
         if !dom.is_connected(pressed) {
             return None;
         }
+        // The editor under the pointer can change during mousedown. Keep
+        // contextmenu on the release target within the original document.
+        if button == 2
+            && (!dom.is_connected(released)
+                || dom.owner_document_handle(pressed)? != dom.owner_document_handle(released)?)
+        {
+            return None;
+        }
         match button {
-            0 | 1 => {
+            0..=4 => {
                 let target = if let Some(target) = captured_click_target {
                     target
                 } else {
@@ -182,23 +187,7 @@ impl PageScriptHost {
                 Some(if button == 0 {
                     MouseReleaseFollowUp::ActivateViaClick(target)
                 } else {
-                    MouseReleaseFollowUp::DispatchEvent {
-                        name: "auxclick",
-                        target,
-                    }
-                })
-            }
-            2 => {
-                // Editors can move a focused textarea under the pointer during
-                // mousedown. Use the current hit within the press document.
-                if !dom.is_connected(released)
-                    || dom.owner_document_handle(pressed)? != dom.owner_document_handle(released)?
-                {
-                    return None;
-                }
-                Some(MouseReleaseFollowUp::DispatchEvent {
-                    name: "contextmenu",
-                    target: released,
+                    MouseReleaseFollowUp::Auxiliary(target)
                 })
             }
             _ => None,
