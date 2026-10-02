@@ -134,3 +134,54 @@ async fn native_ui_test_vm() -> crate::runtime::PageVmTaskExecutorTestHarness {
         .unwrap();
     vm
 }
+
+#[tokio::test]
+async fn checkable_controls_use_dom_connectedness_and_composed_input_events() {
+    let mut vm = native_ui_test_vm().await;
+    assert_eq!(
+        vm.eval(include_str!("native_control_activation.js"))
+            .unwrap(),
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults)").unwrap()
+    );
+}
+
+#[tokio::test]
+async fn checkable_controls_finish_followup_events_after_listener_tree_mutations() {
+    let mut vm = native_ui_test_vm().await;
+    assert_eq!(vm.eval(r#"(() => {
+      const other=document.getElementById('child').contentWindow;
+      for (const document of [window.document,window.document.implementation.createHTMLDocument('')]) {
+        for (const type of ['checkbox','radio']) for (const action of ['click','dispatch']) {
+          for (const mutation of ['remove-in-click','attach-in-click','remove-in-input','adopt-in-input','cancel']) {
+            const input=document.createElement('input'); input.type=type; input.indeterminate=true;
+            if (mutation!=='attach-in-click') document.body.appendChild(input);
+            const events=[];
+            for (const name of ['click','input','change']) input.addEventListener(name,event=>{
+              events.push({name,realm:event instanceof (name==='change' && mutation==='adopt-in-input'?other.Event:Event),
+                flags:event.bubbles && !event.cancelable && event.composed===(name==='input')});
+              if (name==='click') {
+                if (mutation==='remove-in-click') input.remove();
+                if (mutation==='attach-in-click') document.body.appendChild(input);
+                if (mutation==='cancel') event.preventDefault();
+              }
+              if (name==='input') {
+                if (mutation==='remove-in-input') input.remove();
+                if (mutation==='adopt-in-input') other.document.body.appendChild(input);
+              }
+            });
+            if (action==='click') other.HTMLElement.prototype.click.call(input);
+            else input.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+            const expected=mutation==='cancel'||mutation==='remove-in-click'?'click':'click,input,change';
+            if (events.map(e=>e.name).join(',')!==expected ||
+              !events.filter(e=>e.name!=='click').every(e=>e.realm && e.flags) ||
+              input.checked!==(mutation!=='cancel') ||
+              input.indeterminate!==(type==='radio'||mutation==='cancel')) return false;
+            input.remove();
+          }
+        }
+      }
+      return true;
+    })()"#).unwrap(), "true");
+}
