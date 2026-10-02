@@ -250,6 +250,67 @@ async fn native_ui_test_vm() -> crate::runtime::PageVmTaskExecutorTestHarness {
     vm
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn native_pointer_click_preserves_identity_without_copying_contact_properties() {
+    let mut vm = new_storage_html_test_vm("https://native-pointer-click.test/");
+    vm.eval(r#"
+        document.body.innerHTML='<button id=target>click</button>';
+        const target=document.getElementById('target'), NativePointer=PointerEvent;
+        globalThis.nativePointerClicks=[];
+        target.addEventListener('click',event=>nativePointerClicks.push({
+            pointer:event instanceof NativePointer,view:event.view===window,
+            id:event.pointerId===17,type:event.pointerType==='pen',
+            pressure:event.pressure===0 && event.tangentialPressure===0,
+            tilt:event.tiltX===0 && event.tiltY===0 && event.twist===0,
+            contact:event.width===1 && event.height===1 && event.isPrimary===false,
+            coordinates:event.clientX===31 && event.clientY===42,
+            detail:event.detail===2,modifiers:event.ctrlKey && event.shiftKey,
+            trusted:event.isTrusted,target:event.target===target,
+            sequences:event.getCoalescedEvents().length===0 && event.getPredictedEvents().length===0}));
+        'ready'
+    "#).unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, runtime_ptr| {
+        let global = scope.get_current_context().global(scope);
+        let target = global
+            .get(scope, crate::util::v8str(scope, "target").into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .unwrap();
+        let (_, handle) =
+            crate::native_bridge::node_runtime_and_handle_from_object(scope, target).unwrap();
+        let pointer = crate::runtime::RendererPointerEventProperties {
+            pointer_id: 17,
+            pointer_type: "pen".to_owned(),
+            pressure: 0.75,
+            tangential_pressure: 0.25,
+            tilt_x: 23.0,
+            tilt_y: -17.0,
+            twist: 31.0,
+        };
+        let outcome = element::activate_handle_after_pointer_release(
+            scope,
+            runtime_ptr,
+            handle,
+            element::InputEventCoordinates::from_root(31.0, 42.0),
+            0,
+            0,
+            2,
+            10,
+            element::ClickEventSource::from(&pointer),
+        );
+        assert!(outcome.handled);
+        Ok(())
+    })
+    .unwrap();
+    let facts: serde_json::Value =
+        serde_json::from_str(&vm.eval("JSON.stringify(nativePointerClicks)").unwrap()).unwrap();
+    let rows = facts.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{facts}");
+    for (field, value) in rows[0].as_object().unwrap() {
+        assert_eq!(value, true, "{field}: {facts}");
+    }
+}
+
 #[test]
 fn native_form_events_share_mutations_with_isolated_listener_worlds() {
     let mut vm = new_storage_html_test_vm("https://native-form-worlds.test/");
