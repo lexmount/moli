@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use super::super::NativeDom;
 use super::super::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
 use super::super::node::{NativeNodeId, NodeData};
+use super::super::{DomStringValue, NativeDom};
 use html5ever::{LocalName, Namespace, Prefix};
 
 #[derive(Debug, Clone)]
@@ -192,8 +192,11 @@ impl Attribute {
     }
 }
 
-pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNodeId) -> String {
-    let mut out = String::new();
+pub(super) fn normalized_option_text_content(
+    dom: &NativeDom,
+    handle: NativeNodeId,
+) -> DomStringValue {
+    let mut out = Vec::new();
     let mut pending_space = false;
     let mut stack = vec![handle];
     while let Some(handle) = stack.pop() {
@@ -202,18 +205,18 @@ pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNode
         };
         match node.data() {
             NodeData::Text(text) => {
-                append_normalized_option_text(text.data(), &mut out, &mut pending_space)
+                append_normalized_option_text(text.value(), &mut out, &mut pending_space)
             }
             NodeData::CDataSection(cdata) => {
-                append_normalized_option_text(cdata.data(), &mut out, &mut pending_space)
+                append_normalized_option_text(cdata.value(), &mut out, &mut pending_space)
             }
             NodeData::Element(element)
-                if element.local_name() == "script"
+                if (element.local_name() == "script"
                     && matches!(
                         element.namespace(),
                         "http://www.w3.org/1999/xhtml" | "http://www.w3.org/2000/svg"
-                    ) => {}
-            NodeData::Element(element) if element.is_html_element("img") => {}
+                    ))
+                    || element.is_html_element("img") => {}
             NodeData::Document(_) | NodeData::Element(_) | NodeData::DocumentFragment(_) => {
                 stack.extend(dom.child_ids_reversed(handle));
             }
@@ -222,24 +225,24 @@ pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNode
             | NodeData::DocumentType(_) => {}
         }
     }
-    out
+    DomStringValue::from_utf16(&out)
 }
 
-fn append_normalized_option_text(text: &str, out: &mut String, pending_space: &mut bool) {
-    for (index, word) in text
-        .split(|character: char| character.is_ascii_whitespace())
-        .enumerate()
-    {
-        if index != 0 && !out.is_empty() {
-            *pending_space = true;
+fn append_normalized_option_text(
+    text: &DomStringValue,
+    out: &mut Vec<u16>,
+    pending_space: &mut bool,
+) {
+    for &unit in text.utf16_units().iter() {
+        if matches!(unit, 0x09 | 0x0a | 0x0c | 0x0d | 0x20) {
+            *pending_space = !out.is_empty();
+        } else {
+            if *pending_space {
+                out.push(0x20);
+                *pending_space = false;
+            }
+            out.push(unit);
         }
-        if word.is_empty() {
-            continue;
-        }
-        if std::mem::take(pending_space) {
-            out.push(' ');
-        }
-        out.push_str(word);
     }
 }
 
