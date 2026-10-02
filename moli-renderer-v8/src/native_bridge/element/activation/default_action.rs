@@ -772,7 +772,11 @@ fn click_handle_internal(
                             0,
                             0,
                             modifiers,
-                            source,
+                            if user_initiated {
+                                ClickEventSource::UserAgent
+                            } else {
+                                ClickEventSource::Script
+                            },
                             // Label activation focuses its associated control,
                             // even when the initiating script click does not.
                             ClickFocusBehavior::Apply,
