@@ -220,27 +220,21 @@ pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNode
 }
 
 fn append_normalized_option_text(text: &str, out: &mut String, pending_space: &mut bool) {
-    let mut run_start = 0;
-    for (index, byte) in text.bytes().enumerate() {
-        if !byte.is_ascii_whitespace() {
+    for (index, word) in text
+        .split(|character: char| character.is_ascii_whitespace())
+        .enumerate()
+    {
+        if index != 0 && !out.is_empty() {
+            *pending_space = true;
+        }
+        if word.is_empty() {
             continue;
         }
-        append_option_text_run(&text[run_start..index], out, pending_space);
-        *pending_space = !out.is_empty();
-        run_start = index + 1;
+        if std::mem::take(pending_space) {
+            out.push(' ');
+        }
+        out.push_str(word);
     }
-    append_option_text_run(&text[run_start..], out, pending_space);
-}
-
-fn append_option_text_run(text: &str, out: &mut String, pending_space: &mut bool) {
-    if text.is_empty() {
-        return;
-    }
-    if *pending_space {
-        out.push(' ');
-        *pending_space = false;
-    }
-    out.push_str(text);
 }
 
 pub(super) fn split_class_names(value: &str) -> Vec<&str> {
