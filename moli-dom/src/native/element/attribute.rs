@@ -208,6 +208,7 @@ pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNode
                         element.namespace(),
                         "http://www.w3.org/1999/xhtml" | "http://www.w3.org/2000/svg"
                     ) => {}
+            NodeData::Element(element) if element.is_html_element("img") => {}
             NodeData::Document(_) | NodeData::Element(_) | NodeData::DocumentFragment(_) => {
                 stack.extend(dom.child_ids_reversed(handle));
             }

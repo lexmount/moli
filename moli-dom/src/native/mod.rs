@@ -3121,6 +3121,10 @@ mod tests {
 
         let comment = host.create_comment(" ignored ");
         assert!(host.append_child(option, comment));
+        let image = host.create_element("img");
+        let image_text = host.create_text_node(" ignored ");
+        assert!(host.append_child(image, image_text));
+        assert!(host.append_child(option, image));
         for namespace in ["http://www.w3.org/1999/xhtml", "http://www.w3.org/2000/svg"] {
             let script = host
                 .create_element_ns(Some(namespace), "script")
