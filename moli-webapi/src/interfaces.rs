@@ -76,16 +76,16 @@ moli_webapi_declare::declare_web_api_catalog! {
     VideoEncoder: EventTarget;
     CSSAnimation: Animation;
     CSSTransition: Animation;
-    CanvasCaptureMediaStreamTrack: MediaStreamTrack;
     ImageBitmapRenderingContext;
     MediaEncryptedEvent: Event;
     MediaMetadata;
     MediaRecorder: EventTarget;
-    MediaSession;
     MediaSourceHandle;
     MediaStream: EventTarget;
     MediaStreamTrack: EventTarget;
     ImageCapture;
+    CanvasCaptureMediaStreamTrack: MediaStreamTrack;
+    MediaSession;
     TimeRanges;
     VideoPlaybackQuality;
     MediaStreamTrackEvent: Event;
@@ -95,11 +95,9 @@ moli_webapi_declare::declare_web_api_catalog! {
     RemotePlayback: EventTarget;
     SourceBuffer: EventTarget;
     SourceBufferList: EventTarget;
-
     VideoColorSpace;
     VideoFrame;
     AudioData;
-
     AudioListener;
     AudioParamMap;
     MediaStreamAudioDestinationNode: AudioNode;
@@ -111,9 +109,6 @@ moli_webapi_declare::declare_web_api_catalog! {
     KeyFrameRequestEvent: Event;
     Report;
     CSPViolationReportBody: ReportBody;
-    PermissionsPolicyViolationReportBody: ReportBody;
-    ReportingObserver;
-    WebTransport;
     WebTransportSendGroup;
     WebTransportDatagramsWritable: WritableStream;
     RTCCertificate;
@@ -776,6 +771,11 @@ moli_webapi_declare::declare_web_api_catalog! {
     XMLSerializer;
     XPathEvaluator;
     XPathExpression;
+
+
+
+
+
     XPathResult;
 }
 
