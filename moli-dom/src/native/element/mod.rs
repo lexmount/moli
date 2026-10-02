@@ -1474,19 +1474,35 @@ impl Element {
     }
 
     pub fn option_value(&self, dom: &NativeDom, handle: NativeNodeId) -> String {
-        self.attribute("value")
-            .map(str::to_owned)
-            .unwrap_or_else(|| self.option_text(dom, handle))
+        self.option_value_dom_string(dom, handle)
+            .as_str_lossy()
+            .to_owned()
+    }
+
+    pub fn option_value_dom_string(&self, dom: &NativeDom, handle: NativeNodeId) -> DomStringValue {
+        self.attribute_ns_dom_string("", "value")
+            .unwrap_or_else(|| self.option_text_dom_string(dom, handle))
     }
 
     pub fn option_text(&self, dom: &NativeDom, handle: NativeNodeId) -> String {
+        self.option_text_dom_string(dom, handle)
+            .as_str_lossy()
+            .to_owned()
+    }
+
+    pub fn option_text_dom_string(&self, dom: &NativeDom, handle: NativeNodeId) -> DomStringValue {
         normalized_option_text_content(dom, handle)
     }
 
     pub fn option_label(&self, dom: &NativeDom, handle: NativeNodeId) -> String {
-        self.attribute("label")
-            .map(str::to_owned)
-            .unwrap_or_else(|| self.option_text(dom, handle))
+        self.option_label_dom_string(dom, handle)
+            .as_str_lossy()
+            .to_owned()
+    }
+
+    pub fn option_label_dom_string(&self, dom: &NativeDom, handle: NativeNodeId) -> DomStringValue {
+        self.attribute_ns_dom_string("", "label")
+            .unwrap_or_else(|| self.option_text_dom_string(dom, handle))
     }
 
     pub fn select_value(
