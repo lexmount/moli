@@ -343,6 +343,24 @@ fn dispatch_event_rejects_uninitialized_and_non_event_objects() {
 }
 
 #[test]
+fn constructed_transfer_remains_writable_after_synthetic_event_dispatch() {
+    let mut vm = new_storage_test_vm("https://synthetic-transfer.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+const transfer = new DataTransfer();
+const item = transfer.items.add('before', 'text/plain');
+document.dispatchEvent(new DragEvent('drop', {dataTransfer: transfer}));
+transfer.setData('text/plain', 'after');
+JSON.stringify([transfer.getData('text/plain'), transfer.items[0] === item, item.kind, transfer.items.length])
+    "#
+        )
+        .unwrap(),
+        r#"["after",true,"string",1]"#
+    );
+}
+
+#[test]
 fn create_event_legacy_aliases_create_uninitialized_events() {
     let mut vm = new_storage_test_vm("https://event-create-legacy-aliases.test/");
 
