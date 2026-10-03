@@ -1168,6 +1168,9 @@ impl DocumentRuntime {
             let _ = self.dom_host.set_link_explicitly_enabled(handle, true);
         }
         if changed && namespace.is_none() {
+            self.dispatch_custom_element_form_state_attribute_change(
+                scope, host_ptr, handle, local_name,
+            );
             Self::apply_frame_owner_attribute_mutation_followup(
                 scope, host_ptr, handle, local_name, true,
             );
@@ -1358,6 +1361,11 @@ impl DocumentRuntime {
         {
             let _ = self.dom_host.set_link_explicitly_enabled(handle, false);
         }
+        if changed && namespace.is_none() {
+            self.dispatch_custom_element_form_state_attribute_change(
+                scope, host_ptr, handle, local_name,
+            );
+        }
         if namespace.is_none() && (changed || old_value.as_deref() == Some(value)) {
             Self::apply_frame_owner_attribute_mutation_followup(
                 scope, host_ptr, handle, local_name, false,
@@ -1418,18 +1426,32 @@ impl DocumentRuntime {
         name: &str,
         enabled: bool,
     ) -> bool {
-        if enabled {
-            self.set_attribute_ns(scope, host_ptr, handle, None, None, name, name, "")
-        } else {
-            self.remove_attribute_ns_with_reaction_policy(
-                scope,
-                host_ptr,
-                handle,
-                None,
-                name,
-                AttributeChangedReactionPolicy::DispatchNow,
-            )
-        }
+        self.set_boolean_attribute_with_reaction_policy(
+            scope,
+            host_ptr,
+            handle,
+            name,
+            enabled,
+            AttributeChangedReactionPolicy::DispatchNow,
+        )
+    }
+
+    pub(crate) fn set_boolean_attribute_appending_to_current_reaction_queue(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        name: &str,
+        enabled: bool,
+    ) -> bool {
+        self.set_boolean_attribute_with_reaction_policy(
+            scope,
+            host_ptr,
+            handle,
+            name,
+            enabled,
+            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+        )
     }
 
     pub(crate) fn set_reflected_boolean_attribute_appending_to_current_reaction_queue(
@@ -1440,30 +1462,49 @@ impl DocumentRuntime {
         name: &str,
         enabled: bool,
     ) {
-        let changed = if enabled {
-            self.set_attribute_ns_appending_to_current_reaction_queue(
-                scope, host_ptr, handle, None, None, name, name, "",
-            )
-        } else {
-            self.remove_attribute_ns_appending_to_current_reaction_queue(
-                scope, host_ptr, handle, None, name,
-            )
-        };
-        if changed {
-            self.did_change_reflected_attribute(scope, host_ptr, handle, name, !enabled);
-        }
+        self.set_boolean_attribute_with_reaction_policy(
+            scope,
+            host_ptr,
+            handle,
+            name,
+            enabled,
+            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+        );
     }
 
-    pub(crate) fn did_change_reflected_attribute(
+    fn set_boolean_attribute_with_reaction_policy(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         name: &str,
-        removed: bool,
-    ) {
-        self.dispatch_custom_element_form_state_attribute_change(scope, host_ptr, handle, name);
-        Self::apply_frame_owner_attribute_mutation_followup(scope, host_ptr, handle, name, removed);
+        enabled: bool,
+        reaction_policy: AttributeChangedReactionPolicy,
+    ) -> bool {
+        if enabled {
+            self.set_attribute_ns_with_reaction_policy(
+                scope,
+                host_ptr,
+                handle,
+                None,
+                None,
+                name,
+                name,
+                "",
+                None,
+                reaction_policy,
+                false,
+            )
+        } else {
+            self.remove_attribute_ns_with_reaction_policy(
+                scope,
+                host_ptr,
+                handle,
+                None,
+                name,
+                reaction_policy,
+            )
+        }
     }
 
     fn note_attribute_state_style_activity_if_needed(

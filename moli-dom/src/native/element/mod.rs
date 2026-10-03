@@ -644,7 +644,7 @@ impl Element {
     }
 
     pub fn button_type_state(&self) -> ButtonTypeState {
-        ButtonTypeState::from_attribute_value(self.attribute("type"))
+        ButtonTypeState::from_attribute_value(self.attribute_ns("", "type"))
     }
 
     pub fn input_value(&self) -> String {

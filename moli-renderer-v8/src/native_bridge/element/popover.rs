@@ -14,7 +14,8 @@ use super::super::throw_dom_exception;
 use super::focus::{focus_element, is_focusable, update_focus};
 use super::toggle_event::{cancel_element_toggle_event, queue_element_toggle_event};
 use super::{
-    PageScriptHost, dispatch_public_event, remove_reflected_attribute, set_reflected_attribute,
+    PageScriptHost, dispatch_public_event, reflected_attribute,
+    remove_reflected_attribute, set_reflected_attribute,
 };
 
 pub(super) fn effective_popover_state(
@@ -424,10 +425,7 @@ pub(in crate::native_bridge) fn node_popover_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let Some(value) = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "popover")
-    else {
+    let Some(value) = reflected_attribute(unsafe { &*runtime_ptr }, handle, "popover") else {
         rv.set_null();
         return;
     };
@@ -562,7 +560,7 @@ pub(crate) fn perform_popover_invoker_default_action(
     invoker: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let Some(target_id) = runtime.dom_host().get_attribute(invoker, "popovertarget") else {
+    let Some(target_id) = reflected_attribute(runtime, invoker, "popovertarget") else {
         return false;
     };
     let action = popover_target_action(runtime, invoker);
