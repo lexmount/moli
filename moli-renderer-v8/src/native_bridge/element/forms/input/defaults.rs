@@ -43,11 +43,11 @@ fn input_default_checked_getter_from_object<'s>(
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(
-        (unsafe { &*runtime_ptr })
-            .dom_host()
-            .has_attribute_ns(handle, None, "checked"),
-    );
+    rv.set_bool(has_reflected_attribute(
+        unsafe { &*runtime_ptr },
+        handle,
+        "checked",
+    ));
 }
 
 pub(in crate::native_bridge) fn input_default_checked_setter_function<'s>(

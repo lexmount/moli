@@ -12,9 +12,7 @@ pub(super) fn select_option_handles(runtime: &PageScriptHost, handle: DomHandle)
 }
 
 pub(super) fn select_is_multiple(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .has_attribute_ns(handle, None, "multiple")
+    has_reflected_attribute(runtime, handle, "multiple")
 }
 
 pub(super) fn effective_option_selected(runtime: &PageScriptHost, handle: DomHandle) -> bool {
