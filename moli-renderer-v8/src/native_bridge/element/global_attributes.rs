@@ -656,7 +656,10 @@ fn html_unsigned_long_attribute_getter_for_receiver<'s, F>(
         rv.set_undefined();
         return;
     }
-    let raw = element_attribute(unsafe { &*runtime_ptr }, handle, content_attr).unwrap_or_default();
+    let raw = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, content_attr)
+        .unwrap_or_default();
     let parsed = parse_non_negative_integer(&raw)
         .filter(|value| *value <= i32::MAX as u32)
         .map(coerce)
@@ -1699,7 +1702,10 @@ fn unsigned_long_attribute_getter_from_object_or_detached<'s, F>(
         rv.set_undefined();
         return;
     }
-    let raw = element_attribute(unsafe { &*runtime_ptr }, handle, content_attr).unwrap_or_default();
+    let raw = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, content_attr)
+        .unwrap_or_default();
     let parsed = parse_non_negative_integer(&raw)
         .filter(|value| *value <= i32::MAX as u32)
         .map(coerce)
