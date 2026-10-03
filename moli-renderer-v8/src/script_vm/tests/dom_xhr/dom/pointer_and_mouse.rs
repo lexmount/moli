@@ -16,18 +16,18 @@ fn mouse_drop_requires_prevented_dragover() {
   window.__dragLog = [];
   window.__dropCount = 0;
   const drag = document.getElementById('drag');
-  drag.addEventListener('dragstart', () => {
-    window.__dragLog.push('dragstart');
+  drag.addEventListener('dragstart', event => {
+    window.__dragLog.push(`dragstart:${event.buttons}`);
   });
   drag.addEventListener('dragover', event => {
-    window.__dragLog.push(`dragover:${window.__allowDrop}`);
+    window.__dragLog.push(`dragover:${window.__allowDrop}:${event.buttons}`);
     if (window.__allowDrop) {
       event.preventDefault();
     }
   });
-  drag.addEventListener('drop', () => {
+  drag.addEventListener('drop', event => {
     window.__dropCount += 1;
-    window.__dragLog.push('drop');
+    window.__dragLog.push(`drop:${event.buttons}`);
   });
 })()
 "#,
@@ -51,7 +51,7 @@ fn mouse_drop_requires_prevented_dragover() {
 "#,
         )
         .expect("first drag log should evaluate");
-    assert_eq!(first_result, "0|dragstart|dragover:false");
+    assert_eq!(first_result, "0|dragstart:1|dragover:false:1");
 
     vm.eval("window.__allowDrop = true")
         .expect("drop permission flag should update");
@@ -71,7 +71,7 @@ fn mouse_drop_requires_prevented_dragover() {
         .expect("second drag log should evaluate");
     assert_eq!(
         second_result,
-        "1|dragstart|dragover:false|dragstart|dragover:true|drop"
+        "1|dragstart:1|dragover:false:1|dragstart:1|dragover:true:1|drop:0"
     );
 }
 
