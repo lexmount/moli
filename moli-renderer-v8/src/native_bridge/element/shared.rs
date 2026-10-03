@@ -15,7 +15,7 @@ fn with_element<T>(
         .map(map)
 }
 
-pub(super) fn element_attribute(
+pub(in crate::native_bridge) fn element_attribute(
     runtime: &PageScriptHost,
     handle: DomHandle,
     name: &str,
@@ -23,7 +23,7 @@ pub(super) fn element_attribute(
     runtime.dom_host().get_attribute(handle, name)
 }
 
-pub(super) fn element_has_attribute(
+pub(super) fn has_reflected_attribute(
     runtime: &PageScriptHost,
     handle: DomHandle,
     name: &str,

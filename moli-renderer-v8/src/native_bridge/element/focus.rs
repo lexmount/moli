@@ -15,7 +15,7 @@ use super::{
     construct_element_focus_event, construct_interest_event, dispatch_popover_show_events,
     dispatch_public_event, resolved_reflected_element_attribute_handle,
 };
-use super::{element_has_attribute, label_control_handle, label_receives_programmatic_focus};
+use super::{has_reflected_attribute, label_control_handle, label_receives_programmatic_focus};
 use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomFocusOutcome;
@@ -512,7 +512,7 @@ pub(super) fn run_dialog_focusing_steps(
 ) {
     let target = {
         let runtime = unsafe { &*runtime_ptr };
-        if element_has_attribute(runtime, dialog, "autofocus") {
+        if has_reflected_attribute(runtime, dialog, "autofocus") {
             dialog
         } else {
             first_dialog_focus_target(runtime, dialog).unwrap_or(dialog)

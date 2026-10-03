@@ -210,6 +210,18 @@
         this.changes = [];
       }
     }
+    class Face extends w.HTMLElement {
+      static formAssociated = true;
+      constructor() {
+        super();
+        this.changes = [];
+        this.internals = this.attachInternals();
+      }
+      formDisabledCallback(value) {
+        this.changes.push(value);
+      }
+    }
+    w.customElements.define('ns-face-' + realm, Face);
     w.customElements.define('ns-reflect-' + realm, Reflected);
     const docs = [
       ['live', w.document],
@@ -252,6 +264,25 @@
           foreignIdentity: e.getAttributeNodeNS(ns, 'hidden') === attr,
           foreignValue: attr.value === 'foreign',
         };
+      });
+      run('custom-form-disabled-callback', () => {
+        const form = doc.body.appendChild(doc.createElement('form'));
+        const fieldset = form.appendChild(doc.createElement('fieldset'));
+        try {
+          const e = fieldset.appendChild(doc.adoptNode(new Face()));
+          fieldset.setAttributeNS(ns, 'disabled', '');
+          e.changes = [];
+          fieldset.disabled = true;
+          fieldset.disabled = false;
+          fieldset.setAttributeNS(null, 'disabled', '');
+          fieldset.removeAttributeNS(null, 'disabled');
+          return {
+            callbacks: JSON.stringify(e.changes) === '[true,false,true,false]',
+            foreignRetained: fieldset.hasAttributeNS(ns, 'disabled'),
+          };
+        } finally {
+          form.remove();
+        }
       });
       run('native-select-state', () => {
         const e = doc.createElement('select'),

@@ -2,8 +2,7 @@ use crate::{
     context_bootstrap::{
         CanvasContextKind, attach_canvas_like_context_object,
         build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
-        build_webgl_context_object, build_webgl2_context_object,
-        canvas_like_to_data_url,
+        build_webgl_context_object, build_webgl2_context_object, canvas_like_to_data_url,
     },
     dom::native::{Element, Node},
     util::{get_private_value, set_private_value, v8_string},
