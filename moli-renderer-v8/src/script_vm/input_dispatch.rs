@@ -2335,7 +2335,6 @@ impl ScriptVm {
                     return Ok(outcome);
                 }
                 Some(MouseReleaseFollowUp::Auxiliary(target)) => {
-                    suppress_compat_mouse_events = false;
                     let had_pending_top_level_navigation_before_event =
                         unsafe { &*runtime_ptr }.has_pending_location_navigation();
                     let pending_child_navigations_before_event = unsafe { &*runtime_ptr }
