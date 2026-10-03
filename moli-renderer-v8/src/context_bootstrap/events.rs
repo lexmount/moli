@@ -40,7 +40,7 @@ pub(in crate::context_bootstrap) use ui::{
 };
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "PointerEvent", enumerable, receiver = [crate::web_api_interfaces::PointerEvent], signature)]
+#[webapi(fragment = crate::web_api_interfaces::PointerEvent, prototype = "PointerEvent", enumerable, signature)]
 struct SecurePointerEventPrototypeRuntimeDeclaration {
     #[webapi(
         method = "getCoalescedEvents",
