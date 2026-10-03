@@ -1459,7 +1459,12 @@ impl ScriptVm {
             runtime.set_compat_mouse_press_owner(button, None);
         }
         let primary_release = event_name == "mouseup" && button == 0;
-        if (event_name == "mousedown" && button == 0) || (buttons & 1 == 0 && !primary_release) {
+        if (event_name == "mousedown" && button == 0)
+            || (buttons & 1 == 0 && !primary_release)
+            || (button != 0
+                && matches!(event_name, "mousedown" | "mouseup")
+                && matches!(self.primary_mouse_gesture, Some(PrimaryMouseGesture::DragCandidate(press)) if press.deferred_caret.is_none()))
+        {
             self.primary_mouse_gesture = None;
         }
         PreparedMouseInputDispatch {
