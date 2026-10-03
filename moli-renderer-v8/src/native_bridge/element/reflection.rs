@@ -6,7 +6,6 @@ pub(super) use crate::webidl::dom_string_property_value as property_dom_string_v
 
 use super::super::node::{node_is_element, node_runtime_and_handle_from_object_or_detached};
 use super::{
-    element_attribute, element_has_attribute,
     remove_live_element_attribute_appending_to_current_reaction_queue,
     set_live_element_attribute_appending_to_current_reaction_queue,
 };
@@ -1194,7 +1193,7 @@ pub(super) fn set_reflected_boolean_attribute(
 ) {
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         let runtime = unsafe { &mut *runtime_ptr };
-        let _ = runtime.set_boolean_attribute_appending_to_current_reaction_queue(
+        runtime.set_reflected_boolean_attribute_appending_to_current_reaction_queue(
             scope,
             runtime_ptr,
             handle,
@@ -1286,7 +1285,10 @@ pub(super) fn attribute_property_getter_from_object_or_detached<'s>(
     let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, object) else {
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, name).unwrap_or_default();
+    let value = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, name)
+        .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
         return;
@@ -1303,7 +1305,10 @@ pub(super) fn nullable_attribute_property_getter_from_object_or_detached<'s>(
     let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, object) else {
         return;
     };
-    let Some(value) = element_attribute(unsafe { &*runtime_ptr }, handle, name) else {
+    let Some(value) = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, name)
+    else {
         rv.set_null();
         return;
     };
@@ -1371,11 +1376,11 @@ pub(super) fn boolean_attribute_property_getter_from_object_or_detached<'s>(
         rv.set_undefined();
         return;
     }
-    rv.set_bool(element_has_attribute(
-        unsafe { &*runtime_ptr },
-        handle,
-        name,
-    ));
+    rv.set_bool(
+        (unsafe { &*runtime_ptr })
+            .dom_host()
+            .has_attribute_ns(handle, None, name),
+    );
 }
 
 pub(super) fn set_boolean_attribute_property_on_object_or_detached<'s>(
