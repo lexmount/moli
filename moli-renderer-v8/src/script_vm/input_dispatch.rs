@@ -2064,15 +2064,11 @@ impl ScriptVm {
                     let cancel_target = runtime()
                         .active_pointer_capture_target(pointer_id)
                         .unwrap_or(pointer_dispatch_handle);
-                    let cancel_pointer = RendererPointerEventProperties {
-                        pressure: 0.0,
-                        ..pointer.clone()
-                    };
                     let cancel = PreparedPointerEvent {
                         coordinates: coordinates_for(cancel_target),
                         button: -1,
                         buttons: 0,
-                        pointer: &cancel_pointer,
+                        pointer: &pointer,
                         modifiers,
                     };
                     unsafe { &mut *runtime_ptr }.set_pointer_buttons_active(pointer_id, false);
