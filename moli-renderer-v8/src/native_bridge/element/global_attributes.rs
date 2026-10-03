@@ -2503,7 +2503,10 @@ pub(in crate::native_bridge) fn node_hidden_getter_function<'s>(
     else {
         return;
     };
-    match element_attribute(unsafe { &*runtime_ptr }, handle, "hidden") {
+    match (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "hidden")
+    {
         Some(value) if value.eq_ignore_ascii_case("until-found") => {
             if let Some(value) = v8_string(scope, "until-found") {
                 rv.set(value.into());
@@ -2571,7 +2574,7 @@ pub(in crate::native_bridge) fn node_inert_getter_function<'s>(
         throw_incompatible_getter_receiver(scope, "HTMLElement", "inert");
         return;
     }
-    rv.set_bool(element_has_attribute(runtime, handle, "inert"));
+    rv.set_bool(runtime.dom_host().has_attribute_ns(handle, None, "inert"));
 }
 
 pub(in crate::native_bridge) fn node_inert_setter_function<'s>(
