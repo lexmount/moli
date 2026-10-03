@@ -647,12 +647,12 @@ fn meter_values_for_receiver<'s>(
 }
 
 fn meter_values(runtime: &PageScriptHost, handle: DomHandle) -> MeterElementValues {
-    let value = element_attribute(runtime, handle, "value");
-    let min = element_attribute(runtime, handle, "min");
-    let max = element_attribute(runtime, handle, "max");
-    let low = element_attribute(runtime, handle, "low");
-    let high = element_attribute(runtime, handle, "high");
-    let optimum = element_attribute(runtime, handle, "optimum");
+    let value = runtime.dom_host().get_attribute_ns(handle, None, "value");
+    let min = runtime.dom_host().get_attribute_ns(handle, None, "min");
+    let max = runtime.dom_host().get_attribute_ns(handle, None, "max");
+    let low = runtime.dom_host().get_attribute_ns(handle, None, "low");
+    let high = runtime.dom_host().get_attribute_ns(handle, None, "high");
+    let optimum = runtime.dom_host().get_attribute_ns(handle, None, "optimum");
     meter_element_values(
         value.as_deref(),
         min.as_deref(),
@@ -673,8 +673,8 @@ fn progress_values_for_receiver<'s>(
 }
 
 fn progress_values(runtime: &PageScriptHost, handle: DomHandle) -> ProgressElementValues {
-    let value = element_attribute(runtime, handle, "value");
-    let max = element_attribute(runtime, handle, "max");
+    let value = runtime.dom_host().get_attribute_ns(handle, None, "value");
+    let max = runtime.dom_host().get_attribute_ns(handle, None, "max");
     progress_element_values(value.as_deref(), max.as_deref())
 }
 
