@@ -39,11 +39,11 @@ fn option_boolean_attribute_getter<'s>(
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(element_has_attribute(
-        unsafe { &*runtime_ptr },
-        handle,
-        attribute,
-    ));
+    rv.set_bool(
+        (unsafe { &*runtime_ptr })
+            .dom_host()
+            .has_attribute_ns(handle, None, attribute),
+    );
 }
 
 fn set_option_boolean_attribute_on_receiver<'s>(

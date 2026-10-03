@@ -1494,3 +1494,31 @@ fn object_param_and_data_accessors_live_on_owner_prototypes() {
 
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn select_option_reflection() {
+    let mut vm = new_storage_test_vm("https://reflected-select-option-reflection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const namespace = 'urn:custom';
+  for (const [tag, attribute, property, foreignValue, nativeValue, initial, expected] of [["select", "multiple", "multiple", "", "", false, true], ["select", "size", "size", "12", "7", 0, 7], ["option", "selected", "defaultSelected", "", "", false, true], ["option", "disabled", "disabled", "", "", false, true]]) {
+    const element = document.createElement(tag);
+    if (element[property] !== initial) return false;
+    element.setAttributeNS(namespace, attribute, foreignValue);
+    if (element[property] !== initial || element.getAttribute(attribute) !== foreignValue) {
+      throw new Error(tag + '.' + property + ' observed the foreign attribute');
+    }
+    element.setAttributeNS(null, attribute, nativeValue);
+    if (element[property] !== expected || element.getAttributeNS(namespace, attribute) !== foreignValue) {
+      throw new Error(tag + '.' + property + ' did not reflect the native attribute');
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("attribute reflection should evaluate");
+    assert_eq!(result, "true");
+}
