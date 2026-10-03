@@ -95,6 +95,7 @@ mod popup_hyperlinks;
 mod popup_live_document_stream;
 mod prioritized_tasks;
 mod promise_rejection;
+mod protocol_handlers;
 mod request_init;
 mod retained_simple_targets;
 mod rtc_dictionary_init;
