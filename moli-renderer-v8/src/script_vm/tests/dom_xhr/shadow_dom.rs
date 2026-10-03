@@ -6503,3 +6503,31 @@ const rect = span.getBoundingClientRect();
         r#"{"size":1,"returned":true,"has":true,"order":"fourth,third,replacement,first"}"#
     );
 }
+
+#[test]
+fn shadow_template_reflection() {
+    let mut vm = new_storage_test_vm("https://reflected-shadow-template-reflection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const namespace = 'urn:custom';
+  for (const [tag, attribute, property, foreignValue, nativeValue, initial, expected] of [["template", "shadowrootmode", "shadowRootMode", "open", "closed", "", "closed"], ["template", "shadowrootclonable", "shadowRootClonable", "", "", false, true], ["template", "shadowrootserializable", "shadowRootSerializable", "", "", false, true]]) {
+    const element = document.createElement(tag);
+    if (element[property] !== initial) return false;
+    element.setAttributeNS(namespace, attribute, foreignValue);
+    if (element[property] !== initial || element.getAttribute(attribute) !== foreignValue) {
+      throw new Error(tag + '.' + property + ' observed the foreign attribute');
+    }
+    element.setAttributeNS(null, attribute, nativeValue);
+    if (element[property] !== expected || element.getAttributeNS(namespace, attribute) !== foreignValue) {
+      throw new Error(tag + '.' + property + ' did not reflect the native attribute');
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("attribute reflection should evaluate");
+    assert_eq!(result, "true");
+}
