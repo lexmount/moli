@@ -1680,3 +1680,27 @@ JSON.stringify((() => {
         .unwrap();
     assert_eq!(result, r#"[[true,true,1,true],[true,true,1,true]]"#);
 }
+
+#[test]
+fn generic_boolean_reflection() {
+    let mut vm = new_storage_test_vm("https://reflected-generic-boolean-reflection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const script = document.createElement('script');
+  script.setAttributeNS('urn:custom', 'defer', 'foreign');
+  if (script.defer) return false;
+  script.defer = true;
+  if (!script.defer || script.getAttributeNS(null, 'defer') !== '') return false;
+  script.defer = false;
+  if (script.defer || script.getAttributeNS(null, 'defer') !== null ||
+      script.getAttributeNS('urn:custom', 'defer') !== 'foreign') return false;
+  script.toggleAttribute('defer', false);
+  return !script.hasAttributeNS('urn:custom', 'defer');
+})()
+"#,
+        )
+        .expect("attribute reflection should evaluate");
+    assert_eq!(result, "true");
+}
