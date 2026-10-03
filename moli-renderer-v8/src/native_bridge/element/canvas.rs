@@ -10,7 +10,7 @@ use crate::{
 };
 
 use super::super::node::{node_relevant_context, node_runtime_and_handle_from_object_or_detached};
-use super::set_reflected_attribute;
+use super::{reflected_attribute, set_reflected_attribute};
 
 const CANVAS_CONTEXT_KIND_SLOT: &str = "__moliCanvasContextKind";
 const CANVAS_CONTEXT_2D_SLOT: &str = "__moliCanvasContext2D";
@@ -141,9 +141,7 @@ pub(crate) fn canvas_dimension_value<'s>(
     else {
         return default;
     };
-    (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute_ns(handle, None, name)
+    reflected_attribute(unsafe { &*runtime_ptr }, handle, name)
         .and_then(|value| parse_unsigned_long_prefix(&value))
         .filter(|value| *value <= i32::MAX as u32)
         .unwrap_or(default)
@@ -245,15 +243,11 @@ pub(crate) fn canvas_transfer_control_to_offscreen_callback<'s>(
         rv.set_null();
         return;
     };
-    let width = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute_ns(handle, None, "width")
+    let width = reflected_attribute(unsafe { &*runtime_ptr }, handle, "width")
         .and_then(|value| parse_unsigned_long_prefix(&value))
         .filter(|value| *value <= i32::MAX as u32)
         .unwrap_or(300);
-    let height = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute_ns(handle, None, "height")
+    let height = reflected_attribute(unsafe { &*runtime_ptr }, handle, "height")
         .and_then(|value| parse_unsigned_long_prefix(&value))
         .filter(|value| *value <= i32::MAX as u32)
         .unwrap_or(150);
