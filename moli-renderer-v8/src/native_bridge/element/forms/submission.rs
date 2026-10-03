@@ -1288,8 +1288,16 @@ fn resolve_form_submission_method(
     submitter: Option<DomHandle>,
 ) -> &'static str {
     submitter
-        .and_then(|handle| element_attribute(runtime, handle, "formmethod"))
-        .or_else(|| element_attribute(runtime, form_handle, "method"))
+        .and_then(|handle| {
+            runtime
+                .dom_host()
+                .get_attribute_ns(handle, None, "formmethod")
+        })
+        .or_else(|| {
+            runtime
+                .dom_host()
+                .get_attribute_ns(form_handle, None, "method")
+        })
         .as_deref()
         .map(normalized_form_method)
         .unwrap_or("get")
