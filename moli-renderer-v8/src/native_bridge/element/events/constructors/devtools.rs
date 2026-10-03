@@ -115,7 +115,10 @@ pub(crate) fn construct_pointer_event<'s>(
             cancelable: !is_enter_or_leave
                 && !matches!(
                     event_type,
-                    "pointercancel" | "gotpointercapture" | "lostpointercapture"
+                    "pointercancel"
+                        | "pointerrawupdate"
+                        | "gotpointercapture"
+                        | "lostpointercapture"
                 ),
             composed: !is_enter_or_leave,
         },
