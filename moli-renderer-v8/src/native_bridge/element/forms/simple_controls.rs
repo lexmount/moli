@@ -811,7 +811,9 @@ pub(in crate::native_bridge) fn button_form_enctype_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "formenctype")
+    let value = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "formenctype")
         .map(|value| normalized_form_enctype(&value))
         .unwrap_or("");
     if let Some(value) = v8_string(scope, value) {

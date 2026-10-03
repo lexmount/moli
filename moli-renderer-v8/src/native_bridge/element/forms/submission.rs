@@ -1243,7 +1243,10 @@ fn selected_form_submission_encoding(
     form_handle: DomHandle,
 ) -> &'static encoding_rs::Encoding {
     form_submission_encoding(
-        element_attribute(runtime, form_handle, "accept-charset").as_deref(),
+        runtime
+            .dom_host()
+            .get_attribute_ns(form_handle, None, "accept-charset")
+            .as_deref(),
         runtime.document_character_set(),
     )
 }
@@ -1301,8 +1304,16 @@ fn resolve_form_submission_enctype(
     submitter: Option<DomHandle>,
 ) -> &'static str {
     submitter
-        .and_then(|handle| element_attribute(runtime, handle, "formenctype"))
-        .or_else(|| element_attribute(runtime, form_handle, "enctype"))
+        .and_then(|handle| {
+            runtime
+                .dom_host()
+                .get_attribute_ns(handle, None, "formenctype")
+        })
+        .or_else(|| {
+            runtime
+                .dom_host()
+                .get_attribute_ns(form_handle, None, "enctype")
+        })
         .as_deref()
         .map(normalized_form_enctype)
         .unwrap_or("application/x-www-form-urlencoded")

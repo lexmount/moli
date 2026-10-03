@@ -117,7 +117,9 @@ pub(in crate::native_bridge) fn form_enctype_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "enctype")
+    let value = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "enctype")
         .map(|value| normalized_form_enctype(&value))
         .unwrap_or("application/x-www-form-urlencoded");
     if let Some(value) = v8_string(scope, value) {
