@@ -1664,8 +1664,11 @@ impl ScriptVm {
             && previous_hover.is_some()
             && self._context_host.borrow().mouse_event_target().is_none();
         let mut next_hover = previous_hover;
+        if event_name == "mousemove" && buttons != 1 {
+            self.pending_drag_gesture = None;
+        }
         let drag_start = if event_name == "mousemove"
-            && buttons & 1 != 0
+            && buttons == 1
             && self.active_drag_session.is_none()
         {
             if self._context_host.borrow().mouse_press_handle().is_none() {
