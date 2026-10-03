@@ -1857,7 +1857,10 @@ pub(in crate::native_bridge) fn html_decoding_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "decoding").unwrap_or_default();
+    let value = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "decoding")
+        .unwrap_or_default();
     let Some(out) = v8_string(scope, canonical_decoding_value(&value)) else {
         rv.set_empty_string();
         return;
