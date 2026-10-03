@@ -543,10 +543,17 @@ pub(in crate::native_bridge) fn submit_form_default_action(
     let (target_name, action, source_document) = {
         let runtime = unsafe { &*runtime_ptr };
         let target_name = submitter
-            .and_then(|handle| element_attribute(runtime, handle, "formtarget"))
+            .and_then(|handle| {
+                runtime
+                    .dom_host()
+                    .get_attribute_ns(handle, None, "formtarget")
+            })
             .filter(|value| !value.is_empty())
             .or_else(|| {
-                element_attribute(runtime, form_handle, "target").filter(|value| !value.is_empty())
+                runtime
+                    .dom_host()
+                    .get_attribute_ns(form_handle, None, "target")
+                    .filter(|value| !value.is_empty())
             });
         let source_document = runtime.dom_host().owner_document_handle(form_handle);
         (
