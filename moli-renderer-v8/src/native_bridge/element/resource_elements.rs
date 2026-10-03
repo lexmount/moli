@@ -1254,7 +1254,10 @@ fn iframe_srcdoc_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "srcdoc").unwrap_or_default();
+    let value = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "srcdoc")
+        .unwrap_or_default();
     match v8_string(scope, &value) {
         Some(value) => rv.set(value.into()),
         None => rv.set_null(),
