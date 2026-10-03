@@ -177,3 +177,31 @@ async fn iframe_reentrant_load_callbacks_preserve_descendant_completion_boundari
         );
     }
 }
+
+#[test]
+fn iframe_srcdoc_reflection() {
+    let mut vm = new_storage_test_vm("https://reflected-iframe-srcdoc-reflection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const namespace = 'urn:custom';
+  for (const [tag, attribute, property, foreignValue, nativeValue, initial, expected] of [["iframe", "srcdoc", "srcdoc", "<p>Foreign</p>", "<p>Native</p>", "", "<p>Native</p>"]]) {
+    const element = document.createElement(tag);
+    if (element[property] !== initial) return false;
+    element.setAttributeNS(namespace, attribute, foreignValue);
+    if (element[property] !== initial || element.getAttribute(attribute) !== foreignValue) {
+      throw new Error(tag + '.' + property + ' observed the foreign attribute');
+    }
+    element.setAttributeNS(null, attribute, nativeValue);
+    if (element[property] !== expected || element.getAttributeNS(namespace, attribute) !== foreignValue) {
+      throw new Error(tag + '.' + property + ' did not reflect the native attribute');
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("attribute reflection should evaluate");
+    assert_eq!(result, "true");
+}
