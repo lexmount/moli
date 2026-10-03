@@ -26,8 +26,8 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
 use super::super::{
-    construct_simple_event, dispatch_public_event, element_attribute,
-    html_media_element_getter_receiver, html_media_element_method_receiver,
+    construct_simple_event, dispatch_public_event, html_media_element_getter_receiver,
+    html_media_element_method_receiver, reflected_attribute,
 };
 
 const TEXT_TRACK_CACHE_SLOT: &str = "__moliTextTrack";
@@ -274,7 +274,7 @@ fn text_track_metadata<'s>(
 ) -> Option<String> {
     if let Some(handle) = owner_track_handle(scope, track) {
         let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-        return element_attribute(unsafe { &*runtime_ptr }, handle, name);
+        return reflected_attribute(unsafe { &*runtime_ptr }, handle, name);
     }
     slot.and_then(|key| private_string(scope, track, key))
 }
@@ -1248,7 +1248,8 @@ pub(in crate::native_bridge) fn apply_default_text_track_modes_for_media(
 }
 
 fn is_default_media_track(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    track_has_media_parent(runtime, handle) && runtime.dom_host().has_attribute(handle, "default")
+    track_has_media_parent(runtime, handle)
+        && super::super::has_reflected_attribute(runtime, handle, "default")
 }
 
 pub(crate) fn queue_default_text_track_mode_if_needed(
@@ -1349,7 +1350,7 @@ fn queue_text_track_load_with_media_gate(
     if !track_has_media_parent(runtime, handle) {
         return;
     }
-    let src = element_attribute(runtime, handle, "src").unwrap_or_default();
+    let src = reflected_attribute(runtime, handle, "src").unwrap_or_default();
     let Some(wrapper) = node_wrapper_from_handle(scope, handle) else {
         return;
     };
@@ -1636,7 +1637,7 @@ fn cancel_text_track_sequence_and_settle_media(
 }
 
 fn track_source_still_matches(runtime: &PageScriptHost, handle: DomHandle, src: &str) -> bool {
-    element_attribute(runtime, handle, "src").unwrap_or_default() == src
+    reflected_attribute(runtime, handle, "src").unwrap_or_default() == src
 }
 
 fn queue_text_track_list_track_event<'s>(

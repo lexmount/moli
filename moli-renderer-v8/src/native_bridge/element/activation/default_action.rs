@@ -37,12 +37,12 @@ use super::super::{
     ClickEventSource, InputEventCoordinates, NodePublicEventDispatchOutcome, TextEditInputType,
     closed_details_ancestors_to_reveal, construct_click_event, construct_command_event,
     construct_input_event, construct_simple_event, contenteditable_editing_host,
-    dispatch_beforeinput, dispatch_public_event, element_attribute, element_has_attribute,
-    form_associated_form_owner, is_disabled_form_control, is_focusable, is_valid_submit_button,
+    dispatch_beforeinput, dispatch_public_event, form_associated_form_owner,
+    has_reflected_attribute, is_disabled_form_control, is_focusable, is_valid_submit_button,
     label_activation_control_handle, perform_popover_invoker_default_action,
-    perform_summary_click_default_action, resolved_reflected_element_attribute_handle,
-    scroll_node_into_view_at_start, set_reflected_boolean_attribute, submit_form_with_submit_event,
-    update_focus,
+    perform_summary_click_default_action, reflected_attribute,
+    resolved_reflected_element_attribute_handle, scroll_node_into_view_at_start,
+    set_reflected_boolean_attribute, submit_form_with_submit_event, update_focus,
 };
 use super::targets::{
     SpecialBrowsingContextTarget, named_iframe_target_handle_for_navigation,
@@ -898,7 +898,7 @@ fn element_has_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) 
         || element.is_html_label()
         || element.is_html_element("summary")
         || element_is_anchor_with_href(runtime, handle)
-        || (element.is_html_element("link") && element.has_attribute("href"))
+        || (element.is_html_element("link") && has_reflected_attribute(runtime, handle, "href"))
 }
 
 pub(crate) fn dispatched_click_activation_target(
@@ -1617,7 +1617,7 @@ fn send_anchor_ping_requests(
 }
 
 fn anchor_ping_urls(runtime: &PageScriptHost, handle: DomHandle) -> Option<(url::Url, String)> {
-    let ping_urls = element_attribute(runtime, handle, "ping")?;
+    let ping_urls = reflected_attribute(runtime, handle, "ping")?;
     if ping_urls.is_empty() {
         return None;
     }
@@ -1733,7 +1733,7 @@ fn anchor_click_default_action(
     let url = parsed_hyperlink_url(runtime, handle)?;
     send_anchor_ping_requests(runtime_ptr, handle, url.as_str());
     let runtime = unsafe { &*runtime_ptr };
-    if let Some(download) = runtime.dom_host().get_attribute(handle, "download") {
+    if let Some(download) = reflected_attribute(runtime, handle, "download") {
         let suggested_filename = (!download.is_empty()).then_some(download);
         return anchor_download_activation(
             scope,
@@ -2071,7 +2071,7 @@ fn reveal_details_ancestors_for_fragment_target(
     for details in ancestors {
         let runtime = unsafe { &*runtime_ptr };
         if !runtime.dom_host().is_connected(details)
-            || element_has_attribute(runtime, details, "open")
+            || has_reflected_attribute(runtime, details, "open")
         {
             return;
         }

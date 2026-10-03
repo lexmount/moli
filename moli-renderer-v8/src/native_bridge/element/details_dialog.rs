@@ -22,8 +22,8 @@ use super::popover::{close_open_auto_popovers, popover_is_open};
 use super::reflection::set_dom_string_attribute_property_on_object;
 use super::toggle_event::queue_element_toggle_event;
 use super::{
-    construct_simple_event, dispatch_public_event, property_dom_string_value,
-    set_reflected_boolean_attribute,
+    construct_simple_event, dispatch_public_event, has_reflected_attribute,
+    property_dom_string_value, set_reflected_boolean_attribute,
 };
 
 pub(crate) fn queue_details_toggle_event_for_attribute_change(
@@ -72,7 +72,7 @@ pub(crate) fn queue_parser_details_toggle_event(
 ) {
     let runtime = unsafe { &*runtime_ptr };
     if runtime.dom_host().is_html_element_named(handle, "details")
-        && runtime.dom_host().has_attribute(handle, "open")
+        && has_reflected_attribute(runtime, handle, "open")
     {
         queue_details_toggle_event(scope, runtime_ptr, handle, true);
     }
@@ -199,7 +199,7 @@ pub(super) fn perform_summary_click_default_action(
     let Some(details) = runtime.dom_host().dom().details_for_main_summary(handle) else {
         return true;
     };
-    let was_open = runtime.dom_host().has_attribute(details, "open");
+    let was_open = has_reflected_attribute(runtime, details, "open");
     unsafe { &mut *runtime_ptr }
         .set_reflected_boolean_attribute_appending_to_current_reaction_queue(
             scope,
@@ -228,11 +228,11 @@ fn dialog_boolean_attribute_getter<'s>(
         rv.set_undefined();
         return;
     };
-    rv.set_bool(
-        (unsafe { &*runtime_ptr })
-            .dom_host()
-            .has_attribute(handle, name),
-    );
+    rv.set_bool(has_reflected_attribute(
+        unsafe { &*runtime_ptr },
+        handle,
+        name,
+    ));
 }
 
 fn dispatch_dialog_toggle_events(
@@ -268,7 +268,7 @@ fn dispatch_dialog_toggle_events(
     }
     if opening {
         let runtime = unsafe { &*runtime_ptr };
-        if element_has_attribute(runtime, handle, "open")
+        if has_reflected_attribute(runtime, handle, "open")
             || (as_modal
                 && (!runtime.dom_host().is_connected(handle) || popover_is_open(runtime, handle)))
         {
@@ -484,7 +484,7 @@ pub(super) fn dialog_show_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().has_attribute(handle, "open") {
+    if has_reflected_attribute(runtime, handle, "open") {
         if dialog_is_modal(runtime, handle) {
             throw_dom_exception(
                 scope,
@@ -514,7 +514,7 @@ pub(super) fn dialog_show_modal_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().has_attribute(handle, "open") {
+    if has_reflected_attribute(runtime, handle, "open") {
         if !dialog_is_modal(runtime, handle) {
             throw_dom_exception(
                 scope,
@@ -584,7 +584,7 @@ pub(super) fn dialog_request_close_callback<'s>(
     let runtime = unsafe { &*runtime_ptr };
     if !runtime.dom_host().is_html_element_named(handle, "dialog")
         || !runtime.dom_host().is_connected(handle)
-        || !element_has_attribute(runtime, handle, "open")
+        || !has_reflected_attribute(runtime, handle, "open")
     {
         return;
     }
@@ -609,7 +609,7 @@ pub(in crate::native_bridge::element) fn close_dialog_element(
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     if !runtime.dom_host().is_html_element_named(handle, "dialog")
-        || !runtime.dom_host().has_attribute(handle, "open")
+        || !has_reflected_attribute(runtime, handle, "open")
     {
         return false;
     }

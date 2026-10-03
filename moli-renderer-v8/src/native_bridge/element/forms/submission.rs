@@ -577,13 +577,12 @@ pub(in crate::native_bridge) fn reset_form_default_action(
                         );
                     }
                     FormResetPlan::Output { handle, value } => {
-                        did_change |= runtime
-                            .set_text_content_appending_to_current_reaction_queue(
-                                scope,
-                                runtime_ptr,
-                                handle,
-                                value,
-                            );
+                        did_change |= runtime.set_text_content_appending_to_current_reaction_queue(
+                            scope,
+                            runtime_ptr,
+                            handle,
+                            value,
+                        );
                         did_change |= runtime
                             .dom_host_mut()
                             .set_output_default_value_state(handle, None);
@@ -673,7 +672,9 @@ pub(in crate::native_bridge) fn submit_form_default_action(
             document,
             runtime.document_url_for_handle(document),
             moli_url::WebOrigin::from_serialized(
-                &runtime.document_security_origin(document).ascii_serialization(),
+                &runtime
+                    .document_security_origin(document)
+                    .ascii_serialization(),
             ),
             runtime
                 .owner_dispatch_scope_for_node(document)

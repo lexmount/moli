@@ -2,10 +2,11 @@ use super::super::geometry::read_bounding_client_rect;
 use super::super::url_attributes::parsed_url_attribute_value;
 use super::super::{
     canonical_cross_origin_getter, canonical_loading_value, canonical_preload_value,
-    construct_simple_event, dispatch_public_event, element_has_attribute,
+    construct_simple_event, dispatch_public_event, has_reflected_attribute,
     html_element_getter_receiver, html_element_setter_receiver, html_media_element_getter_receiver,
     html_media_element_setter_receiver, property_dom_string_value, property_usv_string_value,
-    resolve_url_like_attribute, set_reflected_attribute, should_block_dangling_markup_subresource,
+    remove_reflected_attribute, resolve_url_like_attribute, set_reflected_attribute,
+    set_reflected_boolean_attribute, should_block_dangling_markup_subresource,
 };
 use crate::document_runtime::DocumentSubresourceCspKind;
 use crate::dom::native::{Element, Node};
@@ -144,7 +145,7 @@ pub(in crate::native_bridge) fn media_cross_origin_setter_function<'s>(
     };
     let value = args.get(0);
     if value.is_null() || value.is_undefined() {
-        remove_media_reflected_attribute(scope, runtime_ptr, handle, "crossorigin");
+        remove_reflected_attribute(scope, runtime_ptr, handle, "crossorigin");
         rv.set_undefined();
         return;
     }
@@ -152,7 +153,7 @@ pub(in crate::native_bridge) fn media_cross_origin_setter_function<'s>(
     else {
         return;
     };
-    set_media_reflected_attribute(scope, runtime_ptr, handle, "crossorigin", &value);
+    set_reflected_attribute(scope, runtime_ptr, handle, "crossorigin", &value);
     rv.set_undefined();
 }
 
@@ -241,7 +242,7 @@ pub(in crate::native_bridge) fn media_preload_setter_function<'s>(
     else {
         return;
     };
-    set_media_reflected_attribute(scope, runtime_ptr, handle, "preload", &value);
+    set_reflected_attribute(scope, runtime_ptr, handle, "preload", &value);
     rv.set_undefined();
 }
 
@@ -1063,7 +1064,7 @@ pub(in crate::native_bridge) fn media_plays_inline_getter_function<'s>(
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(element_has_attribute(
+    rv.set_bool(has_reflected_attribute(
         unsafe { &*runtime_ptr },
         handle,
         "playsinline",
@@ -1085,7 +1086,7 @@ pub(in crate::native_bridge) fn video_disable_picture_in_picture_getter_function
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(element_has_attribute(
+    rv.set_bool(has_reflected_attribute(
         unsafe { &*runtime_ptr },
         handle,
         "disablepictureinpicture",
@@ -1107,7 +1108,7 @@ pub(in crate::native_bridge) fn media_plays_inline_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    set_media_reflected_boolean_attribute(
+    set_reflected_boolean_attribute(
         scope,
         runtime_ptr,
         handle,
@@ -1132,7 +1133,7 @@ pub(in crate::native_bridge) fn video_disable_picture_in_picture_setter_function
         rv.set_undefined();
         return;
     };
-    set_media_reflected_boolean_attribute(
+    set_reflected_boolean_attribute(
         scope,
         runtime_ptr,
         handle,
@@ -1169,7 +1170,7 @@ fn media_boolean_attribute_getter<'s>(
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(element_has_attribute(
+    rv.set_bool(has_reflected_attribute(
         unsafe { &*runtime_ptr },
         handle,
         name,
@@ -1187,7 +1188,7 @@ fn media_boolean_attribute_setter<'s>(
         rv.set_undefined();
         return;
     };
-    set_media_reflected_boolean_attribute(
+    set_reflected_boolean_attribute(
         scope,
         runtime_ptr,
         handle,
@@ -1195,54 +1196,4 @@ fn media_boolean_attribute_setter<'s>(
         args.get(0).boolean_value(scope),
     );
     rv.set_undefined();
-}
-
-fn set_media_reflected_attribute(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    name: &str,
-    value: &str,
-) {
-    crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        super::super::set_live_element_attribute_ns_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            None,
-            None,
-            name,
-            name,
-            value,
-        );
-    });
-}
-fn remove_media_reflected_attribute(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    name: &str,
-) {
-    crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        super::super::remove_live_element_attribute_ns_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            None,
-            name,
-        );
-    });
-}
-fn set_media_reflected_boolean_attribute(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    name: &str,
-    enabled: bool,
-) {
-    if enabled {
-        set_media_reflected_attribute(scope, runtime_ptr, handle, name, "");
-    } else {
-        remove_media_reflected_attribute(scope, runtime_ptr, handle, name);
-    }
 }

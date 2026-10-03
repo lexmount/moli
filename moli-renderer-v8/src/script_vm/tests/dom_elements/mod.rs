@@ -14,6 +14,7 @@ mod input_value_modes;
 mod live_document;
 mod mathml_anchor;
 mod option_select_values;
+mod reflection_namespace;
 mod text_control_values;
 mod text_controls;
 #[cfg(feature = "devtools")]

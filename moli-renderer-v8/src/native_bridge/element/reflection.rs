@@ -6,8 +6,10 @@ pub(super) use crate::webidl::dom_string_property_value as property_dom_string_v
 
 use super::super::node::{node_is_element, node_runtime_and_handle_from_object_or_detached};
 use super::{
-    WebApiTemplateValue, remove_live_element_attribute_ns_appending_to_current_reaction_queue,
+    WebApiTemplateValue, has_reflected_attribute, reflected_attribute,
+    remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_ns_appending_to_current_reaction_queue,
+    set_live_element_attribute_ns_utf16_units_appending_to_current_reaction_queue,
 };
 
 macro_rules! impl_reflection_callback_data {
@@ -1437,7 +1439,18 @@ pub(in crate::native_bridge) fn set_reflected_attribute(
     name: &str,
     value: &str,
 ) {
-    mutate_reflected_attribute(scope, runtime_ptr, handle, name, Some(value));
+    custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        let _ = set_live_element_attribute_ns_appending_to_current_reaction_queue(
+            scope,
+            runtime_ptr,
+            handle,
+            None,
+            None,
+            name,
+            name,
+            value,
+        );
+    });
 }
 
 pub(super) fn set_reflected_attribute_utf16(
@@ -1449,18 +1462,17 @@ pub(super) fn set_reflected_attribute_utf16(
 ) {
     let value = string_from_utf16_units_lossy(&units);
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let _ = unsafe { &mut *runtime_ptr }
-            .set_attribute_ns_utf16_units_appending_to_current_reaction_queue(
-                scope,
-                runtime_ptr,
-                handle,
-                None,
-                None,
-                name,
-                name,
-                &value,
-                units,
-            );
+        let _ = set_live_element_attribute_ns_utf16_units_appending_to_current_reaction_queue(
+            scope,
+            runtime_ptr,
+            handle,
+            None,
+            None,
+            name,
+            name,
+            &value,
+            units,
+        );
     });
 }
 
@@ -1470,47 +1482,14 @@ pub(super) fn remove_reflected_attribute(
     handle: DomHandle,
     name: &str,
 ) {
-    mutate_reflected_attribute(scope, runtime_ptr, handle, name, None);
-}
-
-fn mutate_reflected_attribute(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut super::super::PageScriptHost,
-    handle: DomHandle,
-    name: &str,
-    value: Option<&str>,
-) {
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        // Reflection always targets the null namespace, even when a foreign
-        // attribute with the same qualified name comes first.
-        let changed = match value {
-            Some(value) => set_live_element_attribute_ns_appending_to_current_reaction_queue(
-                scope,
-                runtime_ptr,
-                handle,
-                None,
-                None,
-                name,
-                name,
-                value,
-            ),
-            None => remove_live_element_attribute_ns_appending_to_current_reaction_queue(
-                scope,
-                runtime_ptr,
-                handle,
-                None,
-                name,
-            ),
-        };
-        if changed {
-            unsafe { &mut *runtime_ptr }.did_change_reflected_attribute(
-                scope,
-                runtime_ptr,
-                handle,
-                name,
-                value.is_none(),
-            );
-        }
+        let _ = remove_live_element_attribute_ns_appending_to_current_reaction_queue(
+            scope,
+            runtime_ptr,
+            handle,
+            None,
+            name,
+        );
     });
 }
 
@@ -1653,10 +1632,7 @@ pub(super) fn usv_string_attribute_property_getter_from_object_or_detached<'s>(
     let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, object) else {
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, name)
-        .unwrap_or_default();
+    let value = reflected_attribute(unsafe { &*runtime_ptr }, handle, name).unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
         return;
@@ -1752,11 +1728,11 @@ pub(super) fn boolean_attribute_property_getter_from_object_or_detached<'s>(
         rv.set_undefined();
         return;
     }
-    rv.set_bool(
-        (unsafe { &*runtime_ptr })
-            .dom_host()
-            .has_attribute(handle, name),
-    );
+    rv.set_bool(has_reflected_attribute(
+        unsafe { &*runtime_ptr },
+        handle,
+        name,
+    ));
 }
 
 pub(super) fn set_boolean_attribute_property_on_object_or_detached<'s>(
