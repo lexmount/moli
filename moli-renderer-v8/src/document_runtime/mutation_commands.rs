@@ -1305,6 +1305,31 @@ impl DocumentRuntime {
         )
     }
 
+    pub(crate) fn set_reflected_boolean_attribute_appending_to_current_reaction_queue(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        name: &str,
+        enabled: bool,
+    ) {
+        let changed = if enabled {
+            self.set_attribute_ns_appending_to_current_reaction_queue(
+                scope, host_ptr, handle, None, None, name, name, "",
+            )
+        } else {
+            self.remove_attribute_ns_appending_to_current_reaction_queue(
+                scope, host_ptr, handle, None, name,
+            )
+        };
+        if changed {
+            self.dispatch_custom_element_form_state_attribute_change(scope, host_ptr, handle, name);
+            Self::apply_frame_owner_attribute_mutation_followup(
+                scope, host_ptr, handle, name, !enabled,
+            );
+        }
+    }
+
     fn set_boolean_attribute_with_reaction_policy(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
