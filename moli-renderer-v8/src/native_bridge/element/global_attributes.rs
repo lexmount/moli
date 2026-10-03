@@ -581,7 +581,10 @@ pub(in crate::native_bridge) fn table_cell_scope_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "scope").unwrap_or_default();
+    let value = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "scope")
+        .unwrap_or_default();
     let canonical = canonical_scope_value(&value);
     let Some(out) = v8_string(scope, canonical) else {
         rv.set_null();
