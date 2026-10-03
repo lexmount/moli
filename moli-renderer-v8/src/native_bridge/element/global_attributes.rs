@@ -309,7 +309,9 @@ pub(in crate::native_bridge) fn html_as_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "as");
+    let value = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "as");
     let Some(value) = v8_string(
         scope,
         crate::link_as::link_as_destination(value.as_deref()).reflected_value(),
