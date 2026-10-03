@@ -331,7 +331,9 @@ fn input_form_method_getter_from_handle<'s>(
     handle: DomHandle,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
-    let method = element_attribute(unsafe { &*runtime_ptr }, handle, "formmethod")
+    let method = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "formmethod")
         .map(|value| {
             let normalized = normalized_form_method(&value);
             if normalized == "dialog" {

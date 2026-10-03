@@ -848,7 +848,9 @@ pub(in crate::native_bridge) fn button_form_method_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let method = element_attribute(unsafe { &*runtime_ptr }, handle, "formmethod")
+    let method = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .get_attribute_ns(handle, None, "formmethod")
         .map(|value| normalized_form_method(&value))
         .unwrap_or("");
     if let Some(value) = v8_string(scope, method) {
