@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::super::node::{node_relevant_context, node_runtime_and_handle_from_object_or_detached};
-use super::set_reflected_attribute;
+use super::{reflected_attribute, set_reflected_attribute};
 
 const CANVAS_CONTEXT_KIND_SLOT: &str = "__moliCanvasContextKind";
 const CANVAS_CONTEXT_2D_SLOT: &str = "__moliCanvasContext2D";
@@ -142,9 +142,7 @@ pub(crate) fn canvas_dimension_value<'s>(
     else {
         return default;
     };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute_ns(handle, None, name);
+    let value = reflected_attribute(unsafe { &*runtime_ptr }, handle, name);
     parse_canvas_dimension(value.as_deref(), default)
 }
 
