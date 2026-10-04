@@ -24,7 +24,7 @@ pub(super) struct MouseInputState {
 
 pub(crate) enum MouseReleaseFollowUp {
     ActivateViaClick(DomHandle),
-    Auxiliary(DomHandle),
+    Auxiliary,
 }
 
 impl PageScriptHost {
@@ -161,21 +161,44 @@ impl PageScriptHost {
         button: i32,
         captured_click_target: Option<DomHandle>,
     ) -> Option<MouseReleaseFollowUp> {
-        let pressed = self.mouse_input.presses.remove(&button)?;
-        let dom = self.dom_host();
-        if !dom.is_connected(pressed) {
-            return None;
-        }
-        // The editor under the pointer can change during mousedown. Keep
-        // contextmenu on the release target within the original document.
-        if button == 2
-            && (!dom.is_connected(released)
-                || dom.owner_document_handle(pressed)? != dom.owner_document_handle(released)?)
-        {
-            return None;
+        let pressed = *self.mouse_input.presses.get(&button)?;
+        // contextmenu uses the release target, which can move under the
+        // pointer during mousedown. Keep it within the press document.
+        if button == 2 {
+            let dom = self.dom_host();
+            if !dom.is_connected(pressed)
+                || !dom.is_connected(released)
+                || dom.owner_document_handle(pressed) != dom.owner_document_handle(released)
+            {
+                self.clear_mouse_button_press(button);
+                return None;
+            }
         }
         match button {
+            0 => self
+                .take_mouse_click_target(released, button, captured_click_target)
+                .map(MouseReleaseFollowUp::ActivateViaClick),
+            1..=4 => Some(MouseReleaseFollowUp::Auxiliary),
+            _ => {
+                self.clear_mouse_button_press(button);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn take_mouse_click_target(
+        &mut self,
+        released: DomHandle,
+        button: i32,
+        captured_click_target: Option<DomHandle>,
+    ) -> Option<DomHandle> {
+        let pressed = self.mouse_input.presses.remove(&button)?;
+        match button {
             0..=4 => {
+                let dom = self.dom_host();
+                if !dom.is_connected(pressed) {
+                    return None;
+                }
                 let target = if let Some(target) = captured_click_target {
                     target
                 } else {
@@ -184,11 +207,7 @@ impl PageScriptHost {
                     }
                     common_flat_tree_ancestor(dom, pressed, released)?
                 };
-                Some(if button == 0 {
-                    MouseReleaseFollowUp::ActivateViaClick(target)
-                } else {
-                    MouseReleaseFollowUp::Auxiliary(target)
-                })
+                Some(target)
             }
             _ => None,
         }
