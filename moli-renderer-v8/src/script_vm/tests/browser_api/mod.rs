@@ -16,6 +16,8 @@ mod cache_add;
 mod cache_query_init;
 mod chrome;
 mod clipboard_storage;
+#[cfg(feature = "devtools")]
+mod compat_mouse_targets;
 mod console;
 mod crypto_misc;
 mod crypto_subtle_aes;
