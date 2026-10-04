@@ -18,6 +18,8 @@ mod cache_query_init;
 #[cfg(feature = "devtools")]
 mod capture_click_targets;
 mod chrome;
+#[cfg(feature = "devtools")]
+mod click_targets;
 mod clipboard_exec_copy;
 #[cfg(feature = "devtools")]
 mod clipboard_input;
