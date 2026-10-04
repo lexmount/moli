@@ -151,11 +151,7 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "BroadcastChannel",
     "Notification",
     "ImageData",
-    "MediaSourceHandle",
-    "SourceBuffer",
-    "SourceBufferList",
     "EncodedAudioChunk",
-    "EncodedVideoChunk",
     "ImageBitmap",
     "ImageBitmapRenderingContext",
     "CanvasGradient",
@@ -307,6 +303,7 @@ const WINDOW_AND_DEDICATED_WORKER_INTERFACE_NAMES: &[&str] = &[
     "VideoEncoder",
     "RTCEncodedAudioFrame",
     "RTCEncodedVideoFrame",
+    "EncodedAudioChunk",
     "EncodedVideoChunk",
 ];
 
@@ -596,10 +593,7 @@ fn exposure_for_name(name: &str) -> ExposureSet {
         "ServiceWorkerContainer" | "CSPViolationReportBody" => ExposureSet::WINDOW_ONLY,
         "ServiceWorker" => ExposureSet::WINDOW_AND_SERVICE_WORKER,
         "FileSystemSyncAccessHandle" => ExposureSet::DEDICATED_WORKER_ONLY,
-        "RTCEncodedAudioFrame"
-        | "RTCEncodedVideoFrame"
-        | "EncodedAudioChunk"
-        | "EncodedVideoChunk" => ExposureSet::WINDOW_AND_DEDICATED_WORKER,
+        "RTCEncodedAudioFrame" | "RTCEncodedVideoFrame" => ExposureSet::WINDOW_AND_DEDICATED_WORKER,
         _ if WINDOW_AND_DEDICATED_WORKER_INTERFACE_NAMES.contains(&name) => {
             ExposureSet::WINDOW_AND_DEDICATED_WORKER
         }
