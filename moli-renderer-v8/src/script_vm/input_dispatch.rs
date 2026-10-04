@@ -1146,12 +1146,6 @@ impl ScriptVm {
                 .borrow_mut()
                 .set_compat_mouse_press_owner(prepared.button, None);
         }
-        if event_name == "mousemove" {
-            // A move may be the first event after a button was released outside the page.
-            self._context_host
-                .borrow_mut()
-                .retain_mouse_presses(|button| prepared.buttons & mouse_button_mask(button) != 0);
-        }
         if idle_move {
             self.suppress_compat_mouse_events = false;
         }
@@ -1177,14 +1171,14 @@ impl ScriptVm {
         if is_release && (prepared.button == 0 || full_release) {
             self.primary_mouse_gesture = None;
         }
-        if full_release {
-            self.suppress_compat_mouse_events = false;
-            self.mouse_routed_frame = None;
-            self._context_host.borrow_mut().clear_mouse_presses();
-        } else if is_release {
+        if is_release {
             self._context_host
                 .borrow_mut()
                 .clear_mouse_button_press(prepared.button);
+        }
+        if full_release {
+            self.suppress_compat_mouse_events = false;
+            self.mouse_routed_frame = None;
         }
         // Capture the actual ACK before a checkpoint error can replace the
         // command result. Keep the input scope through the entire checkpoint.
@@ -1425,14 +1419,9 @@ impl ScriptVm {
                         single_changed_mouse_button(current_buttons & !previous_pressed_buttons)
                     })
                     .unwrap_or(-1),
-                "mouseup" => self
-                    ._context_host
-                    .borrow()
-                    .mouse_press_button()
-                    .or_else(|| {
-                        buttons.and_then(|current_buttons| {
-                            single_changed_mouse_button(previous_pressed_buttons & !current_buttons)
-                        })
+                "mouseup" => buttons
+                    .and_then(|current_buttons| {
+                        single_changed_mouse_button(previous_pressed_buttons & !current_buttons)
                     })
                     .or_else(|| single_changed_mouse_button(previous_pressed_buttons))
                     .unwrap_or(-1),
@@ -1456,11 +1445,11 @@ impl ScriptVm {
             }
         }
         let buttons = buttons.unwrap_or(self.pressed_mouse_buttons);
+        #[cfg(feature = "molio")]
         if event_name == "mousedown" {
-            let mut runtime = self._context_host.borrow_mut();
-            runtime.clear_mouse_button_press(button);
-            #[cfg(feature = "molio")]
-            runtime.set_compat_mouse_press_owner(button, None);
+            self._context_host
+                .borrow_mut()
+                .set_compat_mouse_press_owner(button, None);
         }
         let primary_release = event_name == "mouseup" && button == 0;
         if (event_name == "mousedown" && button == 0)
@@ -1470,6 +1459,11 @@ impl ScriptVm {
                 && matches!(self.primary_mouse_gesture, Some(PrimaryMouseGesture::DragCandidate(press)) if press.deferred_caret.is_none()))
         {
             self.primary_mouse_gesture = None;
+        }
+        if tracks_mouse_hover_for_event(event_name) {
+            self._context_host
+                .borrow_mut()
+                .retain_mouse_presses(buttons, (event_name == "mouseup").then_some(button));
         }
         PreparedMouseInputDispatch {
             button,
@@ -2280,7 +2274,7 @@ impl ScriptVm {
                         }
                     }
                     if let Some(target) = unsafe { &mut *runtime_ptr }.take_mouse_click_target(
-                        pointer_dispatch_handle,
+                        mouse_dispatch_handle.unwrap_or(pointer_dispatch_handle),
                         button,
                         captured_click_target,
                     ) && let Some(dispatched) = dispatch_click_event(
