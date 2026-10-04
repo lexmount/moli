@@ -68,9 +68,9 @@ impl PageScriptHost {
         self.mouse_input.presses.values().next().copied()
     }
 
-    pub(crate) fn mouse_press_button(&self) -> Option<i32> {
-        let presses = &self.mouse_input.presses;
-        (presses.len() == 1).then(|| *presses.first_key_value().unwrap().0)
+    #[cfg(test)]
+    pub(crate) fn has_mouse_press(&self) -> bool {
+        !self.mouse_input.presses.is_empty()
     }
 
     pub(crate) fn begin_mouse_press(&mut self, handle: DomHandle, button: i32) {
@@ -81,13 +81,15 @@ impl PageScriptHost {
         self.mouse_input.presses.remove(&button);
     }
 
-    #[cfg(feature = "devtools")]
-    pub(crate) fn retain_mouse_presses(&mut self, held: impl Fn(i32) -> bool) {
-        self.mouse_input.presses.retain(|button, _| held(*button));
+    pub(crate) fn clear_mouse_press(&mut self) {
+        self.mouse_input.presses.clear();
     }
 
-    pub(crate) fn clear_mouse_presses(&mut self) {
-        self.mouse_input.presses.clear();
+    #[cfg(feature = "devtools")]
+    pub(crate) fn retain_mouse_presses(&mut self, buttons: i32, released_button: Option<i32>) {
+        self.mouse_input.presses.retain(|button, _| {
+            Some(*button) == released_button || buttons & mouse_button_mask(*button) != 0
+        });
     }
 
     pub(crate) fn control_selection_revision(&self, control: DomHandle) -> Option<u64> {
@@ -247,4 +249,16 @@ pub(super) fn in_shadow_including_subtree(
             .or_else(|| dom.shadow_root_host(*node))
     })
     .any(|ancestor| ancestor == root)
+}
+
+#[cfg(feature = "devtools")]
+fn mouse_button_mask(button: i32) -> i32 {
+    match button {
+        0 => 1,
+        1 => 4,
+        2 => 2,
+        3 => 8,
+        4 => 16,
+        _ => 0,
+    }
 }
