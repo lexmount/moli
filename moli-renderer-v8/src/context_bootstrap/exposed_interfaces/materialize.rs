@@ -45,8 +45,21 @@ pub(super) fn exposed_interface_lazy_getter<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
+    let kind = ExposedInterfaceTemplateRegistry::current(scope)
+        .and_then(|registry| registry.metadata(id).map(|metadata| metadata.kind));
     match materialize_interface(scope, id) {
-        Ok(interface_object) => rv.set(interface_object),
+        Ok(interface_object) => {
+            if matches!(
+                kind,
+                Some(ConstructorKind::TrustedTypePolicy | ConstructorKind::TrustedTypePolicyFactory)
+            ) && let Err(error) =
+                crate::context_bootstrap::trusted_types::ensure_trusted_types_state(scope)
+            {
+                throw_error(scope, &format!("Failed to materialize Trusted Types: {error}"));
+                return;
+            }
+            rv.set(interface_object);
+        }
         Err(error) => throw_error(scope, &format!("Failed to materialize Web API: {error}")),
     }
 }
