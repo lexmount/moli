@@ -11,6 +11,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 mod function_constructors;
 mod policy_callbacks;
 mod realm_state;
+pub(in crate::context_bootstrap) use realm_state::ensure_trusted_types_state;
 
 use policy_callbacks::{
     TrustedTypePolicyCallbackOutcome, install_policy_callbacks, invoke_policy_callback,
@@ -29,6 +30,18 @@ const TRUSTED_TYPES_EMPTY_VALUE_SLOTS: [&str; 2] = [
     TRUSTED_TYPES_EMPTY_HTML_SLOT,
     TRUSTED_TYPES_EMPTY_SCRIPT_SLOT,
 ];
+
+pub(in crate::context_bootstrap) fn build_policy_constructor_template<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+) -> v8::Local<'s, v8::FunctionTemplate> {
+    TrustedTypePolicyInterfaceDeclaration::build(scope)
+}
+
+pub(in crate::context_bootstrap) fn build_policy_factory_constructor_template<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+) -> v8::Local<'s, v8::FunctionTemplate> {
+    TrustedTypePolicyFactoryInterfaceDeclaration::build(scope)
+}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
@@ -693,13 +706,9 @@ fn trusted_types_create_policy_callback<'s>(
     }
 
     let policy_name = v8_string(scope, &name).unwrap_or_else(|| v8::String::empty(scope));
-    let policy = realm_state::policy_template(scope)
-        .instance_template(scope)
-        .new_instance(scope)
-        .expect("TrustedTypePolicy instance");
-    TrustedTypePolicyObjectDeclaration::new(policy_name)
-        .initialize(scope, policy)
-        .expect("TrustedTypePolicy declaration should initialize");
+    let policy = TrustedTypePolicyObjectDeclaration::new(policy_name)
+        .bind(scope)
+        .expect("TrustedTypePolicy declaration should bind");
     install_policy_callbacks(scope, policy, callbacks);
 
     if name == "default" {
