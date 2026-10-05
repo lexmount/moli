@@ -1033,6 +1033,17 @@ pub(super) fn svg_text_positioning_list_getter<'s>(
         return;
     };
     let receiver = instance.target();
+    svg_animated_value_list_attribute_getter(scope, receiver, rv, slot, name, kind);
+}
+
+pub(super) fn svg_animated_value_list_attribute_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+    slot: &str,
+    name: &str,
+    kind: SvgListKind,
+) {
     let Some(context) = receiver.get_creation_context(scope) else {
         return;
     };
@@ -1658,6 +1669,7 @@ pub(super) fn svg_number_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let number = instance.target();
+    sync_svg_number_from_owner_list(scope, number);
     let value = svg_number_slot(scope, number, SVG_NUMBER_VALUE_SLOT).unwrap_or(0.0);
     rv.set(v8::Number::new(scope, value).into());
 }
@@ -1680,6 +1692,7 @@ pub(super) fn svg_number_setter<'s>(
         }
     };
     let number = instance.target();
+    sync_svg_number_from_owner_list(scope, number);
     if svg_value_list_item_is_read_only(scope, number, SvgListKind::Number) {
         throw_dom_exception(
             scope,
@@ -2439,6 +2452,8 @@ fn svg_value_list_initialize_callback<'s>(
     if require_svg_value_list_items(scope, list, kind, true).is_none() {
         return;
     }
+    set_svg_value_list_items(scope, list, v8::Array::new(scope, 0), kind);
+    let item = svg_value_list_item_for_list(scope, item, list, kind);
     let Some(items) = serialize_v8_array(scope, [item]) else {
         return;
     };
@@ -2479,6 +2494,7 @@ fn svg_value_list_insert_item_before_callback<'s>(
     let Some(items) = require_svg_value_list_items(scope, list, kind, true) else {
         return;
     };
+    let item = svg_value_list_item_for_list(scope, item, list, kind);
     let length = items.length();
     let index = index.min(length);
     let next = v8::Array::new(scope, (length + 1) as i32);
@@ -2515,16 +2531,15 @@ fn svg_value_list_replace_item_callback<'s>(
         webidl::throw_index_size_error(scope);
         return;
     }
+    let item = svg_value_list_item_for_list(scope, item, list, kind);
     if let Some(replaced) = items
         .get_index(scope, index)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
         clear_svg_value_list_item_owner_list(scope, replaced);
     }
-    if index < items.length() {
-        let _ = items.set_index(scope, index, item.into());
-        set_svg_value_list_item_owner_list(scope, item, list);
-    }
+    let _ = items.set_index(scope, index, item.into());
+    set_svg_value_list_item_owner_list(scope, item, list);
     reflect_svg_value_list_to_owner_attribute(scope, list, kind);
     rv.set(item.into());
 }
@@ -2591,6 +2606,7 @@ fn svg_value_list_append_item_callback<'s>(
     let Some(items) = require_svg_value_list_items(scope, list, kind, true) else {
         return;
     };
+    let item = svg_value_list_item_for_list(scope, item, list, kind);
     set_svg_value_list_item_owner_list(scope, item, list);
     let _ = items.set_index(scope, items.length(), item.into());
     reflect_svg_value_list_to_owner_attribute(scope, list, kind);
@@ -2673,6 +2689,7 @@ fn svg_value_list_indexed_setter<'s>(
         webidl::throw_index_size_error(scope);
         return v8::Intercepted::kYes;
     }
+    let item = svg_value_list_item_for_list(scope, item, list, kind);
     if let Some(replaced) = items
         .get_index(scope, index)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
