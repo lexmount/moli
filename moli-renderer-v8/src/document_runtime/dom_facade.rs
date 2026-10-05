@@ -837,7 +837,7 @@ impl ParserMutationEffectsOwner for DocumentRuntime {
     type Prepared = RuntimeMutationApplyResult;
 
     fn prepare_parser_mutation_effects(&mut self, effects: &DomMutationEffects) -> Self::Prepared {
-        prepare_runtime_mutation_effects(self.dom_host(), effects)
+        prepare_runtime_mutation_effects(self.dom_host(), effects, crate::mutation_coordinator::RuntimeMutationOptions::parser_tree_sink())
     }
 
     fn ensure_parser_reaction_queue(&mut self, host_ptr: *mut PageScriptHost) {

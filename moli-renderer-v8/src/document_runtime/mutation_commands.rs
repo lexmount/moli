@@ -2197,6 +2197,8 @@ pub(crate) struct RuntimeMutationApplyResult {
     inserted_meta_elements: SmallVec<[DomHandle; 1]>,
     connected_style_csp_roots: SmallVec<[DomHandle; 1]>,
     changed_text_controls: Vec<(DomHandle, bool)>,
+    number_list_attribute_projections:
+        Vec<context_bootstrap::svg_runtime::NumberListAttributeProjection>,
 }
 
 impl RuntimeMutationApplyResult {
@@ -2228,7 +2230,13 @@ pub(super) fn finish_runtime_mutation_effects(
         inserted_meta_elements,
         connected_style_csp_roots,
         changed_text_controls,
+        number_list_attribute_projections,
     } = result;
+
+    context_bootstrap::svg_runtime::apply_number_list_attribute_projections(
+        scope,
+        number_list_attribute_projections,
+    );
 
     for (control, selection_changed) in changed_text_controls {
         crate::native_bridge::element::restore_focused_text_control_selection(
@@ -2575,6 +2583,7 @@ impl DocumentRuntime {
 pub(super) fn prepare_runtime_mutation_effects(
     dom_host: &DomHost,
     effects: &DomMutationEffects,
+    options: RuntimeMutationOptions,
 ) -> RuntimeMutationApplyResult {
     let document_followups_deferred_to_parser_owner =
         options.defer_document_followups_to_parser_owner;
@@ -2617,6 +2626,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         inserted_meta_elements: SmallVec::from_slice(effects.tree().inserted_meta_elements()),
         connected_style_csp_roots: SmallVec::from_slice(effects.tree().connected_roots()),
         changed_text_controls: Vec::new(),
+        number_list_attribute_projections: Vec::new(),
     }
 }
 
@@ -2632,7 +2642,15 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);
-    let mut result = prepare_runtime_mutation_effects(dom_host, &effects);
+    let mut result = prepare_runtime_mutation_effects(dom_host, &effects, options);
+    // Collection only copies weak registrations and captured attribute values.
+    // Project them into V8 after all mutable DOM borrows have been released.
+    result.number_list_attribute_projections =
+        context_bootstrap::svg_runtime::collect_number_list_attribute_projections(
+            scope,
+            host_ptr,
+            effects.style().attribute_mutations(),
+        );
     let preparation_us = preparation_started
         .map(|started| started.elapsed().as_micros())
         .unwrap_or_default();
