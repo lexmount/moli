@@ -32,6 +32,54 @@ fn blend_mode_reflects_reentrant_attribute_changes_during_numeric_conversion() {
 }
 
 #[test]
+fn svg_filter_number_lists_reflect_live_values_and_validate_receivers() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-number-lists.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("svg_filter_number_lists.js")).unwrap();
+    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap(),
+        "[]"
+    );
+}
+
+#[test]
+fn svg_filter_number_lists_borrowed_members_share_foreign_state() {
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://svg-filter-number-list-proxies.test/");
+    vm.eval(r#"document.body.innerHTML = '<iframe id=child></iframe>';
+      globalThis.childWindow = document.querySelector('iframe').contentWindow;
+      globalThis.foreignMatrix = childWindow.document.createElementNS('http://www.w3.org/2000/svg','feColorMatrix');
+      foreignMatrix.setAttribute('values','1 2');
+      globalThis.foreignAnimated = foreignMatrix.values;
+      globalThis.foreignBase = foreignAnimated.baseVal;
+      globalThis.foreignNumber = foreignBase.getItem(0);
+      globalThis.foreignReadonly = foreignAnimated.animVal.getItem(0);"#).unwrap();
+    assert_eq!(vm.eval(r#"(() => {
+      const descriptor = (p,n) => Object.getOwnPropertyDescriptor(p,n);
+      const animated = descriptor(SVGFEColorMatrixElement.prototype,'values').get.call(foreignMatrix);
+      if(animated !== foreignAnimated || descriptor(SVGAnimatedNumberList.prototype,'baseVal').get.call(foreignAnimated) !== foreignBase) throw Error('borrowed getter cache');
+      const get = SVGNumberList.prototype.getItem, length = descriptor(SVGNumberList.prototype,'length').get;
+      if(get.call(foreignBase,0) !== foreignNumber || length.call(foreignBase) !== 2) throw Error('native list state');
+      const value = descriptor(SVGNumber.prototype,'value');
+      value.set.call(foreignNumber,7);
+      if(value.get.call(foreignNumber)!==7 || foreignMatrix.getAttribute('values')!=='7 2') throw Error('native number reflection');
+      let error;
+      try{value.set.call(foreignReadonly,8);}catch(caught){error=caught;}
+      if(error?.name!=='NoModificationAllowedError' || value.get.call(foreignReadonly)!==7) throw Error('native readonly number');
+      const copied = SVGNumberList.prototype.appendItem.call(foreignBase,foreignReadonly);
+      if(copied===foreignReadonly || copied.value!==7 || Object.getPrototypeOf(copied)!==childWindow.SVGNumber.prototype) throw Error('native argument clone realm');
+      let conversions=0,traps=0;
+      const author = new Proxy(foreignNumber,{get(){traps++;throw 42;}});
+      try{SVGNumberList.prototype.insertItemBefore.call(foreignBase,author,{valueOf(){conversions++;return 0;}});}catch(caught){error=caught;}
+      if(!(error instanceof TypeError)||conversions||traps) throw Error('native wrapped author brand/order');
+      return true;
+    })()"#).unwrap(),"true");
+}
+
+#[test]
 fn svg_filter_primitive_reflection_and_receiver_brands() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-reflection.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
