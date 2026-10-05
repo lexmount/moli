@@ -3,7 +3,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 use super::SVG_URI_HREF_SLOT;
 use super::callbacks::{
     svg_animated_string_attribute_getter, svg_filter_primitive_animated_length_getter,
-    svg_fit_to_view_box_getter,
+    svg_fit_to_view_box_getter_for_owner,
 };
 use crate::{
     native_bridge::node_runtime_and_handle_from_object_or_detached,
@@ -200,11 +200,13 @@ fn animated_length_getter<'s>(
 ) {
     // Tear-off objects belong to the element's realm, including when the
     // accessor was obtained from a different Window.
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let owner = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("filter receiver validated by WebIDL");
+    let Some(context) = owner.get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    svg_filter_primitive_animated_length_getter(scope, args, rv);
+    svg_filter_primitive_animated_length_getter(scope, args, rv, owner);
 }
 
 fn animated_string_getter<'s>(
@@ -225,7 +227,9 @@ fn animated_string_getter<'s>(
     ) else {
         return;
     };
-    svg_animated_string_attribute_getter(scope, args, rv, slot, attribute);
+    let owner = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("filter receiver validated by WebIDL");
+    svg_animated_string_attribute_getter(scope, owner, rv, slot, attribute);
 }
 
 fn preserve_aspect_ratio_getter<'s>(
@@ -233,9 +237,11 @@ fn preserve_aspect_ratio_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let owner = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("filter receiver validated by WebIDL");
+    let Some(context) = owner.get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    svg_fit_to_view_box_getter(scope, args, rv);
+    svg_fit_to_view_box_getter_for_owner(scope, &args, rv, owner);
 }
