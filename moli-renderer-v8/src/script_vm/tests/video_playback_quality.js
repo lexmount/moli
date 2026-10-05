@@ -45,6 +45,12 @@
       const video = detached.createElement('video');
       return detached.defaultView === null && method.call(video).creationTime === 0;
     });
+    run(label + '/synthetic-window-does-not-create-document-clock', () => {
+      const outer = w.document.implementation.createHTMLDocument(''), iframe = outer.createElement('iframe');
+      outer.body.appendChild(iframe); const document = iframe.contentDocument;
+      iframe.contentWindow;
+      return method.call(document.createElement('video')).creationTime === 0;
+    });
     run(label + '/snapshot-slots', () => {
       const result = method.call(w.document.createElement('video'));
       const getter = Object.getOwnPropertyDescriptor(p, 'creationTime').get, original = getter.call(result);
