@@ -47,9 +47,15 @@ mod callbacks;
 mod coordinates;
 mod filters;
 mod geometry;
+mod number_list_attributes;
 mod rect;
 mod redraw;
 mod tree;
+
+pub(crate) use number_list_attributes::{
+    NumberListAttributeProjection, apply_number_list_attribute_projections,
+    collect_number_list_attribute_projections,
+};
 
 const SVG_GRAPHICS_TRANSFORM_SLOT: &str = "__moliSvgGraphicsTransform";
 const SVG_GRAPHICS_REQUIRED_EXTENSIONS_SLOT: &str = "__moliSvgGraphicsRequiredExtensions";

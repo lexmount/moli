@@ -226,6 +226,9 @@ pub(super) fn build_svg_animated_value_list_for_attribute<'s>(
         SvgListKind::Point => unreachable!("SVGPointList is not an animated wrapper"),
     };
     sync_svg_animated_value_list_from_owner_attribute(scope, object, owner, attribute, kind);
+    if matches!(kind, SvgListKind::Number) {
+        super::number_list_attributes::register(scope, owner, attribute, object);
+    }
     object.into()
 }
 
@@ -1353,6 +1356,42 @@ fn changed_svg_list<'s>(
     Some((state, revision, list.get_creation_context(scope)?))
 }
 
+pub(super) fn sync_svg_value_list_from_attribute_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+    raw: Option<&str>,
+    kind: SvgListKind,
+) {
+    let Some(context) = list.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let values = raw
+        .and_then(svg_geometry::parse_number_list)
+        .unwrap_or_default();
+    let items = project_svg_numbers(scope, list, &values);
+    set_svg_value_list_items(scope, list, items, kind);
+}
+
+fn project_svg_numbers<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+    values: &[f64],
+) -> v8::Local<'s, v8::Array> {
+    let current = svg_value_list_items(scope, list, kind);
+    let items = v8::Array::new(scope, values.len() as i32);
+    for (index, value) in values.iter().copied().enumerate() {
+        let item = current
+            .get_index(scope, index as u32)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .unwrap_or_else(|| build_svg_number(scope, value));
+        let value = v8::Number::new(scope, value);
+        set_private_value(scope, item, SVG_NUMBER_VALUE_SLOT, value.into());
+        let _ = items.set_index(scope, index as u32, item.into());
+    }
+    items
+}
+
 pub(super) fn sync_svg_value_list_from_owner_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
@@ -1367,10 +1406,12 @@ pub(super) fn sync_svg_value_list_from_owner_attribute<'s>(
             .iter()
             .map(|&length| build_svg_length(scope, length))
             .collect(),
-        (SvgListKind::Number, SvgAttributeState::Valid(SvgValue::NumberList(values))) => values
-            .iter()
-            .map(|&value| build_svg_number(scope, value))
-            .collect(),
+        (SvgListKind::Number, SvgAttributeState::Valid(SvgValue::NumberList(values))) => {
+            let items = project_svg_numbers(scope, list, &values);
+            set_svg_value_list_items(scope, list, items, kind);
+            set_svg_value_list_revision(scope, list, revision);
+            return;
+        }
         (SvgListKind::Point, SvgAttributeState::Valid(SvgValue::Points(values))) => values
             .iter()
             .map(|&(x, y)| build_svg_point_object_with_values(scope, x, y))
