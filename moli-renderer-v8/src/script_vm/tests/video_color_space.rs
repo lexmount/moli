@@ -46,18 +46,33 @@ fn video_color_space_accepts_registered_native_proxy_receivers() {
     assert_eq!(vm.eval("try { VideoColorSpace.prototype.toJSON.call(new Proxy(nativeColorSpace, {})); 'accepted' } catch(error) { error.name }").unwrap(), "TypeError");
 }
 
-#[test]
-fn video_color_space_clone_rejection_preserves_message_ports_and_indexed_db_transactions() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://video-color-space-storage.test/");
+#[tokio::test]
+async fn video_color_space_clone_rejection_preserves_message_ports_and_indexed_db_transactions() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://video-color-space-storage.test/",
+        &loader,
+    );
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
         .unwrap();
-    vm.eval(include_str!("video_color_space_storage.js"))
-        .unwrap();
-    assert_eq!(
-        vm.eval_after_selected_page_tasks("__uiEventResults.complete")
-            .unwrap(),
-        "true"
+    vm.eval(&format!(
+        "globalThis.__videoColorSpaceStorageRun = {};",
+        include_str!("video_color_space_storage.js")
+    ))
+    .unwrap();
+    let completion = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while vm.eval("__uiEventResults.complete")? != "true" {
+            wait_for_one_selected_page_task_executor_test_turn(&mut vm, &loader).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    let progress = vm.eval("JSON.stringify(__uiEventResults)").unwrap();
+    assert!(
+        matches!(completion, Ok(Ok(()))),
+        "{completion:?}; {progress}"
     );
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "8");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
             .unwrap(),
