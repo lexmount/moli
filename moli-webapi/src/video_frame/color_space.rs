@@ -3,7 +3,9 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_value, throw_type_error, v8str};
 use moli_video_frame::{ColorSpace, Matrix, Primaries, Transfer};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiObject, initialize_web_api_constructor_receiver,
+};
 use moli_webidl::{self as webidl, WebIdlDictionarySerialize};
 
 const PRIMARIES_SLOT: &str = "__moliVideoColorSpacePrimaries";
@@ -89,19 +91,13 @@ pub fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<VideoColorSpaceConstructorArgs>(scope, &args) else {
         return;
     };
-    VideoColorSpaceObjectDeclaration::new()
-        .initialize(scope, args.this())
-        .expect("native VideoColorSpace branding");
+    if !initialize_web_api_constructor_receiver(scope, args.this(), "VideoColorSpace") {
+        return;
+    }
     parsed
         .init
         .initialize_snapshot(scope, args.this())
         .expect("VideoColorSpace slots initialize");
-    moli_v8_util::apply_webidl_constructor_prototype_fallback(
-        scope,
-        args.this(),
-        args.new_target(),
-        "VideoColorSpace",
-    );
     rv.set(args.this().into());
 }
 
