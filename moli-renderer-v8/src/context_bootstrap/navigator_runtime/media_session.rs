@@ -123,11 +123,15 @@ struct MediaMetadataPrototypeDeclaration {
 }
 
 fn artwork_base_url(scope: &mut v8::PinScope<'_, '_>) -> Option<url::Url> {
-    let host = crate::util::context_host_ptr_from_context_slot(scope.get_current_context())?;
-    let host = unsafe { &*host };
+    let current = scope.get_current_context();
+    let host = unsafe { &*crate::util::context_host_ptr_from_context_slot(current)? };
+    // A constructor or setter borrowed from another window still resolves
+    // artwork relative to the calling script's document.
+    let caller = scope.get_incumbent_context().unwrap_or(current);
     let owner = host
-        .current_runtime_window_execution_context_identity(scope)?
-        .dispatch_scope();
+        .window_execution_context_identity_for_access_check(caller)
+        .map(|identity| identity.dispatch_scope())
+        .unwrap_or_else(|| host.entered_owner_dispatch_scope(scope));
     crate::network_host::subresource_api_base_url(scope, host, owner)
 }
 

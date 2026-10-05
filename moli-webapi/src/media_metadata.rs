@@ -63,9 +63,9 @@ struct MetadataArgs {
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "MediaMetadata.artwork")]
-struct ArtworkArgs {
-    #[webidl(required, sequence, converter = "dictionary")]
-    artwork: Vec<MediaImage>,
+struct ArtworkArgs<'s> {
+    #[webidl(required, sequence)]
+    artwork: Vec<v8::Local<'s, v8::Object>>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -192,7 +192,15 @@ pub fn set_artwork<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     base_url: fn(&mut v8::PinScope<'_, '_>) -> Option<url::Url>,
 ) -> Option<()> {
-    let ArtworkArgs { mut artwork } = webidl::parse_args(scope, &args)?;
+    // The setter accepts FrozenArray<object>. Consume the iterator before
+    // converting the objects to MediaImage dictionaries.
+    let ArtworkArgs { artwork } = webidl::parse_args(scope, &args)?;
+    let mut artwork = artwork
+        .into_iter()
+        .map(|object| webidl::parse_dictionary_object::<MediaImage>(scope, object))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| webidl::throw_error(scope, &error))
+        .ok()?;
     let base = base_url(scope);
     resolve_images(scope, &mut artwork, base.as_ref())?;
     // A setter borrowed by an isolated world must not retain that world
@@ -292,6 +300,9 @@ pub fn chapter_info<'s>(
         let Ok(chapter) = Chapter::new(init).bind(scope) else {
             return;
         };
+        if chapter.set_integrity_level(scope, v8::IntegrityLevel::Frozen) != Some(true) {
+            return;
+        }
         values.push(chapter.into());
     }
     let chapters = v8::Array::new_with_elements(scope, &values);

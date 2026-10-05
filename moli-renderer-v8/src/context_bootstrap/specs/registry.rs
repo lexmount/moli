@@ -187,6 +187,14 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
         kind: ConstructorKind::Shell { length: 1 },
     },
     ConstructorSpec {
+        interface: web_api_interfaces::MediaMetadata::DESCRIPTOR,
+        kind: ConstructorKind::MediaMetadata,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::ChapterInformation::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::MediaRecorder::DESCRIPTOR,
         kind: ConstructorKind::Shell { length: 1 },
     },
@@ -1178,14 +1186,6 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::ClipboardItem::DESCRIPTOR,
         kind: ConstructorKind::ClipboardItem,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::MediaMetadata::DESCRIPTOR,
-        kind: ConstructorKind::MediaMetadata,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::ChapterInformation::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::MediaSession::DESCRIPTOR,
