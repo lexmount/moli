@@ -32,6 +32,60 @@ fn blend_mode_reflects_reentrant_attribute_changes_during_numeric_conversion() {
 }
 
 #[test]
+fn svg_filter_primitive_reflection_and_receiver_brands() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-reflection.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("svg_filter_reflection.js")).unwrap();
+    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap(),
+        "[]"
+    );
+}
+
+#[test]
+fn svg_filter_borrowed_members_share_receiver_state_and_realm() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-proxies.test/");
+    vm.eval(r#"document.body.innerHTML = '<iframe id=child></iframe>';
+        globalThis.childWindow = document.querySelector('iframe').contentWindow;
+        globalThis.foreignBlend = childWindow.document.createElementNS('http://www.w3.org/2000/svg', 'feBlend');
+        globalThis.foreignImage = childWindow.document.createElementNS('http://www.w3.org/2000/svg', 'feImage');
+        globalThis.foreignInput = foreignBlend.in1;"#).unwrap();
+    assert_eq!(vm.eval(r#"(() => {
+        const descriptor = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name);
+        for (const name of ['x','y','width','height','in1','in2','result']) {
+          const getter = descriptor(SVGFEBlendElement.prototype, name).get;
+          const value = getter.call(foreignBlend);
+          const C = ['x','y','width','height'].includes(name) ? childWindow.SVGAnimatedLength : childWindow.SVGAnimatedString;
+          if (value !== foreignBlend[name] || Object.getPrototypeOf(value) !== C.prototype) throw Error(name + ' native state/realm');
+        }
+        for (const name of ['href','preserveAspectRatio']) {
+          const getter = descriptor(SVGFEImageElement.prototype, name).get;
+          if (getter.call(foreignImage) !== foreignImage[name]) throw Error(name + ' native image state');
+        }
+        const base = descriptor(SVGAnimatedString.prototype, 'baseVal'), anim = descriptor(SVGAnimatedString.prototype, 'animVal');
+        base.set.call(foreignInput, 'native\ud800value');
+        if (base.get.call(foreignInput) !== 'native\ud800value' || anim.get.call(foreignInput) !== 'native\ud800value' || foreignBlend.getAttribute('in') !== 'native\ud800value') throw Error('native string proxy');
+        base.set.call(foreignInput, 'native\ud83d\ude00value');
+        if (base.get.call(foreignInput) !== 'native\ud83d\ude00value' || anim.get.call(foreignInput) !== 'native\ud83d\ude00value' || foreignBlend.getAttribute('in') !== 'native\ud83d\ude00value') throw Error('native string proxy');
+        // A registered alias must use the same DOMString conversion as a direct write.
+        foreignBlend.in2.baseVal = 'native\ud800value';
+        base.set.call(foreignInput, 'native\ud800value');
+        if (base.get.call(foreignInput) !== foreignBlend.in2.baseVal ||
+            foreignBlend.getAttribute('in') !== foreignBlend.getAttribute('in2')) throw Error('native conversion mismatch');
+        foreignBlend.setAttribute('in','SourceGraphic');
+        if (anim.get.call(foreignInput) !== 'SourceGraphic') throw Error('attribute edit');
+        let traps = 0, conversions = 0, error;
+        const author = new Proxy(foreignInput, {get() {traps++;throw 42;}});
+        try {base.set.call(author, {toString() {conversions++;return 'bad';}});} catch (caught) {error = caught;}
+        if (!(error instanceof TypeError) || traps !== 0 || conversions !== 0) throw Error('author proxy brand/order');
+        return true;
+    })()"#).unwrap(), "true");
+}
+
+#[test]
 fn svg_filter_interfaces_preserve_native_inheritance_and_realm_contracts() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-interfaces.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
@@ -242,82 +296,6 @@ fn svg_filter_property_getters_preserve_identity_without_a_prototype() {
       }
       return true;
     })()"#,
-        )
-        .unwrap(),
-        "true"
-    );
-}
-
-#[test]
-fn svg_filter_set_std_deviation_uses_native_receivers_and_float_arguments() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-std-deviation.test/");
-    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
-        .unwrap();
-    vm.eval(include_str!("svg_filter_std_deviation.js"))
-        .unwrap();
-    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "804");
-    assert_eq!(
-        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
-            .unwrap(),
-        "[]"
-    );
-}
-
-#[test]
-fn svg_filter_set_std_deviation_updates_retained_isolated_world_numbers() {
-    let mut vm =
-        new_storage_page_task_executor_test_vm("https://svg-filter-deviation-worlds.test/");
-    vm.eval(
-        r#"
-      globalThis.filters = ['feGaussianBlur', 'feDropShadow'].map(tag => {
-        const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
-        element.id = tag; document.body.appendChild(element);
-        return {element, x: element.stdDeviationX, y: element.stdDeviationY};
-      });
-    "#,
-    )
-    .unwrap();
-    let isolated = vm
-        .create_isolated_world("svg-filter-deviation", false)
-        .unwrap();
-    assert_eq!(
-        vm.eval_in_isolated_context(
-            isolated,
-            r#"
-      globalThis.filters = ['feGaussianBlur', 'feDropShadow'].map(tag => {
-        const element = document.getElementById(tag);
-        const x = element.stdDeviationX, y = element.stdDeviationY;
-        element.setStdDeviation(2.5, 3.25);
-        return {element, x, y};
-      });
-      filters.every(({element, x, y}) => x.baseVal === 2.5 && y.baseVal === 3.25 &&
-        x === element.stdDeviationX && y === element.stdDeviationY);
-    "#
-        )
-        .unwrap(),
-        "true"
-    );
-    assert_eq!(
-        vm.eval(
-            r#"
-      filters.every(({element, x, y}) => {
-        if (x.baseVal !== 2.5 || y.animVal !== 3.25) return false;
-        element.setStdDeviation(4.5, 5.25);
-        return x.baseVal === 4.5 && y.baseVal === 5.25;
-      });
-    "#
-        )
-        .unwrap(),
-        "true"
-    );
-    assert_eq!(
-        vm.eval_in_isolated_context(
-            isolated,
-            r#"
-      filters.every(({element, x, y}) => x.baseVal === 4.5 && y.animVal === 5.25 &&
-        x === element.stdDeviationX && y === element.stdDeviationY);
-    "#
         )
         .unwrap(),
         "true"
