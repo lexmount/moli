@@ -1857,43 +1857,42 @@ struct SvgMarkerElementPrototypeAccessorsDeclaration {
     orient_angle: (),
 }
 
+macro_rules! define_svg_uri_reference_accessors {
+    ($declaration:ident, $interface:ident) => {
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
+        struct $declaration {
+            #[webapi(accessor_property = "href", getter = svg_uri_href_getter)]
+            href: (),
+        }
+    };
+}
+
+define_svg_uri_reference_accessors!(SvgAUriReferenceAccessorsDeclaration, SVGAElement);
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGAElement, enumerable, signature)]
 struct SvgAElementTargetAccessorsDeclaration {
     #[webapi(accessor_property = "target", getter = svg_a_target_getter)]
     target: (),
 }
-
-// The mixin shares the href implementation. Each getter accepts only the
-// interface whose prototype exposes it, including across realms.
-macro_rules! declare_svg_uri_reference {
-    ($($declaration:ident => $owner:ident),+ $(,)?) => {
-        $(
-            #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
-            struct $declaration {
-                #[webapi(accessor_property = "href", getter = svg_uri_href_getter)]
-                href: (),
-            }
-        )+
-    };
-}
-
-declare_svg_uri_reference! {
-    SvgAUriReference => SVGAElement,
-    SvgImageUriReference => SVGImageElement,
-    SvgPatternUriReference => SVGPatternElement,
-    SvgScriptUriReference => SVGScriptElement,
-    SvgTextPathUriReference => SVGTextPathElement,
-    SvgUseUriReference => SVGUseElement,
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGMPathElement, enumerable, signature)]
-struct SvgMPathElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "href", getter = svg_mpath_href_getter)]
-    href: (),
-}
+define_svg_uri_reference_accessors!(SvgImageUriReferenceAccessorsDeclaration, SVGImageElement);
+define_svg_uri_reference_accessors!(SvgUseUriReferenceAccessorsDeclaration, SVGUseElement);
+define_svg_uri_reference_accessors!(
+    SvgTextPathUriReferenceAccessorsDeclaration,
+    SVGTextPathElement
+);
+define_svg_uri_reference_accessors!(
+    SvgPatternUriReferenceAccessorsDeclaration,
+    SVGPatternElement
+);
+define_svg_uri_reference_accessors!(SvgScriptUriReferenceAccessorsDeclaration, SVGScriptElement);
+define_svg_uri_reference_accessors!(
+    SvgGradientUriReferenceAccessorsDeclaration,
+    SVGGradientElement
+);
+define_svg_uri_reference_accessors!(SvgFilterUriReferenceAccessorsDeclaration, SVGFilterElement);
+define_svg_uri_reference_accessors!(SvgMPathUriReferenceAccessorsDeclaration, SVGMPathElement);
 
 pub(super) fn install_svg_length_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
@@ -2265,6 +2264,9 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
             SvgFilterElementPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
+            SvgFilterUriReferenceAccessorsDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
         }
         "SVGComponentTransferFunctionElement" => {
             SvgComponentTransferFunctionElementPrototypeAccessorsDeclaration::initialize_prototype_template(
@@ -2325,16 +2327,23 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
             SvgTextPathElementPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
-            SvgTextPathUriReference::initialize_prototype_template(scope, prototype);
+            SvgTextPathUriReferenceAccessorsDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
         }
         "SVGPatternElement" => {
             SvgPatternElementPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
-            SvgPatternUriReference::initialize_prototype_template(scope, prototype);
+            SvgPatternUriReferenceAccessorsDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
         }
         "SVGGradientElement" => {
             SvgGradientElementPrototypeAccessorsDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+            SvgGradientUriReferenceAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
         }
@@ -2385,14 +2394,16 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
             );
         }
         "SVGAElement" => {
-            SvgAUriReference::initialize_prototype_template(scope, prototype);
+            SvgAUriReferenceAccessorsDeclaration::initialize_prototype_template(scope, prototype);
             SvgAElementTargetAccessorsDeclaration::initialize_prototype_template(scope, prototype);
         }
         "SVGScriptElement" => {
-            SvgScriptUriReference::initialize_prototype_template(scope, prototype);
+            SvgScriptUriReferenceAccessorsDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
         }
         "SVGMPathElement" => {
-            SvgMPathElementPrototypeAccessorsDeclaration::initialize_prototype_template(
+            SvgMPathUriReferenceAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
         }
@@ -2400,7 +2411,9 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
             SvgImageElementPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
-            SvgImageUriReference::initialize_prototype_template(scope, prototype);
+            SvgImageUriReferenceAccessorsDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
             SvgImagePreserveAspectRatioPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
@@ -2409,7 +2422,7 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
             SvgUseElementPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
-            SvgUseUriReference::initialize_prototype_template(scope, prototype);
+            SvgUseUriReferenceAccessorsDeclaration::initialize_prototype_template(scope, prototype);
         }
         "SVGForeignObjectElement" => {
             SvgForeignObjectElementPrototypeAccessorsDeclaration::initialize_prototype_template(

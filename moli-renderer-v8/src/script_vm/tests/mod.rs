@@ -2572,6 +2572,7 @@ mod svg_number_validation;
 mod svg_redraw_methods;
 mod svg_root_factory_receivers;
 mod svg_switch_mpath_interfaces;
+mod svg_uri_reference;
 mod svg_value_factories;
 
 mod idb_cursor_native_receivers;
