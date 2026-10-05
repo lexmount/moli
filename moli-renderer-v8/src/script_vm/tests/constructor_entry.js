@@ -1,0 +1,67 @@
+(async () => {
+  const rows = [];
+  const check = (name, ok, detail = null) => rows.push({name, ok: !!ok, detail});
+  const child = document.querySelector('iframe');
+  await new Promise(resolve => {
+    if (child.contentDocument.readyState === 'complete') resolve();
+    else child.addEventListener('load', resolve, {once: true});
+  });
+  const other = child.contentWindow;
+  const definitions = [
+    ['DOMParser', () => [], 'DOMParser'],
+    ['MediaStream', () => [], 'MediaStream'],
+  ];
+  for (const w of [window, other]) {
+    const realm = w === window ? 'main' : 'child';
+    for (const [name, args, defaultName] of definitions) {
+      try {
+        const C = w[name], defaults = w[defaultName].prototype;
+        check(`${realm}/${name}/metadata`, typeof C === 'function' && C.name === name && C.prototype === defaults);
+        check(`${realm}/${name}/native-source`, Function.prototype.toString.call(C) === `function ${name}() { [native code] }`);
+        class Derived extends C {}
+        const derived = new Derived(...args(w));
+        check(`${realm}/${name}/subclass`, Object.getPrototypeOf(derived) === Derived.prototype && derived instanceof Derived && derived instanceof C);
+        const explicit = [w.Object.prototype, Object.create(null), new Proxy({}, {})];
+        for (const [i, prototype] of explicit.entries()) {
+          const N = new Proxy(w.Function(), {get(target, key, receiver) {
+            if (key === 'prototype') return prototype;
+            return Reflect.get(target, key, receiver);
+          }});
+          const value = Reflect.construct(C, args(w), N);
+          check(`${realm}/${name}/explicit-${i}`, Object.getPrototypeOf(value) === prototype);
+        }
+        for (const nw of [window, other]) {
+          let reads = 0;
+          const N = new Proxy(nw.Function(), {get(target, key, receiver) {
+            if (key === 'prototype') { reads++; return 42; }
+            return Reflect.get(target, key, receiver);
+          }});
+          const value = Reflect.construct(C, args(w), N);
+          check(`${realm}/${name}/fallback-${nw === window ? 'main' : 'child'}`, Object.getPrototypeOf(value) === nw.Object.prototype && reads === 1, {reads});
+        }
+        const prototype = Object.create(null);
+        let reads = 0, nested = null;
+        const N = new Proxy(w.Function(), {get(target, key, receiver) {
+          if (key === 'prototype') {
+            reads++;
+            if (reads === 1) nested = Reflect.construct(C, args(w), N);
+            return prototype;
+          }
+          return Reflect.get(target, key, receiver);
+        }});
+        const outer = Reflect.construct(C, args(w), N);
+        check(`${realm}/${name}/reentry`, reads === 2 && Object.getPrototypeOf(outer) === prototype && Object.getPrototypeOf(nested) === prototype, {reads});
+        const sentinel = {};
+        const throwing = new Proxy(w.Function(), {get(target, key, receiver) {
+          if (key === 'prototype') throw sentinel;
+          return Reflect.get(target, key, receiver);
+        }});
+        let thrown;
+        try { Reflect.construct(C, args(w), throwing); } catch (error) { thrown = error; }
+        check(`${realm}/${name}/prototype-exception`, thrown === sentinel);
+      } catch (error) { check(`${realm}/${name}/setup`, false, String(error)); }
+    }
+  }
+  globalThis.__uiEventResults = {rows, total: rows.length, passed: rows.filter(row => row.ok).length, failed: rows.filter(row => !row.ok)};
+  return true;
+})()

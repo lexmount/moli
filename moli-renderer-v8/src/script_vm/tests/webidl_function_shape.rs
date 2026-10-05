@@ -24,6 +24,20 @@ fn offenders(vm: &mut StandaloneScriptVmHarness, realm_expression: &str) -> (u64
 }
 
 #[test]
+fn dom_parser_and_media_stream_constructors_preserve_new_target_semantics() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://constructor-entry.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("constructor_entry.js")).unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("JSON.stringify(__uiEventResults.failed)")
+            .unwrap(),
+        "[]"
+    );
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "40");
+}
+
+#[test]
 fn every_platform_accessor_and_operation_is_a_non_constructor_without_prototype() {
     let mut vm = new_parsed_test_vm(
         "https://webidl-function-shape.test/",
