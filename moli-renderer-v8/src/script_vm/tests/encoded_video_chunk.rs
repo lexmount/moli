@@ -94,3 +94,23 @@ fn encoded_audio_chunk_snapshots_and_clones_native_bytes() {
         r#"[true,"delta",-7,11,3,[0,4,5,6,0]]"#
     );
 }
+
+#[test]
+fn encoded_video_chunk_rejects_indexed_db_storage_and_roundtrips_message_ports() {
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://encoded-video-chunk-storage.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("encoded_video_chunk_storage.js"))
+        .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("__uiEventResults.complete")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap(),
+        "[]"
+    );
+}
