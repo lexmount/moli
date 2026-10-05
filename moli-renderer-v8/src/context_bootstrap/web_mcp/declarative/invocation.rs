@@ -232,15 +232,24 @@ pub(crate) fn finish_form_submit<'s>(
     if let Some(response) = response {
         *state = FormInvocationState::ResponseQueued;
         execution::await_response(scope, host_ptr, id, response);
-    } else if !allows_default {
-        execution::finish_error(
-            scope,
-            host_ptr,
-            id,
-            "Submit was prevented without respondWith()",
-        );
     } else {
         *state = FormInvocationState::Ready;
+        if !allows_default
+            && let Some(form) = host
+                .native_bridge()
+                .web_mcp
+                .pending
+                .get(&id)
+                .and_then(|pending| pending.form.as_ref())
+            && !host.has_planned_form_navigation_for(form.handle)
+        {
+            execution::finish_error(
+                scope,
+                host_ptr,
+                id,
+                "Submit was prevented without respondWith()",
+            );
+        }
     }
 }
 
@@ -258,6 +267,9 @@ pub(crate) fn finish_form_navigation(
     form: DomHandle,
     accepted: bool,
 ) {
+    if accepted && unsafe { &*host_ptr }.has_planned_form_navigation_for(form) {
+        return;
+    }
     let id = navigation::form_invocation(unsafe { &*host_ptr }, form);
     if let Some(id) = id {
         if accepted {
