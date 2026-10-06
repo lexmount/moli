@@ -15,7 +15,7 @@ pub(crate) use self::error::{FetchArgumentError, RequestUrlError};
 pub(crate) use self::init::convert_fetch_arguments;
 pub(in crate::network_host) use self::init::{FetchArgs, RequestInitMembers};
 pub(crate) use self::input::{
-    RequestInfo, mark_request_input_body_used_for_fetch, try_resolve_request_constructor_url,
+    RequestInfo, mark_request_input_body_used_for_fetch,
     try_resolve_request_constructor_url_for_base, try_resolve_request_constructor_url_for_child,
 };
 pub(in crate::network_host) use self::input::{

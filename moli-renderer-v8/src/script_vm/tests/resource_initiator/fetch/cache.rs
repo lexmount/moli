@@ -123,7 +123,7 @@ async fn cache_storage_filtered_blob_clone_keeps_independent_lazy_streams() {
                 .dispatch(
                     CacheStorageOperation::StorageMatch(
                         bucket.clone(),
-                        Some("filtered".to_owned()),
+                        Some("filtered".into()),
                         StorageBucketCacheQuery {
                             request_url: url.join(path).unwrap().to_string(),
                             method: "GET".to_owned(),
