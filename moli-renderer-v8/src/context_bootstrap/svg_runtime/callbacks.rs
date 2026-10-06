@@ -5,7 +5,6 @@ use super::*;
 use crate::util::serialize_v8_array;
 use crate::web_api_interfaces;
 use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
-use moli_webapi::svg_values::matrix::SvgMatrixOwnerHooks;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
@@ -879,7 +878,13 @@ pub(super) fn svg_transform_attribute_getter<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, owner, slot) {
         if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_transform_list_from_owner_attribute(scope, object, owner, attribute);
+            sync_svg_animated_value_list_from_owner_attribute(
+                scope,
+                object,
+                owner,
+                attribute,
+                SvgListKind::Transform,
+            );
         }
         rv.set(value);
         return;
@@ -2097,18 +2102,14 @@ pub(super) fn svg_animated_transform_list_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let slot = match name {
-        "baseVal" => SVG_ANIMATED_TRANSFORM_LIST_BASE_VAL_SLOT,
-        "animVal" => SVG_ANIMATED_TRANSFORM_LIST_ANIM_VAL_SLOT,
-        _ => {
-            rv.set_undefined();
-            return;
-        }
-    };
-    let Some(animated) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
-    rv.set(get_private_value(scope, animated, slot).unwrap_or_else(|| v8::undefined(scope).into()));
+    let animated = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("SVGAnimatedTransformList receiver validated by WebIDL");
+    if let Some(list) =
+        svg_animated_value_list_member(scope, animated, name, SvgListKind::Transform)
+    {
+        sync_svg_value_list_from_owner_attribute(scope, list, SvgListKind::Transform);
+        rv.set(list.into());
+    }
 }
 
 pub(super) fn svg_string_list_length_getter<'s>(
@@ -2464,6 +2465,7 @@ fn svg_value_list_metadata(kind: SvgListKind) -> (&'static str, &'static str) {
         SvgListKind::Length => (SVG_LENGTH_LIST_ITEMS_SLOT, "SVGLengthList"),
         SvgListKind::Number => (SVG_NUMBER_LIST_ITEMS_SLOT, "SVGNumberList"),
         SvgListKind::Point => (SVG_POINT_LIST_ITEMS_SLOT, "SVGPointList"),
+        SvgListKind::Transform => (SVG_TRANSFORM_LIST_ITEMS_SLOT, "SVGTransformList"),
     }
 }
 
@@ -2475,6 +2477,8 @@ fn svg_value_list_kind<'s>(
         Some(SvgListKind::Length)
     } else if web_api_interfaces::SVGNumberList::is_instance(scope, list) {
         Some(SvgListKind::Number)
+    } else if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
+        Some(SvgListKind::Transform)
     } else if get_private_value(scope, list, SVG_POINT_LIST_ITEMS_SLOT).is_some() {
         Some(SvgListKind::Point)
     } else {
@@ -2535,43 +2539,57 @@ fn require_svg_value_list_items<'s>(
     Some(svg_value_list_items(scope, list, kind))
 }
 
-macro_rules! define_svg_point_list_callback {
-    ($name:ident, $callback:ident) => {
+macro_rules! define_svg_list_callback {
+    ($name:ident, $callback:ident, $kind:expr) => {
         pub(super) fn $name<'s>(
             scope: &mut v8::PinScope<'s, '_>,
             args: v8::FunctionCallbackArguments<'s>,
             rv: v8::ReturnValue<'_, v8::Value>,
         ) {
-            $callback(scope, args, rv, SvgListKind::Point);
+            $callback(scope, args, rv, $kind);
         }
     };
 }
 
-define_svg_point_list_callback!(svg_point_list_length_getter, svg_value_list_length_getter);
-define_svg_point_list_callback!(svg_point_list_clear_callback, svg_value_list_clear_callback);
-define_svg_point_list_callback!(
+define_svg_list_callback!(
+    svg_point_list_length_getter,
+    svg_value_list_length_getter,
+    SvgListKind::Point
+);
+define_svg_list_callback!(
+    svg_point_list_clear_callback,
+    svg_value_list_clear_callback,
+    SvgListKind::Point
+);
+define_svg_list_callback!(
     svg_point_list_initialize_callback,
-    svg_value_list_initialize_callback
+    svg_value_list_initialize_callback,
+    SvgListKind::Point
 );
-define_svg_point_list_callback!(
+define_svg_list_callback!(
     svg_point_list_get_item_callback,
-    svg_value_list_get_item_callback
+    svg_value_list_get_item_callback,
+    SvgListKind::Point
 );
-define_svg_point_list_callback!(
+define_svg_list_callback!(
     svg_point_list_insert_item_before_callback,
-    svg_value_list_insert_item_before_callback
+    svg_value_list_insert_item_before_callback,
+    SvgListKind::Point
 );
-define_svg_point_list_callback!(
+define_svg_list_callback!(
     svg_point_list_replace_item_callback,
-    svg_value_list_replace_item_callback
+    svg_value_list_replace_item_callback,
+    SvgListKind::Point
 );
-define_svg_point_list_callback!(
+define_svg_list_callback!(
     svg_point_list_remove_item_callback,
-    svg_value_list_remove_item_callback
+    svg_value_list_remove_item_callback,
+    SvgListKind::Point
 );
-define_svg_point_list_callback!(
+define_svg_list_callback!(
     svg_point_list_append_item_callback,
-    svg_value_list_append_item_callback
+    svg_value_list_append_item_callback,
+    SvgListKind::Point
 );
 
 pub(super) fn svg_length_list_length_getter<'s>(
@@ -2928,13 +2946,10 @@ pub(super) fn svg_value_list_append_item_callback<'s>(
 fn svg_value_list_intercepted_items<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Array>> {
-    if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
-        return Some(svg_transform_list_items(scope, list));
-    }
+) -> Option<(SvgListKind, v8::Local<'s, v8::Array>)> {
     let kind = svg_value_list_kind(scope, list)?;
     sync_svg_value_list_from_owner_attribute(scope, list, kind);
-    Some(svg_value_list_items(scope, list, kind))
+    Some((kind, svg_value_list_items(scope, list, kind)))
 }
 
 fn svg_value_list_indexed_getter<'s>(
@@ -2944,6 +2959,7 @@ fn svg_value_list_indexed_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
     let Some(value) = svg_value_list_intercepted_items(scope, args.holder())
+        .map(|(_, items)| items)
         .filter(|items| index < items.length())
         .and_then(|items| items.get_index(scope, index))
     else {
@@ -2961,27 +2977,6 @@ fn svg_value_list_indexed_setter<'s>(
     _rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
     let list = args.holder();
-    if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
-        let Some(item) = svg_transform_value_or_throw(scope, value) else {
-            return v8::Intercepted::kYes;
-        };
-        if svg_value_list_is_read_only(scope, list) {
-            throw_dom_exception(
-                scope,
-                "NoModificationAllowedError",
-                7,
-                "The SVG transform list is read-only.",
-            );
-            return v8::Intercepted::kYes;
-        }
-        let items = svg_transform_list_items(scope, list);
-        if index >= items.length() {
-            webidl::throw_index_size_error(scope);
-            return v8::Intercepted::kYes;
-        }
-        replace_svg_transform_item(scope, list, items, index, item);
-        return v8::Intercepted::kYes;
-    }
     let Some(kind) = svg_value_list_kind(scope, list) else {
         return v8::Intercepted::kNo;
     };
@@ -3014,7 +3009,7 @@ fn svg_value_list_indexed_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Some(items) = svg_value_list_intercepted_items(scope, args.holder()) else {
+    let Some((_, items)) = svg_value_list_intercepted_items(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
     if index >= items.length() {
@@ -3030,7 +3025,7 @@ fn svg_value_list_indexed_deleter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let Some(items) = svg_value_list_intercepted_items(scope, args.holder()) else {
+    let Some((_, items)) = svg_value_list_intercepted_items(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
     if index >= items.length() {
@@ -3065,7 +3060,7 @@ fn svg_value_list_indexed_enumerator<'s>(
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
     let length = svg_value_list_intercepted_items(scope, args.holder())
-        .map(|items| items.length())
+        .map(|(_, items)| items.length())
         .unwrap_or(0);
     let keys = (0..length)
         .map(|index| v8::Integer::new_from_unsigned(scope, index).into())
@@ -3080,6 +3075,7 @@ fn svg_value_list_indexed_descriptor<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
     let Some(value) = svg_value_list_intercepted_items(scope, args.holder())
+        .map(|(_, items)| items)
         .filter(|items| index < items.length())
         .and_then(|items| items.get_index(scope, index))
     else {
@@ -3093,163 +3089,46 @@ fn svg_value_list_indexed_descriptor<'s>(
     v8::Intercepted::kYes
 }
 
-pub(super) fn svg_transform_list_length_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let length = svg_transform_list_items(scope, args.this()).length();
-    rv.set(v8::Integer::new_from_unsigned(scope, length).into());
-}
-
-pub(super) fn svg_transform_list_clear_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    set_svg_transform_list_items(scope, args.this(), v8::Array::new(scope, 0));
-    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
-    rv.set_undefined();
-}
-
-pub(super) fn svg_transform_list_initialize_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<SvgListItemArgs>(scope, &args) else {
-        return;
-    };
-    let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
-        return;
-    };
-    let Some(items) = serialize_v8_array(scope, [item]) else {
-        return;
-    };
-    set_svg_transform_list_items(scope, args.this(), items);
-    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
-    rv.set(item.into());
-}
-
-pub(super) fn svg_transform_list_get_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<SvgListIndexArgs>(scope, &args) else {
-        return;
-    };
-    let items = svg_transform_list_items(scope, args.this());
-    let Some(item) = svg_list_item_or_throw(scope, items, parsed.index) else {
-        return;
-    };
-    rv.set(item);
-}
-
-pub(super) fn svg_transform_list_insert_item_before_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<SvgListItemIndexArgs>(scope, &args) else {
-        return;
-    };
-    let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
-        return;
-    };
-    let items = svg_transform_list_items(scope, args.this());
-    let length = items.length();
-    let index = parsed.index.min(length);
-    let next = v8::Array::new(scope, (length + 1) as i32);
-    for old_index in 0..length {
-        let new_index = if old_index < index {
-            old_index
-        } else {
-            old_index + 1
-        };
-        if let Some(value) = items.get_index(scope, old_index) {
-            let _ = next.set_index(scope, new_index, value);
-        }
-    }
-    let _ = next.set_index(scope, index, item.into());
-    set_svg_transform_list_items(scope, args.this(), next);
-    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
-    rv.set(item.into());
-}
-
-pub(super) fn svg_transform_list_replace_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<SvgListItemIndexArgs>(scope, &args) else {
-        return;
-    };
-    let items = svg_transform_list_items(scope, args.this());
-    if parsed.index >= items.length() {
-        webidl::throw_index_size_error(scope);
-        return;
-    }
-    let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
-        return;
-    };
-    replace_svg_transform_item(scope, args.this(), items, parsed.index, item);
-    rv.set(item.into());
-}
-
-fn replace_svg_transform_item<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    items: v8::Local<'s, v8::Array>,
-    index: u32,
-    item: v8::Local<'s, v8::Object>,
-) {
-    if let Some(replaced) = items
-        .get_index(scope, index)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        clear_svg_transform_item_owner_list(scope, replaced);
-    }
-    let _ = items.set_index(scope, index, item.into());
-    set_svg_transform_item_owner_list(scope, item, list);
-    reflect_svg_transform_list_to_owner_attribute(scope, list);
-}
-
-pub(super) fn svg_transform_list_remove_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<SvgListIndexArgs>(scope, &args) else {
-        return;
-    };
-    let index = parsed.index;
-    let items = svg_transform_list_items(scope, args.this());
-    let Some((removed, next)) = svg_list_remove_item(scope, items, index) else {
-        return;
-    };
-    set_svg_transform_list_items(scope, args.this(), next);
-    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
-    rv.set(removed);
-}
-
-pub(super) fn svg_transform_list_append_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<SvgListItemArgs>(scope, &args) else {
-        return;
-    };
-    let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
-        return;
-    };
-    let items = svg_transform_list_items(scope, args.this());
-    set_svg_transform_item_owner_list(scope, item, args.this());
-    let _ = items.set_index(scope, items.length(), item.into());
-    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
-    rv.set(item.into());
-}
+define_svg_list_callback!(
+    svg_transform_list_length_getter,
+    svg_value_list_length_getter,
+    SvgListKind::Transform
+);
+define_svg_list_callback!(
+    svg_transform_list_clear_callback,
+    svg_value_list_clear_callback,
+    SvgListKind::Transform
+);
+define_svg_list_callback!(
+    svg_transform_list_initialize_callback,
+    svg_value_list_initialize_callback,
+    SvgListKind::Transform
+);
+define_svg_list_callback!(
+    svg_transform_list_get_item_callback,
+    svg_value_list_get_item_callback,
+    SvgListKind::Transform
+);
+define_svg_list_callback!(
+    svg_transform_list_insert_item_before_callback,
+    svg_value_list_insert_item_before_callback,
+    SvgListKind::Transform
+);
+define_svg_list_callback!(
+    svg_transform_list_replace_item_callback,
+    svg_value_list_replace_item_callback,
+    SvgListKind::Transform
+);
+define_svg_list_callback!(
+    svg_transform_list_remove_item_callback,
+    svg_value_list_remove_item_callback,
+    SvgListKind::Transform
+);
+define_svg_list_callback!(
+    svg_transform_list_append_item_callback,
+    svg_value_list_append_item_callback,
+    SvgListKind::Transform
+);
 
 pub(super) fn svg_transform_list_create_transform_from_matrix_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -3277,27 +3156,67 @@ pub(super) fn svg_transform_list_consolidate_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let items = svg_transform_list_items(scope, args.this());
+    let list = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("SVGTransformList receiver validated by WebIDL");
+    let Some(items) = require_svg_value_list_items(scope, list, SvgListKind::Transform, true)
+    else {
+        return;
+    };
     if items.length() == 0 {
         rv.set(v8::null(scope).into());
         return;
     }
-    let product =
-        svg_geometry::consolidate_transform_matrices(svg_transform_list_components(scope, items))
-            .unwrap_or_else(SvgMatrixComponents::identity);
-    let list = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGTransformList receiver");
+    let mut matrices = Vec::with_capacity(items.length() as usize);
+    for index in 0..items.length() {
+        if let Some(item) = items
+            .get_index(scope, index)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        {
+            matrices.push(svg_transform_matrix_components(scope, item));
+        }
+    }
+    let product = svg_geometry::consolidate_transform_matrices(matrices)
+        .expect("nonempty SVG transform list");
     let context = list
         .get_creation_context(scope)
         .expect("native SVG list has an owner realm");
     let scope = &mut v8::ContextScope::new(scope, context);
     let transform = build_svg_transform(scope, SvgTransform::matrix(product));
-    let Some(consolidated_items) = serialize_v8_array(scope, [transform]) else {
+    let Some(items) = serialize_v8_array(scope, [transform]) else {
         return;
     };
-    set_svg_transform_list_items(scope, args.this(), consolidated_items);
-    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
+    set_svg_value_list_items(scope, list, items, SvgListKind::Transform);
+    reflect_svg_value_list_to_owner_attribute(scope, list, SvgListKind::Transform);
     rv.set(transform.into());
+}
+
+fn svg_transform_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    let transform = moli_webapi_declare::web_api_object_target(scope, receiver)
+        .expect("SVGTransform receiver validated by WebIDL");
+    sync_svg_transform_from_owner_list(scope, transform);
+    transform
+}
+
+pub(super) fn require_svg_transform_writable<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    transform: v8::Local<'s, v8::Object>,
+) -> bool {
+    if get_private_value(scope, transform, SVG_TRANSFORM_READ_ONLY_SLOT)
+        .is_some_and(|value| value.is_true())
+    {
+        throw_dom_exception(
+            scope,
+            "NoModificationAllowedError",
+            7,
+            "The SVG transform is read-only.",
+        );
+        false
+    } else {
+        true
+    }
 }
 
 pub(super) fn svg_transform_getter<'s>(
@@ -3314,77 +3233,23 @@ pub(super) fn svg_transform_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(transform) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
+    let transform = svg_transform_receiver(scope, args.this());
     match name {
         "type" => {
-            let value = svg_number_slot(scope, transform, SVG_TRANSFORM_TYPE_SLOT)
-                .unwrap_or(SVG_TRANSFORM_TYPE_MATRIX as f64);
+            let value = svg_number_slot(scope, transform, SVG_TRANSFORM_TYPE_SLOT).unwrap_or(1.0);
             rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
         }
         "angle" => {
-            let value = svg_number_slot(scope, transform, SVG_TRANSFORM_ANGLE_SLOT).unwrap_or(0.0);
-            rv.set(v8::Number::new(scope, value).into());
+            let value =
+                svg_number_slot(scope, transform, SVG_TRANSFORM_ANGLE_SLOT).unwrap_or_default();
+            rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
         }
-        "matrix" => {
-            if let Some(matrix) = get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT) {
-                rv.set(matrix);
-            }
-        }
+        "matrix" => rv.set(
+            get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT)
+                .expect("native SVGTransform has a matrix object"),
+        ),
         _ => rv.set_undefined(),
     }
-}
-
-pub(super) const TRANSFORM_MATRIX_OWNER_HOOKS: SvgMatrixOwnerHooks = SvgMatrixOwnerHooks {
-    can_write: prepare_transform_matrix_write,
-    commit_write: commit_transform_matrix_write,
-};
-
-fn prepare_transform_matrix_write<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    transform: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(list) = get_private_value(scope, transform, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return true;
-    };
-    if svg_value_list_is_read_only(scope, list) {
-        throw_dom_exception(
-            scope,
-            "NoModificationAllowedError",
-            7,
-            "The SVG transform is read-only.",
-        );
-        return false;
-    }
-    // A conversion hook may have replaced the attribute before the write.
-    if let Some(owner) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        && let Some(attribute) =
-            get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT)
-                .and_then(|value| value.to_string(scope))
-                .map(|value| value.to_rust_string_lossy(scope))
-    {
-        let raw = svg_owner_attribute_value(scope, owner, &attribute);
-        let value = raw.as_deref().unwrap_or_default();
-        if svg_transform_list_synced_attribute_value(scope, list).as_deref() != Some(value) {
-            let items = build_svg_transform_list_items_from_attribute(scope, raw.as_deref());
-            set_svg_transform_list_items(scope, list, items);
-            set_svg_transform_list_synced_attribute_value(scope, list, value);
-        }
-    }
-    true
-}
-
-fn commit_transform_matrix_write<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    transform: v8::Local<'s, v8::Object>,
-    components: SvgMatrixComponents,
-) {
-    set_svg_transform_state(scope, transform, SvgTransform::matrix(components));
-    reflect_svg_transform_item_to_owner_list(scope, transform);
 }
 
 pub(super) fn svg_transform_set_matrix_callback<'s>(
@@ -3392,12 +3257,26 @@ pub(super) fn svg_transform_set_matrix_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(components) = svg_dom_matrix_2d_init_arg(scope, &args, "SVGTransform.setMatrix")
+    let Some(init) = super::super::geometry_runtime::dom_matrix_2d_init_dictionary_arg(
+        scope,
+        &args,
+        0,
+        "SVGTransform.setMatrix",
+    ) else {
+        return;
+    };
+    let transform = svg_transform_receiver(scope, args.this());
+    if !require_svg_transform_writable(scope, transform) {
+        return;
+    }
+    let Some([a, b, c, d, e, f]) =
+        super::super::geometry_runtime::validated_dom_matrix_2d_init(scope, init)
     else {
         return;
     };
-    set_svg_transform_state(scope, args.this(), SvgTransform::matrix(components));
-    reflect_svg_transform_item_to_owner_list(scope, args.this());
+    let components = SvgMatrixComponents { a, b, c, d, e, f };
+    set_svg_transform_state(scope, transform, SvgTransform::matrix(components));
+    reflect_svg_value_list_item_to_owner_list(scope, transform, SvgListKind::Transform);
     rv.set_undefined();
 }
 
@@ -3570,12 +3449,16 @@ pub(super) fn svg_transform_set_translate_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformTranslateArgs>(scope, &args) else {
         return;
     };
+    let transform = svg_transform_receiver(scope, args.this());
+    if !require_svg_transform_writable(scope, transform) {
+        return;
+    }
     set_svg_transform_state(
         scope,
-        args.this(),
+        transform,
         SvgTransform::translate(f64::from(parsed.tx), f64::from(parsed.ty)),
     );
-    reflect_svg_transform_item_to_owner_list(scope, args.this());
+    reflect_svg_value_list_item_to_owner_list(scope, transform, SvgListKind::Transform);
     rv.set_undefined();
 }
 
@@ -3587,12 +3470,16 @@ pub(super) fn svg_transform_set_scale_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformScaleArgs>(scope, &args) else {
         return;
     };
+    let transform = svg_transform_receiver(scope, args.this());
+    if !require_svg_transform_writable(scope, transform) {
+        return;
+    }
     set_svg_transform_state(
         scope,
-        args.this(),
+        transform,
         SvgTransform::scale(f64::from(parsed.sx), f64::from(parsed.sy)),
     );
-    reflect_svg_transform_item_to_owner_list(scope, args.this());
+    reflect_svg_value_list_item_to_owner_list(scope, transform, SvgListKind::Transform);
     rv.set_undefined();
 }
 
@@ -3604,16 +3491,20 @@ pub(super) fn svg_transform_set_rotate_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformRotateArgs>(scope, &args) else {
         return;
     };
+    let transform = svg_transform_receiver(scope, args.this());
+    if !require_svg_transform_writable(scope, transform) {
+        return;
+    }
     set_svg_transform_state(
         scope,
-        args.this(),
+        transform,
         SvgTransform::rotate(
             f64::from(parsed.angle),
             f64::from(parsed.cx),
             f64::from(parsed.cy),
         ),
     );
-    reflect_svg_transform_item_to_owner_list(scope, args.this());
+    reflect_svg_value_list_item_to_owner_list(scope, transform, SvgListKind::Transform);
     rv.set_undefined();
 }
 
@@ -3625,12 +3516,16 @@ pub(super) fn svg_transform_set_skew_x_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformSkewArgs>(scope, &args) else {
         return;
     };
+    let transform = svg_transform_receiver(scope, args.this());
+    if !require_svg_transform_writable(scope, transform) {
+        return;
+    }
     set_svg_transform_state(
         scope,
-        args.this(),
+        transform,
         SvgTransform::skew_x(f64::from(parsed.angle)),
     );
-    reflect_svg_transform_item_to_owner_list(scope, args.this());
+    reflect_svg_value_list_item_to_owner_list(scope, transform, SvgListKind::Transform);
     rv.set_undefined();
 }
 
@@ -3642,12 +3537,16 @@ pub(super) fn svg_transform_set_skew_y_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformSkewArgs>(scope, &args) else {
         return;
     };
+    let transform = svg_transform_receiver(scope, args.this());
+    if !require_svg_transform_writable(scope, transform) {
+        return;
+    }
     set_svg_transform_state(
         scope,
-        args.this(),
+        transform,
         SvgTransform::skew_y(f64::from(parsed.angle)),
     );
-    reflect_svg_transform_item_to_owner_list(scope, args.this());
+    reflect_svg_value_list_item_to_owner_list(scope, transform, SvgListKind::Transform);
     rv.set_undefined();
 }
 

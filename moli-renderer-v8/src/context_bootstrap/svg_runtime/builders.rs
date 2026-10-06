@@ -54,6 +54,8 @@ struct SvgPointListObjectDeclaration<'scope> {
 struct SvgTransformListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_TRANSFORM_LIST_ITEMS_SLOT)]
     items: Vec<v8::Local<'scope, v8::Value>>,
+    #[webapi(slot = SVG_VALUE_LIST_READ_ONLY_SLOT)]
+    read_only: bool,
 }
 
 #[derive(WebApiObject)]
@@ -223,6 +225,7 @@ pub(super) fn build_svg_animated_value_list_for_attribute<'s>(
     let object = match kind {
         SvgListKind::Length => build_svg_animated_length_list(scope),
         SvgListKind::Number => build_svg_animated_number_list(scope),
+        SvgListKind::Transform => build_svg_animated_transform_list(scope),
         SvgListKind::Point => unreachable!("SVGPointList is not an animated wrapper"),
     };
     sync_svg_animated_value_list_from_owner_attribute(scope, object, owner, attribute, kind);
@@ -235,14 +238,8 @@ pub(super) fn build_svg_animated_value_list_for_attribute<'s>(
 pub(super) fn build_svg_animated_transform_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let base_val = build_svg_transform_list(scope);
-    let anim_val = build_svg_transform_list(scope);
-    set_private_value(
-        scope,
-        anim_val,
-        SVG_VALUE_LIST_READ_ONLY_SLOT,
-        v8::Boolean::new(scope, true).into(),
-    );
+    let base_val = build_svg_transform_list(scope, false);
+    let anim_val = build_svg_transform_list(scope, true);
     SvgAnimatedTransformListObjectDeclaration::new(base_val, anim_val)
         .bind(scope)
         .expect("SVGAnimatedTransformList declaration should bind")
@@ -254,10 +251,13 @@ pub(super) fn build_svg_animated_transform_list_for_attribute<'s>(
     attribute: &str,
 ) -> v8::Local<'s, v8::Object> {
     let object = build_svg_animated_transform_list(scope);
-    sync_svg_animated_transform_list_from_owner_attribute(scope, object, owner, attribute);
-    if let Some(base_val) = svg_animated_transform_list_member(scope, object, "baseVal") {
-        set_svg_transform_list_owner_attribute(scope, base_val, owner, attribute);
-    }
+    sync_svg_animated_value_list_from_owner_attribute(
+        scope,
+        object,
+        owner,
+        attribute,
+        SvgListKind::Transform,
+    );
     object
 }
 
@@ -819,16 +819,17 @@ fn serialize_svg_string_list<'s>(
 
 pub(super) fn build_svg_transform_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
     let template = v8::ObjectTemplate::new(scope);
     configure_svg_value_list_indexed_property_handler(template);
-    let list = template
+    let object = template
         .new_instance(scope)
         .expect("SVGTransformList object template should instantiate");
-    SvgTransformListObjectDeclaration::new(Vec::new())
-        .bind_into(scope, list)
+    SvgTransformListObjectDeclaration::new(Vec::new(), read_only)
+        .bind_into(scope, object)
         .expect("SVGTransformList declaration should bind");
-    list
+    object
 }
 
 pub(super) fn build_svg_transform<'s>(
@@ -843,15 +844,27 @@ pub(super) fn build_svg_transform<'s>(
     )
     .bind(scope)
     .expect("SVGTransform declaration should bind");
-    // The matrix stays with this transform even when it moves between lists.
     moli_webapi::svg_values::matrix::bind_svg_matrix_owner(
         scope,
         matrix,
         object,
-        TRANSFORM_MATRIX_OWNER_HOOKS,
+        moli_webapi::svg_values::matrix::SvgMatrixOwnerHooks {
+            synchronize: sync_svg_transform_from_owner_list,
+            can_write: super::callbacks::require_svg_transform_writable,
+            commit_write: commit_svg_transform_matrix,
+        },
     );
-    store_rotation_center(scope, object, transform);
+    set_svg_transform_state(scope, object, transform);
     object
+}
+
+fn commit_svg_transform_matrix<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    transform: v8::Local<'s, v8::Object>,
+    components: SvgMatrixComponents,
+) {
+    set_svg_transform_state(scope, transform, SvgTransform::matrix(components));
+    reflect_svg_value_list_item_to_owner_list(scope, transform, SvgListKind::Transform);
 }
 
 pub(super) fn build_svg_matrix<'s>(
@@ -1153,30 +1166,6 @@ pub(super) fn svg_geometry_contains_fill<'s>(
     })
 }
 
-pub(super) fn svg_transform_value_or_throw<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let object = v8::Local::<v8::Object>::try_from(value).ok();
-    if let Some(object) = object
-        && web_api_interfaces::SVGTransform::is_instance(scope, object)
-    {
-        let transform = moli_webapi_declare::web_api_object_target(scope, object)?;
-        if !get_private_value(scope, transform, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
-            .is_some_and(|value| value.is_object())
-        {
-            return Some(transform);
-        }
-        // A transform can have only one owner. Copy the native data without
-        // reparsing the matrix, which would discard the type and angle.
-        let state = svg_transform_for_serialization(scope, transform);
-        let copy = build_svg_transform(scope, state);
-        return Some(copy);
-    }
-    webidl::throw_type_error(scope, "Argument 1 can not be converted to SVGTransform");
-    None
-}
-
 pub(super) fn svg_list_item_or_throw<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     items: v8::Local<'s, v8::Array>,
@@ -1202,15 +1191,15 @@ pub(super) fn svg_value_list_item_or_throw<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let object = v8::Local::<v8::Object>::try_from(value)
         .ok()
-        .and_then(|object| {
-            if matches!(kind, SvgListKind::Number) {
-                moli_webapi_declare::web_api_object_target(scope, object)
-                    .filter(|object| web_api_interfaces::SVGNumber::is_instance(scope, *object))
-            } else {
-                Some(object)
-            }
+        .and_then(|object| match kind {
+            SvgListKind::Number => moli_webapi_declare::web_api_object_target(scope, object)
+                .filter(|object| web_api_interfaces::SVGNumber::is_instance(scope, *object)),
+            SvgListKind::Transform => moli_webapi_declare::web_api_object_target(scope, object)
+                .filter(|object| web_api_interfaces::SVGTransform::is_instance(scope, *object)),
+            _ => Some(object),
         });
     let valid = object.is_some_and(|object| match kind {
+        SvgListKind::Transform => web_api_interfaces::SVGTransform::is_instance(scope, object),
         SvgListKind::Length => get_private_value(scope, object, SVG_LENGTH_VALUE_SLOT).is_some(),
         SvgListKind::Number => get_private_value(scope, object, SVG_NUMBER_VALUE_SLOT).is_some(),
         SvgListKind::Point => {
@@ -1259,6 +1248,7 @@ pub(super) fn svg_value_list_item_or_throw<'s>(
         SvgListKind::Length => "SVGLength",
         SvgListKind::Number => "SVGNumber",
         SvgListKind::Point => "DOMPoint",
+        SvgListKind::Transform => "SVGTransform",
     };
     webidl::throw_type_error(
         scope,
@@ -1284,21 +1274,27 @@ pub(super) fn svg_value_list_item_for_list<'s>(
     list: v8::Local<'s, v8::Object>,
     kind: SvgListKind,
 ) -> v8::Local<'s, v8::Object> {
-    if !matches!(kind, SvgListKind::Number) {
-        return item;
+    match kind {
+        SvgListKind::Number => sync_svg_number_from_owner_list(scope, item),
+        SvgListKind::Transform => sync_svg_transform_from_owner_list(scope, item),
+        _ => return item,
     }
-    sync_svg_number_from_owner_list(scope, item);
     let attached = get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
         .is_some_and(|value| value.is_object());
     if !attached {
         return item;
     }
-    let value = svg_number_slot(scope, item, SVG_NUMBER_VALUE_SLOT).unwrap_or_default();
     let context = list
         .get_creation_context(scope)
         .expect("native SVG list has an owner realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    build_svg_number(scope, value)
+    if matches!(kind, SvgListKind::Transform) {
+        let state = svg_transform_state(scope, item);
+        build_svg_transform(scope, state)
+    } else {
+        let value = svg_number_slot(scope, item, SVG_NUMBER_VALUE_SLOT).unwrap_or_default();
+        build_svg_number(scope, value)
+    }
 }
 
 pub(super) fn svg_value_list_is_read_only<'s>(
@@ -1318,6 +1314,7 @@ pub(super) fn svg_value_list_items<'s>(
         SvgListKind::Length => SVG_LENGTH_LIST_ITEMS_SLOT,
         SvgListKind::Number => SVG_NUMBER_LIST_ITEMS_SLOT,
         SvgListKind::Point => SVG_POINT_LIST_ITEMS_SLOT,
+        SvgListKind::Transform => SVG_TRANSFORM_LIST_ITEMS_SLOT,
     };
     get_private_value(scope, object, slot)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
@@ -1334,6 +1331,7 @@ pub(super) fn set_svg_value_list_items<'s>(
         SvgListKind::Length => SVG_LENGTH_LIST_ITEMS_SLOT,
         SvgListKind::Number => SVG_NUMBER_LIST_ITEMS_SLOT,
         SvgListKind::Point => SVG_POINT_LIST_ITEMS_SLOT,
+        SvgListKind::Transform => SVG_TRANSFORM_LIST_ITEMS_SLOT,
     };
     if let Some(current) = get_private_value(scope, object, slot)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
@@ -1405,6 +1403,15 @@ pub(super) fn set_svg_value_list_item_owner_list<'s>(
             v8::Boolean::new(scope, read_only).into(),
         );
     }
+    if web_api_interfaces::SVGTransform::is_instance(scope, item) {
+        let read_only = svg_value_list_is_read_only(scope, list);
+        set_private_value(
+            scope,
+            item,
+            SVG_TRANSFORM_READ_ONLY_SLOT,
+            v8::Boolean::new(scope, read_only).into(),
+        );
+    }
     set_private_value(
         scope,
         item,
@@ -1422,6 +1429,14 @@ pub(super) fn clear_svg_value_list_item_owner_list<'s>(
             scope,
             item,
             SVG_NUMBER_READ_ONLY_SLOT,
+            v8::Boolean::new(scope, false).into(),
+        );
+    }
+    if web_api_interfaces::SVGTransform::is_instance(scope, item) {
+        set_private_value(
+            scope,
+            item,
+            SVG_TRANSFORM_READ_ONLY_SLOT,
             v8::Boolean::new(scope, false).into(),
         );
     }
@@ -1461,6 +1476,8 @@ pub(super) fn svg_animated_value_list_member<'s>(
         (SvgListKind::Length, "animVal") => SVG_ANIMATED_LENGTH_LIST_ANIM_VAL_SLOT,
         (SvgListKind::Number, "baseVal") => SVG_ANIMATED_NUMBER_LIST_BASE_VAL_SLOT,
         (SvgListKind::Number, "animVal") => SVG_ANIMATED_NUMBER_LIST_ANIM_VAL_SLOT,
+        (SvgListKind::Transform, "baseVal") => SVG_ANIMATED_TRANSFORM_LIST_BASE_VAL_SLOT,
+        (SvgListKind::Transform, "animVal") => SVG_ANIMATED_TRANSFORM_LIST_ANIM_VAL_SLOT,
         _ => return None,
     };
     get_private_value(scope, animated, slot)
@@ -1531,6 +1548,21 @@ pub(super) fn sync_svg_value_list_from_attribute_value<'s>(
             let _ = items.set_index(scope, index as u32, item.into());
         }
         items
+    } else if matches!(kind, SvgListKind::Transform) && svg_value_list_is_read_only(scope, list) {
+        let values = raw
+            .and_then(svg_geometry::parse_transform_attribute)
+            .unwrap_or_default();
+        let current = svg_value_list_items(scope, list, kind);
+        let items = v8::Array::new(scope, values.len() as i32);
+        for (index, value) in values.into_iter().enumerate() {
+            let item = current
+                .get_index(scope, index as u32)
+                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+                .unwrap_or_else(|| build_svg_transform(scope, value));
+            set_svg_transform_state(scope, item, value);
+            let _ = items.set_index(scope, index as u32, item.into());
+        }
+        items
     } else {
         build_svg_value_list_items_from_attribute(scope, raw, kind)
     };
@@ -1581,6 +1613,11 @@ pub(super) fn build_svg_value_list_item_values_from_attribute<'s>(
         SvgListKind::Number => svg_number_list_values(Some(raw))
             .into_iter()
             .map(|value| build_svg_number(scope, f64::from(value)))
+            .collect(),
+        SvgListKind::Transform => svg_geometry::parse_transform_attribute(raw)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|value| build_svg_transform(scope, value))
             .collect(),
         SvgListKind::Point => svg_geometry::parse_point_list(raw)
             .unwrap_or_default()
@@ -1689,6 +1726,7 @@ pub(super) fn serialize_svg_value_list_item<'s>(
     kind: SvgListKind,
 ) -> Option<String> {
     match kind {
+        SvgListKind::Transform => Some(svg_transform_state(scope, item).serialize()),
         SvgListKind::Length => get_private_value(scope, item, SVG_LENGTH_VALUE_AS_STRING_SLOT)
             .and_then(|value| value.to_string(scope))
             .map(|value| value.to_rust_string_lossy(scope)),
@@ -1707,172 +1745,6 @@ pub(super) fn serialize_svg_value_list_item<'s>(
     }
 }
 
-pub(super) fn svg_transform_list_items<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Array> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated SVGTransformList receiver");
-    get_private_value(scope, object, SVG_TRANSFORM_LIST_ITEMS_SLOT)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-        .unwrap_or_else(|| v8::Array::new(scope, 0))
-}
-
-pub(super) fn set_svg_transform_list_items<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    items: v8::Local<'s, v8::Array>,
-) {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated SVGTransformList receiver");
-    if let Some(current) = get_private_value(scope, object, SVG_TRANSFORM_LIST_ITEMS_SLOT)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-    {
-        detach_svg_transform_list_items(scope, current);
-    }
-    attach_svg_transform_list_items(scope, object, items);
-    set_private_value(scope, object, SVG_TRANSFORM_LIST_ITEMS_SLOT, items.into());
-}
-
-pub(super) fn attach_svg_transform_list_items<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    items: v8::Local<'s, v8::Array>,
-) {
-    for index in 0..items.length() {
-        if let Some(item) = items
-            .get_index(scope, index)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        {
-            set_svg_transform_item_owner_list(scope, item, list);
-        }
-    }
-}
-
-pub(super) fn detach_svg_transform_list_items<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    items: v8::Local<'s, v8::Array>,
-) {
-    for index in 0..items.length() {
-        if let Some(item) = items
-            .get_index(scope, index)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        {
-            clear_svg_transform_item_owner_list(scope, item);
-        }
-    }
-}
-
-pub(super) fn set_svg_transform_item_owner_list<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    item: v8::Local<'s, v8::Object>,
-    list: v8::Local<'s, v8::Object>,
-) {
-    let list = moli_webapi_declare::web_api_object_target(scope, list)
-        .expect("validated SVGTransformList receiver");
-    set_private_value(
-        scope,
-        item,
-        SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT,
-        list.into(),
-    );
-}
-
-pub(super) fn clear_svg_transform_item_owner_list<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    item: v8::Local<'s, v8::Object>,
-) {
-    set_private_value(
-        scope,
-        item,
-        SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT,
-        v8::undefined(scope).into(),
-    );
-}
-
-pub(super) fn set_svg_transform_list_owner_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    owner: v8::Local<'s, v8::Object>,
-    attribute: &str,
-) {
-    set_private_value(
-        scope,
-        list,
-        SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT,
-        owner.into(),
-    );
-    set_private_value(
-        scope,
-        list,
-        SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT,
-        v8_string(scope, attribute)
-            .unwrap_or_else(|| v8str(scope, ""))
-            .into(),
-    );
-}
-
-pub(super) fn svg_animated_transform_list_member<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animated: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let slot = match name {
-        "baseVal" => SVG_ANIMATED_TRANSFORM_LIST_BASE_VAL_SLOT,
-        "animVal" => SVG_ANIMATED_TRANSFORM_LIST_ANIM_VAL_SLOT,
-        _ => return None,
-    };
-    get_private_value(scope, animated, slot)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-}
-
-pub(super) fn sync_svg_animated_transform_list_from_owner_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animated: v8::Local<'s, v8::Object>,
-    owner: v8::Local<'s, v8::Object>,
-    attribute: &str,
-) {
-    let raw = svg_owner_attribute_value(scope, owner, attribute);
-    let raw_value = raw.as_deref().unwrap_or_default();
-    for member in ["baseVal", "animVal"] {
-        let Some(list) = svg_animated_transform_list_member(scope, animated, member) else {
-            continue;
-        };
-        if member == "baseVal" {
-            set_svg_transform_list_owner_attribute(scope, list, owner, attribute);
-        }
-        if svg_transform_list_synced_attribute_value(scope, list).as_deref() == Some(raw_value) {
-            continue;
-        }
-        let items = build_svg_transform_list_items_from_attribute(scope, raw.as_deref());
-        set_svg_transform_list_items(scope, list, items);
-        set_svg_transform_list_synced_attribute_value(scope, list, raw_value);
-    }
-}
-
-pub(super) fn build_svg_transform_list_items_from_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    raw: Option<&str>,
-) -> v8::Local<'s, v8::Array> {
-    let transforms = raw
-        .and_then(svg_geometry::parse_transform_attribute)
-        .map(|transforms| {
-            transforms
-                .into_iter()
-                .map(|transform| build_svg_transform_from_parsed(scope, transform))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    serialize_v8_iter_array(scope, transforms).unwrap_or_else(|| v8::Array::new(scope, 0))
-}
-
-pub(super) fn build_svg_transform_from_parsed<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    transform: SvgTransform,
-) -> v8::Local<'s, v8::Object> {
-    build_svg_transform(scope, transform)
-}
-
 pub(super) fn svg_transform_type_for_kind(kind: SvgTransformKind) -> u32 {
     match kind {
         SvgTransformKind::Matrix => SVG_TRANSFORM_TYPE_MATRIX,
@@ -1884,154 +1756,37 @@ pub(super) fn svg_transform_type_for_kind(kind: SvgTransformKind) -> u32 {
     }
 }
 
-pub(super) fn reflect_svg_transform_list_to_owner_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-) {
-    let list = moli_webapi_declare::web_api_object_target(scope, list)
-        .expect("validated SVGTransformList receiver");
-    let Some(owner) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    let Some(attribute) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-    let value = serialize_svg_transform_list_items(scope, list);
-    let Ok((runtime_ptr, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
-    else {
-        return;
-    };
-    let runtime = unsafe { &mut *runtime_ptr };
-    let _ = runtime.set_attribute(scope, runtime_ptr, handle, &attribute, &value);
-    set_svg_transform_list_synced_attribute_value(scope, list, &value);
-}
-
-pub(super) fn reflect_svg_transform_item_to_owner_list<'s>(
+pub(super) fn sync_svg_transform_from_owner_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     item: v8::Local<'s, v8::Object>,
 ) {
-    let item = moli_webapi_declare::web_api_object_target(scope, item)
-        .expect("validated SVGTransform receiver");
-    let Some(list) = get_private_value(scope, item, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
+    if let Some(list) = get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    reflect_svg_transform_list_to_owner_attribute(scope, list);
-}
-
-pub(super) fn svg_transform_list_synced_attribute_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    get_private_value(scope, list, SVG_TRANSFORM_LIST_SYNCED_ATTRIBUTE_VALUE_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
-pub(super) fn set_svg_transform_list_synced_attribute_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    value: &str,
-) {
-    set_private_value(
-        scope,
-        list,
-        SVG_TRANSFORM_LIST_SYNCED_ATTRIBUTE_VALUE_SLOT,
-        v8_string(scope, value)
-            .unwrap_or_else(|| v8str(scope, ""))
-            .into(),
-    );
-}
-
-pub(super) fn serialize_svg_transform_list_items<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-) -> String {
-    let items = svg_transform_list_items(scope, list);
-    let mut parts = Vec::with_capacity(items.length() as usize);
-    for index in 0..items.length() {
-        if let Some(item) = items
-            .get_index(scope, index)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        {
-            parts.push(svg_transform_for_serialization(scope, item).serialize());
-        }
-    }
-    parts.join(" ")
-}
-
-pub(super) fn svg_transform_list_components<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    items: v8::Local<'s, v8::Array>,
-) -> Vec<SvgMatrixComponents> {
-    let mut components = Vec::with_capacity(items.length() as usize);
-    for index in 0..items.length() {
-        if let Some(value) = items
-            .get_index(scope, index)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        {
-            components.push(svg_transform_matrix_components(scope, value));
-        }
-    }
-    components
-}
-
-fn store_rotation_center<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    transform: SvgTransform,
-) {
-    if transform.kind == SvgTransformKind::Rotate {
-        let (x, y) = transform.rotation_center;
-        set_private_value(
-            scope,
-            object,
-            SVG_TRANSFORM_CENTER_X_SLOT,
-            v8::Number::new(scope, x).into(),
-        );
-        set_private_value(
-            scope,
-            object,
-            SVG_TRANSFORM_CENTER_Y_SLOT,
-            v8::Number::new(scope, y).into(),
-        );
+    {
+        sync_svg_value_list_from_owner_attribute(scope, list, SvgListKind::Transform);
     }
 }
 
-fn svg_transform_for_serialization<'s>(
+pub(super) fn svg_transform_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> SvgTransform {
-    let matrix = svg_transform_matrix_components(scope, object);
-    let kind = svg_number_slot(scope, object, SVG_TRANSFORM_TYPE_SLOT).unwrap_or_default() as u32;
-    let number = |scope: &mut v8::PinScope<'s, '_>, slot| {
-        svg_number_slot(scope, object, slot).unwrap_or_default()
+    let kind = match svg_number_slot(scope, object, SVG_TRANSFORM_TYPE_SLOT).unwrap_or(1.0) as u32 {
+        SVG_TRANSFORM_TYPE_TRANSLATE => SvgTransformKind::Translate,
+        SVG_TRANSFORM_TYPE_SCALE => SvgTransformKind::Scale,
+        SVG_TRANSFORM_TYPE_ROTATE => SvgTransformKind::Rotate,
+        SVG_TRANSFORM_TYPE_SKEWX => SvgTransformKind::SkewX,
+        SVG_TRANSFORM_TYPE_SKEWY => SvgTransformKind::SkewY,
+        _ => SvgTransformKind::Matrix,
     };
-    let transform = match kind {
-        SVG_TRANSFORM_TYPE_TRANSLATE => SvgTransform::translate(matrix.e, matrix.f),
-        SVG_TRANSFORM_TYPE_SCALE => SvgTransform::scale(matrix.a, matrix.d),
-        SVG_TRANSFORM_TYPE_ROTATE => SvgTransform::rotate(
-            number(scope, SVG_TRANSFORM_ANGLE_SLOT),
-            number(scope, SVG_TRANSFORM_CENTER_X_SLOT),
-            number(scope, SVG_TRANSFORM_CENTER_Y_SLOT),
+    SvgTransform {
+        kind,
+        angle: svg_number_slot(scope, object, SVG_TRANSFORM_ANGLE_SLOT).unwrap_or_default(),
+        matrix: svg_transform_matrix_components(scope, object),
+        rotation_center: (
+            svg_number_slot(scope, object, SVG_TRANSFORM_CENTER_X_SLOT).unwrap_or_default(),
+            svg_number_slot(scope, object, SVG_TRANSFORM_CENTER_Y_SLOT).unwrap_or_default(),
         ),
-        SVG_TRANSFORM_TYPE_SKEWX => SvgTransform::skew_x(number(scope, SVG_TRANSFORM_ANGLE_SLOT)),
-        SVG_TRANSFORM_TYPE_SKEWY => SvgTransform::skew_y(number(scope, SVG_TRANSFORM_ANGLE_SLOT)),
-        _ => return SvgTransform::matrix(matrix),
-    };
-    // A component may have been written directly on the live SVGMatrix.
-    if transform.matrix == matrix {
-        transform
-    } else {
-        SvgTransform::matrix(matrix)
     }
 }
 
@@ -2048,7 +1803,6 @@ pub(super) fn set_svg_transform_state<'s>(
     else {
         return;
     };
-    store_rotation_center(scope, object, transform);
     moli_webapi::svg_values::matrix::set_svg_matrix_components(scope, matrix, transform.matrix);
     set_private_value(
         scope,
@@ -2056,12 +1810,13 @@ pub(super) fn set_svg_transform_state<'s>(
         SVG_TRANSFORM_TYPE_SLOT,
         v8::Integer::new_from_unsigned(scope, svg_transform_type_for_kind(transform.kind)).into(),
     );
-    set_private_value(
-        scope,
-        object,
-        SVG_TRANSFORM_ANGLE_SLOT,
-        v8::Number::new(scope, transform.angle).into(),
-    );
+    for (slot, value) in [
+        (SVG_TRANSFORM_ANGLE_SLOT, transform.angle),
+        (SVG_TRANSFORM_CENTER_X_SLOT, transform.rotation_center.0),
+        (SVG_TRANSFORM_CENTER_Y_SLOT, transform.rotation_center.1),
+    ] {
+        set_private_value(scope, object, slot, v8::Number::new(scope, value).into());
+    }
 }
 
 pub(super) fn svg_number_slot<'s>(
