@@ -135,6 +135,23 @@ fn svg_distance_queries_distinguish_empty_paths_from_zero_length_geometry() {
 }
 
 #[test]
+fn svg_transform_lists_keep_item_ownership_and_matrix_identity() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-transform-lists.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("svg_transform_list_items.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1134");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 20))")
+            .unwrap(),
+        "[]"
+    );
+    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "1134");
+}
+
+#[test]
 fn mixed_absolute_line_units_use_one_coordinate_space_for_distance_clamping() {
     let mut vm = new_parsed_test_vm(
         "https://svg-line-mixed-unit-clamping.test/base.html",
