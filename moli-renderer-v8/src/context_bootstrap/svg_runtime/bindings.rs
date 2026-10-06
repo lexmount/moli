@@ -1210,7 +1210,7 @@ define_svg_animated_number_accessors!(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGElement, enumerable)]
 struct SvgElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "className", getter = svg_element_class_name_getter)]
+    #[webapi(accessor_property = "className", resolved_getter = svg_element_class_name_getter)]
     class_name: (),
 
     #[webapi(
@@ -1218,8 +1218,12 @@ struct SvgElementPrototypeAccessorsDeclaration {
         resolved_getter = svg_element_owner_svg_element_getter
     )]
     owner_svg_element: (),
-    #[webapi(accessor_property = "className", resolved_getter = svg_element_class_name_getter)]
-    class_name: (),
+
+    #[webapi(
+        accessor_property = "viewportElement",
+        getter = super::tree::viewport_element_getter
+    )]
+    viewport_element: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
