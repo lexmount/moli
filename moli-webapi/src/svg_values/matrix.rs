@@ -341,22 +341,6 @@ fn svg_number_slot<'s>(
     get_private_value(scope, object, slot).and_then(|value| value.number_value(scope))
 }
 
-fn require_component_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    name: &str,
-    operation: &str,
-) -> bool {
-    if web_api_interfaces::SVGMatrix::is_instance(scope, receiver) {
-        return true;
-    }
-    webidl::throw_type_error(
-        scope,
-        &format!("SVGMatrix.{name} {operation} called on incompatible receiver."),
-    );
-    false
-}
-
 fn svg_matrix_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -371,9 +355,6 @@ fn svg_matrix_getter<'s>(
         rv.set_undefined();
         return;
     };
-    if !require_component_receiver(scope, args.this(), name, "getter") {
-        return;
-    }
     let slot = svg_matrix_slot(name).expect("SVGMatrix callback data must name a component");
     let value = svg_number_slot(scope, args.this(), slot).unwrap_or(svg_matrix_default(slot));
     rv.set(v8::Number::new(scope, value).into());
@@ -392,9 +373,6 @@ fn svg_matrix_setter<'s>(
     ) else {
         return;
     };
-    if !require_component_receiver(scope, args.this(), name, "setter") {
-        return;
-    }
     let slot = svg_matrix_slot(name).expect("SVGMatrix callback data must name a component");
     let value = match webidl::convert::<webidl::Double>(
         scope,
