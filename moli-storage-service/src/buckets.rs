@@ -1308,7 +1308,7 @@ impl StorageBucketRegistry {
     pub(crate) fn delete_cache_for_identity(
         &mut self,
         identity: &StorageBucketIdentity,
-        cache_name: &str,
+        cache_name: impl Into<StorageBucketCacheName>,
     ) -> Result<Option<bool>> {
         if self.check_cache_bucket(identity).is_err() {
             return Ok(None);
@@ -1329,7 +1329,7 @@ impl StorageBucketRegistry {
     pub(crate) fn match_cache_entry_for_identity(
         &self,
         identity: &StorageBucketIdentity,
-        cache: &str,
+        cache: impl Into<StorageBucketCacheName>,
         request_url: &str,
     ) -> Option<Option<StorageBucketCachedResponse>> {
         self.match_cache_entries_for_identity(identity, cache, &test_cache_query(request_url))
@@ -1340,7 +1340,7 @@ impl StorageBucketRegistry {
     fn match_cache_entries_for_identity(
         &self,
         identity: &StorageBucketIdentity,
-        cache: &str,
+        cache: impl Into<StorageBucketCacheName>,
         query: &StorageBucketCacheQuery,
     ) -> Option<Vec<StorageBucketCacheMatch>> {
         self.check_cache_bucket(identity).ok()?;
@@ -1510,6 +1510,7 @@ pub(super) fn storage_bucket_current_unix_ms() -> f64 {
 #[cfg(test)]
 mod tests {
     mod cache_batches;
+    mod cache_order;
     fn opfs_limit(owner: &super::StorageBucketQuotaOwner) -> anyhow::Result<u64> {
         let owner = owner.clone();
         super::test_runtime().wait(async move { owner.max_opfs_usage().await })?
