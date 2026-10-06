@@ -33,6 +33,7 @@ use crate::webidl;
 mod bucket_maintenance;
 mod cache_add;
 mod cache_query;
+mod cache_results;
 mod cache_runtime;
 pub(in crate::context_bootstrap) use cache_runtime::settle_cache_storage_result;
 use cache_runtime::{
@@ -948,6 +949,8 @@ fn storage_bucket_cache_storage_open_callback<'s>(
     let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "open") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     dispatch_cache_operation(
         scope,
         resolver,
@@ -975,6 +978,8 @@ fn storage_bucket_cache_storage_match_callback<'s>(
     let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "match") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     dispatch_cache_operation(
         scope,
         resolver,
@@ -996,6 +1001,8 @@ fn storage_bucket_cache_storage_has_callback<'s>(
     let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "has") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     dispatch_cache_operation(
         scope,
         resolver,
@@ -1015,6 +1022,8 @@ fn storage_bucket_cache_storage_keys_callback<'s>(
     let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "keys") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     dispatch_cache_operation(scope, resolver, CacheStorageOperation::CacheNames(bucket));
 }
 
@@ -1033,6 +1042,8 @@ fn storage_bucket_cache_storage_delete_callback<'s>(
     let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "delete") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     dispatch_cache_operation(
         scope,
         resolver,
@@ -1089,6 +1100,8 @@ fn storage_bucket_cache_match_callback<'s>(
     let Some(cache) = cache_handle(scope, args.this(), resolver, "match") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     dispatch_cache_operation(
         scope,
         resolver,
@@ -1118,6 +1131,8 @@ fn storage_bucket_cache_match_all_callback<'s>(
     let Some(cache) = cache_handle(scope, args.this(), resolver, "matchAll") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     set_cache_many_responses(scope, resolver);
     dispatch_cache_operation(
         scope,
@@ -1148,6 +1163,8 @@ fn storage_bucket_cache_keys_callback<'s>(
     let Some(cache) = cache_handle(scope, args.this(), resolver, "keys") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     dispatch_cache_operation(
         scope,
         resolver,
@@ -1174,6 +1191,8 @@ fn storage_bucket_cache_delete_callback<'s>(
     let Some(cache) = cache_handle(scope, args.this(), resolver, "delete") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     dispatch_cache_operation(
         scope,
         resolver,
