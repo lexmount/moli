@@ -172,9 +172,10 @@ fn cache_sql_uses_the_database_fifo_without_occupying_maintenance() -> Result<()
         received.try_recv()?,
         Ok(CacheStorageResult::Opened(_))
     ));
-    assert!(
-        matches!(names.try_recv()?, Ok(CacheStorageResult::CacheNames(names)) if names == ["assets"])
-    );
+    assert!(matches!(
+        names.try_recv()?,
+        Ok(CacheStorageResult::CacheNames(names)) if names == [StorageBucketCacheName::from("assets")]
+    ));
     Ok(())
 }
 

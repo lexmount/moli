@@ -177,7 +177,17 @@ pub(in crate::context_bootstrap) fn settle_cache_storage_result<'s>(
         }
         Ok(CacheStorageResult::Opened(cache)) => build_cache_object(scope, cache).into(),
         Ok(CacheStorageResult::Boolean(value)) => v8::Boolean::new(scope, value).into(),
-        Ok(CacheStorageResult::CacheNames(names)) => strings_to_array(scope, &names).into(),
+        Ok(CacheStorageResult::CacheNames(names)) => {
+            let values = names
+                .iter()
+                .map(|name| {
+                    v8::String::new_from_two_byte(scope, name.as_utf16(), v8::NewStringType::Normal)
+                        .map(v8::Local::into)
+                        .expect("Cache name must fit in a V8 string")
+                })
+                .collect::<Vec<v8::Local<v8::Value>>>();
+            v8::Array::new_with_elements(scope, &values).into()
+        }
         Ok(CacheStorageResult::Estimate(usage)) => new_storage_estimate(
             scope,
             usage.total(),

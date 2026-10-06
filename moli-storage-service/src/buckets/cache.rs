@@ -1,7 +1,8 @@
 use super::{
-    StorageBucketCacheId, StorageBucketCachePut, StorageBucketCachePutOutcome,
-    StorageBucketCacheQuery, StorageBucketCachedRequest, StorageBucketIdentity, cache_header_value,
-    cache_request_key_without_fragment, cache_request_key_without_search_or_fragment,
+    StorageBucketCacheId, StorageBucketCacheName, StorageBucketCachePut,
+    StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
+    StorageBucketIdentity, cache_header_value, cache_request_key_without_fragment,
+    cache_request_key_without_search_or_fragment,
     database::{CacheBodyId, StagedCacheEntry, StoredCacheEntry},
     storage_bucket_quota_owner,
 };
@@ -129,11 +130,15 @@ pub struct CacheStorageClient {
 #[derive(Debug)]
 pub enum CacheStorageOperation {
     Estimate(StorageBucketLocator),
-    Open(CacheStorageBucket, String),
-    Has(CacheStorageBucket, String),
+    Open(CacheStorageBucket, StorageBucketCacheName),
+    Has(CacheStorageBucket, StorageBucketCacheName),
     CacheNames(CacheStorageBucket),
-    DeleteCache(CacheStorageBucket, String),
-    StorageMatch(CacheStorageBucket, Option<String>, StorageBucketCacheQuery),
+    DeleteCache(CacheStorageBucket, StorageBucketCacheName),
+    StorageMatch(
+        CacheStorageBucket,
+        Option<StorageBucketCacheName>,
+        StorageBucketCacheQuery,
+    ),
     Match(CacheStorageCache, Option<StorageBucketCacheQuery>, bool),
     RequestKeys(CacheStorageCache, Option<StorageBucketCacheQuery>),
     DeleteEntries(CacheStorageCache, StorageBucketCacheQuery),
@@ -153,7 +158,7 @@ pub enum CacheStorageResult {
     Estimate(super::StorageBucketUsageSnapshot),
     Opened(CacheStorageCache),
     Boolean(bool),
-    CacheNames(Vec<String>),
+    CacheNames(Vec<StorageBucketCacheName>),
     Requests(Vec<CacheStorageRequest>),
     Responses(Vec<CacheStorageResponse>),
     WriteStarted(CacheStorageWrite),

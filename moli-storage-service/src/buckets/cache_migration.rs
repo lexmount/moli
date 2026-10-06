@@ -132,7 +132,7 @@ fn import_legacy_caches(
                 let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
                     continue;
                 };
-                let name = decode_storage_bucket_cache_component(stem)?;
+                let name = StorageBucketCacheName::from_file_component(stem)?;
                 let cache = database.cache_open(identity.bucket_id(), &name)?;
                 let mut parser =
                     serde_json::Deserializer::from_reader(BufReader::new(fs::File::open(&path)?));

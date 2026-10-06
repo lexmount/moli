@@ -19,7 +19,7 @@ pub use buckets::{
     DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME,
     SharedStorageBucketIndexedDbManager, SharedStorageBucketRegistry, SharedStorageBucketStore,
     SqlBucketDeletion, SqlBucketDeletionResult, SqlBucketMaintenance, SqlBucketOperation,
-    SqlBucketOperationResult, SqlBucketOperationValue, StorageBucketCacheId, StorageBucketCachePut,
+    SqlBucketOperationResult, SqlBucketOperationValue, StorageBucketCacheId, StorageBucketCacheName, StorageBucketCachePut,
     StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
     StorageBucketDurability, StorageBucketIdentity, StorageBucketQuotaOwner, StorageBucketRegistry,
     StorageBucketStore, StorageBucketUsageSnapshot, complete_storage_bucket_deletion,

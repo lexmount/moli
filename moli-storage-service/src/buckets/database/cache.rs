@@ -1,7 +1,9 @@
 //! CacheStorage owns its own file, connection and FIFO.
 
 use super::{BucketDatabase, Connection};
-use crate::buckets::{StorageBucketCacheId, StorageBucketCachedRequest, StorageBucketId};
+use crate::buckets::{
+    StorageBucketCacheId, StorageBucketCacheName, StorageBucketCachedRequest, StorageBucketId,
+};
 use anyhow::{Context, Result, ensure};
 use moli_fetch_types::{FetchResponseHead, FetchResponseMetadata, FetchResponseType};
 use rusqlite::{OptionalExtension, params};
@@ -9,16 +11,19 @@ use std::ops::Range;
 
 pub(crate) const CACHE_BODY_CHUNK_BYTES: usize = 256 * 1024;
 
-const SCHEMA: &str = "
+const INSTANCE_SCHEMA: &str = "
 CREATE TABLE cache_instances (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bucket_id BLOB NOT NULL CHECK(length(bucket_id) = 8),
-    name TEXT,
+    name BLOB,
     usage_bytes INTEGER NOT NULL DEFAULT 0 CHECK (usage_bytes >= 0),
     UNIQUE (bucket_id, name)
 ) STRICT;
 CREATE INDEX cache_detached ON cache_instances(id) WHERE name IS NULL;
 
+";
+
+const SCHEMA: &str = "
 CREATE TABLE cache_bodies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bucket_id BLOB NOT NULL,
@@ -95,7 +100,7 @@ pub(crate) struct StoredCacheEntry {
 }
 
 const CACHE_APPLICATION: i32 = 0x4d4c4341; // MLCA
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 #[derive(Debug)]
 pub(in crate::buckets) struct CacheDatabase {
@@ -122,9 +127,9 @@ impl CacheDatabase {
                 application == CACHE_APPLICATION,
                 "invalid CacheStorage database"
             );
-            if version == 1 {
+            if matches!(version, 1 | 2) {
                 let tx = connection.transaction()?;
-                migrate_v1(&tx)?;
+                migrate_cache_tables(&tx, version == 1)?;
                 tx.pragma_update(None, "user_version", CACHE_VERSION)?;
                 tx.commit()?;
             }
@@ -208,17 +213,18 @@ impl CacheDatabase {
     pub(crate) fn cache_open(
         &self,
         bucket: StorageBucketId,
-        name: &str,
+        name: impl Into<StorageBucketCacheName>,
     ) -> Result<StorageBucketCacheId> {
         let connection = &self.connection;
         let key = bucket.get().to_be_bytes();
+        let name = name.into();
         connection.execute(
             "INSERT INTO cache_instances(bucket_id, name) VALUES (?1, ?2)
              ON CONFLICT(bucket_id, name) DO NOTHING",
-            params![key, name],
+            params![key, name.to_database_key()],
         )?;
         let id = self
-            .cache_named(bucket, name)?
+            .cache_named(bucket, &name)?
             .context("opened cache is missing")?;
         Ok(id)
     }
@@ -226,12 +232,15 @@ impl CacheDatabase {
     pub(crate) fn cache_named(
         &self,
         bucket: StorageBucketId,
-        name: &str,
+        name: impl Into<StorageBucketCacheName>,
     ) -> Result<Option<StorageBucketCacheId>> {
         let id: Option<i64> = self
             .connection
             .prepare_cached("SELECT id FROM cache_instances WHERE bucket_id = ?1 AND name = ?2")?
-            .query_row(params![bucket.get().to_be_bytes(), name], |row| row.get(0))
+            .query_row(
+                params![bucket.get().to_be_bytes(), name.into().to_database_key()],
+                |row| row.get(0),
+            )
             .optional()?;
         Ok(id.map(|id| StorageBucketCacheId::from_raw(id as u64)))
     }
@@ -248,13 +257,22 @@ impl CacheDatabase {
         )?)
     }
 
-    pub(crate) fn cache_names(&self, bucket: StorageBucketId) -> Result<Vec<String>> {
+    pub(crate) fn cache_names(
+        &self,
+        bucket: StorageBucketId,
+    ) -> Result<Vec<StorageBucketCacheName>> {
         let mut query = self.connection.prepare_cached(
             "SELECT name FROM cache_instances
              WHERE bucket_id = ?1 AND name IS NOT NULL ORDER BY name",
         )?;
-        let names = query.query_map([bucket.get().to_be_bytes()], |row| row.get(0))?;
-        Ok(names.collect::<rusqlite::Result<_>>()?)
+        let mut rows = query.query([bucket.get().to_be_bytes()])?;
+        let mut names = Vec::new();
+        while let Some(row) = rows.next()? {
+            names.push(StorageBucketCacheName::from_database_key(
+                row.get_ref(0)?.as_blob()?,
+            )?);
+        }
+        Ok(names)
     }
 
     pub(crate) fn cache_detach(&self, id: StorageBucketCacheId) -> Result<()> {
@@ -621,6 +639,7 @@ fn delete_cache_entries_in_transaction(
 }
 
 fn create_schema(connection: &Connection) -> Result<()> {
+    connection.execute_batch(INSTANCE_SCHEMA)?;
     connection.execute_batch(SCHEMA)?;
     connection.execute_batch(ENTRY_SCHEMA)?;
     connection.execute_batch(ENTRY_TRIGGERS)?;
@@ -630,7 +649,7 @@ fn create_schema(connection: &Connection) -> Result<()> {
 #[derive(serde::Deserialize)]
 struct CacheResponseMetadataV1 {
     response_type: FetchResponseType,
-    url_list: Vec<url::Url>,
+    url_list: Vec<moli_url::Url>,
     timing_allow_passed: bool,
     redirected: bool,
 }
@@ -649,21 +668,44 @@ struct CacheRequestV1 {
     headers: Vec<(String, String)>,
 }
 
-fn migrate_v1(connection: &Connection) -> Result<()> {
+fn migrate_cache_tables(connection: &Connection, postcard_entries: bool) -> Result<()> {
     connection.execute_batch(
         "DROP TRIGGER cache_entry_attached;
         DROP TRIGGER cache_entry_detached;
         DROP INDEX cache_entries_order;
         DROP INDEX cache_entries_search;
-        ALTER TABLE cache_entries RENAME TO cache_entries_v1;",
+        DROP INDEX IF EXISTS cache_entries_url;
+        DROP INDEX cache_detached;
+        ALTER TABLE cache_instances RENAME TO cache_instances_legacy;
+         ALTER TABLE cache_entries RENAME TO cache_entries_legacy;",
     )?;
+    connection.execute_batch(INSTANCE_SCHEMA)?;
+    {
+        let mut read = connection
+            .prepare("SELECT id, bucket_id, name, usage_bytes FROM cache_instances_legacy")?;
+        let mut write = connection.prepare(
+            "INSERT INTO cache_instances(id, bucket_id, name, usage_bytes) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let name = row
+                .get::<_, Option<String>>(2)?
+                .map(|name| StorageBucketCacheName::from(name).to_database_key());
+            write.execute(params![
+                row.get::<_, i64>(0)?,
+                row.get_ref(1)?.as_blob()?,
+                name,
+                row.get::<_, i64>(3)?
+            ])?;
+        }
+    }
     connection.execute_batch(ENTRY_SCHEMA)?;
     // Copy entries without attach/detach triggers so their committed body
     // states and bucket usage remain valid across the schema upgrade.
-    connection.execute_batch("INSERT INTO cache_entries SELECT * FROM cache_entries_v1;")?;
-    {
+    connection.execute_batch("INSERT INTO cache_entries SELECT * FROM cache_entries_legacy;")?;
+    if postcard_entries {
         let mut read =
-            connection.prepare("SELECT id, request, response_head FROM cache_entries_v1")?;
+            connection.prepare("SELECT id, request, response_head FROM cache_entries_legacy")?;
         let mut write = connection
             .prepare("UPDATE cache_entries SET request = ?2, response_head = ?3 WHERE id = ?1")?;
         let mut rows = read.query([])?;
@@ -693,7 +735,8 @@ fn migrate_v1(connection: &Connection) -> Result<()> {
             ])?;
         }
     }
-    connection.execute_batch("DROP TABLE cache_entries_v1;")?;
+    connection
+        .execute_batch("DROP TABLE cache_entries_legacy; DROP TABLE cache_instances_legacy;")?;
     connection.execute_batch(ENTRY_TRIGGERS)?;
     Ok(())
 }
