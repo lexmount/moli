@@ -6,7 +6,7 @@ impl StorageBucketRegistry {
     pub fn seed_cache_entry_for_test(
         &mut self,
         identity: &StorageBucketIdentity,
-        cache_name: &str,
+        cache_name: impl Into<StorageBucketCacheName>,
         request_key: &str,
         response: StorageBucketCachedResponse,
         usage_bytes: u64,
@@ -27,7 +27,7 @@ impl StorageBucketRegistry {
     pub(super) fn seed_cache_entry_with_request_for_test(
         &mut self,
         identity: &StorageBucketIdentity,
-        cache_name: &str,
+        cache_name: impl Into<StorageBucketCacheName>,
         request_key: &str,
         request: StorageBucketCachedRequest,
         response: StorageBucketCachedResponse,

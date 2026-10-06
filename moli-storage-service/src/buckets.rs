@@ -1170,7 +1170,7 @@ impl StorageBucketRegistry {
     pub(crate) fn delete_cache_for_identity(
         &mut self,
         identity: &StorageBucketIdentity,
-        cache_name: &str,
+        cache_name: impl Into<StorageBucketCacheName>,
     ) -> Result<Option<bool>> {
         if self.check_cache_bucket(identity).is_err() {
             return Ok(None);
@@ -1191,7 +1191,7 @@ impl StorageBucketRegistry {
     pub(crate) fn match_cache_entry_for_identity(
         &self,
         identity: &StorageBucketIdentity,
-        cache: &str,
+        cache: impl Into<StorageBucketCacheName>,
         request_url: &str,
     ) -> Option<Option<StorageBucketCachedResponse>> {
         self.match_cache_entries_for_identity(identity, cache, &test_cache_query(request_url))
@@ -1202,7 +1202,7 @@ impl StorageBucketRegistry {
     fn match_cache_entries_for_identity(
         &self,
         identity: &StorageBucketIdentity,
-        cache: &str,
+        cache: impl Into<StorageBucketCacheName>,
         query: &StorageBucketCacheQuery,
     ) -> Option<Vec<StorageBucketCacheMatch>> {
         self.check_cache_bucket(identity).ok()?;
@@ -1572,6 +1572,7 @@ fn storage_buckets_json_version(bytes: &[u8], path: &Path) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     mod cache_batches;
+    mod cache_order;
     use std::{
         collections::BTreeMap,
         fs,

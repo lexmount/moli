@@ -120,6 +120,7 @@ fn import_legacy_caches(
             let Some(identity) = find_bucket(catalog, &storage_key, name, layout)? else {
                 continue;
             };
+            let mut cache_files = Vec::new();
             for file in fs::read_dir(bucket.path())? {
                 let file = file?;
                 if !file.file_type()?.is_file() {
@@ -133,7 +134,15 @@ fn import_legacy_caches(
                     continue;
                 };
                 let name = StorageBucketCacheName::from_file_component(stem)?;
-                let cache = database.cache_open(identity.bucket_id(), &name)?;
+                let order: LegacyCacheOrder =
+                    serde_json::from_reader(BufReader::new(fs::File::open(&path)?)).with_context(
+                        || format!("could not read CacheStorage file order {}", path.display()),
+                    )?;
+                cache_files.push((order.cache_order.unwrap_or(u64::MAX), name, path));
+            }
+            cache_files.sort_by(|left, right| (&left.0, &left.1).cmp(&(&right.0, &right.1)));
+            for (_, name, path) in cache_files {
+                let cache = database.cache_open(identity.bucket_id(), name)?;
                 let mut parser =
                     serde_json::Deserializer::from_reader(BufReader::new(fs::File::open(&path)?));
                 let importer = CacheFileImporter {
@@ -189,6 +198,12 @@ fn find_bucket(
         return Ok(Some(implicit));
     }
     Ok(Some(StorageBucketIdentity::new(storage_key, &name, id)))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyCacheOrder {
+    cache_order: Option<u64>,
 }
 
 struct CacheFileImporter<'db> {

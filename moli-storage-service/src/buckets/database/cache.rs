@@ -263,7 +263,7 @@ impl CacheDatabase {
     ) -> Result<Vec<StorageBucketCacheName>> {
         let mut query = self.connection.prepare_cached(
             "SELECT name FROM cache_instances
-             WHERE bucket_id = ?1 AND name IS NOT NULL ORDER BY name",
+             WHERE bucket_id = ?1 AND name IS NOT NULL ORDER BY id",
         )?;
         let mut rows = query.query([bucket.get().to_be_bytes()])?;
         let mut names = Vec::new();
