@@ -1096,6 +1096,7 @@ fn cache_metadata_size(
         .sum::<u64>();
     1u64.saturating_add(url.len() as u64)
         .saturating_add(request.method.len() as u64)
+        .saturating_add(request.metadata.estimated_size_bytes())
         .saturating_add(request_headers)
         .saturating_add(response_headers)
 }
@@ -1114,10 +1115,7 @@ mod tests {
             .bucket_id();
         let cache = registry.cache.database.cache_open(bucket, "cache")?;
         let url = "https://gc.test/entry";
-        let request = StorageBucketCachedRequest {
-            method: "GET".into(),
-            headers: Vec::new(),
-        };
+        let request = StorageBucketCachedRequest::default();
         let head = FetchResponseHead {
             metadata: Default::default(),
             status: 200,
