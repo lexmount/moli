@@ -201,6 +201,15 @@ pub struct StorageBucketCacheQuery {
     pub ignore_vary: bool,
 }
 
+/// A complete request and response for an atomic Cache batch.
+#[derive(Debug, Clone)]
+pub struct StorageBucketCachePut {
+    pub request_url: String,
+    pub request: StorageBucketCachedRequest,
+    pub response: moli_fetch_types::FetchResponse,
+    pub usage_bytes: u64,
+}
+
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 struct StorageBucketCacheMatch {
@@ -226,6 +235,7 @@ impl StorageBucketCacheId {
 pub enum StorageBucketCachePutOutcome {
     Stored,
     Stale,
+    Duplicate,
     QuotaExceeded { quota: u64, requested: u64 },
 }
 
@@ -1475,13 +1485,17 @@ fn cache_request_key_without_search_or_fragment(request_key: &str) -> &str {
         )
 }
 
-fn cache_header_value(headers: &[(String, String)], target: &str) -> String {
-    headers
+fn cache_header_value(headers: &[(String, String)], target: &str) -> Option<String> {
+    let mut values = headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case(target))
-        .map(|(_, value)| value.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
+        .map(|(_, value)| value.as_str());
+    let mut result = values.next()?.to_owned();
+    for value in values {
+        result.push_str(", ");
+        result.push_str(value);
+    }
+    Some(result)
 }
 
 pub(super) fn storage_bucket_current_unix_ms() -> f64 {
@@ -1493,6 +1507,7 @@ pub(super) fn storage_bucket_current_unix_ms() -> f64 {
 
 #[cfg(test)]
 mod tests {
+    mod cache_batches;
     fn opfs_limit(owner: &super::StorageBucketQuotaOwner) -> anyhow::Result<u64> {
         let owner = owner.clone();
         super::test_runtime().wait(async move { owner.max_opfs_usage().await })?
