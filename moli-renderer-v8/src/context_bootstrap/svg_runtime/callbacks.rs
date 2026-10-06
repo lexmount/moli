@@ -1514,9 +1514,6 @@ pub(super) fn svg_length_getter<'s>(
         rv.set_undefined();
         return;
     };
-    if !require_svg_receiver(scope, args.this(), "SVGLength", &format!("{name} getter")) {
-        return;
-    }
     sync_svg_length_from_owner_attribute(scope, args.this());
     match name {
         "unitType" => {
@@ -1671,9 +1668,6 @@ pub(super) fn svg_length_setter<'s>(
     ) else {
         return;
     };
-    if !require_svg_receiver(scope, args.this(), "SVGLength", &format!("{name} setter")) {
-        return;
-    }
     match name {
         "value" | "valueInSpecifiedUnits" => {
             let value = match webidl::convert::<webidl::Float>(
@@ -3501,9 +3495,6 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_receiver(scope, args.this(), "SVGLength", "newValueSpecifiedUnits") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<SvgLengthNewValueSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
@@ -3565,9 +3556,6 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_receiver(scope, args.this(), "SVGLength", "convertToSpecifiedUnits") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<SvgLengthConvertToSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
