@@ -3180,27 +3180,21 @@ pub(super) fn svg_transform_getter<'s>(
         rv.set_undefined();
         return;
     };
-    if !require_svg_receiver(
-        scope,
-        args.this(),
-        "SVGTransform",
-        &format!("{name} getter"),
-    ) {
+    let Some(transform) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
         return;
-    }
+    };
     match name {
         "type" => {
-            let value = svg_number_slot(scope, args.this(), SVG_TRANSFORM_TYPE_SLOT)
+            let value = svg_number_slot(scope, transform, SVG_TRANSFORM_TYPE_SLOT)
                 .unwrap_or(SVG_TRANSFORM_TYPE_MATRIX as f64);
             rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
         }
         "angle" => {
-            let value =
-                svg_number_slot(scope, args.this(), SVG_TRANSFORM_ANGLE_SLOT).unwrap_or(0.0);
+            let value = svg_number_slot(scope, transform, SVG_TRANSFORM_ANGLE_SLOT).unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
         "matrix" => rv.set(
-            get_private_value(scope, args.this(), SVG_TRANSFORM_MATRIX_SLOT)
+            get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT)
                 .unwrap_or_else(|| build_svg_matrix(scope, SvgMatrixComponents::identity()).into()),
         ),
         _ => rv.set_undefined(),
