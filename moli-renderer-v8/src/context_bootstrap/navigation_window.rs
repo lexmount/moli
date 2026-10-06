@@ -35,7 +35,7 @@ fn navigation_owner_local_window_id<'s>(
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<u64> {
     let dispatch_scope = runtime_window_dispatch_scope(scope, owner)?;
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let host_ptr = super::window_accessors::window_host_ptr(scope, owner)?;
     let owner = unsafe { &*host_ptr }.current_window_execution_context_owner(dispatch_scope)?;
     Some(match owner {
         crate::native_bridge::WindowExecutionContextOwner::Frame(local_window_id) => {
@@ -67,7 +67,7 @@ fn navigation_owner_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<crate::document_runtime::DomHandle> {
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let host_ptr = super::window_accessors::window_host_ptr(scope, owner)?;
     super::window_accessors::window_document_handle(scope, owner, unsafe { &*host_ptr })
 }
 
@@ -260,25 +260,25 @@ impl NavigationDocument {
         }
     }
 
-    pub(super) fn is_active(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
+    pub(super) fn is_active<'s>(self, scope: &mut v8::PinScope<'s, '_>, owner: v8::Local<'s, v8::Object>) -> bool {
+        let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
+            return false;
+        };
+        let host = unsafe { &*host_ptr };
         match self {
-            Self::Top => true,
-            Self::Child(handle) => context_host_ptr_from_global_bridge(scope)
-                .is_some_and(|host| unsafe { &*host }.child_browsing_context_is_live(handle)),
-            Self::LightweightPopup(id) => context_host_ptr_from_global_bridge(scope)
-                .is_some_and(|host| unsafe { &*host }.lightweight_popup_is_open(id)),
+            Self::Top => !host.browsing_context_is_closed(),
+            Self::Child(handle) => host.child_browsing_context_is_live(handle),
+            Self::LightweightPopup(id) => host.lightweight_popup_is_open(id),
             Self::Inactive => false,
         }
     }
 
-    fn is_initial_empty(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
-        matches!(self, Self::Top)
-            && context_host_ptr_from_global_bridge(scope)
-                .is_some_and(|host| unsafe { &*host }.main_document_is_initial_empty())
-    }
-
-    fn has_opaque_origin(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
-        let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    fn has_opaque_origin<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: v8::Local<'s, v8::Object>,
+    ) -> bool {
+        let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
             return false;
         };
         let host = unsafe { &*host_ptr };
@@ -291,19 +291,13 @@ impl NavigationDocument {
             Self::Inactive => false,
         }
     }
-
-    pub(super) fn hides_entries(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
-        self.has_opaque_origin(scope) || self.is_initial_empty(scope)
-            || matches!(self, Self::LightweightPopup(id) if context_host_ptr_from_global_bridge(scope)
-                .is_some_and(|host| unsafe { &*host }.lightweight_popup_current_document_is_initial_empty(id)))
-    }
 }
 
 pub(super) fn navigation_document_is_active<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> bool {
-    NavigationDocument::for_owner(scope, owner).is_active(scope)
+    NavigationDocument::for_owner(scope, owner).is_active(scope, owner)
 }
 
 pub(super) fn navigation_can_update_current_entry<'s>(
@@ -318,7 +312,7 @@ pub(super) fn navigation_document_is_initial_empty<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
         return false;
     };
     let host = unsafe { &*host_ptr };
@@ -341,7 +335,7 @@ pub(super) fn navigation_document_has_disabled_entries<'s>(
     if navigation_document_has_opaque_origin(scope, owner) {
         return true;
     }
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
         return false;
     };
     let host = unsafe { &*host_ptr };
@@ -349,6 +343,9 @@ pub(super) fn navigation_document_has_disabled_entries<'s>(
     // Navigation object stays uninitialized until a navigation commits.
     if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, owner) {
         return !host.lightweight_popup_has_committed_navigation(popup_id);
+    }
+    if runtime_window_is_global(scope, owner) {
+        return !host.main_document_has_committed_navigation();
     }
     child_browsing_context_handle_for_runtime_owner(scope, owner)
         .is_some_and(|handle| !host.child_has_committed_navigation(handle))
@@ -358,7 +355,7 @@ pub(super) fn navigation_document_has_opaque_origin<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> bool {
-    NavigationDocument::for_owner(scope, owner).has_opaque_origin(scope)
+    NavigationDocument::for_owner(scope, owner).has_opaque_origin(scope, owner)
 }
 
 pub(crate) fn navigation_unload_event_active<'s>(
@@ -367,7 +364,7 @@ pub(crate) fn navigation_unload_event_active<'s>(
 ) -> bool {
     get_private_value(scope, owner, WINDOW_UNLOAD_EVENT_ACTIVE_SLOT)
         .is_some_and(|value| value.is_true())
-        || context_host_ptr_from_global_bridge(scope).is_some_and(|host_ptr| {
+        || super::window_accessors::window_host_ptr(scope, owner).is_some_and(|host_ptr| {
             let host = unsafe { &*host_ptr };
             super::window_accessors::window_document_handle(scope, owner, host)
                 .is_some_and(|document| host.has_document_unload_counter(document))
@@ -397,7 +394,7 @@ pub(super) fn navigation_document_base_url<'s>(
     owner: v8::Local<'s, v8::Object>,
     fallback_href: &str,
 ) -> Option<url::Url> {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
         return url::Url::parse(fallback_href).ok();
     };
     let host = unsafe { &*host_ptr };

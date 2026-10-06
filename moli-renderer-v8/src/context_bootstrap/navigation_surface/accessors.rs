@@ -79,7 +79,7 @@ fn navigation_can_go_back_getter_function<'s>(
 ) {
     let owner = runtime_window_owner(scope, args.this());
     let document = NavigationDocument::for_owner(scope, owner);
-    if !document.is_active(scope) || navigation_has_disabled_entries(scope, args.this()) {
+    if !document.is_active(scope, owner) || navigation_has_disabled_entries(scope, args.this()) {
         rv.set_bool(false);
         return;
     }
@@ -99,7 +99,7 @@ fn navigation_can_go_forward_getter_function<'s>(
 ) {
     let owner = runtime_window_owner(scope, args.this());
     let document = NavigationDocument::for_owner(scope, owner);
-    if !document.is_active(scope) || navigation_has_disabled_entries(scope, args.this()) {
+    if !document.is_active(scope, owner) || navigation_has_disabled_entries(scope, args.this()) {
         rv.set_bool(false);
         return;
     }
@@ -155,7 +155,7 @@ fn navigation_current_entry_getter_function<'s>(
 ) {
     let owner = runtime_window_owner(scope, args.this());
     let document = NavigationDocument::for_owner(scope, owner);
-    if (!document.is_active(scope) && !navigation_error_event_active(scope, args.this()))
+    if (!document.is_active(scope, owner) && !navigation_error_event_active(scope, args.this()))
 
     {
         rv.set(v8::null(scope).into());

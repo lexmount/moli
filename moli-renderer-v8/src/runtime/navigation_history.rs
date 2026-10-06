@@ -160,6 +160,13 @@ impl RendererNavigationHistory {
         }
     }
 
+    pub(crate) fn joint_position(&self) -> Option<moli_session_history::SessionHistoryPosition> {
+        self.joint
+            .lock()
+            .as_ref()
+            .map(JointSessionHistory::position)
+    }
+
     pub(crate) fn install_joint_history(&self, history: &mut JointSessionHistory) {
         if let Some(joint) = self.joint.lock().clone() {
             *history = joint;
