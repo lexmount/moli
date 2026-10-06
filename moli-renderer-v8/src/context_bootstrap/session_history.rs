@@ -234,6 +234,11 @@ pub(super) fn length<'s>(
     if initial && binding.context == SessionHistoryContextId::ROOT {
         return 1;
     }
+    if super::navigation_window::runtime_window_is_global(scope, owner)
+        && !host.main_document_has_committed_navigation()
+    {
+        return 0;
+    }
     host.session_histories
         .get_mut(binding.popup)
         .position()

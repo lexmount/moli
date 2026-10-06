@@ -389,6 +389,24 @@ pub(super) fn cancel_active_cross_document_navigation<'s>(
     navigation: v8::Local<'s, v8::Object>,
     next_href: Option<&str>,
 ) -> bool {
+    abort_tracked_cross_document_navigation(scope, navigation, next_href, true)
+}
+
+pub(super) fn abort_cross_document_navigation_api<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    navigation: v8::Local<'s, v8::Object>,
+) -> bool {
+    // The synchronous same-document update interrupts the Navigation API's
+    // tracker. The navigable can still finish its cross-document load.
+    abort_tracked_cross_document_navigation(scope, navigation, None, false)
+}
+
+fn abort_tracked_cross_document_navigation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    navigation: v8::Local<'s, v8::Object>,
+    next_href: Option<&str>,
+    cancel_load: bool,
+) -> bool {
     let Some(data) = navigation_active_cross_document_pending(scope, navigation) else {
         return false;
     };
@@ -411,11 +429,13 @@ pub(super) fn cancel_active_cross_document_navigation<'s>(
         v8::Boolean::new(scope, false).into(),
     );
     clear_active_cross_document_navigation(scope, navigation);
-    let owner = super::navigation_window::runtime_window_owner(scope, navigation);
-    // Retire only this Window's load before abort listeners can start a successor.
-    super::navigation_cancellation::clear_pending_cross_document_navigation_for_window(
-        scope, owner, false,
-    );
+    if cancel_load {
+        let owner = super::navigation_window::runtime_window_owner(scope, navigation);
+        // Retire this Window's load before abort listeners can start a successor.
+        super::navigation_cancellation::clear_pending_cross_document_navigation_for_window(
+            scope, owner, false,
+        );
+    }
     let error = navigation_dom_exception(scope, "Navigation was canceled", "AbortError");
     if let Some(signal) = get_private_value(scope, data, CROSS_DOCUMENT_PENDING_SIGNAL_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())

@@ -241,7 +241,12 @@ impl PageScriptHost {
     }
 
     pub(crate) fn child_browsing_context_host_is_active(&self, handle: DomHandle) -> bool {
-        if self.child_frame_loading_disabled_for_document(handle) {
+        if self
+            .dom_host()
+            .owner_document_handle(handle)
+            .is_none_or(|document| !self.document_has_browsing_context(document))
+            || self.child_frame_loading_disabled_for_document(handle)
+        {
             return false;
         }
         self.dom_host().is_connected(handle)

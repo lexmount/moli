@@ -1936,6 +1936,12 @@ impl PageVm {
         let Some(vm) = self.vm.as_mut() else {
             return;
         };
+        // A native auxiliary Window is closed on the protocol owner's task.
+        // Settle its Navigation API while the exact realm and callbacks remain
+        // registered, before clearing the context's resources.
+        if let Err(error) = vm.cancel_closed_main_window_navigation() {
+            tracing::warn!(%error, "failed to cancel closed Window navigation before retirement");
+        }
         vm.detach_default_inspector_context_for_context_teardown();
         vm.close_page_context_resources_for_context_teardown();
     }
@@ -4660,7 +4666,11 @@ impl PageVm {
                     .browser_context_runtime
                     .uses_interactive_viewport_navigation()
                 && let Some(seed) = &env.navigation_bootstrap_entry
-                && let Some(history) = &seed.session_history.traversable
+                // Re-resolving a delayed navigation rebuilds the joint history
+                // from the live source. Its seed need not carry a snapshot.
+                && let Some(position) = seed.session_history.traversable.as_deref()
+                    .map(|history| history.position())
+                    .or_else(|| self.vm().top_level_navigation_history().joint_position())
             {
                 self.append_renderer_output_records(vec![
                     PendingRendererOutputRecord::owner_action(
@@ -4669,7 +4679,7 @@ impl PageVm {
                             source_document: self.document_lifecycle.identity(),
                             url: self.vm().document_runtime.document_url().clone(),
                             commit: seed.session_history.commit,
-                            position: history.position(),
+                            position,
                         },
                     ),
                 ]);
