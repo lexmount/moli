@@ -124,16 +124,17 @@ fn metadata_updates_preserve_cache_payloads_and_handle_identity() {
     let root = Root::new("cache");
     let store = root.open();
     let identity = store.lock().open_bucket("owner", "kept").unwrap();
+    let cache_name = StorageBucketCacheName::from("assets");
     let cache_id = store
         .lock()
-        .open_cache_handle_for_identity(&identity, "assets")
+        .open_cache_handle_for_identity(&identity, &cache_name)
         .unwrap()
         .unwrap();
     let mut registry = store.lock();
     let metadata = registry.metadata_for_identity_mut(&identity).unwrap();
     metadata
         .cache_storage
-        .get_mut("assets")
+        .get_mut(&cache_name)
         .unwrap()
         .push(StorageBucketCacheEntry {
             request_url: "resource".into(),
@@ -160,14 +161,20 @@ fn metadata_updates_preserve_cache_payloads_and_handle_identity() {
             },
             insertion_order: 0,
         });
-    let pointer = metadata.cache_storage["assets"][0].response.body.as_ptr();
+    let pointer = metadata.cache_storage[&cache_name][0]
+        .response
+        .body
+        .as_ptr();
     registry
         .set_bucket_expires_for_identity(&identity, Some(123.0))
         .unwrap();
     let metadata = registry.metadata_for_identity(&identity).unwrap();
-    assert_eq!(metadata.cache_instance_ids["assets"], cache_id);
+    assert_eq!(metadata.cache_instance_ids[&cache_name], cache_id);
     assert_eq!(
-        metadata.cache_storage["assets"][0].response.body.as_ptr(),
+        metadata.cache_storage[&cache_name][0]
+            .response
+            .body
+            .as_ptr(),
         pointer
     );
     assert_eq!(
