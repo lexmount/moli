@@ -52,6 +52,7 @@ mod path_data;
 mod rect;
 mod redraw;
 mod text;
+mod tree;
 
 pub(crate) use number_list_attributes::{
     NumberListAttributeProjection, apply_number_list_attribute_projections,
