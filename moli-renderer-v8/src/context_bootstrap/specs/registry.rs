@@ -833,6 +833,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::OverconstrainedError::DESCRIPTOR,
+        kind: ConstructorKind::OverconstrainedError,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::MediaStreamTrackEvent::DESCRIPTOR,
         kind: ConstructorKind::MediaStreamTrackEvent,
     },
