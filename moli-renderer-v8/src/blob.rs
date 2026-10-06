@@ -1,6 +1,6 @@
 use crate::context_bootstrap::media_source::{MediaSourceObject, media_source_object};
 use crate::native_bridge;
-use moli_file_api::{BlobData, BlobId, BlobStore, ObjectUrlData, ObjectUrlTarget};
+use moli_file_api::{BlobData, BlobId, BlobStore, ObjectUrlData, ObjectUrlEntry, ObjectUrlTarget};
 pub(super) use moli_v8_util::buffer_source_bytes_from_value;
 use moli_webapi::blob::{BlobReadMode, BlobRuntime};
 pub(super) use moli_webapi::blob::{
@@ -22,13 +22,50 @@ mod reading;
 mod stream;
 pub(crate) use reading::{BlobReadTask, stream_blob};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ObjectUrlAccessKey {
     partition: RendererStoragePartitionIdentity,
     storage_key: moli_storage_key::MoliStorageKey,
     /// The nonce in the storage key stays with a frame when it navigates to
     /// another Document with an opaque origin. This identity does not.
     opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
+}
+
+impl ObjectUrlAccessKey {
+    pub(crate) fn new(
+        partition: RendererStoragePartitionIdentity,
+        storage_key: moli_storage_key::MoliStorageKey,
+        opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
+    ) -> Self {
+        Self {
+            partition,
+            storage_key,
+            opaque_origin,
+        }
+    }
+
+    fn for_current_realm(
+        scope: &mut v8::PinScope<'_, '_>,
+        storage_key: moli_storage_key::MoliStorageKey,
+    ) -> Option<Self> {
+        Some(Self::new(
+            current_blob_storage_partition_identity(scope)?,
+            storage_key,
+            crate::context_bootstrap::RuntimeMessageSourceSecurity::current(scope).opaque_origin(),
+        ))
+    }
+
+    pub(crate) fn for_worker(scope: &mut v8::PinScope<'_, '_>) -> Option<Self> {
+        Some(Self::new(
+            crate::worker::worker_storage_partition_identity(scope)?,
+            crate::worker::worker_storage_key(scope)?,
+            crate::context_bootstrap::RuntimeMessageSourceSecurity::current(scope).opaque_origin(),
+        ))
+    }
+
+    pub(crate) fn same_partition(&self, other: &Self) -> bool {
+        self.partition == other.partition
+    }
 }
 
 type RendererBlobStore = BlobStore<
@@ -151,10 +188,10 @@ pub(super) fn create_object_url_for_object<'s>(
     )
 }
 
-pub(crate) type RendererObjectUrlData = ObjectUrlData<Arc<MediaSourceObject>>;
+pub(crate) type RendererObjectUrlEntry = ObjectUrlEntry<ObjectUrlAccessKey, Arc<MediaSourceObject>>;
 
-pub(crate) fn object_url_data(url: &str) -> Option<RendererObjectUrlData> {
-    blob_store().object_url_data(url)
+pub(crate) fn object_url_entry(url: &str) -> Option<RendererObjectUrlEntry> {
+    blob_store().object_url_entry(url)
 }
 
 pub(crate) fn object_url_policy(url: &str) -> Option<ObjectUrlPolicySnapshot> {
@@ -182,29 +219,6 @@ pub(super) fn revoke_object_url(
 }
 
 impl ObjectUrlAccessKey {
-    pub(crate) fn new(
-        partition: RendererStoragePartitionIdentity,
-        storage_key: moli_storage_key::MoliStorageKey,
-        opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
-    ) -> Self {
-        Self {
-            partition,
-            storage_key,
-            opaque_origin,
-        }
-    }
-
-    fn for_current_realm(
-        scope: &mut v8::PinScope<'_, '_>,
-        storage_key: moli_storage_key::MoliStorageKey,
-    ) -> Option<Self> {
-        Some(Self::new(
-            current_blob_storage_partition_identity(scope)?,
-            storage_key,
-            crate::context_bootstrap::RuntimeMessageSourceSecurity::current(scope).opaque_origin(),
-        ))
-    }
-
     pub(crate) fn for_window(
         host: &mut crate::native_bridge::PageScriptHost,
         owner: crate::native_bridge::OwnerDispatchScope,

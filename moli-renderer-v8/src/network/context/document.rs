@@ -48,7 +48,6 @@ pub struct DocumentResourceLoaderDiagnostics {
 }
 
 pub(crate) struct DocumentResourceLoaderAuthority {
-    creation_url: url::Url,
     allows_local_files: bool,
     id: u64,
     lifecycle: Mutex<DocumentResourceLoaderLifecycle>,
@@ -91,6 +90,7 @@ impl Drop for DocumentResourceLoaderAuthority {
 #[derive(Clone)]
 pub struct DocumentResourceLoader {
     request_client: ResourceRequestClient,
+    creation_url: Arc<url::Url>,
     authority: Arc<DocumentResourceLoaderAuthority>,
     csp_reports: Arc<crate::content_security_policy::ContentSecurityPolicyReports>,
 }
@@ -145,10 +145,6 @@ pub(crate) enum DocumentResourceAuthoritySource {
 }
 
 impl DocumentResourceLoader {
-    pub(crate) fn creation_url(&self) -> &url::Url {
-        &self.authority.creation_url
-    }
-
     pub(crate) fn service_worker_context(
         &self,
         browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
@@ -251,8 +247,8 @@ impl DocumentResourceLoader {
                 context.origin(),
             ))
             .with_document_preloads(preloads.clone());
+        let creation_url = Arc::new(context.document_url().clone());
         let authority = Arc::new(DocumentResourceLoaderAuthority {
-            creation_url: context.document_url().clone(),
             id: NEXT_DOCUMENT_RESOURCE_LOADER_ID
                 .fetch_add(1, Ordering::Relaxed)
                 .saturating_add(1),
@@ -270,6 +266,7 @@ impl DocumentResourceLoader {
         Self {
             request_client: request_client.with_document_authority(&authority),
             authority,
+            creation_url,
             csp_reports: Default::default(),
         }
     }
@@ -324,6 +321,7 @@ impl DocumentResourceLoader {
         // document.open() rotates Moli's load owner, but keeps the Document's
         // CSP. In-flight requests and new requests must share its report history.
         replacement.csp_reports = previous.csp_reports.clone();
+        replacement.creation_url = previous.creation_url.clone();
         // document.open() replaces the load owner, not the Document. Transfer
         // retirement authority along with its one-shot preload map.
         previous
@@ -411,6 +409,12 @@ impl DocumentResourceLoader {
 
     pub(crate) fn fetch_context(&self) -> DocumentFetchContext {
         self.authority.lifecycle.lock().context.clone()
+    }
+
+    /// The settings object's creation URL is unaffected by history changes,
+    /// base URL changes, transport replacement, or document.open().
+    pub(crate) fn creation_url(&self) -> &url::Url {
+        &self.creation_url
     }
 
     /// Updates the URL inputs for later loads without changing this Document's

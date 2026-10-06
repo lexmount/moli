@@ -133,13 +133,27 @@ pub(crate) fn window_fetch_callback<'s>(
         );
         return;
     };
+    let Some(blob_environment) =
+        BlobUrlFetchEnvironment::for_window(unsafe { &mut *host_ptr }, &binding)
+    else {
+        rv.set(
+            make_rejected_promise(scope, "fetch: document execution context is unavailable").into(),
+        );
+        return;
+    };
     let fetch_context = crate::native_bridge::WindowFetchContext::from_realm(binding);
     // Resolve URLs against the receiver's settings. Request construction
     // failures, including invalid URLs, reject in the binding function's realm.
     let error = {
         let context = fetch_context.script_realm().context(scope);
         let scope = &mut v8::ContextScope::new(scope, context);
-        match prepare_window_fetch_request(scope, input, fetch_context, unsafe { &*host_ptr }) {
+        match prepare_window_fetch_request(
+            scope,
+            input,
+            fetch_context,
+            unsafe { &*host_ptr },
+            &blob_environment,
+        ) {
             Ok(fetch) => return window_fetch_callback_in_relevant_realm(scope, fetch, rv),
             Err(WindowFetchError::Receiver(error)) => {
                 rv.set(make_rejected_promise(scope, &error.to_string()).into());
@@ -216,10 +230,15 @@ fn window_fetch_callback_in_relevant_realm<'s>(
         return;
     }
 
-    if !prepared
-        .resource_loader
-        .request_client()
-        .web_security_disabled()
+    let authorized_blob = prepared
+        .blob_url_entry
+        .as_ref()
+        .is_some_and(|entry| entry.is_authorized_fetch(&prepared.resolved_url));
+    if !authorized_blob
+        && !prepared
+            .resource_loader
+            .request_client()
+            .web_security_disabled()
         && let Err(error) = moli_fetch::FetchUrlList::new(&prepared.resolved_url, &[])
             .validate_request_mode(prepared.request_mode, &prepared.request_origin)
     {
@@ -258,16 +277,23 @@ fn window_fetch_callback_in_relevant_realm<'s>(
     // Renderer-owned URLs, including local errors, bypass network interception.
     match resolve_local_fetch(host, &prepared) {
         Ok(Some(response)) => {
-            let response_obj = build_fetch_response_object_for_request_mode(
-                scope,
-                &prepared.request_origin,
-                FetchResponseRequest {
-                    method: &prepared.method,
-                    mode: prepared.request_mode,
-                    redirect_mode: prepared.redirect_mode,
-                },
-                response,
-            );
+            let (head, body) = response.into_body();
+            let mut metadata = head.fetch_metadata(&prepared.request_origin, prepared.request_mode);
+            if authorized_blob {
+                metadata.response_type = moli_fetch_types::FetchResponseType::Basic;
+            }
+            let response_obj =
+                build_fetch_response_object_from_body_source_for_request_mode_with_metadata(
+                    scope,
+                    FetchResponseRequest {
+                        method: &prepared.method,
+                        mode: prepared.request_mode,
+                        redirect_mode: prepared.redirect_mode,
+                    },
+                    head,
+                    body,
+                    metadata,
+                );
             let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
             rv.set(promise.into());
             return;

@@ -79,6 +79,7 @@ pub(super) fn prepare_window_fetch_request<'s>(
     input: FetchInput<'s>,
     fetch_context: crate::native_bridge::WindowFetchContext,
     host: &PageScriptHost,
+    blob_environment: &BlobUrlFetchEnvironment,
 ) -> Result<WindowFetch, WindowFetchError> {
     // Receiver capture and WebIDL conversion are complete before this pure
     // preparation stage. Never inspect `args.this()` here: doing so could bind
@@ -146,7 +147,8 @@ pub(super) fn prepare_window_fetch_request<'s>(
 
     let blob_url_entry = parsed
         .blob_url_entry
-        .or_else(|| CapturedBlobUrl::capture(&resolved_url));
+        .or_else(|| CapturedBlobUrl::capture(&resolved_url))
+        .map(|entry| entry.for_environment(Some(blob_environment)));
     let request = PreparedWindowFetchRequest {
         resource_timing: crate::context_bootstrap::FetchResourceTiming::capture(
             scope,
