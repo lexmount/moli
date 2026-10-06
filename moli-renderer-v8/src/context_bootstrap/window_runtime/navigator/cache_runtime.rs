@@ -264,6 +264,15 @@ pub(in crate::context_bootstrap) fn settle_cache_storage_result<'s>(
             reject_storage_bucket_quota_exceeded(scope, resolver, quota, requested);
             return;
         }
+        Ok(CacheStorageResult::WriteFinished(StorageBucketCachePutOutcome::Duplicate)) => {
+            let error = crate::context_bootstrap::new_dom_exception_value(
+                scope,
+                "Cache batch contains duplicate requests.",
+                "InvalidStateError",
+            );
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
+            return;
+        }
         Ok(CacheStorageResult::WriteFinished(StorageBucketCachePutOutcome::Stale)) => {
             reject_storage_bucket_unknown_error(scope, resolver, "cache.put");
             return;

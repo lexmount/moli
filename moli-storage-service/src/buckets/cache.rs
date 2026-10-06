@@ -1,6 +1,6 @@
 use super::{
-    StorageBucketCacheId, StorageBucketCachePutOutcome, StorageBucketCacheQuery,
-    StorageBucketCachedRequest, StorageBucketIdentity, cache_header_value,
+    StorageBucketCacheId, StorageBucketCachePut, StorageBucketCachePutOutcome,
+    StorageBucketCacheQuery, StorageBucketCachedRequest, StorageBucketIdentity, cache_header_value,
     cache_request_key_without_fragment, cache_request_key_without_search_or_fragment,
     database::{CacheBodyId, StagedCacheEntry, StoredCacheEntry},
     storage_bucket_quota_owner,
@@ -14,7 +14,7 @@ use moli_fetch_types::FetchResponseHead;
 use moli_file_api::{BlobData, BlobReadCompletion, BlobSource};
 use parking_lot::Mutex;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt, io,
     ops::Range,
     sync::{
@@ -141,6 +141,7 @@ pub enum CacheStorageOperation {
     ),
     Append(CacheStorageWrite, Vec<u8>),
     Commit(CacheStorageWrite, Vec<u8>),
+    PutBatch(CacheStorageCache, Vec<StorageBucketCachePut>),
 }
 
 #[derive(Debug)]
@@ -168,7 +169,8 @@ impl CacheStorageOperation {
             Self::Match(cache, ..)
             | Self::RequestKeys(cache, _)
             | Self::DeleteEntries(cache, _)
-            | Self::BeginWrite(cache, ..) => cache_quota_locator(&cache.bucket),
+            | Self::BeginWrite(cache, ..)
+            | Self::PutBatch(cache, _) => cache_quota_locator(&cache.bucket),
             Self::Append(write, _) | Self::Commit(write, _) => {
                 cache_quota_locator(&write.0.cache.bucket)
             }
@@ -199,16 +201,19 @@ impl CacheStorageClient {
         match operation {
             CacheStorageOperation::Commit(write, tail) => {
                 let locator = cache_quota_locator(&write.0.cache.bucket);
-                let token = self.service.admit()?;
-                let reservation = self.service.reserve_quota_commit_async(locator);
-                return self.store.spawn(async move {
-                    let _token = token;
-                    let result = match reservation.await {
-                        Ok(_quota) => client.commit(write, tail).await,
-                        Err(error) => Err(error.into()),
-                    };
-                    finish(result);
-                });
+                return self.dispatch_commit(
+                    locator,
+                    async move { client.commit(write, tail).await },
+                    finish,
+                );
+            }
+            CacheStorageOperation::PutBatch(cache, entries) => {
+                let locator = cache_quota_locator(&cache.bucket);
+                return self.dispatch_commit(
+                    locator,
+                    async move { client.put_batch(cache, entries).await },
+                    finish,
+                );
             }
             CacheStorageOperation::Estimate(locator) => {
                 let token = self.service.admit()?;
@@ -298,6 +303,24 @@ impl CacheStorageClient {
             finish,
         );
         Ok(())
+    }
+
+    fn dispatch_commit(
+        &self,
+        locator: StorageBucketLocator,
+        commit: impl Future<Output = Result<CacheStorageResult>> + Send + 'static,
+        finish: impl FnOnce(Result<CacheStorageResult>) + Send + 'static,
+    ) -> Result<(), StorageServiceDispatchError> {
+        let token = self.service.admit()?;
+        let reservation = self.service.reserve_quota_commit_async(locator);
+        self.store.spawn(async move {
+            let _token = token;
+            let result = match reservation.await {
+                Ok(_quota) => commit.await,
+                Err(error) => Err(error.into()),
+            };
+            finish(result);
+        })
     }
 
     fn submit(
@@ -454,6 +477,7 @@ impl CacheStorageClient {
                 Ok(CacheStorageResult::Complete)
             }
             CacheStorageOperation::Commit(..)
+            | CacheStorageOperation::PutBatch(..)
             | CacheStorageOperation::Estimate(_)
             | CacheStorageOperation::BeginWrite(..) => {
                 unreachable!("cache commits and estimates reserve their own storage access")
@@ -529,6 +553,40 @@ impl CacheStorageClient {
                     },
                 )?;
                 Ok(CacheStorageResult::WriteFinished(outcome))
+            })
+            .await
+    }
+
+    async fn put_batch(
+        &self,
+        cache: CacheStorageCache,
+        mut entries: Vec<StorageBucketCachePut>,
+    ) -> Result<CacheStorageResult> {
+        let owner = storage_bucket_quota_owner(&self.store, &cache_quota_locator(&cache.bucket))
+            .context("StorageBucket quota owner is no longer live")?;
+        let (quota, non_cache_usage) = owner.quota_and_non_cache_usage().await?;
+        self.store
+            .cache
+            .execute(move |registry| {
+                let record = registry.check_cache(&cache)?;
+                for entry in &mut entries {
+                    entry.usage_bytes = cache_metadata_size(
+                        &entry.request_url,
+                        &entry.request,
+                        &entry.response.head,
+                    )
+                    .saturating_add(entry.response.body.len() as u64);
+                }
+                registry
+                    .put_cache_batch(
+                        cache.bucket.bucket_id(),
+                        record.durability,
+                        cache.id,
+                        quota,
+                        non_cache_usage,
+                        entries,
+                    )
+                    .map(CacheStorageResult::WriteFinished)
             })
             .await
     }
@@ -617,16 +675,108 @@ impl CacheRegistry {
         non_cache_usage: u64,
         entry: StagedCacheEntry<'_>,
     ) -> Result<StorageBucketCachePutOutcome> {
-        let replaced = self
-            .database
-            .cache_entry_usage(entry.cache, entry.url_without_fragment)?;
+        self.publish_cache_entries_with_quota(bucket, durability, quota, non_cache_usage, &[entry])
+    }
+
+    pub(super) fn put_cache_batch(
+        &mut self,
+        bucket: super::StorageBucketId,
+        durability: super::StorageBucketDurability,
+        cache: StorageBucketCacheId,
+        quota: u64,
+        non_cache_usage: u64,
+        entries: Vec<StorageBucketCachePut>,
+    ) -> Result<StorageBucketCachePutOutcome> {
+        let mut staged = Vec::with_capacity(entries.len());
+        let mut bodies = Vec::with_capacity(entries.len());
+        let result = (|| {
+            for entry in &entries {
+                let body = self.database.begin_cache_body(bucket)?;
+                bodies.push(body);
+                self.database
+                    .append_cache_body(body, std::iter::once(&entry.response.body))?;
+                staged.push(StagedCacheEntry {
+                    cache,
+                    body,
+                    url: &entry.request_url,
+                    url_without_fragment: cache_request_key_without_fragment(&entry.request_url),
+                    url_without_search: cache_request_key_without_search_or_fragment(
+                        &entry.request_url,
+                    ),
+                    request: &entry.request,
+                    response_head: &entry.response.head,
+                    usage_bytes: entry.usage_bytes,
+                });
+            }
+            self.publish_cache_entries_with_quota(
+                bucket,
+                durability,
+                quota,
+                non_cache_usage,
+                &staged,
+            )
+        })();
+        if !matches!(result, Ok(StorageBucketCachePutOutcome::Stored)) {
+            self.reclaim_cache_bodies_after_commit(bodies);
+        }
+        result
+    }
+
+    fn publish_cache_entries_with_quota(
+        &mut self,
+        bucket: super::StorageBucketId,
+        durability: super::StorageBucketDurability,
+        quota: u64,
+        non_cache_usage: u64,
+        staged: &[StagedCacheEntry<'_>],
+    ) -> Result<StorageBucketCachePutOutcome> {
+        let Some(first) = staged.first() else {
+            return Ok(StorageBucketCachePutOutcome::Stored);
+        };
+        let mut by_url = HashMap::<_, Vec<&StagedCacheEntry<'_>>>::new();
+        let mut replacements = HashSet::new();
+        let mut added_usage = 0u64;
+        let mut replaced_usage = 0u64;
+        for entry in staged {
+            let previous = by_url.entry(entry.url_without_fragment).or_default();
+            if previous.iter().any(|other| {
+                vary_matches(other.response_head, other.request, &entry.request.headers)
+                    || vary_matches(entry.response_head, entry.request, &other.request.headers)
+            }) {
+                return Ok(StorageBucketCachePutOutcome::Duplicate);
+            }
+            previous.push(entry);
+            added_usage = added_usage.saturating_add(entry.usage_bytes);
+            for stored in self.database.scan_cache_entries(
+                first.cache,
+                Some((entry.url_without_fragment, false)),
+                |stored| {
+                    stored
+                        .request
+                        .method
+                        .eq_ignore_ascii_case(&entry.request.method)
+                        && vary_matches(&stored.head, &stored.request, &entry.request.headers)
+                },
+                usize::MAX,
+            )? {
+                if replacements.insert(stored.id) {
+                    replaced_usage = replaced_usage.saturating_add(stored.usage_bytes);
+                }
+            }
+        }
         let requested = non_cache_usage
-            .saturating_add(self.database.cache_usage(bucket)?.saturating_sub(replaced))
-            .saturating_add(entry.usage_bytes);
+            .saturating_add(
+                self.database
+                    .cache_usage(bucket)?
+                    .saturating_sub(replaced_usage),
+            )
+            .saturating_add(added_usage);
         if requested > quota {
             return Ok(StorageBucketCachePutOutcome::QuotaExceeded { quota, requested });
         }
-        let retired = self.database.publish_cache_entry(durability, entry)?;
+        let retired =
+            self.database
+                .publish_cache_entries(durability, first.cache, staged, replacements)?;
         self.reclaim_cache_bodies_after_commit(retired);
         Ok(StorageBucketCachePutOutcome::Stored)
     }
@@ -891,24 +1041,27 @@ pub(super) fn select_entries(
         |entry| {
             query.is_none_or(|query| {
                 (query.ignore_method || entry.request.method.eq_ignore_ascii_case(&query.method))
-                    && (query.ignore_vary || vary_matches(entry, query))
+                    && (query.ignore_vary
+                        || vary_matches(&entry.head, &entry.request, &query.headers))
             })
         },
         limit,
     )
 }
 
-fn vary_matches(entry: &StoredCacheEntry, query: &StorageBucketCacheQuery) -> bool {
+fn vary_matches(
+    head: &FetchResponseHead,
+    request: &StorageBucketCachedRequest,
+    query_headers: &[(String, String)],
+) -> bool {
     if matches!(
-        entry.head.metadata.response_type,
+        head.metadata.response_type,
         moli_fetch_types::FetchResponseType::Opaque
             | moli_fetch_types::FetchResponseType::OpaqueRedirect,
     ) {
         return true;
     }
-    entry
-        .head
-        .headers
+    head.headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
         .flat_map(|(_, fields)| fields.split(|byte| *byte == b','))
@@ -916,8 +1069,8 @@ fn vary_matches(entry: &StoredCacheEntry, query: &StorageBucketCacheQuery) -> bo
         .filter(|name| !name.is_empty())
         .all(|name| {
             name != "*"
-                && cache_header_value(&entry.request.headers, name)
-                    == cache_header_value(&query.headers, name)
+                && cache_header_value(&request.headers, name)
+                    == cache_header_value(query_headers, name)
         })
 }
 
