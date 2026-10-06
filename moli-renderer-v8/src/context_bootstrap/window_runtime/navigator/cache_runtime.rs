@@ -206,10 +206,6 @@ pub(in crate::context_bootstrap) fn settle_cache_storage_result<'s>(
                 );
                 return;
             };
-            if values.set_integrity_level(scope, v8::IntegrityLevel::Frozen) != Some(true) {
-                reject_type_error(scope, resolver, "Cache.keys could not freeze its result.");
-                return;
-            }
             values.into()
         }
         Ok(CacheStorageResult::Responses(responses)) => {
