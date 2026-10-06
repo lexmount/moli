@@ -1543,8 +1543,6 @@ pub(super) fn svg_length_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGLength receiver");
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -1554,6 +1552,8 @@ pub(super) fn svg_length_getter<'s>(
         rv.set_undefined();
         return;
     };
+    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGLength receiver");
     sync_svg_length_from_owner_attribute(scope, length);
     match name {
         "unitType" => {
@@ -1700,8 +1700,6 @@ pub(super) fn svg_length_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGLength receiver");
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -1710,6 +1708,8 @@ pub(super) fn svg_length_setter<'s>(
     ) else {
         return;
     };
+    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGLength receiver");
     match name {
         "value" | "valueInSpecifiedUnits" => {
             let value = match webidl::convert::<webidl::Float>(
@@ -1925,14 +1925,6 @@ pub(super) fn svg_animated_number_list_getter<'s>(
         rv.set_undefined();
         return;
     };
-    if !require_svg_receiver(
-        scope,
-        args.this(),
-        "SVGAnimatedNumberList",
-        &format!("{name} getter"),
-    ) {
-        return;
-    }
     let slot = match name {
         "baseVal" => SVG_ANIMATED_NUMBER_LIST_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_NUMBER_LIST_ANIM_VAL_SLOT,
@@ -2479,7 +2471,7 @@ fn svg_value_list_kind<'s>(
         Some(SvgListKind::Number)
     } else if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
         Some(SvgListKind::Transform)
-    } else if get_private_value(scope, list, SVG_POINT_LIST_ITEMS_SLOT).is_some() {
+    } else if web_api_interfaces::SVGPointList::is_instance(scope, list) {
         Some(SvgListKind::Point)
     } else {
         None
@@ -2614,7 +2606,8 @@ pub(super) fn svg_value_list_length_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    let list = args.this();
+    let list = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVG value list receiver");
     sync_svg_value_list_from_owner_attribute(scope, list, kind);
     let items = svg_value_list_items(scope, list, kind);
     rv.set(v8::Integer::new_from_unsigned(scope, items.length()).into());

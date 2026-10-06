@@ -2,7 +2,6 @@ use std::cell::RefCell;
 
 use super::callbacks::*;
 use super::*;
-use crate::util::serialize_v8_iter_array;
 use crate::web_api_interfaces;
 use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
 use moli_layout::svg::solver::{SvgLayoutSource, SvgQueryViewport};
@@ -229,6 +228,9 @@ pub(super) fn build_svg_animated_value_list_for_attribute<'s>(
         SvgListKind::Point => unreachable!("SVGPointList is not an animated wrapper"),
     };
     sync_svg_animated_value_list_from_owner_attribute(scope, object, owner, attribute, kind);
+    if let Some(base_val) = svg_animated_value_list_member(scope, object, "baseVal", kind) {
+        set_svg_value_list_owner_attribute(scope, base_val, owner, attribute);
+    }
     if matches!(kind, SvgListKind::Number) {
         super::number_list_attributes::register(scope, owner, attribute, object);
     }
@@ -1191,58 +1193,15 @@ pub(super) fn svg_value_list_item_or_throw<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let object = v8::Local::<v8::Object>::try_from(value)
         .ok()
-        .and_then(|object| match kind {
-            SvgListKind::Number => moli_webapi_declare::web_api_object_target(scope, object)
-                .filter(|object| web_api_interfaces::SVGNumber::is_instance(scope, *object)),
-            SvgListKind::Transform => moli_webapi_declare::web_api_object_target(scope, object)
-                .filter(|object| web_api_interfaces::SVGTransform::is_instance(scope, *object)),
-            _ => Some(object),
-        });
+        .and_then(|object| moli_webapi_declare::web_api_object_target(scope, object));
     let valid = object.is_some_and(|object| match kind {
         SvgListKind::Transform => web_api_interfaces::SVGTransform::is_instance(scope, object),
-        SvgListKind::Length => get_private_value(scope, object, SVG_LENGTH_VALUE_SLOT).is_some(),
-        SvgListKind::Number => get_private_value(scope, object, SVG_NUMBER_VALUE_SLOT).is_some(),
-        SvgListKind::Point => {
-            dom_point_clone_data(scope, object).is_some_and(|(mutable, _)| mutable)
-        }
+        SvgListKind::Length => web_api_interfaces::SVGLength::is_instance(scope, object),
+        SvgListKind::Number => web_api_interfaces::SVGNumber::is_instance(scope, object),
+        SvgListKind::Point => web_api_interfaces::DOMPoint::is_instance(scope, object),
     });
     if valid {
-        let item = object?;
-        if let Some(owner_list) =
-            get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
-                .and_then(|owner| v8::Local::<v8::Object>::try_from(owner).ok())
-        {
-            sync_svg_value_list_from_owner_attribute(scope, owner_list, kind);
-        }
-        let length_attribute = matches!(kind, SvgListKind::Length)
-            && get_private_value(scope, item, SVG_LENGTH_OWNER_ELEMENT_SLOT)
-                .is_some_and(|owner| owner.is_object());
-        if !length_attribute
-            && !get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
-                .is_some_and(|owner| owner.is_object())
-        {
-            return Some(item);
-        }
-        return Some(match kind {
-            SvgListKind::Length => {
-                sync_svg_length_from_owner_attribute(scope, item);
-                let raw = get_private_value(scope, item, SVG_LENGTH_VALUE_AS_STRING_SLOT)?
-                    .to_string(scope)?
-                    .to_rust_string_lossy(scope);
-                build_svg_length_from_parsed(
-                    scope,
-                    parse_svg_length_value(&raw).unwrap_or_default(),
-                )
-            }
-            SvgListKind::Number => {
-                let value = svg_number_slot(scope, item, SVG_NUMBER_VALUE_SLOT).unwrap_or_default();
-                build_svg_number(scope, value)
-            }
-            SvgListKind::Point => {
-                let (_, coordinates) = dom_point_clone_data(scope, item)?;
-                moli_webapi::geometry::build_svg_point_object_with_coordinates(scope, coordinates)
-            }
-        });
+        return object;
     }
     let interface = match kind {
         SvgListKind::Length => "SVGLength",
@@ -1261,10 +1220,18 @@ pub(super) fn sync_svg_number_from_owner_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     number: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(list) = get_private_value(scope, number, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
+    sync_svg_value_list_item_from_owner_list(scope, number, SvgListKind::Number);
+}
+
+pub(super) fn sync_svg_value_list_item_from_owner_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    item: v8::Local<'s, v8::Object>,
+    kind: SvgListKind,
+) {
+    if let Some(list) = get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
-        sync_svg_value_list_from_owner_attribute(scope, list, SvgListKind::Number);
+        sync_svg_value_list_from_owner_attribute(scope, list, kind);
     }
 }
 
@@ -1274,13 +1241,16 @@ pub(super) fn svg_value_list_item_for_list<'s>(
     list: v8::Local<'s, v8::Object>,
     kind: SvgListKind,
 ) -> v8::Local<'s, v8::Object> {
-    match kind {
-        SvgListKind::Number => sync_svg_number_from_owner_list(scope, item),
-        SvgListKind::Transform => sync_svg_transform_from_owner_list(scope, item),
-        _ => return item,
+    if matches!(kind, SvgListKind::Length) {
+        sync_svg_length_from_owner_attribute(scope, item);
+    } else {
+        sync_svg_value_list_item_from_owner_list(scope, item, kind);
     }
     let attached = get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
-        .is_some_and(|value| value.is_object());
+        .is_some_and(|value| value.is_object())
+        || (matches!(kind, SvgListKind::Length)
+            && get_private_value(scope, item, SVG_LENGTH_OWNER_ELEMENT_SLOT)
+                .is_some_and(|value| value.is_object()));
     if !attached {
         return item;
     }
@@ -1288,12 +1258,28 @@ pub(super) fn svg_value_list_item_for_list<'s>(
         .get_creation_context(scope)
         .expect("native SVG list has an owner realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    if matches!(kind, SvgListKind::Transform) {
-        let state = svg_transform_state(scope, item);
-        build_svg_transform(scope, state)
-    } else {
-        let value = svg_number_slot(scope, item, SVG_NUMBER_VALUE_SLOT).unwrap_or_default();
-        build_svg_number(scope, value)
+    match kind {
+        SvgListKind::Transform => {
+            let state = svg_transform_state(scope, item);
+            build_svg_transform(scope, state)
+        }
+        SvgListKind::Number => {
+            let value = svg_number_slot(scope, item, SVG_NUMBER_VALUE_SLOT).unwrap_or_default();
+            build_svg_number(scope, value)
+        }
+        SvgListKind::Length => {
+            let raw = get_private_value(scope, item, SVG_LENGTH_VALUE_AS_STRING_SLOT)
+                .and_then(|value| value.to_string(scope))
+                .map(|value| value.to_rust_string_lossy(scope))
+                .unwrap_or_default();
+            build_svg_length_from_parsed(scope, parse_svg_length_value(&raw).unwrap_or_default())
+        }
+        SvgListKind::Point => {
+            let point = dom_point_init_from_object(scope, item);
+            let copy = build_svg_point_object_with_values(scope, point.x, point.y);
+            set_dom_point_coordinates(scope, copy, [point.x, point.y, point.z, point.w]);
+            copy
+        }
     }
 }
 
@@ -1338,24 +1324,6 @@ pub(super) fn set_svg_value_list_items<'s>(
     {
         detach_svg_value_list_items(scope, current);
     }
-    if svg_value_list_is_read_only(scope, object) {
-        for index in 0..items.length() {
-            if let Some(item) = items
-                .get_index(scope, index)
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            {
-                let slot = match kind {
-                    SvgListKind::Length => SVG_LENGTH_READ_ONLY_SLOT,
-                    SvgListKind::Number => SVG_NUMBER_READ_ONLY_SLOT,
-                    SvgListKind::Point => {
-                        set_svg_point_read_only(scope, item, true);
-                        continue;
-                    }
-                };
-                set_private_value(scope, item, slot, v8::Boolean::new(scope, true).into());
-            }
-        }
-    }
     attach_svg_value_list_items(scope, object, items);
     set_private_value(scope, object, slot, items.into());
 }
@@ -1394,6 +1362,19 @@ pub(super) fn set_svg_value_list_item_owner_list<'s>(
     item: v8::Local<'s, v8::Object>,
     list: v8::Local<'s, v8::Object>,
 ) {
+    if web_api_interfaces::SVGLength::is_instance(scope, item) {
+        let read_only = svg_value_list_is_read_only(scope, list);
+        set_private_value(
+            scope,
+            item,
+            SVG_LENGTH_READ_ONLY_SLOT,
+            v8::Boolean::new(scope, read_only).into(),
+        );
+    }
+    if web_api_interfaces::DOMPoint::is_instance(scope, item) {
+        let read_only = svg_value_list_is_read_only(scope, list);
+        set_svg_point_read_only(scope, item, read_only);
+    }
     if web_api_interfaces::SVGNumber::is_instance(scope, item) {
         let read_only = svg_value_list_is_read_only(scope, list);
         set_private_value(
@@ -1424,6 +1405,17 @@ pub(super) fn clear_svg_value_list_item_owner_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     item: v8::Local<'s, v8::Object>,
 ) {
+    if web_api_interfaces::SVGLength::is_instance(scope, item) {
+        set_private_value(
+            scope,
+            item,
+            SVG_LENGTH_READ_ONLY_SLOT,
+            v8::Boolean::new(scope, false).into(),
+        );
+    }
+    if web_api_interfaces::DOMPoint::is_instance(scope, item) {
+        set_svg_point_read_only(scope, item, false);
+    }
     if web_api_interfaces::SVGNumber::is_instance(scope, item) {
         set_private_value(
             scope,
@@ -1534,38 +1526,21 @@ pub(super) fn sync_svg_value_list_from_attribute_value<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let items = if matches!(kind, SvgListKind::Number) {
-        let values = svg_number_list_values(raw);
-        let current = svg_value_list_items(scope, list, kind);
-        let items = v8::Array::new(scope, values.len() as i32);
-        for (index, value) in values.into_iter().enumerate() {
-            let item = current
-                .get_index(scope, index as u32)
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-                .unwrap_or_else(|| build_svg_number(scope, f64::from(value)));
-            let value = v8::Number::new(scope, f64::from(value));
-            set_private_value(scope, item, SVG_NUMBER_VALUE_SLOT, value.into());
-            let _ = items.set_index(scope, index as u32, item.into());
-        }
-        items
-    } else if matches!(kind, SvgListKind::Transform) && svg_value_list_is_read_only(scope, list) {
-        let values = raw
-            .and_then(svg_geometry::parse_transform_attribute)
-            .unwrap_or_default();
-        let current = svg_value_list_items(scope, list, kind);
-        let items = v8::Array::new(scope, values.len() as i32);
-        for (index, value) in values.into_iter().enumerate() {
-            let item = current
-                .get_index(scope, index as u32)
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-                .unwrap_or_else(|| build_svg_transform(scope, value));
-            set_svg_transform_state(scope, item, value);
-            let _ = items.set_index(scope, index as u32, item.into());
-        }
-        items
-    } else {
-        build_svg_value_list_items_from_attribute(scope, raw, kind)
-    };
+    let values = svg_value_list_values_from_attribute(raw, kind);
+    // Replacing a writable list attribute detaches its old items, even at
+    // unchanged indices. Read-only views and native number-list projections
+    // update their existing items in place.
+    let current = (matches!(kind, SvgListKind::Number) || svg_value_list_is_read_only(scope, list))
+        .then(|| svg_value_list_items(scope, list, kind));
+    let items = v8::Array::new(scope, values.len() as i32);
+    for (index, value) in values.into_iter().enumerate() {
+        let item = current
+            .and_then(|items| items.get_index(scope, index as u32))
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .unwrap_or_else(|| value.build(scope));
+        value.set(scope, item);
+        let _ = items.set_index(scope, index as u32, item.into());
+    }
     set_svg_value_list_items(scope, list, items, kind);
     set_svg_value_list_synced_attribute_value(scope, list, raw_value);
 }
@@ -1585,20 +1560,45 @@ fn svg_number_list_values(raw: Option<&str>) -> Vec<f32> {
     values
 }
 
-pub(super) fn build_svg_value_list_items_from_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    raw: Option<&str>,
-    kind: SvgListKind,
-) -> v8::Local<'s, v8::Array> {
-    let values = build_svg_value_list_item_values_from_attribute(scope, raw, kind);
-    serialize_v8_iter_array(scope, values).unwrap_or_else(|| v8::Array::new(scope, 0))
+#[derive(Clone, Copy)]
+enum SvgValueListItemValue {
+    Length(SvgParsedLength),
+    Number(f64),
+    Point([f64; 4]),
+    Transform(SvgTransform),
 }
 
-pub(super) fn build_svg_value_list_item_values_from_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+impl SvgValueListItemValue {
+    fn build<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+        match self {
+            Self::Length(value) => build_svg_length_from_parsed(scope, value),
+            Self::Number(value) => build_svg_number(scope, value),
+            Self::Point([x, y, _, _]) => build_svg_point_object_with_values(scope, x, y),
+            Self::Transform(value) => build_svg_transform(scope, value),
+        }
+    }
+
+    fn set<'s>(self, scope: &mut v8::PinScope<'s, '_>, item: v8::Local<'s, v8::Object>) {
+        match self {
+            Self::Length(value) => set_svg_length_parsed_value(scope, item, value),
+            Self::Number(value) => {
+                set_private_value(
+                    scope,
+                    item,
+                    SVG_NUMBER_VALUE_SLOT,
+                    v8::Number::new(scope, value).into(),
+                );
+            }
+            Self::Point(value) => set_dom_point_coordinates(scope, item, value),
+            Self::Transform(value) => set_svg_transform_state(scope, item, value),
+        }
+    }
+}
+
+fn svg_value_list_values_from_attribute(
     raw: Option<&str>,
     kind: SvgListKind,
-) -> Vec<v8::Local<'s, v8::Object>> {
+) -> Vec<SvgValueListItemValue> {
     let Some(raw) = raw else {
         return Vec::new();
     };
@@ -1606,23 +1606,21 @@ pub(super) fn build_svg_value_list_item_values_from_attribute<'s>(
         SvgListKind::Length => svg_geometry::parse_length_list(raw)
             .unwrap_or_default()
             .into_iter()
-            .map(|parsed| {
-                build_svg_length_from_parsed(scope, svg_parsed_length_from_svg_length(parsed))
-            })
+            .map(|value| SvgValueListItemValue::Length(svg_parsed_length_from_svg_length(value)))
             .collect(),
         SvgListKind::Number => svg_number_list_values(Some(raw))
             .into_iter()
-            .map(|value| build_svg_number(scope, f64::from(value)))
+            .map(|value| SvgValueListItemValue::Number(f64::from(value)))
             .collect(),
         SvgListKind::Transform => svg_geometry::parse_transform_attribute(raw)
             .unwrap_or_default()
             .into_iter()
-            .map(|value| build_svg_transform(scope, value))
+            .map(SvgValueListItemValue::Transform)
             .collect(),
         SvgListKind::Point => svg_geometry::parse_point_list(raw)
             .unwrap_or_default()
             .into_iter()
-            .map(|(x, y)| build_svg_point_object_with_values(scope, x, y))
+            .map(|(x, y)| SvgValueListItemValue::Point([x, y, 0.0, 1.0]))
             .collect(),
     }
 }
@@ -1665,15 +1663,6 @@ pub(super) fn reflect_svg_value_list_item_to_owner_list<'s>(
     else {
         return;
     };
-    // A coordinate conversion may have replaced the points since this item was read.
-    if matches!(kind, SvgListKind::Point) {
-        sync_svg_value_list_from_owner_attribute(scope, list, kind);
-        if !get_private_value(scope, item, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
-            .is_some_and(|owner| owner.strict_equals(list.into()))
-        {
-            return;
-        }
-    }
     reflect_svg_value_list_to_owner_attribute(scope, list, kind);
 }
 
@@ -1795,14 +1784,9 @@ pub(super) fn set_svg_transform_state<'s>(
     object: v8::Local<'s, v8::Object>,
     transform: SvgTransform,
 ) {
-    let Some(object) = moli_webapi_declare::web_api_object_target(scope, object) else {
-        return;
-    };
-    let Some(matrix) = get_private_value(scope, object, SVG_TRANSFORM_MATRIX_SLOT)
+    let matrix = get_private_value(scope, object, SVG_TRANSFORM_MATRIX_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
+        .expect("native SVGTransform has a matrix object");
     moli_webapi::svg_values::matrix::set_svg_matrix_components(scope, matrix, transform.matrix);
     set_private_value(
         scope,
@@ -2361,12 +2345,7 @@ pub(super) fn sync_svg_length_from_owner_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(list) = get_private_value(scope, length, SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        sync_svg_value_list_from_owner_attribute(scope, list, SvgListKind::Length);
-        return;
-    }
+    sync_svg_value_list_item_from_owner_list(scope, length, SvgListKind::Length);
     // Only an individual animated attribute has a default.
     let Some(initial) = get_private_value(scope, length, SVG_LENGTH_INITIAL_VALUE_SLOT)
         .and_then(|value| value.to_string(scope))
