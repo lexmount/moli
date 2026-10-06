@@ -248,8 +248,35 @@ pub fn build_svg_matrix<'s>(
     .expect("SVGMatrix declaration should bind")
 }
 
+fn svg_matrix_value_or_throw<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let object = v8::Local::<v8::Object>::try_from(value).ok();
+    if let Some(object) = object
+        && let Some(matrix) =
+            web_api_interfaces::SVGMatrix::DESCRIPTOR.resolve_instance(scope, object)
+    {
+        return Some(matrix.target());
+    }
+    webidl::throw_type_error(scope, "Argument 1 can not be converted to SVGMatrix");
+    None
+}
+
+pub fn cloned_svg_matrix_value_or_throw<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let matrix = svg_matrix_value_or_throw(scope, value)?;
+    let components = synchronized_svg_matrix_components(scope, matrix);
+    Some(build_svg_matrix(scope, components))
+}
+
+type MatrixOwnerCallback = for<'s> fn(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>);
+
 #[derive(Clone, Copy)]
 pub struct SvgMatrixOwnerHooks {
+    pub synchronize: MatrixOwnerCallback,
     pub can_write: for<'s> fn(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>) -> bool,
     pub commit_write:
         for<'s> fn(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>, SvgMatrixComponents),
@@ -293,27 +320,14 @@ pub fn set_svg_matrix_components<'s>(
     }
 }
 
-fn svg_matrix_value_or_throw<'s>(
+fn synchronized_svg_matrix_components<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let object = v8::Local::<v8::Object>::try_from(value).ok();
-    if let Some(object) = object
-        && web_api_interfaces::SVGMatrix::is_instance(scope, object)
-    {
-        return Some(object);
+    matrix: v8::Local<'s, v8::Object>,
+) -> SvgMatrixComponents {
+    if let Some((owner, hooks)) = svg_matrix_owner(scope, matrix) {
+        (hooks.synchronize)(scope, owner);
     }
-    webidl::throw_type_error(scope, "Argument 1 can not be converted to SVGMatrix");
-    None
-}
-
-pub fn cloned_svg_matrix_value_or_throw<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let matrix = svg_matrix_value_or_throw(scope, value)?;
-    let components = svg_matrix_components(scope, matrix);
-    Some(build_svg_matrix(scope, components))
+    svg_matrix_components(scope, matrix)
 }
 
 pub fn svg_matrix_components<'s>(
@@ -372,9 +386,12 @@ fn svg_matrix_getter<'s>(
         rv.set_undefined();
         return;
     };
+    let matrix = instance.target();
+    if let Some((owner, hooks)) = svg_matrix_owner(scope, matrix) {
+        (hooks.synchronize)(scope, owner);
+    }
     let slot = svg_matrix_slot(name).expect("SVGMatrix callback data must name a component");
-    let object = instance.target();
-    let value = svg_number_slot(scope, object, slot).unwrap_or(svg_matrix_default(slot));
+    let value = svg_number_slot(scope, matrix, slot).unwrap_or(svg_matrix_default(slot));
     rv.set(v8::Number::new(scope, value).into());
 }
 
@@ -392,8 +409,8 @@ fn svg_matrix_setter<'s>(
     ) else {
         return;
     };
+    let matrix = instance.target();
     let slot = svg_matrix_slot(name).expect("SVGMatrix callback data must name a component");
-    let object = instance.target();
     let value = match webidl::convert::<webidl::Double>(
         scope,
         args.get(0),
@@ -405,15 +422,16 @@ fn svg_matrix_setter<'s>(
             return;
         }
     };
-    let owner = svg_matrix_owner(scope, object);
-    if let Some((owner, hooks)) = owner
-        && !(hooks.can_write)(scope, owner)
-    {
-        return;
-    }
-    set_private_value(scope, object, slot, v8::Number::new(scope, value).into());
+    let owner = svg_matrix_owner(scope, matrix);
     if let Some((owner, hooks)) = owner {
-        let components = svg_matrix_components(scope, object);
+        (hooks.synchronize)(scope, owner);
+        if !(hooks.can_write)(scope, owner) {
+            return;
+        }
+    }
+    set_private_value(scope, matrix, slot, v8::Number::new(scope, value).into());
+    if let Some((owner, hooks)) = owner {
+        let components = svg_matrix_components(scope, matrix);
         (hooks.commit_write)(scope, owner, components);
     }
 }
@@ -427,11 +445,11 @@ fn svg_matrix_multiply_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgMatrixArg>(scope, &args) else {
         return;
     };
-    let current = svg_matrix_components(scope, instance.target());
+    let current = synchronized_svg_matrix_components(scope, instance.target());
     let Some(other) = svg_matrix_value_or_throw(scope, parsed.matrix) else {
         return;
     };
-    let other = svg_matrix_components(scope, other);
+    let other = synchronized_svg_matrix_components(scope, other);
     rv.set(build_svg_matrix(scope, current.multiply(other)).into());
 }
 
@@ -441,7 +459,7 @@ fn svg_matrix_inverse_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let current = svg_matrix_components(scope, instance.target());
+    let current = synchronized_svg_matrix_components(scope, instance.target());
     if !current.is_invertible() {
         throw_dom_exception_value(scope, "The matrix is not invertible.", "InvalidStateError");
         return;
@@ -459,7 +477,8 @@ fn svg_matrix_translate_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgMatrixTranslateArgs>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, instance.target()).then_translate(parsed.x, parsed.y);
+    let matrix = synchronized_svg_matrix_components(scope, instance.target())
+        .then_translate(parsed.x, parsed.y);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
@@ -472,7 +491,8 @@ fn svg_matrix_scale_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgMatrixScaleArg>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, instance.target()).then_scale(parsed.scale_factor);
+    let matrix = synchronized_svg_matrix_components(scope, instance.target())
+        .then_scale(parsed.scale_factor);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
@@ -485,7 +505,7 @@ fn svg_matrix_scale_non_uniform_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgMatrixScaleNonUniformArgs>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, instance.target())
+    let matrix = synchronized_svg_matrix_components(scope, instance.target())
         .then_scale_non_uniform(parsed.scale_factor_x, parsed.scale_factor_y);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
@@ -499,7 +519,8 @@ fn svg_matrix_rotate_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgAngleArg>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, instance.target()).then_rotate(parsed.angle);
+    let matrix =
+        synchronized_svg_matrix_components(scope, instance.target()).then_rotate(parsed.angle);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
@@ -512,8 +533,8 @@ fn svg_matrix_rotate_from_vector_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgMatrixRotateFromVectorArgs>(scope, &args) else {
         return;
     };
-    let Some(matrix) =
-        svg_matrix_components(scope, instance.target()).then_rotate_from_vector(parsed.x, parsed.y)
+    let Some(matrix) = synchronized_svg_matrix_components(scope, instance.target())
+        .then_rotate_from_vector(parsed.x, parsed.y)
     else {
         throw_dom_exception_value(scope, "Arguments cannot be zero.", "InvalidAccessError");
         return;
@@ -527,7 +548,7 @@ fn svg_matrix_flip_x_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = svg_matrix_components(scope, instance.target()).then_flip_x();
+    let matrix = synchronized_svg_matrix_components(scope, instance.target()).then_flip_x();
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
@@ -537,7 +558,7 @@ fn svg_matrix_flip_y_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = svg_matrix_components(scope, instance.target()).then_flip_y();
+    let matrix = synchronized_svg_matrix_components(scope, instance.target()).then_flip_y();
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
@@ -550,7 +571,8 @@ fn svg_matrix_skew_x_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgAngleArg>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, instance.target()).then_skew_x(parsed.angle);
+    let matrix =
+        synchronized_svg_matrix_components(scope, instance.target()).then_skew_x(parsed.angle);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
@@ -563,6 +585,7 @@ fn svg_matrix_skew_y_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgAngleArg>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, instance.target()).then_skew_y(parsed.angle);
+    let matrix =
+        synchronized_svg_matrix_components(scope, instance.target()).then_skew_y(parsed.angle);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
