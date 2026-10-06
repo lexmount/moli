@@ -242,15 +242,14 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
     }
     if can_update_current_entry && fragment_navigation {
         let navigation_for_event = window_navigation_for_holder(scope, owner);
-        let canceled_cross_document = if let Some(navigation) = navigation_for_event {
+        let interrupted_cross_document_api = if let Some(navigation) = navigation_for_event {
             let _ = cancel_active_navigation_event(scope, navigation);
             cancel_pending_precommit_same_document_navigation(scope, navigation);
             cancel_pending_precommit_history_traversal(scope, navigation);
             cancel_active_intercepted_same_document_navigation(scope, navigation);
-            let canceled =
-                cancel_active_cross_document_navigation(scope, navigation, Some(next_url.as_str()));
+            let interrupted = abort_cross_document_navigation_api(scope, navigation);
             cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
-            canceled
+            interrupted
         } else {
             false
         };
@@ -353,6 +352,12 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
         }
         if let Some(navigation) = navigation_for_event {
             cancel_pending_same_document_navigation_finishes(scope, navigation);
+        }
+        if navigate_outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.intercepted)
+        {
+            clear_pending_cross_document_navigation_for_window(scope, owner, false);
         }
         let effective_href = navigate_outcome
             .as_ref()
@@ -461,7 +466,7 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
             pending.object
         } else if let Some(navigation) = window_navigation_for_holder(scope, owner) {
             let signal = navigate_outcome.as_ref().and_then(|outcome| outcome.signal);
-            if canceled_cross_document {
+            if interrupted_cross_document_api {
                 navigation_current_entry_result_with_task_finished(
                     scope,
                     owner,
