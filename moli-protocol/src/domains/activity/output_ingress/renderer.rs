@@ -69,6 +69,11 @@ pub(super) fn admit_browser_owner_action(
                 Some(cursor),
             );
         }
+        RendererOwnerAction::StopTopLevelLocationNavigation { source_document } => {
+            if conn.target_page_residence_identity_is_current(page?) {
+                conn.stop_renderer_location_navigation_for_owner(owner, source_document);
+            }
+        }
         RendererOwnerAction::TopLevelHistoryTraversal(traversal) => {
             let action =
                 crate::conn::TopLevelNavigationOwnerAction::history(page?.clone(), traversal);
