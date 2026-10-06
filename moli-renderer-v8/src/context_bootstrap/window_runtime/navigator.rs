@@ -193,8 +193,7 @@ struct StorageBucketHandle {
 #[derive(Debug)]
 struct CacheRequestInfo {
     url: String,
-    method: String,
-    headers: Vec<(String, String)>,
+    request: StorageBucketCachedRequest,
 }
 
 struct StorageManagerOwnerContext {
@@ -1075,8 +1074,14 @@ fn storage_bucket_cache_put_callback<'s>(
     }) else {
         return;
     };
-    if !request.method.eq_ignore_ascii_case("GET") {
-        reject_type_error(scope, resolver, "Cache.put only accepts GET requests.");
+    if !url::Url::parse(&request.url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        || request.request.method != "GET"
+    {
+        reject_type_error(
+            scope,
+            resolver,
+            "Cache.put requires an HTTP(S) GET request.",
+        );
         return;
     }
     let Some((head, response)) =
@@ -1087,6 +1092,8 @@ fn storage_bucket_cache_put_callback<'s>(
     let Some(cache) = cache_handle(scope, args.this(), resolver, "put") else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     write_cache_response(scope, resolver, cache, request, head, response);
 }
 
@@ -1609,8 +1616,8 @@ fn storage_bucket_cache_query(
 ) -> StorageBucketCacheQuery {
     StorageBucketCacheQuery {
         request_url: request.url,
-        method: request.method,
-        headers: request.headers,
+        method: request.request.method,
+        headers: request.request.headers,
         ignore_search: options.ignore_search,
         ignore_method: options.ignore_method,
         ignore_vary: options.ignore_vary,
@@ -1646,37 +1653,16 @@ fn cache_entries_to_request_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     entries: &[CacheStorageRequest],
 ) -> Option<v8::Local<'s, v8::Array>> {
+    crate::context_bootstrap::ensure_intrinsic_interface_constructor(scope, "Request").ok()?;
     let requests = v8::Array::new(scope, entries.len() as i32);
     for (index, entry) in entries.iter().enumerate() {
-        let request = crate::network_host::build_cached_request_object(
-            scope,
-            &entry.url,
-            &entry.request.method,
-            &entry.request.headers,
-        )?;
+        let request =
+            crate::network_host::build_cached_request_object(scope, &entry.url, &entry.request)?;
         if requests.set_index(scope, index as u32, request.into()) != Some(true) {
             return None;
         }
     }
-    Some(requests)
-}
-
-fn headers_entries_to_init_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    entries: &[(String, String)],
-) -> v8::Local<'s, v8::Array> {
-    let array = v8::Array::new(scope, entries.len() as i32);
-    for (index, (name, value)) in entries.iter().enumerate() {
-        let pair = v8::Array::new(scope, 2);
-        if let Some(name) = v8_string(scope, name) {
-            let _ = pair.set_index(scope, 0, name.into());
-        }
-        if let Some(value) = v8_string(scope, value) {
-            let _ = pair.set_index(scope, 1, value.into());
-        }
-        let _ = array.set_index(scope, index as u32, pair.into());
-    }
-    array
+    cache_results::freeze_array(scope, requests)
 }
 
 fn required_dom_string_argument<'s>(

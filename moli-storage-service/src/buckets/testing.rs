@@ -24,7 +24,7 @@ impl StorageBucketRegistry {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn seed_cache_entry_with_request_for_test(
+    pub fn seed_cache_entry_with_request_for_test(
         &mut self,
         identity: &StorageBucketIdentity,
         cache_name: impl Into<StorageBucketCacheName>,

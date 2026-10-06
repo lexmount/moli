@@ -314,15 +314,7 @@ pub(super) fn write_cache_response<'s>(
     dispatch_cache_operation(
         scope,
         begin,
-        CacheStorageOperation::BeginWrite(
-            cache,
-            request.url,
-            StorageBucketCachedRequest {
-                method: request.method,
-                headers: request.headers,
-            },
-            head,
-        ),
+        CacheStorageOperation::BeginWrite(cache, request.url, request.request, head),
     );
 }
 

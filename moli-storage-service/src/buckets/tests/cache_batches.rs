@@ -31,7 +31,7 @@ impl StorageBucketRegistry {
             .put_cache_batch(identity.bucket_id(), id, quota, non_cache_usage, entries)
     }
 
-    fn read_batch_entries(
+    pub(super) fn read_batch_entries(
         &self,
         cache: StorageBucketCacheId,
         query: Option<&StorageBucketCacheQuery>,
@@ -106,6 +106,7 @@ fn operation(
                 ("x-shape".to_owned(), shape.to_owned()),
                 ("x-size".to_owned(), "big".to_owned()),
             ],
+            ..StorageBucketCachedRequest::default()
         },
         response: StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {

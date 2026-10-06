@@ -649,7 +649,7 @@ fn create_schema(connection: &Connection) -> Result<()> {
 #[derive(serde::Deserialize)]
 struct CacheResponseMetadataV1 {
     response_type: FetchResponseType,
-    url_list: Vec<moli_url::Url>,
+    url_list: Vec<String>,
     timing_allow_passed: bool,
     redirected: bool,
 }
@@ -714,12 +714,18 @@ fn migrate_cache_tables(connection: &Connection, postcard_entries: bool) -> Resu
             let request = StorageBucketCachedRequest {
                 method: request.method,
                 headers: request.headers,
+                metadata: Default::default(),
             };
             let response: CacheResponseHeadV1 = postcard::from_bytes(row.get_ref(2)?.as_blob()?)?;
             let head = FetchResponseHead {
                 metadata: FetchResponseMetadata {
                     response_type: response.metadata.response_type,
-                    url_list: response.metadata.url_list,
+                    url_list: response
+                        .metadata
+                        .url_list
+                        .into_iter()
+                        .map(|url| url.parse())
+                        .collect::<std::result::Result<_, _>>()?,
                     timing_allow_passed: response.metadata.timing_allow_passed,
                     redirected: response.metadata.redirected,
                     ..FetchResponseMetadata::default()

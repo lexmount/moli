@@ -398,6 +398,7 @@ fn legacy_cache_entry_parts(
     let request = StorageBucketCachedRequest {
         method: entry.request_method,
         headers: entry.request_headers,
+        metadata: entry.request_metadata,
     };
     let head = moli_fetch_types::FetchResponseHead {
         metadata,

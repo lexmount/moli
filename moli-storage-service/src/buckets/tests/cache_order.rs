@@ -1,4 +1,4 @@
-use super::super::StorageBucketCacheName;
+use super::super::{StorageBucketCacheName, storage_bucket_cache_bucket_dir};
 use super::*;
 
 const ORIGIN: &str = "https://cache-order.test";
@@ -62,6 +62,7 @@ fn cache_creation_order_survives_reopen_delete_and_lossless_names() -> Result<()
             Some(names.clone())
         );
         let deleted = store
+            .cache
             .database
             .cache_named(identity.bucket_id(), &names[1])?
             .unwrap();
@@ -69,7 +70,10 @@ fn cache_creation_order_survives_reopen_delete_and_lossless_names() -> Result<()
             store.delete_cache_for_identity(&identity, &names[1])?,
             Some(true)
         );
-        let recreated = store.database.cache_open(identity.bucket_id(), &names[1])?;
+        let recreated = store
+            .cache
+            .database
+            .cache_open(identity.bucket_id(), &names[1])?;
         assert_ne!(recreated, deleted);
         assert_eq!(
             store.cache_names_for_identity(&identity),
