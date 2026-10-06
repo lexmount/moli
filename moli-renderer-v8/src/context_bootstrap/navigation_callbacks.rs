@@ -1,6 +1,7 @@
 use super::history_runtime::cancel_pending_precommit_history_traversal;
 use super::location_navigation::{LocationNavigationKind, NavigationNavigateHistoryKind};
 use super::location_runtime::{is_same_document_fragment_navigation, location_href_slot};
+use super::navigation_cancellation::clear_pending_cross_document_navigation_for_window;
 use super::navigation_cross_document::handle_navigation_navigate_cross_document;
 use super::navigation_entry::{history_entries, navigation_current_entry};
 use super::navigation_entry_state::{
@@ -14,7 +15,8 @@ use super::navigation_events::{
 use super::navigation_mutation::apply_navigation_navigate_same_document;
 use super::navigation_projection::build_visible_navigation_entries_array;
 use super::navigation_result::{
-    cancel_active_cross_document_navigation, cancel_pending_same_document_navigation_finishes,
+    abort_cross_document_navigation_api, cancel_active_cross_document_navigation,
+    cancel_pending_same_document_navigation_finishes,
     cancel_pending_same_document_navigation_finishes_including_reentrant,
     navigation_current_entry_result_with_deferred_finished,
     navigation_current_entry_result_with_pending_finished,
