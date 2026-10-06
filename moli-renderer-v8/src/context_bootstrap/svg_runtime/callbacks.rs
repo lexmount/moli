@@ -2527,11 +2527,9 @@ pub(super) fn svg_value_list_length_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     kind: SvgListKind,
 ) {
-    let Some(items) =
-        require_svg_value_list_items(scope, args.this(), kind, "length getter", false)
-    else {
-        return;
-    };
+    let list = args.this();
+    sync_svg_value_list_from_owner_attribute(scope, list, kind);
+    let items = svg_value_list_items(scope, list, kind);
     rv.set(v8::Integer::new_from_unsigned(scope, items.length()).into());
 }
 
