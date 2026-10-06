@@ -282,6 +282,7 @@ impl PreparedProtocolOutputs {
             | RendererOwnerAction::NavigateAuxiliaryWindow { .. }
             | RendererOwnerAction::SessionHistoryUpdate { .. }
             | RendererOwnerAction::TopLevelLocationNavigation(_)
+            | RendererOwnerAction::StopTopLevelLocationNavigation { .. }
             | RendererOwnerAction::TopLevelHistoryTraversal(_) => {
                 unreachable!("browser-owner requests are admitted before protocol projection")
             }

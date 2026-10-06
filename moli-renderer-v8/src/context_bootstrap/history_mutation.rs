@@ -17,7 +17,7 @@ use super::navigation_events::{
 use super::navigation_lifecycle::finish_navigation_error_events;
 use super::navigation_mutation::sync_same_document_navigation_commit;
 use super::navigation_result::{
-    cancel_pending_same_document_navigation_finishes,
+    abort_cross_document_navigation_api, cancel_pending_same_document_navigation_finishes,
     cancel_pending_same_document_navigation_finishes_including_reentrant,
     queue_same_document_navigation_success,
 };
@@ -27,7 +27,6 @@ use super::navigation_window::{
     runtime_window_is_global, window_history_for_holder, window_location_for_holder,
     window_navigation_for_holder,
 };
-use super::*;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::structured_clone::{deserialize_history_state, serialize_history_state};
 use crate::webidl;
@@ -210,7 +209,7 @@ fn mutate_history_object<'s>(
     // Admission follows argument conversion, state serialization and URL
     // validation, but precedes navigation cancellation and event dispatch.
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#shared-history-push/replace-state-steps
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
         return;
     };
     let Some(dispatch_scope) = runtime_window_dispatch_scope(scope, owner) else {
@@ -233,6 +232,7 @@ fn mutate_history_object<'s>(
     let mut navigate_outcome = None;
     if let Some(navigation) = window_navigation_for_holder(scope, owner) {
         let _ = cancel_active_navigation_event(scope, navigation);
+        abort_cross_document_navigation_api(scope, navigation);
         cancel_active_intercepted_same_document_navigation(scope, navigation);
         cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
         let navigation_type = match kind {
@@ -411,7 +411,7 @@ fn history_api_base_url<'s>(
     owner: v8::Local<'s, v8::Object>,
     current_url: &url::Url,
 ) -> url::Url {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
         return current_url.clone();
     };
     let host = unsafe { &*host_ptr };
@@ -439,7 +439,7 @@ fn history_document_url<'s>(
     owner: v8::Local<'s, v8::Object>,
     current_href: &str,
 ) -> Option<url::Url> {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
         return url::Url::parse(current_href).ok();
     };
     let host = unsafe { &*host_ptr };
@@ -466,7 +466,7 @@ fn effective_history_mutation_kind<'s>(
     if !matches!(kind, HistoryMutationKind::Push) {
         return kind;
     }
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
         return kind;
     };
     let host = unsafe { &*host_ptr };
