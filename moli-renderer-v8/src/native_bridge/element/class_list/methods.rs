@@ -31,32 +31,32 @@ struct ClassListContainsArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMTokenList.add")]
 struct ClassListAddArgs {
-    #[webidl(variadic)]
-    tokens: Vec<String>,
+    #[webidl(variadic, converter = "dom_string16")]
+    tokens: Vec<Vec<u16>>,
 }
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMTokenList.remove")]
 struct ClassListRemoveArgs {
-    #[webidl(variadic)]
-    tokens: Vec<String>,
+    #[webidl(variadic, converter = "dom_string16")]
+    tokens: Vec<Vec<u16>>,
 }
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMTokenList.toggle")]
 struct ClassListToggleArgs {
-    #[webidl(required)]
-    token: String,
+    #[webidl(required, converter = "dom_string16")]
+    token: Vec<u16>,
     force: Option<bool>,
 }
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMTokenList.replace")]
 struct ClassListReplaceArgs {
-    #[webidl(required)]
-    from: String,
-    #[webidl(required)]
-    to: String,
+    #[webidl(required, converter = "dom_string16")]
+    from: Vec<u16>,
+    #[webidl(required, converter = "dom_string16")]
+    to: Vec<u16>,
 }
 
 const LINK_REL_LIST_SUPPORTED_TOKENS: &[&str] = &[
@@ -118,17 +118,17 @@ fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &
         .any(|supported| token_matches_ascii_case_insensitively(token, supported))
 }
 
+fn sandbox_supports_token(token: &[u16]) -> bool {
+    SANDBOX_SUPPORTED_TOKENS
+        .iter()
+        .any(|supported| token_matches_ascii_case_insensitively(token, supported))
+}
+
 fn token_matches_ascii_case_insensitively(token: &[u16], supported: &str) -> bool {
     token.len() == supported.len()
         && token.iter().zip(supported.bytes()).all(|(&unit, byte)| {
             u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(&byte))
         })
-}
-
-fn sandbox_supports_token(token: &str) -> bool {
-    SANDBOX_SUPPORTED_TOKENS
-        .iter()
-        .any(|supported| token.eq_ignore_ascii_case(supported))
 }
 
 pub(super) fn class_list_item_callback<'s>(
@@ -148,7 +148,7 @@ pub(super) fn class_list_item_callback<'s>(
     };
     let Some(value) = super::tokens::indexed_tokens(unsafe { &*runtime_ptr }, handle, kind)
         .nth(parsed.index as usize)
-        .and_then(|token| v8_string(scope, token))
+        .and_then(|token| token.to_v8(scope))
     else {
         rv.set_null();
         return;
@@ -174,9 +174,8 @@ pub(super) fn class_list_contains_callback<'s>(
     // Conversion can mutate the attribute. Read it now and compare code
     // units directly without materializing the ordered set for a lookup.
     rv.set_bool(
-        attribute_tokens(unsafe { &*runtime_ptr }, handle, kind).is_some_and(|mut tokens| {
-            tokens.any(|token| token.encode_utf16().eq(parsed.token.iter().copied()))
-        }),
+        attribute_tokens(unsafe { &*runtime_ptr }, handle, kind)
+            .is_some_and(|mut tokens| tokens.any(|token| token.matches(&parsed.token))),
     );
 }
 
