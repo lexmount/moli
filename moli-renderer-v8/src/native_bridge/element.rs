@@ -483,6 +483,7 @@ pub(super) use geometry::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::{observable_deep_hit_test, scroll_node_into_view_at_center};
+pub(crate) use global_attributes::canonical_cross_origin_value;
 pub(in crate::native_bridge) use global_attributes::canonical_dir_value;
 pub(super) use global_attributes::{
     anchor_target_getter_function, anchor_target_setter_function, area_no_href_setter_function,
@@ -644,12 +645,13 @@ use reflection::{
     boolean_attribute_property_getter_from_object_or_detached,
     nullable_attribute_property_getter_from_object_or_detached, parse_non_negative_dimension,
     property_dom_string_value, property_string_value, property_usv_string_value,
-    remove_reflected_attribute, set_attribute_property_on_object_or_detached,
+    set_attribute_property_on_object_or_detached,
     set_boolean_attribute_property_on_object_or_detached,
     set_dom_string_attribute_property_on_object,
     set_nullable_dom_string_attribute_property_on_object, set_reflected_boolean_attribute,
     set_usv_string_attribute_property_on_object,
 };
+pub(crate) use reflection::{remove_reflected_attribute, set_reflected_attribute_utf16};
 pub(crate) use shadow_dom::install_element_internals_template_bindings;
 pub(super) use shadow_dom::{
     element_attach_internals_callback, element_attach_shadow_callback,
