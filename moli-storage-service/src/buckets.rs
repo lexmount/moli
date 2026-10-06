@@ -28,6 +28,8 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 mod cache;
+mod cache_name;
+pub use cache_name::StorageBucketCacheName;
 #[cfg(test)]
 mod fault_injection;
 #[cfg(test)]
@@ -1297,7 +1299,7 @@ impl StorageBucketRegistry {
     pub(crate) fn cache_names_for_identity(
         &self,
         identity: &StorageBucketIdentity,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Vec<StorageBucketCacheName>> {
         self.check_cache_bucket(identity).ok()?;
         self.cache.database.cache_names(identity.bucket_id()).ok()
     }
@@ -2467,7 +2469,7 @@ mod tests {
                 StorageBucketCachePutOutcome::Stored
             );
         }
-        let Outcome::Opened(handle) = run(Operation::Open(namespace.clone(), "cache".to_owned()))?
+        let Outcome::Opened(handle) = run(Operation::Open(namespace.clone(), "cache".into()))?
         else {
             panic!("cache must open")
         };
@@ -2490,10 +2492,7 @@ mod tests {
             (body_for(request_url), body_for(unleased_url))
         };
         assert!(matches!(
-            run(Operation::DeleteCache(
-                namespace.clone(),
-                "cache".to_owned()
-            ))?,
+            run(Operation::DeleteCache(namespace.clone(), "cache".into()))?,
             Outcome::Boolean(true)
         ));
         assert_eq!(
@@ -2511,7 +2510,7 @@ mod tests {
         assert_eq!(responses.len(), 1);
         let body = responses.into_iter().next().unwrap().body;
         assert!(matches!(
-            run(Operation::Open(namespace.clone(), "cache".to_owned()))?,
+            run(Operation::Open(namespace.clone(), "cache".into()))?,
             Outcome::Opened(_)
         ));
         assert_ne!(
@@ -2568,7 +2567,7 @@ mod tests {
             }
             assert!(matches!(
                 run(Operation::CacheNames(namespace))?,
-                Outcome::CacheNames(names) if names == ["cache"]
+                Outcome::CacheNames(names) if names == [StorageBucketCacheName::from("cache")]
             ));
         }
         {
@@ -2945,7 +2944,10 @@ mod tests {
                     })?;
                     let bucket = old_identity.bucket_id();
                     handle.cache.execute_blocking(None, move |cache| {
-                        assert_eq!(cache.database.cache_names(bucket)?, vec!["cache"]);
+                        assert_eq!(
+                            cache.database.cache_names(bucket)?,
+                            vec![super::StorageBucketCacheName::from("cache")]
+                        );
                         assert_eq!(cache.database.cache_usage(bucket)?, 32);
                         Ok(())
                     })?;
@@ -3063,7 +3065,7 @@ mod tests {
             let identity = store.open_bucket("https://a.test", "bucket")?;
             assert_eq!(
                 store.cache_names_for_identity(&identity),
-                Some(vec!["cache".to_owned()])
+                Some(vec!["cache".into()])
             );
             let matched = store
                 .match_cache_entry_for_identity(&identity, "cache", "/cached.txt")

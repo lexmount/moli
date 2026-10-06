@@ -1,4 +1,6 @@
-use super::super::{StorageBucketCacheMatch, StorageBucketCachePut, cache::select_entries};
+use super::super::{
+    StorageBucketCacheId, StorageBucketCacheMatch, StorageBucketCachePut, cache::select_entries,
+};
 use super::*;
 
 impl StorageBucketRegistry {
@@ -474,5 +476,53 @@ fn cache_batch_persistent_write_failure_keeps_previous_memory_and_disk() -> Resu
     drop(shared);
     let reopened = temp.open()?;
     assert_eq!(reopened.lock().read_batch_entries(id, None), before);
+    Ok(())
+}
+
+#[test]
+fn cache_sqlite_names_preserve_unpaired_utf16() -> Result<()> {
+    use super::super::StorageBucketCacheName;
+    let temp = TempStorePath::new("cache-utf16-names");
+    let exact = StorageBucketCacheName::from_utf16(vec![0xd800]);
+    let replacement = StorageBucketCacheName::from("�");
+    let ids = {
+        let store = temp.open()?;
+        let mut store = store.lock();
+        let identity = store.open_bucket("https://batch.test", "bucket")?;
+        [
+            store
+                .cache
+                .database
+                .cache_open(identity.bucket_id(), &exact)?,
+            store
+                .cache
+                .database
+                .cache_open(identity.bucket_id(), &replacement)?,
+        ]
+    };
+    assert_ne!(ids[0], ids[1]);
+    let store = temp.open()?;
+    let store = store.lock();
+    let identity = store
+        .bucket_identity("https://batch.test", "bucket")
+        .unwrap();
+    assert_eq!(
+        store.cache.database.cache_names(identity.bucket_id())?,
+        [exact.clone(), replacement.clone()]
+    );
+    assert_eq!(
+        store
+            .cache
+            .database
+            .cache_named(identity.bucket_id(), &exact)?,
+        Some(ids[0])
+    );
+    assert_eq!(
+        store
+            .cache
+            .database
+            .cache_named(identity.bucket_id(), &replacement)?,
+        Some(ids[1])
+    );
     Ok(())
 }

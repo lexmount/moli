@@ -159,9 +159,10 @@ fn cache_sql_uses_the_database_fifo_without_a_coordination_token() -> Result<()>
         received.recv_timeout(Duration::from_secs(5))?,
         Ok(CacheStorageResult::Opened(_))
     ));
-    assert!(
-        matches!(names.recv_timeout(Duration::from_secs(5))?, Ok(CacheStorageResult::CacheNames(names)) if names == ["assets"])
-    );
+    assert!(matches!(
+        names.recv_timeout(Duration::from_secs(5))?,
+        Ok(CacheStorageResult::CacheNames(names)) if names == [StorageBucketCacheName::from("assets")]
+    ));
     Ok(())
 }
 
