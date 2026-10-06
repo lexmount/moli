@@ -10,7 +10,7 @@ use std::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 
-use serde::de::{DeserializeSeed, Error as _, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 pub(super) const STORAGE_BUCKET_CACHE_JSON_VERSION: u32 = 1;
 
@@ -209,7 +209,7 @@ impl<'de> Visitor<'de> for CacheFileImporter<'_> {
     type Value = ();
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a version 1 CacheStorage file")
+        formatter.write_str("a legacy CacheStorage file")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
@@ -219,7 +219,7 @@ impl<'de> Visitor<'de> for CacheFileImporter<'_> {
             match key.as_str() {
                 "version" if version.is_none() => {
                     let parsed = map.next_value::<u32>()?;
-                    if parsed != STORAGE_BUCKET_CACHE_JSON_VERSION {
+                    if !matches!(parsed, STORAGE_BUCKET_CACHE_JSON_VERSION | 2) {
                         return Err(A::Error::custom("unsupported legacy CacheStorage version"));
                     }
                     version = Some(parsed);
@@ -260,7 +260,7 @@ impl<'de> DeserializeSeed<'de> for CacheEntriesImporter<'_> {
     type Value = ();
 
     fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_map(self)
+        deserializer.deserialize_any(self)
     }
 }
 
@@ -281,6 +281,31 @@ impl<'de> Visitor<'de> for CacheEntriesImporter<'_> {
         }
         Ok(())
     }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let mut position = 0u64;
+        while let Some(record) = seq.next_element::<OrderedCacheRecord>()? {
+            position = position.saturating_add(1);
+            import_entry(
+                self.database,
+                self.bucket,
+                self.cache,
+                &record.request_url,
+                record.entry,
+                position,
+            )
+            .map_err(A::Error::custom)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrderedCacheRecord {
+    request_url: String,
+    #[serde(flatten)]
+    entry: StorageBucketCacheJsonEntry,
 }
 
 fn import_entry(

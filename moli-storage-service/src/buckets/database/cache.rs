@@ -3,13 +3,13 @@
 use super::{BucketDatabase, Connection};
 use crate::buckets::{StorageBucketCacheId, StorageBucketCachedRequest, StorageBucketId};
 use anyhow::{Context, Result, ensure};
-use moli_fetch_types::FetchResponseHead;
+use moli_fetch_types::{FetchResponseHead, FetchResponseMetadata, FetchResponseType};
 use rusqlite::{OptionalExtension, params};
 use std::ops::Range;
 
 pub(crate) const CACHE_BODY_CHUNK_BYTES: usize = 256 * 1024;
 
-pub(super) const SCHEMA: &str = "
+const SCHEMA: &str = "
 CREATE TABLE cache_instances (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bucket_id BLOB NOT NULL CHECK(length(bucket_id) = 8),
@@ -17,7 +17,6 @@ CREATE TABLE cache_instances (
     usage_bytes INTEGER NOT NULL DEFAULT 0 CHECK (usage_bytes >= 0),
     UNIQUE (bucket_id, name)
 ) STRICT;
-
 CREATE INDEX cache_detached ON cache_instances(id) WHERE name IS NULL;
 
 CREATE TABLE cache_bodies (
@@ -35,6 +34,9 @@ CREATE TABLE cache_body_chunks (
     PRIMARY KEY (body_id, start)
 ) STRICT, WITHOUT ROWID;
 
+";
+
+const ENTRY_SCHEMA: &str = "
 CREATE TABLE cache_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cache_id INTEGER NOT NULL REFERENCES cache_instances(id) ON DELETE CASCADE,
@@ -45,12 +47,15 @@ CREATE TABLE cache_entries (
     response_head BLOB NOT NULL,
     body_id INTEGER NOT NULL UNIQUE REFERENCES cache_bodies(id),
     usage_bytes INTEGER NOT NULL CHECK (usage_bytes >= 0),
-    position INTEGER NOT NULL CHECK (position >= 0),
-    UNIQUE (cache_id, url_without_fragment)
+    position INTEGER NOT NULL CHECK (position >= 0)
 ) STRICT;
 CREATE INDEX cache_entries_order ON cache_entries(cache_id, position, id);
+CREATE INDEX cache_entries_url ON cache_entries(cache_id, url_without_fragment, position, id);
 CREATE INDEX cache_entries_search ON cache_entries(cache_id, url_without_search, position, id);
 
+";
+
+const ENTRY_TRIGGERS: &str = "
 CREATE TRIGGER cache_entry_attached AFTER INSERT ON cache_entries
 BEGIN
     UPDATE cache_bodies SET state = 1 WHERE id = NEW.body_id;
@@ -86,10 +91,11 @@ pub(crate) struct StoredCacheEntry {
     pub head: FetchResponseHead,
     pub body: CacheBodyId,
     pub body_length: usize,
+    pub usage_bytes: u64,
 }
 
 const CACHE_APPLICATION: i32 = 0x4d4c4341; // MLCA
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Debug)]
 pub(in crate::buckets) struct CacheDatabase {
@@ -107,7 +113,7 @@ impl CacheDatabase {
             connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
         if version == 0 && application == 0 {
             let tx = connection.transaction()?;
-            tx.execute_batch(SCHEMA)?;
+            create_schema(&tx)?;
             tx.pragma_update(None, "application_id", CACHE_APPLICATION)?;
             tx.pragma_update(None, "user_version", CACHE_VERSION)?;
             tx.commit()?;
@@ -116,6 +122,12 @@ impl CacheDatabase {
                 application == CACHE_APPLICATION,
                 "invalid CacheStorage database"
             );
+            if version == 1 {
+                let tx = connection.transaction()?;
+                migrate_v1(&tx)?;
+                tx.pragma_update(None, "user_version", CACHE_VERSION)?;
+                tx.commit()?;
+            }
             moli_sqlite::require_schema_version(&connection, CACHE_VERSION)?;
         }
         // Freeze the upper bounds before accepting new writers or detached
@@ -332,21 +344,10 @@ impl CacheDatabase {
         while let Some(row) = rows.next()? {
             keys.push(super::super::CacheStorageRequest {
                 url: row.get(0)?,
-                request: postcard::from_bytes(row.get_ref(1)?.as_blob()?)?,
+                request: serde_json::from_slice(row.get_ref(1)?.as_blob()?)?,
             });
         }
         Ok(keys)
-    }
-
-    pub(crate) fn cache_entry_usage(
-        &self,
-        cache: StorageBucketCacheId,
-        url_without_fragment: &str,
-    ) -> Result<u64> {
-        Ok(self.connection.prepare_cached(
-            "SELECT usage_bytes FROM cache_entries WHERE cache_id = ?1 AND url_without_fragment = ?2",
-        )?.query_row(params![i64::try_from(cache.get())?, url_without_fragment], |row| row.get::<_, i64>(0))
-            .optional()?.unwrap_or(0).try_into()?)
     }
 
     pub(crate) fn begin_cache_body(&self, bucket: StorageBucketId) -> Result<CacheBodyId> {
@@ -411,17 +412,27 @@ impl CacheDatabase {
     /// The caller holds its bucket's shared quota reservation. Metadata is
     /// published only after the body is complete. A failed upsert leaves the
     /// previous entry and any existing reader of it intact.
-    pub(crate) fn publish_cache_entry(
+    pub(crate) fn publish_cache_entries(
         &mut self,
-        entry: StagedCacheEntry<'_>,
-    ) -> Result<Option<CacheBodyId>> {
+        cache: StorageBucketCacheId,
+        entries: &[StagedCacheEntry<'_>],
+        replaced: impl IntoIterator<Item = i64>,
+    ) -> Result<Vec<CacheBodyId>> {
         let tx = self.connection.transaction()?;
-        let position = tx.query_row(
+        let mut position: i64 = tx.query_row(
             "SELECT coalesce(max(position), 0) + 1 FROM cache_entries WHERE cache_id = ?1",
-            [i64::try_from(entry.cache.get())?],
+            [i64::try_from(cache.get())?],
             |row| row.get(0),
         )?;
-        Self::publish_cache_entry_at(tx, entry, position)
+        let retired = delete_cache_entries_in_transaction(&tx, replaced)?;
+        for entry in entries {
+            Self::insert_cache_entry(&tx, entry, position)?;
+            position = position
+                .checked_add(1)
+                .context("cache entry order exhausted")?;
+        }
+        tx.commit()?;
+        Ok(retired)
     }
 
     pub(crate) fn publish_imported_cache_entry(
@@ -431,26 +442,23 @@ impl CacheDatabase {
     ) -> Result<Option<CacheBodyId>> {
         let position = i64::try_from(position)?;
         let tx = self.connection.transaction()?;
-        Self::publish_cache_entry_at(tx, entry, position)
+        let retired = tx.query_row(
+            "DELETE FROM cache_entries WHERE cache_id = ?1 AND position = ?2 AND request_url = ?3 RETURNING body_id",
+            params![i64::try_from(entry.cache.get())?, position, entry.url],
+            |row| row.get(0),
+        ).optional()?.map(CacheBodyId);
+        Self::insert_cache_entry(&tx, &entry, position)?;
+        tx.commit()?;
+        Ok(retired)
     }
 
-    fn publish_cache_entry_at(
-        tx: rusqlite::Transaction<'_>,
-        entry: StagedCacheEntry<'_>,
+    fn insert_cache_entry(
+        tx: &rusqlite::Transaction<'_>,
+        entry: &StagedCacheEntry<'_>,
         position: i64,
-    ) -> Result<Option<CacheBodyId>> {
-        let request = postcard::to_allocvec(entry.request)?;
-        let response_head = postcard::to_allocvec(entry.response_head)?;
-        let cache_id = i64::try_from(entry.cache.get())?;
-        let old_body = tx
-            .query_row(
-                "DELETE FROM cache_entries WHERE cache_id = ?1 AND url_without_fragment = ?2
-             RETURNING body_id",
-                params![cache_id, entry.url_without_fragment],
-                |row| row.get(0),
-            )
-            .optional()?
-            .map(CacheBodyId);
+    ) -> Result<()> {
+        let request = serde_json::to_vec(entry.request)?;
+        let response_head = serde_json::to_vec(entry.response_head)?;
         let state: i64 = tx.query_row(
             "SELECT state FROM cache_bodies WHERE id = ?1",
             [entry.body.0],
@@ -461,11 +469,10 @@ impl CacheDatabase {
             "INSERT INTO cache_entries(cache_id, request_url, url_without_fragment, url_without_search,
                  request, response_head, body_id, usage_bytes, position)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![cache_id, entry.url, entry.url_without_fragment, entry.url_without_search,
+            params![i64::try_from(entry.cache.get())?, entry.url, entry.url_without_fragment, entry.url_without_search,
                 request, response_head, entry.body.0, i64::try_from(entry.usage_bytes)?, position],
         )?;
-        tx.commit()?;
-        Ok(old_body)
+        Ok(())
     }
 
     pub(crate) fn delete_cache_entries(
@@ -473,16 +480,7 @@ impl CacheDatabase {
         entries: impl IntoIterator<Item = i64>,
     ) -> Result<Vec<CacheBodyId>> {
         let tx = self.connection.transaction()?;
-        let mut retired = Vec::new();
-        {
-            let mut delete =
-                tx.prepare_cached("DELETE FROM cache_entries WHERE id = ?1 RETURNING body_id")?;
-            for id in entries {
-                if let Some(body) = delete.query_row([id], |row| row.get(0)).optional()? {
-                    retired.push(CacheBodyId(body));
-                }
-            }
-        }
+        let retired = delete_cache_entries_in_transaction(&tx, entries)?;
         tx.commit()?;
         Ok(retired)
     }
@@ -555,7 +553,7 @@ impl CacheDatabase {
         mut select: impl FnMut(StoredCacheEntry) -> Result<Option<T>>,
         limit: usize,
     ) -> Result<Vec<T>> {
-        let select_row = "SELECT id, request_url, request, response_head, body_id,
+        let select_row = "SELECT id, request_url, request, response_head, body_id, usage_bytes,
             (SELECT byte_length FROM cache_bodies AS body WHERE body.id = cache_entries.body_id) AS body_length FROM cache_entries";
         let connection = &self.connection;
         let (mut query, key) = match url {
@@ -588,15 +586,16 @@ impl CacheDatabase {
         while results.len() < limit
             && let Some(row) = rows.next()?
         {
-            let request = postcard::from_bytes(row.get_ref(2)?.as_blob()?)?;
-            let head = postcard::from_bytes(row.get_ref(3)?.as_blob()?)?;
+            let request = serde_json::from_slice(row.get_ref(2)?.as_blob()?)?;
+            let head = serde_json::from_slice(row.get_ref(3)?.as_blob()?)?;
             let entry = StoredCacheEntry {
                 id: row.get(0)?,
                 request_url: row.get(1)?,
                 request,
                 head,
                 body: CacheBodyId(row.get(4)?),
-                body_length: row.get::<_, i64>(5)?.try_into()?,
+                usage_bytes: row.get::<_, i64>(5)?.try_into()?,
+                body_length: row.get::<_, i64>(6)?.try_into()?,
             };
             if let Some(result) = select(entry)? {
                 results.push(result);
@@ -604,6 +603,99 @@ impl CacheDatabase {
         }
         Ok(results)
     }
+}
+
+fn delete_cache_entries_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    entries: impl IntoIterator<Item = i64>,
+) -> Result<Vec<CacheBodyId>> {
+    let mut delete =
+        tx.prepare_cached("DELETE FROM cache_entries WHERE id = ?1 RETURNING body_id")?;
+    let mut retired = Vec::new();
+    for id in entries {
+        if let Some(body) = delete.query_row([id], |row| row.get(0)).optional()? {
+            retired.push(CacheBodyId(body));
+        }
+    }
+    Ok(retired)
+}
+
+fn create_schema(connection: &Connection) -> Result<()> {
+    connection.execute_batch(SCHEMA)?;
+    connection.execute_batch(ENTRY_SCHEMA)?;
+    connection.execute_batch(ENTRY_TRIGGERS)?;
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct CacheResponseMetadataV1 {
+    response_type: FetchResponseType,
+    url_list: Vec<url::Url>,
+    timing_allow_passed: bool,
+    redirected: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct CacheResponseHeadV1 {
+    metadata: CacheResponseMetadataV1,
+    status: u16,
+    status_text: String,
+    headers: Vec<(String, Vec<u8>)>,
+}
+
+#[derive(serde::Deserialize)]
+struct CacheRequestV1 {
+    method: String,
+    headers: Vec<(String, String)>,
+}
+
+fn migrate_v1(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
+        "DROP TRIGGER cache_entry_attached;
+        DROP TRIGGER cache_entry_detached;
+        DROP INDEX cache_entries_order;
+        DROP INDEX cache_entries_search;
+        ALTER TABLE cache_entries RENAME TO cache_entries_v1;",
+    )?;
+    connection.execute_batch(ENTRY_SCHEMA)?;
+    // Copy entries without attach/detach triggers so their committed body
+    // states and bucket usage remain valid across the schema upgrade.
+    connection.execute_batch("INSERT INTO cache_entries SELECT * FROM cache_entries_v1;")?;
+    {
+        let mut read =
+            connection.prepare("SELECT id, request, response_head FROM cache_entries_v1")?;
+        let mut write = connection
+            .prepare("UPDATE cache_entries SET request = ?2, response_head = ?3 WHERE id = ?1")?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let request: CacheRequestV1 = postcard::from_bytes(row.get_ref(1)?.as_blob()?)?;
+            let request = StorageBucketCachedRequest {
+                method: request.method,
+                headers: request.headers,
+            };
+            let response: CacheResponseHeadV1 = postcard::from_bytes(row.get_ref(2)?.as_blob()?)?;
+            let head = FetchResponseHead {
+                metadata: FetchResponseMetadata {
+                    response_type: response.metadata.response_type,
+                    url_list: response.metadata.url_list,
+                    timing_allow_passed: response.metadata.timing_allow_passed,
+                    redirected: response.metadata.redirected,
+                    ..FetchResponseMetadata::default()
+                },
+                status: response.status,
+                status_text: response.status_text,
+                headers: response.headers,
+            };
+            write.execute(params![
+                row.get::<_, i64>(0)?,
+                serde_json::to_vec(&request)?,
+                serde_json::to_vec(&head)?
+            ])?;
+        }
+    }
+    connection.execute_batch("DROP TABLE cache_entries_v1;")?;
+    connection.execute_batch(ENTRY_TRIGGERS)?;
+    Ok(())
 }
 
 pub(super) fn delete_bucket_caches(
