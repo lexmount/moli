@@ -1685,6 +1685,35 @@ fn svg_svg_element_value_factories_create_typed_objects() {
 }
 
 #[test]
+fn borrowed_svg_fit_to_view_box_getters_use_the_element_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-fit-to-view-box-realm.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector("iframe").contentWindow;
+  const svg = child.document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [member, iface] of [
+    ["viewBox", "SVGAnimatedRect"],
+    ["preserveAspectRatio", "SVGAnimatedPreserveAspectRatio"],
+  ]) {
+    const get = Object.getOwnPropertyDescriptor(SVGSVGElement.prototype, member).get;
+    const value = get.call(svg);
+    if (Object.getPrototypeOf(value) !== child[iface].prototype ||
+        value !== svg[member]) return member;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("borrowed viewBox accessors should evaluate");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_fit_to_view_box_attributes_are_live_and_reflected() {
     let mut vm = new_parsed_test_vm(
         "https://svg-fit-to-view-box.test/",
