@@ -716,6 +716,7 @@ fn migrate_cache_tables(connection: &Connection, postcard_entries: bool) -> Resu
             let request = StorageBucketCachedRequest {
                 method: request.method,
                 headers: request.headers,
+                metadata: Default::default(),
             };
             let response: CacheResponseHeadV1 = postcard::from_bytes(row.get_ref(2)?.as_blob()?)?;
             let head = FetchResponseHead {
@@ -806,6 +807,7 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
             let id = db.cache_open(bucket, "images")?;
             check(&db.connection, normal)?;
             let request = StorageBucketCachedRequest {
+                metadata: Default::default(),
                 method: "GET".into(),
                 headers: Vec::new(),
             };

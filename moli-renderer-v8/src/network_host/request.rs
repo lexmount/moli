@@ -9,7 +9,8 @@ use super::headers::{
 use super::*;
 
 pub(crate) use self::bindings::{
-    build_cached_request_object, build_service_worker_request_object, request_constructor_callback,
+    build_cached_request_object, build_service_worker_request_object, cached_request_from_native,
+    request_constructor_callback,
 };
 pub(crate) use self::error::{FetchArgumentError, RequestUrlError};
 pub(crate) use self::init::convert_fetch_arguments;

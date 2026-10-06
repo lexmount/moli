@@ -223,6 +223,7 @@ fn start<'s>(
         let (snapshot, _) = crate::network_host::RequestInfo::Native(request)
             .materialize(scope)
             .expect("intrinsic Request has readable native slots");
+        let stored_request = crate::network_host::cached_request_from_native(scope, request);
         let mut signals = vec![cancel];
         if let Some(signal) = snapshot.signal {
             signals.push(v8::Local::new(scope, signal));
@@ -242,8 +243,7 @@ fn start<'s>(
         batch_state(scope, batch).borrow_mut().entries.push(Entry {
             request: CacheRequestInfo {
                 url: snapshot.url.as_str().to_owned(),
-                method: snapshot.method,
-                headers: snapshot.headers,
+                request: stored_request,
             },
             head: None,
             response: None,
@@ -456,10 +456,7 @@ fn complete_entry<'s>(
                 let response = entry.response.expect("completed Cache batch response");
                 StorageBucketCachePut {
                     request_url: entry.request.url,
-                    request: StorageBucketCachedRequest {
-                        method: entry.request.method,
-                        headers: entry.request.headers,
-                    },
+                    request: entry.request.request,
                     response,
                     usage_bytes: 0,
                 }
