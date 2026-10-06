@@ -21,6 +21,7 @@ pub(crate) struct ResourceLoadOutcome {
 pub(crate) enum ResourceResponseSource {
     #[default]
     Network,
+    Local(Option<crate::types::AsyncSubresourceFetchResponseFilter>),
     ServiceWorker {
         filter: Option<crate::types::AsyncSubresourceFetchResponseFilter>,
         response_url: Option<url::Url>,
@@ -31,7 +32,7 @@ impl ResourceResponseSource {
     pub(crate) fn filter(&self) -> Option<&crate::types::AsyncSubresourceFetchResponseFilter> {
         match self {
             Self::Network => None,
-            Self::ServiceWorker { filter, .. } => filter.as_ref(),
+            Self::Local(filter) | Self::ServiceWorker { filter, .. } => filter.as_ref(),
         }
     }
 
@@ -40,7 +41,7 @@ impl ResourceResponseSource {
     ) -> Option<crate::types::AsyncSubresourceFetchResponseFilter> {
         match self {
             Self::Network => None,
-            Self::ServiceWorker { filter, .. } => filter.take(),
+            Self::Local(filter) | Self::ServiceWorker { filter, .. } => filter.take(),
         }
     }
 }
