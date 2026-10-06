@@ -378,7 +378,7 @@ fn external_script_source_load_outcome_from_resource(
         .map(crate::protocol_types::NavigationResponse::from)
         .map_err(|error| format!("failed to fetch script `{}`: {error}", script.url));
     let mut outcome = match response.source {
-        crate::network::ResourceResponseSource::Network => {
+        crate::network::ResourceResponseSource::Network | crate::network::ResourceResponseSource::Local(_) => {
             external_script_source_load_outcome_from_result(
                 script,
                 request_origin,
