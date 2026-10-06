@@ -2663,6 +2663,7 @@ mod window_restricted_accessors;
 mod window_scroll_methods;
 mod window_sync_method_receivers;
 
+mod dom_token_list_utf16;
 mod rectangle_receivers;
 mod svg_legacy_rectangle_contracts;
 mod svg_transform_lists;

@@ -1,12 +1,11 @@
 use super::{
     identity::class_list_runtime_handle_and_kind_from_object,
     tokens::{indexed_tokens, token_list_attribute_name},
-    *,
 };
 
-pub(super) fn class_list_length_getter_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+pub(super) fn class_list_length_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle, kind)) =
@@ -21,7 +20,7 @@ pub(super) fn class_list_length_getter_callback(
 
 pub(super) fn class_list_value_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle, kind)) =
