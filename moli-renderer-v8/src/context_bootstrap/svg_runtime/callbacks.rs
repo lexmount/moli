@@ -2979,9 +2979,6 @@ pub(super) fn svg_transform_list_length_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_receiver(scope, args.this(), "SVGTransformList", "length getter") {
-        return;
-    }
     let length = svg_transform_list_items(scope, args.this()).length();
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
 }
