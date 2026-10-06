@@ -31,6 +31,7 @@ use crate::util::{get_private_value, set_private_value};
 use crate::webidl;
 
 mod bucket_maintenance;
+mod cache_add;
 mod cache_runtime;
 pub(in crate::context_bootstrap) use cache_runtime::settle_cache_storage_result;
 use cache_runtime::{
@@ -112,6 +113,10 @@ struct StorageBucketCacheObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Cache, enumerable)]
 struct CachePrototypeDeclaration {
+    #[webapi(returns_promise, method, callback = cache_add::add_callback, length = 1)]
+    add: (),
+    #[webapi(returns_promise, method = "addAll", callback = cache_add::add_all_callback, length = 1)]
+    add_all: (),
     #[webapi(returns_promise, method, callback = storage_bucket_cache_put_callback, length = 2)]
     put: (),
     #[webapi(returns_promise, method, callback = storage_bucket_cache_match_callback, length = 1)]

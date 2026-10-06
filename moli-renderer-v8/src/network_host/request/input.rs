@@ -155,7 +155,7 @@ impl RequestInputUrl {
 }
 
 impl<'s> RequestInfo<'s> {
-    pub(in crate::network_host) fn materialize(
+    pub(crate) fn materialize(
         self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Result<(RequestInputSnapshot, Option<v8::Local<'s, v8::Object>>), webidl::WebIdlError>
