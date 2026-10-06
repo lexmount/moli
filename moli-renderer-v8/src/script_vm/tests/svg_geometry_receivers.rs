@@ -7,7 +7,7 @@ fn svg_element_members_validate_native_receivers_before_argument_conversion() {
         .unwrap();
     vm.eval(include_str!("svg_element_receivers.js")).unwrap();
     assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "10638");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "10812");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
             .unwrap(),
