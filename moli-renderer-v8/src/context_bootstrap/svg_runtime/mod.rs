@@ -47,6 +47,7 @@ mod bindings;
 mod builders;
 mod callbacks;
 mod coordinates;
+mod cors;
 mod filters;
 mod geometry;
 mod number_list_attributes;

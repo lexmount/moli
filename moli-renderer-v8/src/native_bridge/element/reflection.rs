@@ -1277,7 +1277,7 @@ pub(in crate::native_bridge) fn set_reflected_attribute(
     });
 }
 
-pub(super) fn set_reflected_attribute_utf16(
+pub(crate) fn set_reflected_attribute_utf16(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut super::super::PageScriptHost,
     handle: DomHandle,
@@ -1300,7 +1300,7 @@ pub(super) fn set_reflected_attribute_utf16(
     });
 }
 
-pub(super) fn remove_reflected_attribute(
+pub(crate) fn remove_reflected_attribute(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut super::super::PageScriptHost,
     handle: DomHandle,
