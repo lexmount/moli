@@ -293,6 +293,7 @@ pub(super) enum DomStringReflection {
     MathMlAnchorRel,
     MathMlAnchorHreflang,
     MathMlAnchorType,
+    SvgMarkerOrient,
     SvgAnchorDownload,
     SvgAnchorRel,
     SvgAnchorHreflang,
@@ -305,7 +306,6 @@ pub(super) enum DomStringReflection {
 
     FormTarget,
 
-    SvgMarkerOrient,
     Count,
 }
 
@@ -983,6 +983,10 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
             DomStringReflectionDescriptor::new("MathMLAnchorElement", "type", "type"),
         ),
         (
+            DomStringReflection::SvgMarkerOrient,
+            DomStringReflectionDescriptor::new("SVGMarkerElement", "orient", "orient"),
+        ),
+        (
             DomStringReflection::SvgAnchorDownload,
             DomStringReflectionDescriptor::new("SVGAElement", "download", "download"),
         ),
@@ -1038,10 +1042,6 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
                 "target",
             ),
         ),
-        (
-            DomStringReflection::SvgMarkerOrient,
-            DomStringReflectionDescriptor::new("SVGMarkerElement", "orient", "orient"),
-        ),
     ];
 
 const _: () = {
@@ -1078,9 +1078,9 @@ pub(super) enum UsvStringReflection {
     ModCite,
     ObjectCodeBase,
     ObjectData,
-    SvgAnchorPing,
     QuoteCite,
     SourceSrcset,
+    SvgAnchorPing,
     Count,
 }
 
@@ -1122,16 +1122,16 @@ const USV_STRING_REFLECTION_DESCRIPTORS: &[(UsvStringReflection, ReflectedAttrib
         ReflectedAttributeDescriptor::new("HTMLObjectElement", "data", "data"),
     ),
     (
-        UsvStringReflection::SvgAnchorPing,
-        ReflectedAttributeDescriptor::new("SVGAElement", "ping", "ping"),
-    ),
-    (
         UsvStringReflection::QuoteCite,
         ReflectedAttributeDescriptor::new("HTMLQuoteElement", "cite", "cite"),
     ),
     (
         UsvStringReflection::SourceSrcset,
         ReflectedAttributeDescriptor::new("HTMLSourceElement", "srcset", "srcset"),
+    ),
+    (
+        UsvStringReflection::SvgAnchorPing,
+        ReflectedAttributeDescriptor::new("SVGAElement", "ping", "ping"),
     ),
 ];
 
@@ -1656,6 +1656,10 @@ pub(super) fn element_reflection_receiver_or_throw<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut super::super::PageScriptHost, DomHandle)> {
+    let Some(object) = moli_webapi_declare::web_api_object_target(scope, object) else {
+        webidl::throw_type_error(scope, "Illegal invocation");
+        return None;
+    };
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
     else {
         webidl::throw_type_error(scope, "Illegal invocation");
