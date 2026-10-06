@@ -52,6 +52,7 @@ mod geometry;
 mod number_list_attributes;
 mod rect;
 mod redraw;
+mod tree;
 
 pub(crate) use number_list_attributes::{
     NumberListAttributeProjection, apply_number_list_attribute_projections,
