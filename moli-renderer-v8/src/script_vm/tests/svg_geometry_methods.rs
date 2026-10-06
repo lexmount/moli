@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn path_distance_queries_refresh_after_data_edits_without_mutating_previous_points() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-path-distance-edit.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M0 0 L3 4 L6 4');
+  const first = path.getPointAtLength(6);
+  path.setAttribute('d', 'M0 0 L0 20');
+  const second = path.getPointAtLength(6);
+  const near = (a, b) => Math.abs(a - b) < 1e-5;
+  return [
+    near(first.x, 4), near(first.y, 4), near(second.x, 0), near(second.y, 6),
+    near(path.getTotalLength(), 20), first !== second,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("refresh SVG distance queries after path data changes");
+    assert_eq!(result, "true|true|true|true|true|true");
+}
+
+#[test]
+fn svg_distance_queries_distinguish_empty_paths_from_zero_length_geometry() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-empty-paths.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("svg_geometry_path_states.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__svgGeometryResults.complete").unwrap(), "true");
+    assert_eq!(vm.eval("__svgGeometryResults.total").unwrap(), "3616");
+    assert_eq!(
+        vm.eval("JSON.stringify(__svgGeometryResults.checks.filter(row => !row.passed))")
+            .unwrap(),
+        "[]",
+    );
+}
+
+#[test]
 fn svg_geometry_methods_validate_native_receivers_before_conversion() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-geometry-methods.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
@@ -92,45 +135,37 @@ fn svg_geometry_methods_use_registered_proxy_geometry_without_author_traps() {
 }
 
 #[test]
-fn path_distance_queries_refresh_after_data_edits_without_mutating_previous_points() {
-    let mut vm = new_parsed_test_vm(
-        "https://svg-path-distance-edit.test/base.html",
-        "<!doctype html><body>",
-    );
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', 'M0 0 L3 4 L6 4');
-  const first = path.getPointAtLength(6);
-  path.setAttribute('d', 'M0 0 L0 20');
-  const second = path.getPointAtLength(6);
-  const near = (a, b) => Math.abs(a - b) < 1e-5;
-  return [
-    near(first.x, 4), near(first.y, 4), near(second.x, 0), near(second.y, 6),
-    near(path.getTotalLength(), 20), first !== second,
-  ].join('|');
-})()
-"#,
-        )
-        .expect("refresh SVG distance queries after path data changes");
-    assert_eq!(result, "true|true|true|true|true|true");
-}
-
-#[test]
-fn svg_distance_queries_distinguish_empty_paths_from_zero_length_geometry() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://svg-empty-paths.test/");
-    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
-        .unwrap();
-    vm.eval(include_str!("svg_geometry_path_states.js"))
-        .unwrap();
-    assert_eq!(vm.eval("__svgGeometryResults.complete").unwrap(), "true");
-    assert_eq!(vm.eval("__svgGeometryResults.total").unwrap(), "3616");
+fn svg_geometric_fill_uses_the_cascade_and_ignores_visual_paint() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-geometric-fill.test/");
     assert_eq!(
-        vm.eval("JSON.stringify(__svgGeometryResults.checks.filter(row => !row.passed))")
-            .unwrap(),
-        "[]",
+        vm.eval(
+            r#"(() => {
+            document.body.innerHTML = '<style>.rings {fill-rule: evenodd}</style>' +
+              '<svg xmlns="http://www.w3.org/2000/svg"><path class="rings" fill="none" ' +
+              'd="M0 0H10V10H0Z M2 2H8V8H2Z"/></svg>';
+            const path = document.querySelector('path');
+            const center = {x: 5, y: 5};
+            if (path.isPointInFill(center) || !path.isPointInFill({x: 2, y: 5})) throw Error('CSS evenodd');
+            path.style.fillRule = 'nonzero';
+            if (!path.isPointInFill(center)) throw Error('inline rule overrides stylesheet');
+            path.removeAttribute('class'); path.style.fillRule = '';
+            path.parentNode.setAttribute('fill-rule', 'evenodd');
+            if (path.isPointInFill(center)) throw Error('inherited rule');
+            path.setAttribute('fill-rule', 'nonzero');
+            for (const fill of ['none', 'transparent', 'red']) {
+                path.setAttribute('fill', fill);
+                if (!path.isPointInFill(center)) throw Error('paint affected geometry');
+            }
+            for (const value of [NaN, Infinity, -Infinity]) {
+                if (path.isPointInFill({x: value, y: 5}) || path.isPointInFill({x: 5, y: value})) {
+                    throw Error('nonfinite coordinate');
+                }
+            }
+            return true;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
     );
 }
 
