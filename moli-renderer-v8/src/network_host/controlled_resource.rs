@@ -572,7 +572,15 @@ impl ControlledResourceLoad {
                     .map_err(|error| error.to_string())?,
                 );
             }
-            self.response_source = crate::network::ResourceResponseSource::Network;
+            self.response_source = if self
+                .blob_url_entry
+                .as_ref()
+                .is_some_and(|entry| entry.is_authorized_fetch(&self.request.url))
+            {
+                crate::network::ResourceResponseSource::Local(Some(crate::types::FetchResponseType::Basic.into()))
+            } else {
+                crate::network::ResourceResponseSource::Network
+            };
             if synthetic.is_none()
                 && let Some(source) = self.service_worker.clone()
                 && let Some(response) = self.fetch_service_worker_hop(source).await?
