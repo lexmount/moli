@@ -51,16 +51,21 @@ pub(super) fn class_list_value_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) = property_dom_string_value(scope, args.get(0), "DOMTokenList", "value") else {
+    let Some(units) = super::super::reflection::property_dom_string_utf16_value(
+        scope,
+        args.get(0),
+        "DOMTokenList",
+        "value",
+    ) else {
         rv.set_undefined();
         return;
     };
-    set_reflected_attribute(
+    super::super::reflection::set_reflected_attribute_utf16(
         scope,
         runtime_ptr,
         handle,
         token_list_attribute_name(kind),
-        &value,
+        units,
     );
     rv.set_undefined();
 }
