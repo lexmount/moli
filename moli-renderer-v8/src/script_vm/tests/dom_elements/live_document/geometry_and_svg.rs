@@ -415,7 +415,7 @@ fn writable_svg_lists_clone_detached_animated_items() {
 }
 
 #[test]
-fn svg_point_lists_reject_regular_dom_points_before_mutation() {
+fn svg_point_lists_accept_dom_points_and_reject_non_point_receivers() {
     let mut vm = new_storage_html_test_vm("https://svg-point-list-brand.test/");
     let result = vm
         .eval(
@@ -424,13 +424,16 @@ fn svg_point_lists_reject_regular_dom_points_before_mutation() {
           const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
           polygon.setAttribute('points', '3 4');
           const points = polygon.points;
-          for (const point of [new DOMPoint(1, 2), new DOMPoint(NaN, 2)]) {
+          for (const point of [new DOMPointReadOnly(1, 2), Object.create(DOMPoint.prototype)]) {
             try { points.appendItem(point); return 'accepted'; }
             catch (e) { if (!(e instanceof TypeError)) throw e; }
             if (points.length !== 1 || points[0].x !== 3 || points[0].y !== 4 || polygon.getAttribute('points') !== '3 4')
               return 'mutated';
           }
-          return 'ok';
+          const point = new DOMPoint(1, 2);
+          if (points.appendItem(point) !== point || points[1] !== point) return 'identity';
+          point.x = 5;
+          return polygon.getAttribute('points') === '3 4 5 2' ? 'ok' : 'reflection';
         })()
     "#,
         )
@@ -3467,7 +3470,7 @@ fn svg_lengths_preserve_specified_units_and_resolve_live_context() {
                 if (!condition) throw new Error(message);
               };
               const close = (actual, expected, tolerance = 1e-6) =>
-                Math.abs(actual - expected) <= tolerance;
+                Math.abs(actual - Math.fround(expected)) <= tolerance;
               const svg = document.getElementById("svg");
 
               const standalone = svg.createSVGLength();

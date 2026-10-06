@@ -772,6 +772,7 @@ pub fn dom_point_init_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> DomPointInit {
+    embedding::sync_point(scope, object);
     DomPointInit {
         x: dom_point_slot(scope, object, DOM_POINT_X_SLOT, 0.0),
         y: dom_point_slot(scope, object, DOM_POINT_Y_SLOT, 0.0),
@@ -796,6 +797,7 @@ pub(crate) fn dom_point_clone_data_from_instance<'s>(
         return None;
     }
     let object = instance.target();
+    embedding::sync_point(scope, object);
     let mutable = instance.implements(scope, web_api_interfaces::DOMPoint::DESCRIPTOR);
     Some((
         mutable,
@@ -817,14 +819,7 @@ pub fn build_svg_point_object_with_values<'s>(
     x: f64,
     y: f64,
 ) -> v8::Local<'s, v8::Object> {
-    build_svg_point_object_with_coordinates(scope, [x, y, 0.0, 1.0])
-}
-
-pub fn build_svg_point_object_with_coordinates<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    [x, y, z, w]: [f64; 4],
-) -> v8::Local<'s, v8::Object> {
-    let object = build_dom_point_object(scope, x, y, z, w);
+    let object = build_dom_point_object(scope, x, y, 0.0, 1.0);
     let restricted = v8::Boolean::new(scope, true);
     set_private_value(
         scope,
@@ -848,6 +843,16 @@ pub fn svg_point_is_read_only<'s>(
     point: v8::Local<'s, v8::Object>,
 ) -> bool {
     get_private_value(scope, point, DOM_POINT_READ_ONLY_SLOT).is_some_and(|value| value.is_true())
+}
+
+pub fn set_dom_point_coordinates<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    point: v8::Local<'s, v8::Object>,
+    coordinates: [f64; 4],
+) {
+    for (slot, value) in DOM_POINT_ATTRIBUTE_SLOTS.iter().copied().zip(coordinates) {
+        set_private_value(scope, point, slot, v8::Number::new(scope, value).into());
+    }
 }
 
 pub fn set_svg_point_read_only<'s>(
@@ -967,6 +972,7 @@ fn dom_point_getter_callback<'s>(
         return;
     };
     let point = instance.target();
+    embedding::sync_point(scope, point);
     rv.set(get_private_value(scope, point, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
@@ -982,7 +988,16 @@ fn dom_point_setter_callback<'s>(
         return;
     };
     let point = instance.target();
-
+    if get_private_value(scope, point, DOM_POINT_READ_ONLY_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+    {
+        embedding::throw_dom_exception_value(
+            scope,
+            "The SVG point is read-only.",
+            "NoModificationAllowedError",
+        );
+        return;
+    }
     let context = webidl::Context::member("DOMPoint", slot);
     let value = if is_svg_point(scope, point) {
         match webidl::convert::<webidl::Double>(scope, args.get(0), context) {
@@ -998,6 +1013,7 @@ fn dom_point_setter_callback<'s>(
         };
         value
     };
+    embedding::sync_point(scope, point);
     if svg_point_is_read_only(scope, point) {
         embedding::throw_dom_exception_value(
             scope,
@@ -1334,6 +1350,7 @@ fn dom_point_to_json_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let this = instance.target();
+    embedding::sync_point(scope, this);
     let point = dom_point_init_from_object(scope, this);
     let Some(object) = point.to_js_snapshot(scope, SnapshotPrototype::Ordinary) else {
         return;

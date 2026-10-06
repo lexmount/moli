@@ -2323,7 +2323,7 @@ fn svg_value_list_kind<'s>(
         Some(SvgListKind::Number)
     } else if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
         Some(SvgListKind::Transform)
-    } else if get_private_value(scope, list, SVG_POINT_LIST_ITEMS_SLOT).is_some() {
+    } else if web_api_interfaces::SVGPointList::is_instance(scope, list) {
         Some(SvgListKind::Point)
     } else {
         None
