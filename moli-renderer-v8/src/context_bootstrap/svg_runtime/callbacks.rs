@@ -219,6 +219,10 @@ pub(super) fn svg_fit_to_view_box_getter<'s>(
     if !require_svg_fit_to_view_box_receiver(scope, owner, member) {
         return;
     }
+    let Some(context) = owner.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let (slot, value) = match member {
         "viewBox" => {
             let slot = SVG_FIT_VIEW_BOX_SLOT;
