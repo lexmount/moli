@@ -109,7 +109,7 @@ pub(crate) use self::event_source::{
     update_event_source_stream_state,
 };
 pub(crate) use self::fetch::{
-    validate_fetch_response_integrity, validate_no_cors_http_redirect_mode,
+    fetch_native_request, validate_fetch_response_integrity, validate_no_cors_http_redirect_mode,
 };
 pub(crate) use self::fetch_surface::set_response_slot_string;
 pub(in crate::network_host) use self::fetch_surface::{
@@ -191,8 +191,8 @@ pub(crate) use self::response::{
     build_navigation_preload_response_object_from_stream_with_metadata,
     cors_preflight_request_headers, fetch_response_needs_orb_body_validation,
     filter_cors_exposed_response_headers, is_cors_policy_failure_message,
-    materialize_cache_response_object_head, materialize_response_object_body_with_chunk_sink,
-    materialize_response_object_head,
+    materialize_cache_response_object_head, materialize_response_object_body_preserving_error,
+    materialize_response_object_body_with_chunk_sink, materialize_response_object_head,
     materialize_response_object_head_for_service_worker_respond_with,
     materialized_body_bytes_from_value, network_response_filter, response_constructor_callback,
     response_has_null_body, validate_cors_preflight_response, validate_cors_response_chain,

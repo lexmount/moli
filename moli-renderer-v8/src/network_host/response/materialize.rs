@@ -524,6 +524,50 @@ pub(crate) fn materialize_response_object_head_for_service_worker_respond_with<'
     Ok((head, response))
 }
 
+/// Cache's ReadAllBytes rejection preserves the stream's original reason.
+/// In particular an AbortError or author sentinel must not be stringified.
+pub(crate) fn materialize_response_object_body_preserving_error<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    response: v8::Local<'s, v8::Object>,
+    context: &str,
+) -> Result<MaterializedResponseBody<'s>, v8::Local<'s, v8::Value>> {
+    if response_metadata(scope, response)
+        .is_some_and(|metadata| metadata.response_type == FetchResponseFilter::Error)
+    {
+        return Ok(MaterializedResponseBody::Ready(Vec::new()));
+    }
+    if body_stream_object(scope, response).is_none()
+        && crate::network_host::body_source::filtered_response_internal_body_source_from_object(
+            scope, response,
+        )
+        .is_none()
+    {
+        return Ok(MaterializedResponseBody::Ready(Vec::new()));
+    }
+    set_response_slot_bool(scope, response, RESPONSE_BODY_USED_SLOT, true);
+    let consumption = consume_filtered_response_internal_body_value_from_object(
+        scope,
+        response,
+        NetworkBodyConsumptionKind::Bytes,
+    )
+    .unwrap_or_else(|| {
+        consume_network_body_value_from_object(scope, response, NetworkBodyConsumptionKind::Bytes)
+    });
+    Ok(match consumption {
+        NetworkBodyConsumption::Ready(value) => {
+            match materialized_body_bytes_from_value(scope, value) {
+                Ok(bytes) => MaterializedResponseBody::Ready(bytes),
+                Err(error) => MaterializedResponseBody::Failure(format!("{context} {error}")),
+            }
+        }
+        NetworkBodyConsumption::Rejected(error) => return Err(error),
+        NetworkBodyConsumption::Pending(promise) => MaterializedResponseBody::Pending(promise),
+        NetworkBodyConsumption::Failed => MaterializedResponseBody::Failure(format!(
+            "{context} requires a materialized Response body."
+        )),
+    })
+}
+
 pub(crate) fn materialize_response_object_body_with_chunk_sink<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     response: v8::Local<'s, v8::Object>,
