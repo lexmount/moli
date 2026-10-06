@@ -2044,14 +2044,6 @@ pub(super) fn svg_animated_transform_list_getter<'s>(
         rv.set_undefined();
         return;
     };
-    if !require_svg_receiver(
-        scope,
-        args.this(),
-        "SVGAnimatedTransformList",
-        &format!("{name} getter"),
-    ) {
-        return;
-    }
     let slot = match name {
         "baseVal" => SVG_ANIMATED_TRANSFORM_LIST_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_TRANSFORM_LIST_ANIM_VAL_SLOT,
@@ -2060,9 +2052,10 @@ pub(super) fn svg_animated_transform_list_getter<'s>(
             return;
         }
     };
-    rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
-    );
+    let Some(animated) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
+        return;
+    };
+    rv.set(get_private_value(scope, animated, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 pub(super) fn svg_string_list_length_getter<'s>(
