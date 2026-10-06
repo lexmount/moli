@@ -2587,6 +2587,7 @@ mod native_request_url_provenance;
 mod window_promise_method_receivers;
 mod window_sync_method_receivers;
 
+mod rectangle_receivers;
 mod svg_legacy_rectangle_contracts;
 
 mod indexed_db_prototype_handlers;
