@@ -2390,13 +2390,15 @@ fn svg_marker_orient_reflects_the_current_content_attribute() {
             const setByAttribute = marker.orient;
             marker.orient = "auto";
             const setByProperty = marker.getAttribute("orient");
+            marker.orient = "90deg";
+            const nativeAngle = marker.orientAngle.baseVal.value;
             marker.removeAttribute("orient");
-            return JSON.stringify([initial, setByAttribute, setByProperty, marker.orient]);
+            return JSON.stringify([initial, setByAttribute, setByProperty, marker.orient, nativeAngle]);
         })();
         "#,
         )
         .unwrap();
-    assert_eq!(observed, r#"["","45deg","auto",""]"#);
+    assert_eq!(observed, r#"["","45deg","auto","",90]"#);
 }
 
 #[test]
