@@ -7,6 +7,7 @@ mod length;
 mod markers;
 mod matrix;
 mod path;
+mod timing;
 mod transform;
 
 pub use attributes::{
@@ -30,9 +31,14 @@ pub use length::{
 pub use markers::{SvgMarkerVertex, SvgMarkerVertexKind, marker_vertices};
 pub use matrix::{SvgMatrixComponents, serialize_number};
 pub use path::{
-    SvgPath, SvgPathCommand, SvgPathSegment, parse_path_data, parse_path_segments, svg_path_from_commands,
+    SvgPath, SvgPathCommand, SvgPathSegment, parse_path_data, parse_path_segments,
+    svg_path_from_commands,
 };
 pub use svgtypes::{Align as SvgAlign, AspectRatio as SvgAspectRatio};
+pub use timing::{
+    SvgAnimationInstanceTimes, SvgAnimationInterval, SvgAnimationRestart, SvgAnimationTiming,
+    SvgPresentationClock, parse_clock_value,
+};
 pub use transform::{
     SvgTransform, SvgTransformKind, consolidate_transform_matrices, parse_transform_attribute,
     serialize_transform_list,
