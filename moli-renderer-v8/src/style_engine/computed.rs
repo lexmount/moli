@@ -276,6 +276,16 @@ impl StyloComputedStyleSnapshot {
         .any(|style| has_animation_style(style))
     }
 
+    pub(crate) fn with_svg_path(
+        mut self,
+        path: style::values::specified::svg_path::SVGPathData,
+    ) -> Self {
+        ServoArc::make_mut(&mut self.primary)
+            .mutate_svg()
+            .set_d(style::values::computed::DProperty::Path(path));
+        self
+    }
+
     pub(crate) fn from_primary(primary: ServoArc<ComputedValues>) -> Self {
         Self {
             primary,
