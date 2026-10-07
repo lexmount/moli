@@ -1146,9 +1146,6 @@ pub(crate) fn canvas_context_fill_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "fill") {
-        return;
-    }
     let (path, fill_rule) = if args.length() >= 2 || path_2d_object(scope, args.get(0)).is_some() {
         let Some(parsed) = webidl::parse_args::<CanvasFillPathArgs>(scope, &args) else {
             return;
@@ -1201,9 +1198,6 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "stroke") {
-        return;
-    }
     let path = if args.length() > 0 {
         let Some(parsed) = webidl::parse_args::<CanvasStrokePathArgs>(scope, &args) else {
             return;
