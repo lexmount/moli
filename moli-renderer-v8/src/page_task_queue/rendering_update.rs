@@ -43,6 +43,7 @@ impl RendererPageRenderingUpdateTaskId {
 pub(crate) enum RendererPageRenderingUpdateTaskKind {
     EnvironmentChange,
     IntersectionObserverDelivery,
+    SvgAnimationEvents,
     FrameLifecycle,
 }
 

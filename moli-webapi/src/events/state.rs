@@ -110,7 +110,8 @@ pub struct EventState<'s> {
 impl<'s> EventState<'s> {
     pub fn new(scope: &mut v8::PinScope<'s, '_>, event: v8::Local<'_, v8::Object>) -> Self {
         let event = v8::Local::new(scope, event);
-        let backing = EventBacking::get_object(scope, event).unwrap_or(event);
+        let target = moli_webapi_declare::web_api_object_target(scope, event).unwrap_or(event);
+        let backing = EventBacking::get_object(scope, target).unwrap_or(target);
         Self { event, backing }
     }
 
