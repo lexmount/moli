@@ -2393,6 +2393,7 @@ mod svg_length_native_receivers;
 mod gamepad_interfaces;
 
 mod document_create_event;
+mod document_import_adopt_webidl;
 mod dom_conformance;
 mod dom_elements;
 mod dom_exception_proxy_identity;
