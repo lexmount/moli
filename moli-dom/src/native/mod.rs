@@ -13,6 +13,7 @@ mod scripts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod serialization_probe;
 mod string_value;
+mod svg_user_transform;
 
 use std::sync::Arc;
 
@@ -22,7 +23,7 @@ pub use document::{
     DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
 };
 pub use element::{
-    Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile,
+    Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgUserTransform,
     html_element_interface_name, svg_element_interface_name,
 };
 use host::StylesheetCandidateRegistries;
