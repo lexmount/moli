@@ -1637,6 +1637,7 @@ mod geometry_point_transform;
 mod global_shape;
 mod network;
 mod onerror;
+mod performance_observer_contract;
 mod postmessage;
 mod stream_clone_failures;
 mod canvas_transfer_to_image_bitmap;
