@@ -766,7 +766,7 @@ fn style_computation_context_for_document_snapshot(
     handle: DomHandle,
 ) -> Option<DocumentSnapshotStyleComputation> {
     document_snapshot_style_context(host, handle, |handle| {
-        computed_style_target_is_in_flat_tree(host, handle)
+        computed_style_target_is_in_document_flat_tree(host, handle, host.document_handle())
     })
 }
 
@@ -862,10 +862,6 @@ fn iframe_handle_viewport_with_depth(
                 .with_device_pixel_ratio(parent_viewport.device_pixel_ratio)
         }),
     )
-}
-
-fn computed_style_target_is_in_flat_tree(host: &PageScriptHost, handle: DomHandle) -> bool {
-    computed_style_target_is_in_document_flat_tree(host, handle, host.document_handle())
 }
 
 fn computed_style_target_is_in_document_flat_tree(
