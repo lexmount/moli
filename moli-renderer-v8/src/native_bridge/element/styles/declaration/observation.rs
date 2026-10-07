@@ -581,6 +581,15 @@ impl<'a> StyleObservation<'a> {
         let observation_inputs = self.observation_inputs(source_document, read_document);
         let context = observation_inputs.context();
         let stylo_style = observation_inputs.style_snapshot(handle);
+        let stylo_style = stylo_style.map(|style| {
+            match self
+                .runtime
+                .sampled_svg_path(handle, &style.computed_values().clone_d())
+            {
+                Some(path) => style.with_svg_path(path),
+                None => style,
+            }
+        });
         let mut read = ComputedStyleRead {
             runtime: self.runtime,
             handle,

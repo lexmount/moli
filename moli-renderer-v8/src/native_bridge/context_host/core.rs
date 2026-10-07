@@ -600,6 +600,7 @@ impl PageScriptHost {
             rendering: Box::default(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
             animation_service: crate::native_bridge::animation::state::AnimationService::default(),
+            svg_smil: RefCell::new(super::svg_smil::SvgSmilState::default()),
             scroll_observable_effect_batch:
                 super::interaction_batch::ScrollObservableEffectBatchState::default(),
             view_transition_updates:
