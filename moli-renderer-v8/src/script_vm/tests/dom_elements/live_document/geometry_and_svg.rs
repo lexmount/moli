@@ -2509,3 +2509,29 @@ fn svg_filter_enumerations_accept_registered_native_proxies_for_values_and_eleme
         "true"
     );
 }
+
+#[test]
+fn svg_legacy_redraw_methods_convert_arguments_and_leave_the_dom_unchanged() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-redraw.test/",
+        "<html><body><svg></svg></body></html>",
+    );
+    let value = vm
+        .eval(
+            r#"
+(() => {
+  const svg = document.querySelector('svg');
+  let conversions = 0;
+  const handleArg = { valueOf() { ++conversions; return 2; } };
+  const saved = svg.outerHTML;
+  const handle = svg.suspendRedraw(handleArg);
+  svg.unsuspendRedraw(handleArg);
+  svg.unsuspendRedrawAll();
+  svg.forceRedraw();
+  return [handle, conversions, svg.outerHTML === saved].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(value, "1|2|true");
+}
