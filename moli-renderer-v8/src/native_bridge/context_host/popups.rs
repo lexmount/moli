@@ -809,16 +809,12 @@ impl PageScriptHost {
         crate::web_api_interfaces::Window::DESCRIPTOR
             .initialize(scope, window)
             .ok()?;
-        if let Some(dom_exception) = global_constructor_object(scope, "DOMException") {
-            // Lightweight popups share the opener's V8 realm, so their
-            // synthetic Window shell must expose the same realm constructor
-            // used by DOM exceptions thrown from popup-owned callbacks.
-            define_non_enumerable_static_property(
-                scope,
-                window,
-                "DOMException",
-                dom_exception.into(),
-            );
+        // A lightweight popup shares the opener's V8 realm and exposes the
+        // constructors used by its native callbacks and style declarations.
+        for name in ["DOMException", "CSSStyleDeclaration", "CSSStyleProperties"] {
+            if let Some(constructor) = global_constructor_object(scope, name) {
+                define_non_enumerable_static_property(scope, window, name, constructor.into());
+            }
         }
         let popup_id_private_value = v8::BigInt::new_from_u64(scope, popup_id);
         set_private_value(
