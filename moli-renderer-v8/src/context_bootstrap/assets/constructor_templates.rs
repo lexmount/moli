@@ -2,7 +2,7 @@ use super::super::constructors::*;
 use super::super::{
     animation_runtime::{animation_constructor_callback, keyframe_effect_constructor_callback},
     broadcast_channel::broadcast_channel_constructor_callback,
-    canvas::{offscreen_canvas_constructor_callback, path_2d_constructor_callback},
+    canvas::{offscreen_canvas_constructor_callback, path2d_constructor_callback},
     close_watchers::close_watcher_constructor_callback,
     css_fontface_runtime::font_face_constructor_callback,
     css_runtime::{
@@ -547,20 +547,20 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             let _ = instance.set_internal_field_count(1);
             template
         }
-        ConstructorKind::Path2D => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::Path2D,
-                path_2d_constructor_callback
-            ))
-            .length(0)
-            .build(scope)
-        }
         ConstructorKind::OffscreenCanvas => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::OffscreenCanvas,
                 offscreen_canvas_constructor_callback
             ))
             .length(2)
+            .build(scope)
+        }
+        ConstructorKind::Path2D => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::Path2D,
+                path2d_constructor_callback
+            ))
+            .length(0)
             .build(scope)
         }
         ConstructorKind::File => {

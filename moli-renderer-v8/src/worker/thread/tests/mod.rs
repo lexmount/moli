@@ -1658,6 +1658,7 @@ mod payment_events;
 mod performance_handler_order;
 mod trusted_type_policy_interface;
 
+mod path2d_native;
 mod performance_user_timing;
 
 mod abort_controller_receivers;
