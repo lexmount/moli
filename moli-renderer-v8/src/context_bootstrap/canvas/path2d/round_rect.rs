@@ -1,6 +1,6 @@
 //! CanvasPath.roundRect accepts a single number or point, or a sequence of either.
 
-use super::state::canvas_path_state;
+use super::canvas_path_state;
 use crate::{util::throw_range_error, webidl};
 use kurbo::Vec2;
 use moli_webapi::geometry::DomPointInit;
@@ -67,7 +67,7 @@ struct RoundRectArgs {
     radii: Radii,
 }
 
-pub(crate) fn round_rect_callback<'s>(
+pub(super) fn round_rect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
