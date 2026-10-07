@@ -267,6 +267,7 @@ pub(super) enum DomStringReflection {
     TableWidth,
     TrackLabel,
     UlType,
+    SvgMarkerOrient,
     Count,
 }
 
@@ -828,6 +829,10 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::UlType,
             DomStringReflectionDescriptor::new("HTMLUListElement", "type", "type"),
+        ),
+        (
+            DomStringReflection::SvgMarkerOrient,
+            DomStringReflectionDescriptor::new("SVGMarkerElement", "orient", "orient"),
         ),
     ];
 
