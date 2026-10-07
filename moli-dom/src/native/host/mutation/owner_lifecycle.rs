@@ -445,6 +445,7 @@ impl NativeDom {
         let old_tree_scope = self.stylesheet_candidate_tree_scope_for_node(child);
         let owner_document = self.node(child).and_then(Node::owner_document);
         let base_document = self.document_tree_owner(child);
+        self.svg_user_transform_before_detach(child);
         self.unlink_child(parent, child);
         let changes = self.retarget_subtree_and_unregister_stylesheet_candidates(
             child,
@@ -645,6 +646,7 @@ impl NativeDom {
             {
                 traversal.changes.contains_base_state_owner = true;
             }
+            self.retarget_svg_user_transform(handle);
             let adopted_contents = (self.node(handle).and_then(Node::owner_document)
                 != owner_document)
                 .then(|| self.template_contents_fragment(handle))
