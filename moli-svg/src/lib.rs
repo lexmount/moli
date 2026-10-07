@@ -29,7 +29,9 @@ pub use length::{
 };
 pub use markers::{SvgMarkerVertex, SvgMarkerVertexKind, marker_vertices};
 pub use matrix::{SvgMatrixComponents, serialize_number};
-pub use path::{SvgPath, SvgPathCommand, parse_path_data, svg_path_from_commands};
+pub use path::{
+    SvgPath, SvgPathCommand, SvgPathSegment, parse_path_data, parse_path_segments, svg_path_from_commands,
+};
 pub use svgtypes::{Align as SvgAlign, AspectRatio as SvgAspectRatio};
 pub use transform::{
     SvgTransform, SvgTransformKind, consolidate_transform_matrices, parse_transform_attribute,
