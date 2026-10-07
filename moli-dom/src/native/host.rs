@@ -28,6 +28,7 @@ mod retarget;
 mod stylesheet_candidates;
 mod subtree;
 mod svg_use;
+mod svg_user_transform;
 mod types;
 
 pub use adoption::{DomAdoptionTarget, DomAssociatedTreeEdgeKind};
