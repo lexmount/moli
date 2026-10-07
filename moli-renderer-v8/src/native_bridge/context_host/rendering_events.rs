@@ -35,6 +35,7 @@ pub(super) enum RenderingEvent {
     ElementScroll { element: DomHandle, end: bool },
     PostParseAutofocus,
     FocusFixup,
+    SvgAnimationEvents,
     AnimationStartScan(EventTargetHandle),
     FullscreenError(DomHandle),
 }
@@ -45,7 +46,9 @@ impl RenderingEvent {
             Self::DocumentScroll { .. } | Self::ElementScroll { .. } => RenderingEventPhase::Scroll,
             Self::FocusFixup => RenderingEventPhase::FocusFixup,
             Self::PostParseAutofocus => RenderingEventPhase::Autofocus,
-            Self::AnimationStartScan(_) => RenderingEventPhase::Animation,
+            Self::AnimationStartScan(_) | Self::SvgAnimationEvents => {
+                RenderingEventPhase::Animation
+            }
             Self::FullscreenError(_) => RenderingEventPhase::Fullscreen,
         }
     }
@@ -265,6 +268,9 @@ impl PageScriptHost {
                     )
                     .is_ok()
                 })
+            }
+            RenderingEvent::SvgAnimationEvents => {
+                self.dispatch_authorized_svg_animation_events(scope, host_ptr, target, document)
             }
             RenderingEvent::FocusFixup => {
                 super::super::element::apply_document_focus_fixup(scope, host_ptr, document)

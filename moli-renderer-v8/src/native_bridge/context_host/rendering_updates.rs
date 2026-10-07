@@ -30,6 +30,7 @@ pub(crate) enum PostParseAutofocusAdmission {
 
 pub(super) enum PendingRenderingUpdatePayload {
     EnvironmentChange(PendingEnvironmentChange),
+    SvgAnimationEvents(DomHandle),
     IntersectionObserverDelivery(super::WindowExecutionContextOwner),
 }
 
@@ -319,6 +320,9 @@ impl PageScriptHost {
             .generation()
             .expect("rendering tasks are generation-bound");
         let invoked = match payload.into_payload() {
+            PendingRenderingUpdatePayload::SvgAnimationEvents(document) => {
+                self.dispatch_authorized_svg_animation_events(scope, host_ptr, target, document)
+            }
             PendingRenderingUpdatePayload::IntersectionObserverDelivery(owner) => {
                 let Some(resolved) =
                     self.resolve_authorized_window_document_task_context(scope, target)
@@ -353,7 +357,14 @@ impl PageScriptHost {
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
             return self.discard_rendering_opportunity(task_id);
         };
-        self.rendering_updates.remove(key).is_some()
+        let Some(pending) = self.rendering_updates.remove(key) else {
+            return false;
+        };
+        if let PendingRenderingUpdatePayload::SvgAnimationEvents(document) = pending.into_payload()
+        {
+            self.discard_svg_document_events(document);
+        }
+        true
     }
 
     fn dispatch_authorized_environment_change(
