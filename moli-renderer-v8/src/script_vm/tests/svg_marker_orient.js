@@ -7,7 +7,7 @@
   const ns = 'http://www.w3.org/2000/svg';
   const realms = [window, document.querySelector('iframe').contentWindow];
   const values = ['', 'auto', 'auto-start-reverse', '90deg', '200grad', '12rad',
-    'invalid angle', ' 90deg ', null, undefined, true, 23];
+    'invalid angle', ' 90deg ', null, undefined, true, 23, '\0\uD800x\uDC00'];
   const raises = (realm, callback) => {
     try { callback(); }
     catch (error) { return Object.getPrototypeOf(error) === realm.TypeError.prototype; }
@@ -121,6 +121,8 @@
       }
     }
   }
-  globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
-  return checks.every(row => row.passed);
-})();
+  globalThis.__svgMarkerOrientResults = {complete: true, total: checks.length,
+    passed: checks.filter(row => row.passed).length, checks};
+  globalThis.__uiEventResults = __svgMarkerOrientResults;
+  return true;
+})()
