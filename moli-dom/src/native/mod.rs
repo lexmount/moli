@@ -13,6 +13,7 @@ mod scripts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod serialization_probe;
 mod string_value;
+mod svg_user_transform;
 
 use std::sync::Arc;
 
@@ -23,8 +24,8 @@ pub use document::{
 };
 pub use element::{
     Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgBaseValueWrite,
-    SvgElementRef, SvgGeometryRef, html_element_interface_name, mathml_element_interface_name,
-    svg_element_interface_name,
+    SvgElementRef, SvgGeometryRef, SvgUserTransform, html_element_interface_name,
+    mathml_element_interface_name, svg_element_interface_name,
 };
 use host::StylesheetCandidateRegistries;
 pub use host::{
