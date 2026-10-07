@@ -36,8 +36,9 @@ pub use path::{
 };
 pub use svgtypes::{Align as SvgAlign, AspectRatio as SvgAspectRatio};
 pub use timing::{
-    SvgAnimationInstanceTimes, SvgAnimationInterval, SvgAnimationRestart, SvgAnimationTiming,
-    SvgPresentationClock, parse_clock_value,
+    SvgAnimationEvent, SvgAnimationEventKind, SvgAnimationEvents, SvgAnimationInstanceTimes,
+    SvgAnimationInterval, SvgAnimationRestart, SvgAnimationTiming, SvgPresentationClock,
+    parse_clock_value,
 };
 pub use transform::{
     SvgTransform, SvgTransformKind, consolidate_transform_matrices, parse_transform_attribute,
