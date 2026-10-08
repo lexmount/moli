@@ -26,7 +26,6 @@ mod activation;
 #[cfg(feature = "molio")]
 pub(crate) use activation::replace_contenteditable_selection_after_beforeinput;
 mod anchors;
-pub(in crate::native_bridge) use attributes::{SetAttributeArgs, SetAttributeNsArgs};
 mod attributes;
 mod canvas;
 mod class_list;
@@ -103,6 +102,8 @@ mod state_callbacks;
 mod styles;
 mod toggle_event;
 mod trusted_types;
+
+pub(in crate::native_bridge) use attributes::{SetAttributeArgs, SetAttributeNsArgs};
 
 pub(crate) use script_execution::{
     inline_script_source_for_execution, prepare_inline_classic_frame_script_job_for_execution,
