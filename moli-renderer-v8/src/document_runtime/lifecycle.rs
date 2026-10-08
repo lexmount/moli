@@ -1217,7 +1217,7 @@ mod tests {
         );
         let mut runtime = DocumentRuntime::new(&document);
 
-        let image_handles = (0..runtime.dom_host().dom().nodes().len())
+        let image_handles = (0..runtime.dom_host().dom().len())
             .map(crate::document_runtime::DomHandle::new)
             .filter(|handle| {
                 runtime
