@@ -1,4 +1,4 @@
-(() => {
+(async () => {
   const checks = [];
   const check = (name, actual, expected) => {
     checks.push({name, passed: JSON.stringify(actual) === JSON.stringify(expected), actual, expected});
@@ -9,7 +9,9 @@
   };
   const frame = document.createElement('iframe');
   document.body.appendChild(frame);
+  const popup = globalThis.__attributeOrderIncludePopup === false ? null : open('');
   const realms = [['main', window], ['iframe', frame.contentWindow]];
+  if (popup) realms.push(['popup', popup]);
   try {
     for (const [realmName, w] of realms) {
       const docs = [
@@ -61,7 +63,7 @@
             const args = Array.from({length: count}, () => ({toString() {log.push('unexpected'); return 'x y';}}));
             check(`${realmName}/${docName}/${method}/arity-${count}`, [capture(() => element[method](...args)), log], ['TypeError', []]);
           }
-          for (const text of ['', '\ud83d\ude00', 'nul\u0000value']) {
+          for (const text of ['', '\ud800', 'a\udc00z', '\ud83d\ude00', 'nul\u0000value']) {
             let conversions = 0;
             const value = {toString() {conversions++; return text;}};
             if (method === 'setAttribute') element[method]('data-units', value);
@@ -88,15 +90,56 @@
           const source = intoHtml ? xml : html, target = intoHtml ? html : xml;
           const element = source.createElementNS('http://www.w3.org/1999/xhtml', 'div');
           let calls = 0;
-          const value = {toString() {calls++; target.adoptNode(element); return 'value';}};
+          const value = {toString() {calls++; target.adoptNode(element); return '\ud800value';}};
           if (method === 'setAttribute') element[method]('DATA-CASE', value);
           else element[method](null, 'DATA-CASE', value);
           const name = method === 'setAttribute' && intoHtml ? 'data-case' : 'DATA-CASE';
-          check(`${realmName}/${method}/adopt-${intoHtml}`, [element.ownerDocument === target, element.getAttributeNames(), element.getAttributeNodeNS(null, name)?.value, calls], [true, [name], 'value', 1]);
+          check(`${realmName}/${method}/adopt-${intoHtml}`, [element.ownerDocument === target, element.getAttributeNames(), element.getAttributeNodeNS(null, name)?.value, calls], [true, [name], '\ud800value', 1]);
+        }
+      }
+
+      const policy = w.trustedTypes.createPolicy('attribute-order', {
+        createHTML: value => value,
+        createScript: value => value,
+        createScriptURL: value => value,
+      });
+      for (const method of ['setAttribute', 'setAttributeNS']) {
+        for (const kind of ['HTML', 'Script', 'ScriptURL']) {
+          const trusted = policy['create' + kind]('trusted-\ud800');
+          Object.defineProperty(trusted, 'toString', {value() {throw new Error('author toString must not run');}});
+          const element = w.document.createElement('div');
+          const args = method === 'setAttribute' ? ['data-trusted', trusted] : ['urn:test', 'p:trusted', trusted];
+          check(`${realmName}/${method}/native-Trusted${kind}`, capture(() => element[method](...args)), null);
+          const actual = method === 'setAttribute' ? element.getAttribute('data-trusted') : element.getAttributeNS('urn:test', 'trusted');
+          check(`${realmName}/${method}/native-Trusted${kind}/value`, actual, kind === 'ScriptURL' ? 'trusted-\ufffd' : 'trusted-\ud800');
         }
       }
     }
-  } finally { frame.remove(); }
-  globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
+
+    const strict = document.createElement('iframe');
+    const loaded = new Promise(resolve => strict.addEventListener('load', resolve, {once: true}));
+    strict.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'; trusted-types *"><body>`;
+    document.body.appendChild(strict);
+    await loaded;
+    try {
+      const w = strict.contentWindow;
+      const policyLog = [];
+      w.trustedTypes.createPolicy('default', {createScript(value) {policyLog.push(value); return value;}});
+      for (const ns of [false, true]) {
+        const element = w.document.createElement('div');
+        let calls = 0;
+        const value = {toString() {calls++; return 'return false;';}};
+        policyLog.length = 0;
+        const invalid = capture(() => ns ? element.setAttributeNS(null, 'p:onclick', value) : element.setAttribute('on click', value));
+        check(`default-policy/${ns}/invalid`, [invalid, calls, policyLog], [ns ? 'NamespaceError' : 'InvalidCharacterError', 1, []]);
+        policyLog.length = 0; calls = 0;
+        const valid = capture(() => ns ? element.setAttributeNS(null, 'onclick', value) : element.setAttribute('onclick', value));
+        check(`default-policy/${ns}/valid`, [valid, calls, policyLog, element.getAttribute('onclick')], [null, 1, ['return false;'], 'return false;']);
+      }
+    } finally { strict.remove(); }
+  } catch (error) {
+    checks.push({name: 'uncaught', passed: false, actual: String(error), expected: 'no exception'});
+  } finally { frame.remove(); if (popup) popup.close(); }
+  globalThis.__uiEventResults = {complete: true, includePopup: Boolean(popup), total: checks.length, passed: checks.filter(row => row.passed).length, checks};
   return checks.every(row => row.passed);
-})();
+})()

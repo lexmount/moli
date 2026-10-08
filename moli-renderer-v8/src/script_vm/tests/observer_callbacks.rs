@@ -332,6 +332,35 @@ fn mutation_observer_observe_validates_targets_and_receivers_without_prototypes(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn attribute_setters_convert_arguments_before_validation_and_mutation() {
+    let loader = static_http_loader(std::iter::empty::<String>());
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://attribute-argument-order.test/",
+        &loader,
+    );
+    // Actual popup Pages are covered by the same fixture over CDP.
+    vm.exec("globalThis.__attributeOrderIncludePopup = false;", None)
+        .unwrap();
+    vm.exec(include_str!("attribute_argument_order.js"), None)
+        .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.__uiEventResults?.complete === true)",
+        "true",
+        "attribute argument conversion order",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap(),
+        "[]",
+    );
+    assert_eq!(vm.eval("__uiEventResults.includePopup").unwrap(), "false");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "532");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn attribute_mutation_and_custom_element_reaction_snapshots_preserve_utf16() {
     let loader = static_http_loader(std::iter::empty::<String>());
     let mut vm = new_page_task_executor_test_vm_with_loader(
@@ -1421,17 +1450,4 @@ fn borrowed_mutation_observer_drains_and_disconnects_only_its_own_queue() {
         return 'ok';
     })()"#).unwrap();
     assert_eq!(result, "ok");
-}
-
-#[test]
-fn attribute_setters_convert_arguments_before_validation_and_mutation() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://attribute-argument-order.test/");
-    vm.eval(include_str!("attribute_argument_order.js"))
-        .unwrap();
-    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "472");
-    assert_eq!(
-        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 10))")
-            .unwrap(),
-        "[]"
-    );
 }
