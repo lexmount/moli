@@ -16,7 +16,7 @@ pub use interface_names::{
 pub use svg::{SvgElementRef, SvgGeometryRef};
 pub use svg_user_transform::SvgUserTransform;
 
-use super::inline_style::CssomStyleAttribute;
+use super::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
 use attribute::{normalized_option_text_content, split_class_names};
 use html5ever::{LocalName, Namespace, Prefix};
 use indexmap::IndexSet;
@@ -263,23 +263,40 @@ impl Element {
     }
 
     pub(super) fn set_cssom_style_attribute(&mut self, source: Box<CssomStyleAttribute>) {
-        if let Some(attribute) = self.style_attribute_mut() {
+        if let Some(index) = self.style_attribute_index() {
+            let attribute = &mut self.attributes[index];
             attribute.set_cssom_style(source);
+            self.rare_data.set_attribute_utf16_units(attribute, None);
         } else {
             self.attributes.push(Attribute::new_cssom_style(source));
         }
     }
 
     pub(super) fn replace_style_attribute_source(&mut self, source: Box<CssomStyleAttribute>) {
-        if let Some(attribute) = self.style_attribute_mut() {
-            attribute.set_cssom_style(source);
+        if let Some(index) = self.style_attribute_index() {
+            self.attributes[index].set_cssom_style(source);
         }
     }
 
-    pub(super) fn style_attribute_mut(&mut self) -> Option<&mut Attribute> {
+    pub(super) fn edit_cssom_style_attribute(
+        &mut self,
+        edit: impl FnOnce(&mut CssInlineStyleDeclarationState) -> bool,
+    ) -> bool {
+        let Some(index) = self.style_attribute_index() else {
+            return false;
+        };
+        let attribute = &mut self.attributes[index];
+        if !attribute.edit_cssom_style(edit) {
+            return false;
+        }
+        self.rare_data.set_attribute_utf16_units(attribute, None);
+        true
+    }
+
+    fn style_attribute_index(&self) -> Option<usize> {
         self.attributes
-            .iter_mut()
-            .find(|attribute| attribute.namespace().is_empty() && attribute.local_name() == "style")
+            .iter()
+            .position(|attribute| attribute.namespace().is_empty() && attribute.local_name() == "style")
     }
 
     pub fn attribute(&self, name: &str) -> Option<&str> {
