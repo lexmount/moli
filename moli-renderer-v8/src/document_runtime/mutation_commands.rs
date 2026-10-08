@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use dom::ElementState as StyloElementState;
 use tracing::debug;
@@ -88,8 +88,8 @@ impl DocumentRuntime {
                 change.target(),
                 change.local_name(),
                 change.namespace(),
-                change.old_value(),
-                change.new_value(),
+                change.shared_old_value(),
+                change.shared_new_value(),
                 reaction_policy,
             );
         }
@@ -578,13 +578,12 @@ impl DocumentRuntime {
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
         let was_cssom = unsafe { &*host_ptr }.element_inline_style_csp_state(handle)
             == crate::style_engine::InlineStyleCspState::Cssom;
-        let (effects, old_value) = self
+        let (effects, old_value, new_value) = self
             .dom_host
             .set_cssom_style_attribute(handle, Box::new(source), Some(value))
             .into_parts();
         // Same-value observer records can be queued without changing the style input.
-        let style_input_changed =
-            old_value.as_deref() != Some(value) || !was_cssom || declarations_changed;
+        let style_input_changed = old_value != new_value || !was_cssom || declarations_changed;
         let changed = self.apply_cssom_style_attribute_effects(
             scope,
             host_ptr,
@@ -592,15 +591,16 @@ impl DocumentRuntime {
             effects,
             style_input_changed,
         );
-        if should_dispatch_attribute_changed_for_set(changed, old_value.as_deref(), value) {
+        let old_value_text = old_value.as_deref().and_then(DomStringValue::as_str);
+        if should_dispatch_attribute_changed_for_set(changed, old_value_text, value) {
             self.apply_attribute_changed_reaction_policy(
                 scope,
                 host_ptr,
                 handle,
                 "style",
                 None,
-                old_value.as_deref(),
-                Some(value),
+                old_value,
+                new_value,
                 AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
             );
         }
@@ -657,13 +657,14 @@ impl DocumentRuntime {
         let derived_old_style_states = self.retained_derived_old_style_states_for_attribute_impact(
             host_ptr, handle, None, name, state,
         );
-        let (effects, old_value) = self
+        let (effects, old_value, new_value) = self
             .dom_host
             .set_attribute_mutation_outcome(handle, name, value)
             .into_parts();
+        let old_value_text = old_value.as_deref().map(DomStringValue::as_str_lossy);
         let additional_attribute_changes =
             Self::additional_attribute_changes(&effects, handle, None, name);
-        if old_value.as_deref() != Some(value) {
+        if old_value_text != Some(value) {
             self.note_inline_style_attribute_activity(host_ptr, handle, name);
         }
         let changed =
@@ -675,7 +676,7 @@ impl DocumentRuntime {
                 handle,
                 None,
                 name,
-                old_value.as_deref(),
+                old_value_text,
                 Some(value),
                 reaction_policy,
             );
@@ -687,22 +688,15 @@ impl DocumentRuntime {
             );
             self.note_derived_element_state_style_activity(host_ptr, &derived_old_style_states);
         }
-        if should_dispatch_attribute_changed_for_set(changed, old_value.as_deref(), value) {
-            // Only qualified-name operations fold ASCII case, and only for
-            // HTML elements in HTML documents. setAttributeNS keeps its name.
-            let normalized = if name.bytes().any(|b| b.is_ascii_uppercase()) {
-                self.dom_host.normalized_attribute_name(handle, name)
-            } else {
-                None
-            };
+        if should_dispatch_attribute_changed_for_set(changed, old_value_text, value) {
             self.apply_attribute_changed_reaction_policy(
                 scope,
                 host_ptr,
                 handle,
                 normalized.as_deref().unwrap_or(name),
                 None,
-                old_value.as_deref(),
-                Some(value),
+                old_value.clone(),
+                new_value,
                 reaction_policy,
             );
         }
@@ -718,7 +712,7 @@ impl DocumentRuntime {
         if changed && name == "disabled" && self.dom_host.is_html_element_named(handle, "link") {
             let _ = self.dom_host.set_link_explicitly_enabled(handle, false);
         }
-        if (changed || old_value.as_deref() == Some(value))
+        if (changed || old_value_text == Some(value))
             && !Self::apply_frame_owner_attribute_mutation_followup(
                 scope, host_ptr, handle, name, false,
             )
@@ -777,13 +771,14 @@ impl DocumentRuntime {
         let derived_old_style_states = self.retained_derived_old_style_states_for_attribute_impact(
             host_ptr, handle, None, name, state,
         );
-        let (effects, old_value) = self
+        let (effects, old_value, new_value) = self
             .dom_host
             .set_attribute_utf16_units_mutation_outcome(handle, name, value, units)
             .into_parts();
+        let old_value_text = old_value.as_deref().map(DomStringValue::as_str_lossy);
         let additional_attribute_changes =
             Self::additional_attribute_changes(&effects, handle, None, name);
-        if old_value.as_deref() != Some(value) {
+        if old_value_text != Some(value) {
             self.note_inline_style_attribute_activity(host_ptr, handle, name);
         }
         let changed = self.apply_runtime_mutation_effects(
@@ -799,7 +794,7 @@ impl DocumentRuntime {
                 handle,
                 None,
                 name,
-                old_value.as_deref(),
+                old_value_text,
                 Some(value),
                 reaction_policy,
             );
@@ -811,15 +806,15 @@ impl DocumentRuntime {
             );
             self.note_derived_element_state_style_activity(host_ptr, &derived_old_style_states);
         }
-        if should_dispatch_attribute_changed_for_set(changed, old_value.as_deref(), value) {
+        if should_dispatch_attribute_changed_for_set(changed, old_value_text, value) {
             self.apply_attribute_changed_reaction_policy(
                 scope,
                 host_ptr,
                 handle,
                 name,
                 None,
-                old_value.as_deref(),
-                Some(value),
+                old_value.clone(),
+                new_value,
                 reaction_policy,
             );
         }
@@ -835,7 +830,7 @@ impl DocumentRuntime {
         if changed && name == "disabled" && self.dom_host.is_html_element_named(handle, "link") {
             let _ = self.dom_host.set_link_explicitly_enabled(handle, false);
         }
-        if (changed || old_value.as_deref() == Some(value))
+        if (changed || old_value_text == Some(value))
             && !Self::apply_frame_owner_attribute_mutation_followup(
                 scope, host_ptr, handle, name, false,
             )
@@ -980,10 +975,11 @@ impl DocumentRuntime {
                 local_name,
             );
         }
-        let (effects, old_value) = self
+        let (effects, old_value, new_value) = self
             .dom_host
             .remove_attribute_mutation_outcome(handle, name)
             .into_parts();
+        let old_value_text = old_value.as_deref().map(DomStringValue::as_str_lossy);
         if old_value.is_some() {
             self.note_inline_style_attribute_activity(host_ptr, handle, name);
         }
@@ -1000,7 +996,7 @@ impl DocumentRuntime {
                 handle,
                 None,
                 name,
-                old_value.as_deref(),
+                old_value_text,
                 None,
                 reaction_policy,
             );
@@ -1024,10 +1020,10 @@ impl DocumentRuntime {
                 scope,
                 host_ptr,
                 handle,
-                local_name,
-                namespace,
-                old_value.as_deref(),
+                name,
                 None,
+                old_value.clone(),
+                new_value,
                 reaction_policy,
             );
         }
@@ -1119,10 +1115,11 @@ impl DocumentRuntime {
         crate::native_bridge::document::detach_cached_attr_for_removal(
             scope, host_ptr, handle, namespace, local_name,
         );
-        let (effects, old_value) = self
+        let (effects, old_value, new_value) = self
             .dom_host
             .remove_attribute_ns_mutation_outcome(handle, namespace, local_name)
             .into_parts();
+        let old_value_text = old_value.as_deref().map(DomStringValue::as_str_lossy);
         if old_value.is_some() {
             self.note_inline_style_attribute_activity(host_ptr, handle, local_name);
         }
@@ -1139,7 +1136,7 @@ impl DocumentRuntime {
                 handle,
                 namespace,
                 local_name,
-                old_value.as_deref(),
+                old_value_text,
                 None,
                 reaction_policy,
             );
@@ -1162,8 +1159,8 @@ impl DocumentRuntime {
                 handle,
                 local_name,
                 namespace,
-                old_value.as_deref(),
-                None,
+                old_value.clone(),
+                new_value,
                 reaction_policy,
             );
         }
@@ -1313,10 +1310,11 @@ impl DocumentRuntime {
                 .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value),
             NamespacedAttributeWrite::Svg(ref write) => write.apply(&mut self.dom_host),
         };
-        let (effects, old_value) = outcome.into_parts();
+        let (effects, old_value, new_value) = outcome.into_parts();
+        let old_value_text = old_value.as_deref().map(DomStringValue::as_str_lossy);
         let additional_attribute_changes =
             Self::additional_attribute_changes(&effects, handle, namespace, local_name);
-        if old_value.as_deref() != Some(value) {
+        if old_value_text != Some(value) {
             self.note_inline_style_attribute_activity(host_ptr, handle, local_name);
         }
         let changed = self.apply_runtime_mutation_effects(
@@ -1332,7 +1330,7 @@ impl DocumentRuntime {
                 handle,
                 namespace,
                 local_name,
-                old_value.as_deref(),
+                old_value_text,
                 Some(value),
                 reaction_policy,
             );
@@ -1344,15 +1342,15 @@ impl DocumentRuntime {
             );
             self.note_derived_element_state_style_activity(host_ptr, &derived_old_style_states);
         }
-        if should_dispatch_attribute_changed_for_set(changed, old_value.as_deref(), value) {
+        if should_dispatch_attribute_changed_for_set(changed, old_value_text, value) {
             self.apply_attribute_changed_reaction_policy(
                 scope,
                 host_ptr,
                 handle,
                 local_name,
                 namespace,
-                old_value.as_deref(),
-                Some(value),
+                old_value.clone(),
+                new_value,
                 reaction_policy,
             );
         }
@@ -1374,7 +1372,7 @@ impl DocumentRuntime {
                 scope, host_ptr, handle, local_name,
             );
         }
-        if namespace.is_none() && (changed || old_value.as_deref() == Some(value)) {
+        if namespace.is_none() && (changed || old_value_text == Some(value)) {
             Self::apply_frame_owner_attribute_mutation_followup(
                 scope, host_ptr, handle, local_name, false,
             );
@@ -1536,8 +1534,8 @@ impl DocumentRuntime {
         handle: DomHandle,
         name: &str,
         namespace: Option<&str>,
-        old_value: Option<&str>,
-        new_value: Option<&str>,
+        old_value: Option<Arc<DomStringValue>>,
+        new_value: Option<Arc<DomStringValue>>,
         policy: AttributeChangedReactionPolicy,
     ) {
         if name == "href"
