@@ -127,6 +127,14 @@ impl Attribute {
         }
     }
 
+    pub(super) fn clone_for_element(&self) -> Self {
+        let mut copy = self.clone();
+        if let AttributeValue::Style(source) = &self.value {
+            copy.value = AttributeValue::Style(source.clone_for_element());
+        }
+        copy
+    }
+
     pub fn style_needs_admission(&self) -> bool {
         matches!(&self.value, AttributeValue::Style(style) if style.needs_admission())
     }

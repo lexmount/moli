@@ -18,7 +18,7 @@ pub use interface_names::{
 pub use svg::{SvgBaseValueWrite, SvgElementRef, SvgGeometryRef};
 pub use svg_user_transform::SvgUserTransform;
 
-use super::inline_style::CssomStyleAttribute;
+use super::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
 use attribute::{html_aware_text_content, split_class_names};
 use html5ever::{LocalName, Namespace, Prefix, QualName};
 use indexmap::IndexSet;
@@ -319,6 +319,11 @@ impl Element {
         })
     }
 
+    pub(super) fn style_attribute_mut(&mut self) -> Option<&mut Attribute> {
+        let index = self.style_attribute_index()?;
+        Some(&mut self.attributes[index])
+    }
+
     pub(super) fn copy_attributes_from(&mut self, source: &Self) {
         debug_assert!(self.attributes.is_empty());
         for attribute in source.attributes() {
@@ -326,7 +331,7 @@ impl Element {
                 // Cloning copies the raw value and the admitted declarations.
                 // Replaying setAttribute would check a later policy and lose
                 // the last accepted declarations after a rejected write.
-                self.attributes.push(attribute.clone());
+                self.attributes.push(attribute.clone_for_element());
             } else {
                 let _ = self.set_attribute_ns(
                     attribute.local_name().to_owned(),
@@ -336,29 +341,47 @@ impl Element {
                 );
             }
             if let Some(units) = source.rare_data.attribute_utf16_units(attribute) {
-                self.rare_data.set_attribute_utf16_units(attribute, Some(units.into()));
+                self.rare_data
+                    .set_attribute_utf16_units(attribute, Some(units.into()));
             }
         }
     }
 
     pub(super) fn set_cssom_style_attribute(&mut self, source: Box<CssomStyleAttribute>) {
-        if let Some(attribute) = self.style_attribute_mut() {
+        if let Some(index) = self.style_attribute_index() {
+            let attribute = &mut self.attributes[index];
             attribute.set_cssom_style(source);
+            self.rare_data.set_attribute_utf16_units(attribute, None);
         } else {
             self.attributes.push(Attribute::new_cssom_style(source));
         }
     }
 
     pub(super) fn replace_style_attribute_source(&mut self, source: Box<CssomStyleAttribute>) {
-        if let Some(attribute) = self.style_attribute_mut() {
-            attribute.set_cssom_style(source);
+        if let Some(index) = self.style_attribute_index() {
+            self.attributes[index].set_cssom_style(source);
         }
     }
 
-    pub(super) fn style_attribute_mut(&mut self) -> Option<&mut Attribute> {
+    pub(super) fn edit_cssom_style_attribute(
+        &mut self,
+        edit: impl FnOnce(&mut CssInlineStyleDeclarationState) -> bool,
+    ) -> bool {
+        let Some(index) = self.style_attribute_index() else {
+            return false;
+        };
+        let attribute = &mut self.attributes[index];
+        if !attribute.edit_cssom_style(edit) {
+            return false;
+        }
+        self.rare_data.set_attribute_utf16_units(attribute, None);
+        true
+    }
+
+    fn style_attribute_index(&self) -> Option<usize> {
         self.attributes
-            .iter_mut()
-            .find(|attribute| attribute.namespace().is_empty() && attribute.local_name() == "style")
+            .iter()
+            .position(|attribute| attribute.namespace().is_empty() && attribute.local_name() == "style")
     }
 
     /// Content attributes are identified by their exact local name in the

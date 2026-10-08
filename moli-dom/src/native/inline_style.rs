@@ -86,6 +86,32 @@ impl CssomStyleAttribute {
         }
     }
 
+    /// DOM clones copy the serialized attribute, not the original Typed OM
+    /// inputs. Keep the admission decision, including any last accepted style.
+    pub(super) fn clone_for_element(self: &Arc<Self>) -> Arc<Self> {
+        let source = match &self.source {
+            InlineStyleSource::Cssom(_) => InlineStyleSource::Attribute {
+                text: self.serialized().into(),
+                admission: Admission::Allowed,
+                previous: None,
+            },
+            InlineStyleSource::Attribute {
+                text,
+                admission,
+                previous: Some(previous),
+            } if previous.is_cssom_authored() => InlineStyleSource::Attribute {
+                text: text.clone(),
+                admission: *admission,
+                previous: Some(previous.clone_for_element()),
+            },
+            InlineStyleSource::Attribute { .. } => return Arc::clone(self),
+        };
+        Arc::new(Self {
+            state: RwLock::new(None),
+            source,
+        })
+    }
+
     pub(super) fn replacement(self: &Arc<Self>, text: String) -> Self {
         let previous = match &self.source {
             InlineStyleSource::Cssom(_)
