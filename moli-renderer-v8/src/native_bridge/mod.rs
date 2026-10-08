@@ -35,6 +35,7 @@ pub(super) mod identity;
 pub(crate) mod inspector_nodes;
 pub(crate) mod named_access;
 mod node;
+pub(crate) use node::reference::NativeNodeReference;
 pub(crate) mod pointer_lock;
 mod traversal;
 mod user_activation;
