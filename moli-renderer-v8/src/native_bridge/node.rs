@@ -805,6 +805,9 @@ fn node_runtime_and_handle_from_target_or_detached<'s>(
     if let Ok(node) = live_node_from_target(scope, object) {
         return Ok(node);
     }
+    if let Some(node) = super::identity::resolve_object_node_ownership(scope, object) {
+        return Ok(node);
+    }
     // Detached node indices are host-local too. Borrowed bindings and
     // structuredClone can run in another Page, so resolve the producer's
     // lifecycle-checked context instead of looking in the caller's arena.
