@@ -3,6 +3,9 @@
 //! they do not synthesize media-key events or control an operating-system player.
 
 use super::super::*;
+use crate::native_bridge::{
+    OwnerDispatchScope, document::document_is_fully_active, throw_dom_exception,
+};
 use crate::util::{get_private_value, set_private_value};
 use crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction;
 use crate::{web_api_interfaces, webidl};
@@ -27,6 +30,12 @@ struct MediaSessionPrototypeDeclaration {
     playback_state: (),
     #[webapi(method, length = 0, resolved_callback = set_position_state)]
     set_position_state: (),
+    #[webapi(method, length = 1, returns_promise, callback = set_capture_active)]
+    set_microphone_active: (),
+    #[webapi(method, length = 1, returns_promise, callback = set_capture_active)]
+    set_camera_active: (),
+    #[webapi(method, length = 1, returns_promise, callback = set_capture_active)]
+    set_screenshare_active: (),
 }
 
 pub(super) fn build<'s>(
@@ -260,6 +269,13 @@ struct PositionArgs {
     state: PositionState,
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "MediaSession capture control")]
+struct CaptureArgs {
+    #[webidl(required)]
+    _active: bool,
+}
+
 fn set_position_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
@@ -294,4 +310,58 @@ fn set_position_state<'s>(
     let values = [duration, rate, position].map(|value| v8::Number::new(scope, value).into());
     let snapshot = v8::Array::new_with_elements(scope, &values);
     set_private_value(scope, target, POSITION, snapshot.into());
+}
+
+fn session_is_fully_active(
+    scope: &mut v8::PinScope<'_, '_>,
+    target: v8::Local<'_, v8::Object>,
+) -> bool {
+    let Some(context) = target.get_creation_context(scope) else {
+        return false;
+    };
+    let Some(host_ptr) = crate::util::context_host_ptr_from_context_slot(context) else {
+        return false;
+    };
+    let host = unsafe { &*host_ptr };
+    let Some(identity) = host.window_execution_context_identity_for_access_check(context) else {
+        return false;
+    };
+    if !host.window_execution_context_identity_is_current(identity) {
+        return false;
+    }
+    let document = match identity.dispatch_scope() {
+        OwnerDispatchScope::Top => Some(host.document_handle()),
+        OwnerDispatchScope::Child(frame) => host.child_browsing_context_document_handle(frame),
+        OwnerDispatchScope::LightweightPopup(id) if host.lightweight_popup_is_open(id) => {
+            host.lightweight_popup_document_handle(id)
+        }
+        OwnerDispatchScope::LightweightPopup(_) => None,
+    };
+    document.is_some_and(|document| document_is_fully_active(host, document))
+}
+
+fn set_capture_active<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if webidl::parse_args::<CaptureArgs>(scope, &args).is_none() {
+        return;
+    }
+    let target = args.this();
+    if !session_is_fully_active(scope, target) {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "The document is not fully active.",
+        );
+        return;
+    }
+    throw_dom_exception(
+        scope,
+        "NotSupportedError",
+        9,
+        "Media capture controls are not implemented.",
+    );
 }
