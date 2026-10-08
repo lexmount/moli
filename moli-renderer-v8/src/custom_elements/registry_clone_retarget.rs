@@ -22,27 +22,31 @@ pub(crate) fn registry_association_retargets_for_import_clone(
 ) -> Vec<RegistryAssociationRetarget> {
     let host = unsafe { &*host_ptr };
     let dom = host.dom_host();
+    let fallback_registry = fallback_registry.unwrap_or_else(|| {
+        host.default_custom_element_registry_association_for_document(target_document)
+    });
     let mut retargets = Vec::new();
-    let mut stack = vec![clone_root];
-    while let Some(clone) = stack.pop() {
+    let mut stack = vec![(clone_root, fallback_registry)];
+    while let Some((clone, fallback_registry)) = stack.pop() {
         if let Some(&source) = sources.get(&clone)
             && should_record_import_clone_registry_association(dom, clone)
         {
-            retargets.push(RegistryAssociationRetarget {
-                handle: clone,
-                association: registry_association_for_import_clone_source(
+            let association = if dom.is_shadow_root(source) {
+                registry_association_for_clone_source(host, source, target_document)
+            } else {
+                registry_association_for_import_clone_source(
                     host,
                     source,
                     target_document,
                     fallback_registry,
-                ),
-            });
+                )
+            };
+            retargets.push(RegistryAssociationRetarget { handle: clone, association });
         }
-        stack.extend(dom.child_handles_reversed(clone));
-        // The copied null registry flag covers the entire shadow subtree.
-        stack.extend(dom.shadow_root_handle(clone).filter(|&shadow| {
-            !dom.shadow_root_uses_null_custom_element_registry(shadow)
-                .unwrap_or(false)
+        stack.extend(dom.child_handles_reversed(clone).map(|child| (child, fallback_registry)));
+        // Shadow descendants are cloned without the light tree's fallback registry.
+        stack.extend(dom.shadow_root_handle(clone).map(|shadow| {
+            (shadow, CustomElementRegistryAssociation::Null)
         }));
     }
     retargets
