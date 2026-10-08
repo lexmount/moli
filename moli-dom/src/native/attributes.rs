@@ -1,5 +1,5 @@
 use super::node::{NativeNodeId, Node};
-use super::{Attribute, NativeDom};
+use super::{Attribute, DomStringValue, NativeDom};
 
 impl NativeDom {
     pub fn find_attribute(&self, node_id: NativeNodeId, name: &str) -> Option<&Attribute> {
@@ -23,13 +23,50 @@ impl NativeDom {
             .find_attribute_ns(namespace.unwrap_or_default(), local_name)
     }
 
+    pub fn get_attribute_dom_string_value(
+        &self,
+        node_id: NativeNodeId,
+        name: &str,
+    ) -> Option<DomStringValue> {
+        let attribute = self.find_attribute(node_id, name)?;
+        let element = self.node(node_id)?.as_element()?;
+        Some(
+            element
+                .attribute_ns_utf16_units(attribute.namespace(), attribute.local_name())
+                .map_or_else(
+                    || DomStringValue::from(attribute.value()),
+                    DomStringValue::from_utf16,
+                ),
+        )
+    }
+
+    pub fn get_attribute_ns_dom_string_value(
+        &self,
+        node_id: NativeNodeId,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) -> Option<DomStringValue> {
+        let element = self.node(node_id)?.as_element()?;
+        let namespace = namespace.unwrap_or_default();
+        let value = element.attribute_ns(namespace, local_name)?;
+        Some(
+            element
+                .attribute_ns_utf16_units(namespace, local_name)
+                .map_or_else(|| DomStringValue::from(value), DomStringValue::from_utf16),
+        )
+    }
+
     pub fn get_attribute_utf16_units(&self, node_id: NativeNodeId, name: &str) -> Option<Vec<u16>> {
         let attribute = self.find_attribute(node_id, name)?;
         let element = self.node(node_id)?.as_element()?;
-        Some(element.attribute_utf16_units(&attribute.name()).map_or_else(
-            || attribute.value().encode_utf16().collect(),
-            <[u16]>::to_vec,
-        ))
+        Some(
+            element
+                .attribute_utf16_units(&attribute.name())
+                .map_or_else(
+                    || attribute.value().encode_utf16().collect(),
+                    <[u16]>::to_vec,
+                ),
+        )
     }
 
     pub fn get_attribute_ns_utf16_units(
@@ -40,10 +77,14 @@ impl NativeDom {
     ) -> Option<Vec<u16>> {
         let attribute = self.find_attribute_ns(node_id, namespace, local_name)?;
         let element = self.node(node_id)?.as_element()?;
-        Some(element.attribute_ns_utf16_units(attribute.namespace(), attribute.local_name()).map_or_else(
-            || attribute.value().encode_utf16().collect(),
-            <[u16]>::to_vec,
-        ))
+        Some(
+            element
+                .attribute_ns_utf16_units(attribute.namespace(), attribute.local_name())
+                .map_or_else(
+                    || attribute.value().encode_utf16().collect(),
+                    <[u16]>::to_vec,
+                ),
+        )
     }
 
     pub fn get_attribute(&self, node_id: NativeNodeId, name: &str) -> Option<String> {
