@@ -250,15 +250,12 @@ pub(in crate::native_bridge) fn detached_set_attribute_method_callback<'s>(
     let Some(name) = v8_string(scope, &parsed.name) else {
         return;
     };
-    let Some(value) = v8_string(scope, &parsed.value) else {
-        return;
-    };
-    if let Some(result) = call_global_bridge_method(
+    if let Some(value) = call_global_bridge_method(
         scope,
         "__detachedSetAttribute",
-        &[args.this().into(), name.into(), value.into()],
+        &[args.this().into(), name.into(), parsed.value],
     ) {
-        rv.set(result);
+        rv.set(value);
     }
 }
 
@@ -284,18 +281,14 @@ pub(in crate::native_bridge) fn detached_set_attribute_ns_method_callback<'s>(
     let Some(name) = v8_string(scope, &parsed.qualified_name) else {
         return;
     };
-    let Some(value) = v8_string(scope, &parsed.value) else {
-        return;
-    };
-    if let Some(result) = call_global_bridge_method(
+    if let Some(value) = call_global_bridge_method(
         scope,
         "__detachedSetAttributeNS",
-        &[args.this().into(), namespace, name.into(), value.into()],
+        &[args.this().into(), namespace, name.into(), parsed.value],
     ) {
-        rv.set(result);
+        rv.set(value);
     }
 }
-
 detached_bridge_method_forwarder!(
     detached_remove_attribute_method_callback,
     "__detachedRemoveAttribute"
