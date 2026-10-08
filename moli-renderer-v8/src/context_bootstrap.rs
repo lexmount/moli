@@ -149,7 +149,6 @@ mod navigation_window;
 pub(crate) use navigation_bootstrap::window_location_for_holder;
 pub(crate) use navigation_window::{
     navigation_unload_event_active, replace_navigation_unload_event_active,
-    runtime_window_dispatch_scope,
 };
 mod navigator_runtime;
 mod platform_object_worlds;
