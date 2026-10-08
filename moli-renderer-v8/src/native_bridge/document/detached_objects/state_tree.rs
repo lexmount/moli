@@ -277,7 +277,14 @@ pub(crate) fn detached_native_handle_for_runtime<'s>(
     // Until the first detached wrapper there is no value to query in V8.
     let key = DetachedNativeHandle::cached_key(scope)?;
     let value = node.get_private(scope, key)?;
+    // Live wrappers can also have an ownership anchor. Only a detached
+    // wrapper has a handle slot, whose index may change after adoption.
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
+    if let Some((owner, handle)) =
+        crate::native_bridge::identity::resolve_object_node_ownership(scope, node)
+    {
+        return (owner == runtime_ptr).then_some(handle);
+    }
     let (index, lossless) = big.u64_value();
     if !lossless {
         return None;
@@ -654,6 +661,13 @@ pub(in crate::native_bridge) fn define_detached_native_handle(
     };
     let value = v8::BigInt::new_from_u64(scope, handle.index() as u64);
     DetachedNativeHandle::set(scope, backing, value.into());
+    if let Some(host) = context_host_ptr_from_global_bridge(scope) {
+        unsafe { &mut *host }
+            .native_bridge_mut()
+            .identity
+            .node_ownership(scope, host, handle)
+            .bind(scope, node);
+    }
     pair_detached_native_handle_with_wrapper(scope, node, handle);
 }
 

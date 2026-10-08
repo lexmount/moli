@@ -37,12 +37,24 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
 ) -> std::result::Result<(*mut PageScriptHost, Rc<LiveCollectionDescriptor>), String> {
     let runtime_ptr = wrapper_runtime_ptr(scope, object)?;
     let collection_id = object_collection_id(scope, object)?;
-    let descriptor = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
+    let descriptor = unsafe { &*runtime_ptr }
+        .native_bridge()
         .live_collection_descriptor(collection_id)
         .cloned()
         .ok_or_else(|| format!("missing live collection descriptor `{collection_id}`"))?;
-    Ok((runtime_ptr, descriptor))
+    let (owner, root) = unsafe { &*runtime_ptr }
+        .native_bridge()
+        .identity
+        .resolve_node_ownership(scope, runtime_ptr, descriptor.root)
+        .ok_or_else(|| "live collection root has no owning realm".to_owned())?;
+    if owner == runtime_ptr && root == descriptor.root {
+        return Ok((owner, descriptor));
+    }
+    let adopted = unsafe { &mut *owner }
+        .native_bridge_mut()
+        .identity
+        .adopted_live_collection(&descriptor, root);
+    Ok((owner, adopted))
 }
 
 pub(super) fn static_node_list_length<'s>(
@@ -85,7 +97,18 @@ pub(super) fn static_node_list_item<'s>(
     index: usize,
 ) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
     let item = |nodes: &[DomHandle]| nodes.get(index).copied();
-    read_static_node_list(scope, object, item, |nodes| item(nodes))
+    let (runtime, handle) = read_static_node_list(scope, object, item, |nodes| item(nodes))?;
+    let Some(handle) = handle else {
+        return Some((runtime, None));
+    };
+    let resolved = unsafe { &*runtime }
+        .native_bridge()
+        .identity
+        .resolve_node_ownership(scope, runtime, handle);
+    Some(match resolved {
+        Some((owner, node)) => (owner, Some(node)),
+        None => (runtime, None),
+    })
 }
 
 pub(in crate::native_bridge::collections) fn object_collection_id(

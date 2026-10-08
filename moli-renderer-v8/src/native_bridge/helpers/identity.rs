@@ -3,6 +3,30 @@ use crate::util::context_host_ptr_from_context_slot;
 use crate::web_api_interfaces as api;
 use anyhow::{Context, bail, ensure};
 
+const NATIVE_BRIDGE_OWNER_SLOT: &str = "__moliNativeBridgeOwner";
+
+struct HasForeignNodeWrappers;
+
+pub(in crate::native_bridge) fn set_bridge_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wrapper: v8::Local<'s, v8::Object>,
+    owner: v8::Local<'s, v8::Object>,
+) {
+    if wrapper.internal_field_count() == 3 {
+        assert!(wrapper.set_internal_field(super::super::WRAPPER_HOST_FIELD, owner.into()));
+        return;
+    }
+    // An isolated world can wrap another Page's nodes with its own prototypes.
+    // Keep ordinary Node reads free of private-property lookups in other realms.
+    let context = wrapper
+        .get_creation_context(scope)
+        .expect("new wrapper realm");
+    if context.get_slot::<HasForeignNodeWrappers>().is_none() {
+        let _ = context.set_slot(std::rc::Rc::new(HasForeignNodeWrappers));
+    }
+    crate::util::set_private_value(scope, wrapper, NATIVE_BRIDGE_OWNER_SLOT, owner.into());
+}
+
 fn object_reflector_id(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
@@ -25,10 +49,19 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, BridgeHandle)> {
-    // Only the third field can change the producer. Ordinary nodes and
-    // tokens go straight to their creation context without a private lookup.
     let context = match object.internal_field_count() {
-        2 => object.get_creation_context(scope),
+        2 => {
+            let context = object
+                .get_creation_context(scope)
+                .context("native wrapper has no creation context")?;
+            if context.get_slot::<HasForeignNodeWrappers>().is_some() {
+                let object = v8::Local::new(scope, object);
+                crate::util::get_private_object(scope, object, NATIVE_BRIDGE_OWNER_SLOT)
+                    .map_or(Some(context), |owner| owner.get_creation_context(scope))
+            } else {
+                Some(context)
+            }
+        }
         3 => {
             let object = v8::Local::new(scope, object);
             // Collection and iterator IDs can equal a valid reflector ID.
@@ -61,5 +94,13 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
         .native_bridge()
         .bridge_handle(reflector_id)
         .with_context(|| format!("no bridge identity for reflector id {}", reflector_id.raw()))?;
+    if let Some(node) = handle.node_handle() {
+        let (owner, node) = unsafe { &*runtime_ptr }
+            .native_bridge()
+            .identity
+            .resolve_node_ownership(scope, runtime_ptr, node)
+            .context("native node's owning realm has retired")?;
+        return Ok((owner, handle.with_node_handle(node)));
+    }
     Ok((runtime_ptr, handle))
 }

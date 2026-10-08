@@ -336,6 +336,34 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
         STATIC_NODE_LIST_PAYLOAD_FIELD,
         v8::Integer::new_from_unsigned(scope, payload).into(),
     ));
+
+    // A static list can outlive the document that adopted one of its nodes.
+    // Root a single owner directly, just as the node ID is stored inline.
+    if let Some(nodes) = handles.filter(|nodes| !nodes.is_empty()) {
+        let owner = |scope: &mut v8::PinScope<'s, '_>, handle| {
+            unsafe { &mut *runtime_ptr }
+                .native_bridge_mut()
+                .identity
+                .node_ownership(scope, runtime_ptr, handle)
+                .anchor(scope)
+                .expect("NodeList node has an owner realm")
+        };
+        let anchors = if length == 1 {
+            owner(scope, nodes[0]).into()
+        } else {
+            let array = v8::Array::new(
+                scope,
+                i32::try_from(length).expect("NodeList length fits V8"),
+            );
+            array.set_prototype(scope, v8::null(scope).into());
+            for (index, handle) in nodes.iter().copied().enumerate() {
+                let anchor = owner(scope, handle);
+                array.set_index(scope, index as u32, anchor.into());
+            }
+            array.into()
+        };
+        set_private_value(scope, wrapper, "__moliStaticCollectionNodeOwners", anchors);
+    }
     wrapper
 }
 
@@ -382,10 +410,17 @@ pub(super) fn new_live_collection_wrapper<'s>(
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
     let kind = descriptor.collection_kind;
+    let root = descriptor.root;
     let collection_id = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .register_live_collection(descriptor);
-    instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind)
+    let wrapper = instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind);
+    unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .identity
+        .node_ownership(scope, runtime_ptr, root)
+        .bind(scope, wrapper);
+    wrapper
 }
 
 fn instantiate_live_collection_wrapper<'s>(
