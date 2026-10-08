@@ -4,14 +4,17 @@
 
 use super::super::media_metadata::METADATA;
 use super::super::*;
+use crate::native_bridge::{
+    OwnerDispatchScope, document::document_is_fully_active, throw_dom_exception,
+};
 use crate::util::{get_private_value, set_private_value};
 use crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction;
 use crate::{web_api_interfaces, webidl};
 use moli_webapi::navigator_options::{PlaybackState, PlaybackStateArgs, SetActionHandlerArgs};
 use moli_webapi::window_values::{
     MEDIA_SESSION_HANDLERS_SLOT as HANDLERS, MEDIA_SESSION_PLAYBACK_STATE_SLOT as PLAYBACK_STATE,
-    MEDIA_SESSION_POSITION_STATE_SLOT as POSITION, MEDIA_SESSION_STATE_SLOT as STATE,
-    new_media_session, new_media_session_state,
+    MEDIA_SESSION_POSITION_STATE_SLOT as POSITION,
+    MEDIA_SESSION_STATE_SLOT as STATE, new_media_session, new_media_session_state,
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -22,10 +25,16 @@ struct MediaSessionPrototypeDeclaration {
     set_action_handler: (),
     #[webapi(accessor_property, resolved_getter = playback_state, resolved_setter = set_playback_state)]
     playback_state: (),
-    #[webapi(method, length = 0, resolved_callback = set_position_state)]
-    set_position_state: (),
     #[webapi(accessor_property, getter = metadata, setter = set_metadata)]
     metadata: (),
+    #[webapi(method, length = 0, resolved_callback = set_position_state)]
+    set_position_state: (),
+    #[webapi(method, length = 1, returns_promise, callback = set_capture_active)]
+    set_microphone_active: (),
+    #[webapi(method, length = 1, returns_promise, callback = set_capture_active)]
+    set_camera_active: (),
+    #[webapi(method, length = 1, returns_promise, callback = set_capture_active)]
+    set_screenshare_active: (),
 }
 
 pub(super) fn build<'s>(
@@ -151,6 +160,32 @@ fn set_playback_state<'s>(
     }
 }
 
+fn metadata<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let state = session_state(scope, args.this());
+    let value =
+        get_private_value(scope, state, METADATA).expect("MediaSession has Window-owned metadata");
+    rv.set(value);
+}
+
+fn set_metadata<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<MetadataSetterArgs>(scope, &args) else {
+        return;
+    };
+    let value = parsed
+        .value
+        .map_or_else(|| v8::null(scope).into(), Into::into);
+    let state = session_state(scope, args.this());
+    super::super::media_metadata::set_session_metadata(scope, state, value);
+}
+
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "MediaPositionState")]
 struct PositionState {
@@ -167,6 +202,13 @@ struct PositionState {
 struct PositionArgs {
     #[webidl(dictionary, default = PositionState::default())]
     state: PositionState,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "MediaSession capture control")]
+struct CaptureArgs {
+    #[webidl(required)]
+    _active: bool,
 }
 
 fn set_position_state<'s>(
@@ -205,22 +247,63 @@ fn set_position_state<'s>(
     set_private_value(scope, target, POSITION, snapshot.into());
 }
 
-fn metadata<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let state = session_state(scope, args.this());
-    let value =
-        get_private_value(scope, state, METADATA).expect("MediaSession has Window-owned metadata");
-    rv.set(value);
+fn session_is_fully_active(
+    scope: &mut v8::PinScope<'_, '_>,
+    target: v8::Local<'_, v8::Object>,
+) -> bool {
+    let Some(context) = target.get_creation_context(scope) else {
+        return false;
+    };
+    let Some(host_ptr) = crate::util::context_host_ptr_from_context_slot(context) else {
+        return false;
+    };
+    let host = unsafe { &*host_ptr };
+    let Some(identity) = host.window_execution_context_identity_for_access_check(context) else {
+        return false;
+    };
+    if !host.window_execution_context_identity_is_current(identity) {
+        return false;
+    }
+    let document = match identity.dispatch_scope() {
+        OwnerDispatchScope::Top => Some(host.document_handle()),
+        OwnerDispatchScope::Child(frame) => host.child_browsing_context_document_handle(frame),
+        OwnerDispatchScope::LightweightPopup(id) if host.lightweight_popup_is_open(id) => {
+            host.lightweight_popup_document_handle(id)
+        }
+        OwnerDispatchScope::LightweightPopup(_) => None,
+    };
+    document.is_some_and(|document| document_is_fully_active(host, document))
 }
 
-fn set_metadata<'s>(
+fn set_capture_active<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = session_state(scope, args.this());
-    super::super::media_metadata::set_session_metadata(scope, state, args.get(0));
+    if webidl::parse_args::<CaptureArgs>(scope, &args).is_none() {
+        return;
+    }
+    let target = args.this();
+    if !session_is_fully_active(scope, target) {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "The document is not fully active.",
+        );
+        return;
+    }
+    throw_dom_exception(
+        scope,
+        "NotSupportedError",
+        9,
+        "Media capture controls are not implemented.",
+    );
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "MediaSession.metadata")]
+struct MetadataSetterArgs<'s> {
+    #[webidl(nullable, interface = web_api_interfaces::MediaMetadata)]
+    value: Option<v8::Local<'s, v8::Object>>,
 }
