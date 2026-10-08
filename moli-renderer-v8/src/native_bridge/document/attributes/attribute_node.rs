@@ -1,14 +1,15 @@
 use super::*;
 use crate::custom_elements;
-use crate::dom::native::Attribute;
+use crate::dom::native::{Attribute, DomStringValue, Element};
 use crate::native_bridge::element::{
     TrustedAttributeSetter, remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_node_appending_to_current_reaction_queue,
-    trusted_attribute_string_value,
+    trusted_attribute_value_string16,
 };
 use crate::native_bridge::node::node_runtime_and_handle_from_object_or_detached;
 use crate::native_bridge::node::reference::TreeNodeReference;
 use crate::native_bridge::node_runtime_and_handle_from_object;
+use crate::util::v8_string_from_dom_string_value;
 use crate::webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -41,6 +42,14 @@ struct DetachedDocumentCreateAttributeNsArgs {
     namespace: Option<String>,
     #[webidl(required)]
     qualified_name: String,
+}
+
+struct AttrNodeMetadata {
+    name: String,
+    value: DomStringValue,
+    namespace_uri: Option<String>,
+    prefix: Option<String>,
+    local_name: String,
 }
 
 pub(in crate::native_bridge) fn detached_get_attribute_node_method_callback<'s>(
@@ -103,7 +112,7 @@ pub(in crate::native_bridge::document) fn live_set_attribute_node<'s>(
         );
         return Some(v8::undefined(scope).into());
     };
-    let Some(mut metadata) = detached_attr_node_metadata(scope, state) else {
+    let Some(mut metadata) = attr_node_metadata(scope, attr) else {
         return Some(v8::null(scope).into());
     };
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, element) else {
@@ -112,15 +121,16 @@ pub(in crate::native_bridge::document) fn live_set_attribute_node<'s>(
     // DOM's "set an attribute" steps perform Trusted Types conversion before
     // checking InUseAttributeError. The policy callback can mutate ownership,
     // so the owner check below must observe its result.
-    let verified_value = trusted_attribute_string_value(
+    let input = v8_string_from_dom_string_value(scope, &metadata.value)?;
+    let verified_value = trusted_attribute_value_string16(
         scope,
         Some((runtime_ptr, handle)),
         metadata.namespace_uri.as_deref(),
         &metadata.local_name,
-        &metadata.value,
+        input.into(),
         TrustedAttributeSetter::SetAttributeNode,
     )?;
-    metadata.value = verified_value;
+    metadata.value = DomStringValue::from_utf16(&verified_value);
 
     let owner = object_property_as_object(scope, state, "ownerElement");
     if owner.is_some_and(|owner| !same_element(scope, owner, element)) {
@@ -144,7 +154,7 @@ pub(in crate::native_bridge::document) fn live_set_attribute_node<'s>(
 
     detach_replaced_live_attr_node(scope, element, old, old_metadata.as_ref(), &metadata);
     attach_attr_node(scope, state, element, &metadata.value);
-    cache_attached_attr_node(scope, element, state, &metadata);
+    cache_attached_attr_node(scope, element, attr, state, &metadata);
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         let _ = set_live_attribute_node_native(scope, runtime_ptr, handle, &metadata);
     });
@@ -181,7 +191,7 @@ pub(in crate::native_bridge::document) fn live_remove_attribute_node<'s>(
     let Some(name) = object_string_property(scope, state, "name") else {
         return Some(v8::null(scope).into());
     };
-    let metadata = detached_attr_node_metadata(scope, state);
+    let metadata = attr_node_metadata(scope, attr);
     let owner = object_property_as_object(scope, state, "ownerElement");
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, element) else {
         return Some(v8::null(scope).into());
@@ -194,8 +204,8 @@ pub(in crate::native_bridge::document) fn live_remove_attribute_node<'s>(
         .or_else(|| {
             unsafe { &*runtime_ptr }
                 .dom_host()
-                .attribute_by_qualified_name(handle, &name)
-                .map(str::to_owned)
+                .dom()
+                .get_attribute_dom_string_value(handle, &name)
         });
     if !owner.is_some_and(|owner| same_element(scope, owner, element)) || current_value.is_none() {
         throw_dom_exception(
@@ -211,7 +221,7 @@ pub(in crate::native_bridge::document) fn live_remove_attribute_node<'s>(
     } else {
         clear_live_attr_cache_entry(scope, element, &name);
     }
-    detach_attr_node(scope, state, current_value.as_deref().unwrap_or_default());
+    detach_attr_node(scope, state, current_value.as_ref().unwrap());
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         if let Some(metadata) = metadata.as_ref() {
             remove_live_attribute_node_native(scope, runtime_ptr, handle, metadata);
@@ -253,21 +263,22 @@ pub(in crate::native_bridge::document) fn detached_native_set_attribute_node<'s>
         );
         return Some(v8::undefined(scope).into());
     };
-    let Some(mut metadata) = detached_attr_node_metadata(scope, state) else {
+    let Some(mut metadata) = attr_node_metadata(scope, attr) else {
         return Some(v8::null(scope).into());
     };
     let runtime_and_handle = detached_native_element_runtime_and_handle(scope, element);
     // Keep this in the same order as the live path and the DOM algorithm:
     // Trusted Types conversion precedes the InUseAttributeError owner check.
-    let verified_value = trusted_attribute_string_value(
+    let input = v8_string_from_dom_string_value(scope, &metadata.value)?;
+    let verified_value = trusted_attribute_value_string16(
         scope,
         runtime_and_handle,
         metadata.namespace_uri.as_deref(),
         &metadata.local_name,
-        &metadata.value,
+        input.into(),
         TrustedAttributeSetter::SetAttributeNode,
     )?;
-    metadata.value = verified_value;
+    metadata.value = DomStringValue::from_utf16(&verified_value);
 
     let owner = object_property_as_object(scope, state, "ownerElement");
     if owner.is_some_and(|owner| !same_element(scope, owner, element)) {
@@ -289,6 +300,9 @@ pub(in crate::native_bridge::document) fn detached_native_set_attribute_node<'s>
     if old.and_then(|old| attr_state_object(scope, old)) == Some(state) {
         return Some(attr.into());
     }
+    let replaced_value = old
+        .and_then(|old| AttrReference::from_object(scope, old))
+        .map(|old| old.value(scope));
 
     clear_live_attr_cache_entry_ns(
         scope,
@@ -302,13 +316,13 @@ pub(in crate::native_bridge::document) fn detached_native_set_attribute_node<'s>
         detached_record_tree_mutation(scope, element);
     }
     attach_attr_node(scope, state, element, &metadata.value);
-    cache_attached_attr_node(scope, element, state, &metadata);
+    cache_attached_attr_node(scope, element, attr, state, &metadata);
     match old {
         Some(old) => {
-            if let Some(old_state) = attr_state_object(scope, old) {
-                let old_value =
-                    object_string_property(scope, old_state, "value").unwrap_or_default();
-                detach_attr_node(scope, old_state, &old_value);
+            if let Some(old_state) = attr_state_object(scope, old)
+                && let Some(value) = replaced_value.as_ref()
+            {
+                detach_attr_node(scope, old_state, value);
             }
             Some(old.into())
         }
@@ -341,7 +355,7 @@ pub(in crate::native_bridge::document) fn detached_native_remove_attribute_node<
         );
         return Some(v8::undefined(scope).into());
     };
-    let Some(metadata) = detached_attr_node_metadata(scope, state) else {
+    let Some(metadata) = attr_node_metadata(scope, attr) else {
         return Some(v8::null(scope).into());
     };
     let owner = object_property_as_object(scope, state, "ownerElement");
@@ -372,7 +386,7 @@ pub(in crate::native_bridge::document) fn detached_native_remove_attribute_node<
         metadata.namespace_uri.as_deref(),
         &metadata.local_name,
     );
-    detach_attr_node(scope, state, current_value.as_deref().unwrap_or_default());
+    detach_attr_node(scope, state, &metadata.value);
     Some(attr.into())
 }
 
@@ -386,32 +400,49 @@ fn same_element<'s>(
             .is_some_and(|left| Some(left) == TreeNodeReference::from_object(scope, right))
 }
 
-fn detached_attr_node_metadata<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    state: v8::Local<'s, v8::Object>,
-) -> Option<DetachedNativeAttributeSnapshot> {
-    let name = object_string_property(scope, state, "name")?;
-    let namespace_uri = nullable_state_string(scope, state, "namespaceURI");
-    let prefix = nullable_state_string(scope, state, "prefix");
-    let local_name = object_string_property(scope, state, "localName")
-        .filter(|local_name| !local_name.is_empty())
-        .or_else(|| name.rsplit_once(':').map(|(_, local)| local.to_owned()))
-        .unwrap_or_else(|| name.clone());
-    Some(DetachedNativeAttributeSnapshot {
-        name,
-        value: object_string_property(scope, state, "value").unwrap_or_default(),
-        namespace_uri,
-        prefix,
-        local_name,
-    })
-}
-
 pub(super) fn attr_metadata_from_native_attribute(
+    element: &Element,
     attribute: &Attribute,
 ) -> DetachedNativeAttributeSnapshot {
     DetachedNativeAttributeSnapshot {
         name: attribute.name(),
         value: attribute.value().to_owned(),
+        value_utf16_units: element
+            .attribute_ns_utf16_units(attribute.namespace(), attribute.local_name())
+            .map(ToOwned::to_owned),
+        namespace_uri: (!attribute.namespace().is_empty())
+            .then(|| attribute.namespace().to_owned()),
+        prefix: attribute.prefix().map(str::to_owned),
+        local_name: attribute.local_name().to_owned(),
+    }
+}
+
+fn attr_node_metadata<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    attr: v8::Local<'s, v8::Object>,
+) -> Option<AttrNodeMetadata> {
+    let reference = AttrReference::from_object(scope, attr)?;
+    Some(AttrNodeMetadata {
+        name: reference.name(scope)?,
+        value: reference.value(scope),
+        prefix: reference.prefix(scope),
+        namespace_uri: reference.namespace,
+        local_name: reference.local_name,
+    })
+}
+
+fn live_attr_metadata_from_native_attribute(
+    element: &Element,
+    attribute: &Attribute,
+) -> AttrNodeMetadata {
+    AttrNodeMetadata {
+        name: attribute.name(),
+        value: element
+            .attribute_ns_utf16_units(attribute.namespace(), attribute.local_name())
+            .map_or_else(
+                || DomStringValue::from(attribute.value()),
+                DomStringValue::from_utf16,
+            ),
         namespace_uri: (!attribute.namespace().is_empty())
             .then(|| attribute.namespace().to_owned()),
         prefix: attribute.prefix().map(str::to_owned),
@@ -422,8 +453,8 @@ pub(super) fn attr_metadata_from_native_attribute(
 fn live_native_attribute_metadata_for_target(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    metadata: &DetachedNativeAttributeSnapshot,
-) -> Option<DetachedNativeAttributeSnapshot> {
+    metadata: &AttrNodeMetadata,
+) -> Option<AttrNodeMetadata> {
     live_native_attribute_metadata_for_namespace(
         runtime,
         handle,
@@ -436,12 +467,11 @@ fn live_native_attribute_metadata_for_name(
     runtime: &PageScriptHost,
     handle: DomHandle,
     name: &str,
-) -> Option<DetachedNativeAttributeSnapshot> {
-    runtime
-        .dom_host()
-        .dom()
-        .find_attribute_by_qualified_name(handle, name)
-        .map(attr_metadata_from_native_attribute)
+) -> Option<AttrNodeMetadata> {
+    let dom = runtime.dom_host().dom();
+    let element = dom.node(handle)?.as_element()?;
+    let attribute = dom.find_attribute_by_qualified_name(handle, name)?;
+    Some(live_attr_metadata_from_native_attribute(element, attribute))
 }
 
 fn live_native_attribute_metadata_for_namespace(
@@ -449,20 +479,18 @@ fn live_native_attribute_metadata_for_namespace(
     handle: DomHandle,
     namespace_uri: Option<&str>,
     local_name: &str,
-) -> Option<DetachedNativeAttributeSnapshot> {
-    runtime
-        .dom_host()
-        .dom()
-        .find_attribute_ns(handle, namespace_uri, local_name)
-        .map(attr_metadata_from_native_attribute)
+) -> Option<AttrNodeMetadata> {
+    let element = runtime.dom_host().node(handle)?.as_element()?;
+    let attribute = element.find_attribute_ns(namespace_uri.unwrap_or_default(), local_name)?;
+    Some(live_attr_metadata_from_native_attribute(element, attribute))
 }
 
 fn live_native_attribute_value_for_target(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    metadata: &DetachedNativeAttributeSnapshot,
-) -> Option<String> {
-    runtime.dom_host().get_attribute_ns(
+    metadata: &AttrNodeMetadata,
+) -> Option<DomStringValue> {
+    runtime.dom_host().dom().get_attribute_ns_dom_string_value(
         handle,
         metadata.namespace_uri.as_deref(),
         &metadata.local_name,
@@ -472,7 +500,7 @@ fn live_native_attribute_value_for_target(
 fn live_native_attr_object_from_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
-    metadata: &DetachedNativeAttributeSnapshot,
+    metadata: &AttrNodeMetadata,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let cache = live_attr_cache_object(scope, element)?;
     let namespace_key =
@@ -503,7 +531,7 @@ fn live_native_attr_object_from_metadata<'s>(
     Some(attr)
 }
 
-fn live_attr_metadata_can_alias_qualified_name(metadata: &DetachedNativeAttributeSnapshot) -> bool {
+fn live_attr_metadata_can_alias_qualified_name(metadata: &AttrNodeMetadata) -> bool {
     metadata.namespace_uri.is_none()
         || metadata
             .prefix
@@ -514,7 +542,7 @@ fn live_attr_metadata_can_alias_qualified_name(metadata: &DetachedNativeAttribut
 fn clear_live_attr_cache_for_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
-    metadata: &DetachedNativeAttributeSnapshot,
+    metadata: &AttrNodeMetadata,
 ) {
     clear_live_attr_cache_entry_ns(
         scope,
@@ -528,8 +556,8 @@ fn detach_replaced_live_attr_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
     old: Option<v8::Local<'s, v8::Object>>,
-    old_metadata: Option<&DetachedNativeAttributeSnapshot>,
-    new_metadata: &DetachedNativeAttributeSnapshot,
+    old_metadata: Option<&AttrNodeMetadata>,
+    new_metadata: &AttrNodeMetadata,
 ) {
     if let Some(old_metadata) = old_metadata {
         clear_live_attr_cache_for_metadata(scope, element, old_metadata);
@@ -539,10 +567,13 @@ fn detach_replaced_live_attr_node<'s>(
     if let Some(old) = old
         && let Some(state) = attr_state_object(scope, old)
     {
-        let value = old_metadata
-            .map(|metadata| metadata.value.as_str())
-            .unwrap_or_default();
-        detach_attr_node(scope, state, value);
+        detach_attr_node(
+            scope,
+            state,
+            old_metadata
+                .map(|metadata| &metadata.value)
+                .unwrap_or(&DomStringValue::default()),
+        );
     }
 }
 
@@ -550,7 +581,7 @@ fn set_live_attribute_node_native(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    metadata: &DetachedNativeAttributeSnapshot,
+    metadata: &AttrNodeMetadata,
 ) -> bool {
     // Attr already carries its exact namespace/local-name identity, including
     // mixed-case names attached to an element in an HTML document.
@@ -562,7 +593,7 @@ fn set_live_attribute_node_native(
         metadata.prefix.as_deref(),
         &metadata.local_name,
         &metadata.name,
-        &crate::dom::native::DomStringValue::from(&metadata.value),
+        &metadata.value,
     )
 }
 
@@ -570,7 +601,7 @@ fn remove_live_attribute_node_native(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    metadata: &DetachedNativeAttributeSnapshot,
+    metadata: &AttrNodeMetadata,
 ) {
     let _ = remove_live_element_attribute_ns_appending_to_current_reaction_queue(
         scope,
@@ -631,19 +662,38 @@ pub(in crate::native_bridge::document) fn native_attr_object_from_snapshot<'s>(
     attribute: &DetachedNativeAttributeSnapshot,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let element = canonical_detached_node_object(scope, element)?;
-    live_native_attr_object_from_metadata(scope, element, attribute)
+    let metadata = AttrNodeMetadata {
+        name: attribute.name.clone(),
+        value: attribute.value_utf16_units.as_deref().map_or_else(
+            || DomStringValue::from(attribute.value.as_str()),
+            DomStringValue::from_utf16,
+        ),
+        namespace_uri: attribute.namespace_uri.clone(),
+        prefix: attribute.prefix.clone(),
+        local_name: attribute.local_name.clone(),
+    };
+    live_native_attr_object_from_metadata(scope, element, &metadata)
 }
 
 fn cache_attached_attr_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
+    attr: v8::Local<'s, v8::Object>,
     state: v8::Local<'s, v8::Object>,
-    metadata: &DetachedNativeAttributeSnapshot,
+    metadata: &AttrNodeMetadata,
 ) {
     let Some(context) = crate::native_bridge::node_relevant_context(scope, element) else {
         return;
     };
-    let Some(attr) = attr_wrapper_in_world(scope, state, context) else {
+    let attr = if attr
+        .get_creation_context(scope)
+        .is_some_and(|creation_context| {
+            crate::native_bridge::identity::contexts_share_wrapper_world(creation_context, context)
+        }) {
+        attr
+    } else if let Some(wrapper) = attr_wrapper_in_world(scope, state, context) {
+        wrapper
+    } else {
         return;
     };
     let Some(cache) = live_attr_cache_object(scope, element) else {
@@ -661,30 +711,22 @@ fn attach_attr_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: v8::Local<'s, v8::Object>,
     element: v8::Local<'s, v8::Object>,
-    value: &str,
+    value: &DomStringValue,
 ) {
     let _ = state.set(scope, v8str(scope, "ownerElement").into(), element.into());
-    let _ = state.set(
-        scope,
-        v8str(scope, "value").into(),
-        v8_string(scope, value)
-            .map(Into::<v8::Local<'_, v8::Value>>::into)
-            .unwrap_or_else(|| v8::String::empty(scope).into()),
-    );
+    let value =
+        v8_string_from_dom_string_value(scope, value).unwrap_or_else(|| v8::String::empty(scope));
+    let _ = state.set(scope, v8str(scope, "value").into(), value.into());
 }
 
 fn detach_attr_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: v8::Local<'s, v8::Object>,
-    value: &str,
+    value: &DomStringValue,
 ) {
-    let _ = state.set(
-        scope,
-        v8str(scope, "value").into(),
-        v8_string(scope, value)
-            .map(Into::<v8::Local<'_, v8::Value>>::into)
-            .unwrap_or_else(|| v8::String::empty(scope).into()),
-    );
+    let value =
+        v8_string_from_dom_string_value(scope, value).unwrap_or_else(|| v8::String::empty(scope));
+    let _ = state.set(scope, v8str(scope, "value").into(), value.into());
     let _ = state.set(
         scope,
         v8str(scope, "ownerElement").into(),

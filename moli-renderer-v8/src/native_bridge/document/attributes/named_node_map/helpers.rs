@@ -102,7 +102,7 @@ fn live_indexed_attribute(
     element
         .attributes()
         .get(index)
-        .map(attr_metadata_from_native_attribute)
+        .map(|attribute| attr_metadata_from_native_attribute(element, attribute))
 }
 
 fn detached_attributes<'s>(
