@@ -94,6 +94,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     VideoColorSpace,
     VideoDecoder,
     VideoEncoder,
+    MediaRecorder,
     OffscreenCanvas,
     File,
     FileReader,

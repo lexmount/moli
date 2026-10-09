@@ -31,6 +31,12 @@ const HANDLER_SLOTS: &[&str] = &[
     "__moliMediaHandlerOnmute",
     "__moliMediaHandlerOnunmute",
     "__moliMediaHandlerOnended",
+    "__moliMediaHandlerOnstart",
+    "__moliMediaHandlerOnstop",
+    "__moliMediaHandlerOndataavailable",
+    "__moliMediaHandlerOnpause",
+    "__moliMediaHandlerOnresume",
+    "__moliMediaHandlerOnerror",
 ];
 
 struct StreamTracks;
@@ -412,11 +418,17 @@ fn active_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = instance.target();
-    let active = track_set(scope, stream)
-        .iter()
-        .any(|track| track_live(scope, *track));
+    let active = is_active(scope, instance.target());
     rv.set(v8::Boolean::new(scope, active).into());
+}
+
+pub(super) fn is_active<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+) -> bool {
+    track_set(scope, stream)
+        .iter()
+        .any(|track| track_live(scope, *track))
 }
 
 fn tracks_getter<'s>(
