@@ -1632,6 +1632,7 @@ mod lazy_storage;
 mod lifecycle;
 mod message_port_transfer;
 mod modules;
+mod offscreen_canvas_blob;
 mod reporting_observer;
 mod strict_script_mime;
 

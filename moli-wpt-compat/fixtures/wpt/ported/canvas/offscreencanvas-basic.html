@@ -53,5 +53,13 @@ promise_test(async function () {
   const header = new DataView(bytes);
   assert_equals(header.getUint32(16), 64);
   assert_equals(header.getUint32(20), 64);
+  const bitmap = await createImageBitmap(blob);
+  assert_equals(bitmap.width, 64);
+  assert_equals(bitmap.height, 64);
+  const context = new OffscreenCanvas(1, 1).getContext("2d");
+  context.drawImage(bitmap, 0, 0);
+  assert_array_equals(Array.from(context.getImageData(0, 0, 1, 1).data),
+    [0, 0, 0, 0]);
+  bitmap.close();
 }, "OffscreenCanvas.convertToBlob() resolves with a Blob");
 </script>

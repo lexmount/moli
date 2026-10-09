@@ -1,6 +1,5 @@
 pub(crate) use moli_webapi::canvas_context_values::CanvasContextKind;
 
-use super::super::blob::build_blob_object;
 use super::super::native_bridge::element;
 use super::super::util::{throw_type_error, v8_string};
 use crate::web_api_interfaces;
@@ -47,8 +46,8 @@ pub(crate) use bitmap_renderer::build_bitmap_renderer_context;
 mod blob_serialization;
 mod color;
 pub(crate) use blob_serialization::{
-    CanvasBlobCallbackTask, CanvasBlobCallbackTaskEffect, CanvasBlobEncodeJob,
-    canvas_to_blob_callback,
+    CanvasBlobCompletion, CanvasBlobEncodeJob, CanvasBlobFile, CanvasBlobPromise, CanvasBlobTask,
+    CanvasBlobTaskEffect, canvas_to_blob_callback,
 };
 mod context2d;
 mod helpers;
