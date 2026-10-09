@@ -11,6 +11,7 @@ pub(crate) struct DocumentPermissionsPolicy {
     gamepad: bool,
     payment: bool,
     payment_allowlist: Option<OriginAllowlist>,
+    midi: bool,
     tools: bool,
     tools_allowlist: Option<OriginAllowlist>,
     synchronous_xhr: bool,
@@ -24,6 +25,7 @@ impl Default for DocumentPermissionsPolicy {
             gamepad: true,
             payment: true,
             payment_allowlist: None,
+            midi: true,
             tools: true,
             tools_allowlist: None,
             synchronous_xhr: true,
@@ -49,6 +51,10 @@ impl DocumentPermissionsPolicy {
         self.focus_without_user_activation
     }
 
+    pub(crate) const fn midi_enabled(&self) -> bool {
+        self.midi
+    }
+
     pub(crate) const fn tools_enabled(&self) -> bool {
         self.tools
     }
@@ -63,6 +69,7 @@ impl DocumentPermissionsPolicy {
             gamepad: self.gamepad && other.gamepad,
             payment: self.payment && other.payment,
             payment_allowlist: other.payment_allowlist.clone(),
+            midi: self.midi && other.midi,
             tools: self.tools && other.tools,
             tools_allowlist: other.tools_allowlist.clone(),
             synchronous_xhr: self.synchronous_xhr && other.synchronous_xhr,
@@ -89,6 +96,8 @@ impl DocumentPermissionsPolicy {
                     policy.fullscreen = allowed;
                 } else if feature.trim().eq_ignore_ascii_case("gamepad") {
                     policy.gamepad = allowed;
+                } else if feature.trim().eq_ignore_ascii_case("midi") {
+                    policy.midi = allowed;
                 } else if feature.trim().eq_ignore_ascii_case("sync-xhr") {
                     policy.synchronous_xhr = allowed;
                 } else if feature
@@ -153,6 +162,14 @@ impl DocumentPermissionsPolicy {
             source_origin,
         )
         .unwrap_or(same_origin);
+        let midi = iframe_allow_feature(
+            allow_attribute,
+            "midi",
+            parent_origin,
+            child_origin,
+            source_origin,
+        )
+        .unwrap_or(same_origin);
         let tools = iframe_allow_feature(
             allow_attribute,
             "tools",
@@ -177,6 +194,7 @@ impl DocumentPermissionsPolicy {
                 && origin_allowed(&self.payment_allowlist, child_origin, parent_origin)
                 && payment,
             payment_allowlist: None,
+            midi: self.midi && midi,
             tools: self.tools
                 && origin_allowed(&self.tools_allowlist, parent_origin, parent_origin)
                 && origin_allowed(&self.tools_allowlist, child_origin, parent_origin)
@@ -512,6 +530,46 @@ mod tests {
         );
         assert!(policy.gamepad_enabled());
         assert!(policy.synchronous_xhr_enabled());
+    }
+
+    #[test]
+    fn midi_policy_preserves_header_denial_and_same_origin_default() {
+        let parent = url("https://parent.test/page");
+        let same = url("https://parent.test/child");
+        let cross = url("https://child.test/");
+        let policy = DocumentPermissionsPolicy::default();
+        assert!(policy.midi_enabled());
+        assert!(
+            policy
+                .delegated_to_child_urls(&parent, &same, false, None)
+                .midi_enabled()
+        );
+        assert!(
+            !policy
+                .delegated_to_child_urls(&parent, &cross, false, None)
+                .midi_enabled()
+        );
+        assert!(
+            policy
+                .delegated_to_child_urls(&parent, &cross, false, Some("midi *"))
+                .midi_enabled()
+        );
+        assert!(
+            !policy
+                .delegated_to_child_urls(&parent, &same, false, Some("midi 'none'"))
+                .midi_enabled()
+        );
+        let denied = DocumentPermissionsPolicy::from_navigation_response_headers(
+            &[("Permissions-Policy".into(), b"midi=()".to_vec())],
+            &parent,
+        );
+        assert!(!denied.midi_enabled());
+        assert!(!denied.intersect(&policy).midi_enabled());
+        assert!(
+            !denied
+                .delegated_to_child_urls(&parent, &same, false, Some("midi *"))
+                .midi_enabled()
+        );
     }
 
     #[test]
