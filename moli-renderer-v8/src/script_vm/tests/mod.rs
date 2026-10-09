@@ -2364,6 +2364,7 @@ mod device_events;
 mod document_location_materialization;
 mod document_svg_root;
 mod reporting_observer;
+mod payment_events;
 
 mod svg_length_native_receivers;
 
@@ -2529,7 +2530,6 @@ mod streams;
 mod location_own_native_receivers;
 
 mod string_timers;
-mod svg_computed_path_precision;
 mod svg_cors_attributes;
 mod svg_element_receivers;
 mod svg_filter_enumerations;
@@ -2614,7 +2614,6 @@ mod dom_rect_structured_clone;
 mod domrect_receiver_consolidation;
 mod resize_observer_entries;
 
-mod payment_events;
 
 mod file_value_receivers;
 
