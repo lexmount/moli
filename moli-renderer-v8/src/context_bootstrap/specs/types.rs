@@ -87,6 +87,8 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     Path2D,
     VideoFrame,
     VideoColorSpace,
+    VideoDecoder,
+    VideoEncoder,
     MediaMetadata,
     OffscreenCanvas,
     Path2D,
