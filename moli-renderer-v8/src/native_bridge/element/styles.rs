@@ -33,8 +33,8 @@ use declaration::{
     style_property_value_with_context, style_runtime_and_handle_from_object,
 };
 pub(crate) use declaration::{
-    StyleMode, active_css_animation_transform_value, css_animation_start_applies,
-    raw_inline_style_property_value, style_property_value,
+    StyleMode, active_css_animation_transform_value, active_css_animations,
+    css_animation_start_applies, raw_inline_style_property_value, style_property_value,
 };
 pub(crate) use methods::{
     clear_inline_style_from_object, computed_typed_style_value_from_object,
