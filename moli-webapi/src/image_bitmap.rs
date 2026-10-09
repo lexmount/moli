@@ -118,11 +118,17 @@ fn image_bitmap_close_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    close_object(scope, instance.target());
+    detach_image_bitmap(scope, instance.target());
     rv.set_undefined();
 }
 
-pub fn close_object<'s>(scope: &mut v8::PinScope<'s, '_>, bitmap: v8::Local<'s, v8::Object>) {
+pub fn detach_image_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bitmap: v8::Local<'s, v8::Object>,
+) {
+    let Some(bitmap) = moli_webapi_declare::web_api_object_target(scope, bitmap) else {
+        return;
+    };
     for slot in IMAGE_BITMAP_DIMENSION_SLOTS {
         set_private_value(scope, bitmap, slot, v8::Number::new(scope, 0.0).into());
     }
