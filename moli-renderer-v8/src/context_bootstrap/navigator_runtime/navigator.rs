@@ -913,6 +913,7 @@ pub(in crate::context_bootstrap) fn install_navigator_template_bindings<'s>(
         }
         _ => {}
     }
+    super::midi::install(scope, template, interface_name);
 }
 
 pub(in crate::context_bootstrap) fn finalize_navigator_credentials_realm_bindings<'s>(
@@ -944,6 +945,7 @@ pub(in crate::context_bootstrap) fn finalize_navigator_realm_bindings<'s>(
         delete_object_property(scope, prototype, "share")?;
         delete_object_property(scope, prototype, "canShare")?;
         delete_object_property(scope, prototype, "wakeLock")?;
+        delete_object_property(scope, prototype, "requestMIDIAccess")?;
         delete_object_property(scope, prototype, "storage")?;
         delete_object_property(scope, prototype, "storageBuckets")?;
         delete_object_property(scope, prototype, "serviceWorker")?;
