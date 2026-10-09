@@ -26,6 +26,7 @@ struct CanvasStateEntry {
     fill: AbsoluteColor,
     stroke: AbsoluteColor,
     text_baseline: TextBaseline,
+    saved_styles: Vec<(AbsoluteColor, AbsoluteColor, TextBaseline)>,
 }
 
 impl CanvasStateEntry {
@@ -81,6 +82,7 @@ fn with_canvas_state<'s, T>(
                 fill: AbsoluteColor::BLACK,
                 stroke: AbsoluteColor::BLACK,
                 text_baseline: TextBaseline::default(),
+                saved_styles: Vec::new(),
             },
         );
         let identity = v8::BigInt::new_from_u64(scope, id);
@@ -145,6 +147,7 @@ pub(super) fn reset_canvas_state<'s>(
             state.fill = AbsoluteColor::BLACK;
             state.stroke = AbsoluteColor::BLACK;
             state.text_baseline = TextBaseline::default();
+            state.saved_styles.clear();
         });
     }
 }
@@ -192,4 +195,26 @@ mod tests {
             "isolate teardown must not depend on GC"
         );
     }
+}
+
+pub(super) fn save_canvas_styles<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    with_canvas_state(scope, context, |state| {
+        state.saved_styles.push((state.fill, state.stroke, state.text_baseline));
+    });
+}
+
+pub(super) fn restore_canvas_styles<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    with_canvas_state(scope, context, |state| {
+        if let Some((fill, stroke, baseline)) = state.saved_styles.pop() {
+            state.fill = fill;
+            state.stroke = stroke;
+            state.text_baseline = baseline;
+        }
+    });
 }
