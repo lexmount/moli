@@ -41,17 +41,28 @@ pub(crate) struct ResolvedEventTarget<'s> {
     pub(super) dispatch_target: v8::Local<'s, v8::Object>,
 }
 
+// Some indexed platform objects (SourceBufferList) need a distinct public
+// receiver for [[Set]]. Their listener state lives on the branded object.
+fn event_target_storage<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if receiver.is_proxy() {
+        moli_webapi_declare::web_api_object_target(scope, receiver)
+    } else {
+        Some(receiver)
+    }
+}
+
 pub(crate) fn resolve_event_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<ResolvedEventTarget<'s>> {
-    if receiver.is_proxy() {
-        return None;
-    }
+    let handler_owner = event_target_storage(scope, receiver)?;
     Some(ResolvedEventTarget {
-        listener_owner: ListenerOwner::get_object(scope, receiver).unwrap_or(receiver),
-        handler_owner: receiver,
-        dispatch_target: DispatchTarget::get_object(scope, receiver).unwrap_or(receiver),
+        listener_owner: ListenerOwner::get_object(scope, handler_owner).unwrap_or(handler_owner),
+        handler_owner,
+        dispatch_target: DispatchTarget::get_object(scope, handler_owner).unwrap_or(receiver),
     })
 }
 
@@ -90,7 +101,10 @@ pub(crate) fn shared_target_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    shared_owner(scope, target).unwrap_or(target)
+    let Some(owner) = event_target_storage(scope, target) else {
+        return target;
+    };
+    ListenerOwner::get_object(scope, owner).unwrap_or(owner)
 }
 
 /// Share listener storage and register the wrapper for realm projection.
