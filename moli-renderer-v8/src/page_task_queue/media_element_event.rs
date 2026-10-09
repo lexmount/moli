@@ -46,6 +46,7 @@ pub(crate) enum RendererPageMediaElementEventTaskKind {
         target_pointer_width = "64"
     ))]
     MediaSourceEvent,
+    RemotePlaybackAvailability,
 }
 
 pub(crate) type RendererPageMediaElementEventOwner = RendererPageWindowDocumentTaskOwner;
