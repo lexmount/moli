@@ -22,6 +22,7 @@ pub(crate) struct WindowRealmRuntimeState {
     pub(crate) runtime_observable_context_token: RuntimeObservableContextToken,
     pub(crate) bridge_ref: Option<PageScriptHostBridgeRef>,
     prebootstrapped_child_inspector: Option<PrebootstrappedChildInspectorContext>,
+    resource_owner_id: crate::resource_owner::ResourceOwnerId,
     host: Weak<RefCell<PageScriptHost>>,
     isolated: bool,
 }
@@ -40,6 +41,7 @@ impl WindowRealmRuntime {
         scope: &mut v8::PinScope<'_, '_, ()>,
         context: v8::Local<'_, v8::Context>,
         host: Weak<RefCell<PageScriptHost>>,
+        resource_owner_id: crate::resource_owner::ResourceOwnerId,
         runtime_observable_context_token: RuntimeObservableContextToken,
         deferred_releases: RendererDeferredContextHostReleaseQueue,
         isolated: bool,
@@ -50,6 +52,7 @@ impl WindowRealmRuntime {
                 runtime_observable_context_token,
                 bridge_ref: None,
                 prebootstrapped_child_inspector: None,
+                resource_owner_id,
                 host,
                 isolated,
             }),
@@ -169,10 +172,12 @@ impl WindowRealmRuntimeState {
             if self.isolated {
                 host.retire_isolated_window_execution_context(
                     self.runtime_observable_context_token,
+                    self.resource_owner_id,
                 );
             } else {
                 host.retire_window_execution_contexts_for_context_token(
                     self.runtime_observable_context_token,
+                    Some(self.resource_owner_id),
                 );
             }
         }
