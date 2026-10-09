@@ -235,6 +235,7 @@ impl CssImageResourceStore {
             descriptor,
             pixels,
             svg,
+            canvas_source: None,
             _decoded_bytes_permit: Some(ready.decoded_bytes_permit),
         });
         self.ready_by_request
@@ -507,6 +508,7 @@ mod tests {
             descriptor,
             pixels: None,
             svg: None,
+            canvas_source: None,
             _decoded_bytes_permit: None,
         });
         ready_index.insert(metadata_only_key, &metadata_only);

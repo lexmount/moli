@@ -1,8 +1,8 @@
 use moli_webapi::canvas_context_values::ImageSmoothingQuality;
 
 use super::backing_store::{
-    canvas_like_dimensions, canvas_like_origin_clean, canvas_like_pixels, canvas_like_pixels_copy,
-    canvas_owner_from_context, with_canvas_like_pixels_mut,
+    canvas_like_origin_clean, canvas_like_pixels_copy, canvas_owner_from_context,
+    with_canvas_like_pixels_mut,
 };
 use super::color::{CanvasColorStyle, canvas_srgb_components, serialize_canvas_color};
 use super::helpers::canvas_unrestricted_double_arg;
@@ -15,14 +15,13 @@ use crate::context_bootstrap::image_data::{
     build_image_data_object, build_image_data_object_with_bytes, image_data_bytes_from_object,
     image_data_dimensions_from_object,
 };
-use crate::native_bridge::{CanvasImageSize, element::image_selected_source};
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
-    DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline, blit_draw_image_filtered,
-    blit_image_data, byte_len, composite_rgba8_over, decode_raster_data_url,
+    DEFAULT_FONT, TextBaseline,
+    blit_image_data, byte_len, composite_rgba8_over,
     draw_text_with_baseline, extract_image_data, measure_text_vertical_bounds, measure_text_width,
     normalize_rect as canvas_normalize_rect, paint_rect,
 };
@@ -1702,182 +1701,6 @@ pub(crate) fn canvas_context_text_baseline_setter_callback<'s>(
     }
 }
 
-pub(crate) fn canvas_context_draw_image_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(canvas) = canvas_owner_from_context(scope, args.this()) else {
-        return;
-    };
-    let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        return;
-    };
-    let frame_pixels = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
-        let Some(pixels) = super::super::video_frame::draw_pixels(scope, source) else {
-            return;
-        };
-        Some(pixels)
-    } else {
-        None
-    };
-    let bitmap_pixels = if super::image_bitmap::image_bitmap_receiver_branded(scope, source) {
-        let Some(pixels) = super::image_bitmap::image_bitmap_pixels_copy(scope, source) else {
-            crate::context_bootstrap::throw_dom_exception_value(
-                scope,
-                "The ImageBitmap is detached.",
-                "InvalidStateError",
-            );
-            return;
-        };
-        Some(pixels)
-    } else {
-        None
-    };
-    let image = image_element_for_draw(scope, args.this(), source, canvas);
-    let owned_pixels;
-    let canvas_pixels;
-    let (source_pixels, source_width, source_height, presentation_size, origin_clean) =
-        if let Some((pixels, width, height)) = &frame_pixels {
-            canvas_pixels = None;
-            (
-                pixels.as_slice(),
-                *width,
-                *height,
-                (f64::from(*width), f64::from(*height)),
-                true,
-            )
-        } else if let Some((image, presentation_size, origin_clean)) = &image {
-            canvas_pixels = None;
-            (
-                image.rgba.as_slice(),
-                image.width,
-                image.height,
-                *presentation_size,
-                *origin_clean,
-            )
-        } else if let Some((pixels, width, height)) =
-            bitmap_pixels.or_else(|| html_image_pixels_copy(scope, source))
-        {
-            canvas_pixels = None;
-            owned_pixels = pixels;
-            (
-                owned_pixels.as_slice(),
-                width,
-                height,
-                (f64::from(width), f64::from(height)),
-                true,
-            )
-        } else if let Some(decoded) = html_data_image_for_draw(scope, source) {
-            canvas_pixels = None;
-            let (width, height) = decoded.metadata.presentation_dimensions();
-            let image = decoded.image;
-            owned_pixels = image.rgba;
-            (
-                owned_pixels.as_slice(),
-                image.width,
-                image.height,
-                (f64::from(width), f64::from(height)),
-                true,
-            )
-        } else {
-            let Some(storage) = canvas_like_pixels(scope, source) else {
-                return;
-            };
-            let (width, height) = (storage.width, storage.height);
-            canvas_pixels = Some(storage);
-            (
-                &[][..],
-                width,
-                height,
-                (f64::from(width), f64::from(height)),
-                canvas_like_origin_clean(scope, source),
-            )
-        };
-    let (width, height) = presentation_size;
-    if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
-        return;
-    }
-    let Some(mut blit) = normalized_draw_image_args(scope, &args, width, height) else {
-        return;
-    };
-    // Convert from the source's presentation coordinates to its bitmap.
-    let scale_x = f64::from(source_width) / width;
-    let scale_y = f64::from(source_height) / height;
-    blit.source_x *= scale_x;
-    blit.source_y *= scale_y;
-    blit.source_width *= scale_x;
-    blit.source_height *= scale_y;
-
-    let filter = if context_bool_slot(
-        scope,
-        args.this(),
-        CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
-    )
-    .unwrap_or(true)
-    {
-        ScaleFilter::Bilinear
-    } else {
-        ScaleFilter::Nearest
-    };
-    let _ = with_canvas_like_pixels_mut(scope, canvas, origin_clean, |pixels, width, height| {
-        // No V8 code runs while the source and destination slices are live.
-        let canvas_source = canvas_pixels
-            .as_ref()
-            .map(|source| unsafe { source.draw_source(pixels) });
-        let source_pixels = canvas_source.as_deref().unwrap_or(source_pixels);
-        blit_draw_image_filtered(
-            pixels,
-            width,
-            height,
-            source_pixels,
-            source_width,
-            source_height,
-            blit,
-            filter,
-        );
-    });
-}
-
-fn image_element_for_draw<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    source: v8::Local<'s, v8::Object>,
-    canvas: v8::Local<'s, v8::Object>,
-) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
-    if !web_api_interfaces::HTMLImageElement::is_instance(scope, source)
-        && !web_api_interfaces::SVGImageElement::is_instance(scope, source)
-    {
-        return None;
-    }
-    let realm = canvas_context_relevant_context(scope, context)?;
-    let default_size = canvas_like_dimensions(scope, canvas)?;
-    super::image_source::image_element_pixels(
-        scope,
-        source,
-        realm,
-        CanvasImageSize::Draw { default_size },
-    )
-}
-
-fn html_data_image_for_draw<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
-) -> Option<moli_image::DecodedRasterImage> {
-    let src = native_html_image_data_src(scope, source)?;
-    decode_raster_data_url(&src)
-}
-
-fn native_html_image_data_src<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    let (runtime_ptr, handle) =
-        crate::native_bridge::node_runtime_and_handle_from_object(scope, source).ok()?;
-    let runtime = unsafe { &*runtime_ptr };
-    image_selected_source(runtime, handle)
-}
-
 pub(crate) fn canvas_context_noop_callback(
     _scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments<'_>,
@@ -2182,51 +2005,9 @@ fn image_data_dimension_from_long(scope: &mut v8::PinScope<'_, '_>, value: i32) 
     Some(value.unsigned_abs())
 }
 
-fn normalized_draw_image_args<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    source_width: f64,
-    source_height: f64,
-) -> Option<DrawImageBlit> {
-    if args.length() >= 9 {
-        return DrawImageBlit::new(
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 3, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 4, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 5, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 6, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 7, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 8, "CanvasRenderingContext2D.drawImage")?,
-        );
-    }
-    if args.length() >= 5 {
-        return DrawImageBlit::new(
-            0.0,
-            0.0,
-            source_width,
-            source_height,
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 3, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 4, "CanvasRenderingContext2D.drawImage")?,
-        );
-    }
-    if args.length() >= 3 {
-        return DrawImageBlit::new(
-            0.0,
-            0.0,
-            source_width,
-            source_height,
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            source_width,
-            source_height,
-        );
-    }
-    None
-}
-
 fn blank_image_data(width: u32, height: u32) -> Vec<u8> {
     vec![0; byte_len(width, height).unwrap_or(0)]
 }
+
+mod draw_image;
+pub(crate) use draw_image::install_canvas_draw_image_bindings;
