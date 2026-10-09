@@ -71,6 +71,18 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::ModelContext::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::ToolActivatedEvent::DESCRIPTOR,
+        kind: ConstructorKind::ToolActivatedEvent,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::ToolCancelEvent::DESCRIPTOR,
+        kind: ConstructorKind::ToolCancelEvent,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::TrustedTypePolicy::DESCRIPTOR,
         kind: ConstructorKind::TrustedTypePolicy,
     },
@@ -101,22 +113,6 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::CrashReportContext::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CredentialsContainer::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::ModelContext::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::ToolActivatedEvent::DESCRIPTOR,
-        kind: ConstructorKind::ToolActivatedEvent,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::ToolCancelEvent::DESCRIPTOR,
-        kind: ConstructorKind::ToolCancelEvent,
     },
     ConstructorSpec {
         interface: web_api_interfaces::CredentialsContainer::DESCRIPTOR,
