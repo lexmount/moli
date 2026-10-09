@@ -42,19 +42,50 @@ pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT: &str =
     "__moliCanvasContextImageSmoothingEnabled";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT: &str =
     "__moliCanvasContextImageSmoothingQuality";
-#[derive(WebApiObject)]
-#[webapi(fragment)]
-struct CanvasLikeContextObjectDeclaration {
-    #[webapi(
-        slot = CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
-        constructor_default = true
-    )]
-    image_smoothing_enabled: bool,
-    #[webapi(
-        slot = CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
-        constructor_default = "low"
-    )]
-    image_smoothing_quality: &'static str,
+pub const CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT: &str = "__moliCanvasContextGlobalAlpha";
+pub const CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT: &str =
+    "__moliCanvasContextGlobalCompositeOperation";
+pub const CANVAS_CONTEXT_LINE_WIDTH_SLOT: &str = "__moliCanvasContextLineWidth";
+pub const CANVAS_CONTEXT_LINE_CAP_SLOT: &str = "__moliCanvasContextLineCap";
+pub const CANVAS_CONTEXT_LINE_JOIN_SLOT: &str = "__moliCanvasContextLineJoin";
+pub const CANVAS_CONTEXT_MITER_LIMIT_SLOT: &str = "__moliCanvasContextMiterLimit";
+pub const CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT: &str = "__moliCanvasContextLineDashOffset";
+pub const CANVAS_CONTEXT_LINE_DASH_SLOT: &str = "__moliCanvasContextLineDash";
+
+pub const DEFAULT_GLOBAL_ALPHA: f64 = 1.0;
+pub const DEFAULT_GLOBAL_COMPOSITE_OPERATION: &str = "source-over";
+pub const DEFAULT_LINE_WIDTH: f64 = 1.0;
+pub const DEFAULT_LINE_CAP: &str = "butt";
+pub const DEFAULT_LINE_JOIN: &str = "miter";
+pub const DEFAULT_MITER_LIMIT: f64 = 10.0;
+pub const DEFAULT_LINE_DASH_OFFSET: f64 = 0.0;
+
+// Initialization, reset and save/restore use the same list of implemented
+// drawing attributes. New native attributes must join this declaration.
+macro_rules! canvas_drawing_slots {
+    ($($name:ident: $ty:ty => $slot:ident = $default:expr;)*) => {
+        #[derive(WebApiObject)]
+        #[webapi(fragment)]
+        struct CanvasLikeContextObjectDeclaration {
+            $(#[webapi(slot = $slot, constructor_default = $default)]
+            $name: $ty,)*
+        }
+
+        pub const CANVAS_DRAWING_SLOTS: &[&str] = &[$($slot),*];
+    };
+}
+
+canvas_drawing_slots! {
+    image_smoothing_enabled: bool => CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT = true;
+    image_smoothing_quality: &'static str => CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT = "low";
+    global_alpha: f64 => CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT = DEFAULT_GLOBAL_ALPHA;
+    global_composite_operation: &'static str => CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT = DEFAULT_GLOBAL_COMPOSITE_OPERATION;
+    line_width: f64 => CANVAS_CONTEXT_LINE_WIDTH_SLOT = DEFAULT_LINE_WIDTH;
+    line_cap: &'static str => CANVAS_CONTEXT_LINE_CAP_SLOT = DEFAULT_LINE_CAP;
+    line_join: &'static str => CANVAS_CONTEXT_LINE_JOIN_SLOT = DEFAULT_LINE_JOIN;
+    miter_limit: f64 => CANVAS_CONTEXT_MITER_LIMIT_SLOT = DEFAULT_MITER_LIMIT;
+    line_dash_offset: f64 => CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT = DEFAULT_LINE_DASH_OFFSET;
+    line_dash: Vec<f64> => CANVAS_CONTEXT_LINE_DASH_SLOT = Vec::new();
 }
 
 #[derive(WebApiObject)]

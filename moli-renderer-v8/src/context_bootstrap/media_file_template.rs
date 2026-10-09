@@ -22,15 +22,15 @@ use super::canvas::{
     canvas_context_line_join_setter_callback, canvas_context_line_width_getter_callback,
     canvas_context_line_width_setter_callback, canvas_context_measure_text_callback,
     canvas_context_miter_limit_getter_callback, canvas_context_miter_limit_setter_callback,
-    canvas_context_put_image_data_callback, canvas_context_reset_callback,
-    canvas_context_reset_transform_callback, canvas_context_restore_callback,
-    canvas_context_rotate_callback, canvas_context_save_callback, canvas_context_scale_callback,
-    canvas_context_set_line_dash_callback, canvas_context_set_transform_callback,
+    canvas_context_noop_callback, canvas_context_put_image_data_callback,
+    canvas_context_reset_transform_callback, canvas_context_rotate_callback,
+    canvas_context_scale_callback, canvas_context_set_line_dash_callback,
+    canvas_context_set_transform_callback,
     canvas_context_stroke_rect_callback, canvas_context_stroke_style_getter_callback,
     canvas_context_stroke_style_setter_callback, canvas_context_stroke_text_callback,
     canvas_context_text_baseline_getter_callback, canvas_context_text_baseline_setter_callback,
     canvas_context_transform_callback, canvas_context_translate_callback,
-    install_canvas_draw_image_bindings, install_canvas_path_bindings, install_canvas_template_bindings,
+    install_canvas_draw_image_bindings, install_canvas_drawing_state_bindings, install_canvas_path_bindings, install_canvas_template_bindings,
     offscreen_canvas_convert_to_blob_callback,
     offscreen_canvas_get_context_callback,
 };
@@ -93,7 +93,7 @@ struct XmlSerializerTemplateMethodsDeclaration {
 
 // Each interface gets its own WebIDL receiver check for the same mixin members.
 macro_rules! canvas_2d_templates {
-    ($($members:tt)*) => {
+    ($install:ident; $($members:tt)*) => {
         #[derive(WebApiFunctionTemplate)]
         #[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable, signature)]
         struct CanvasRenderingContext2dTemplateDeclaration {
@@ -105,10 +105,29 @@ macro_rules! canvas_2d_templates {
         struct OffscreenCanvasRenderingContext2dTemplateDeclaration {
             $($members)*
         }
+        pub(crate) fn $install<'s>(
+            scope: &mut v8::PinScope<'s, '_, ()>,
+            prototype: v8::Local<'s, v8::ObjectTemplate>,
+            interface: &str,
+        ) {
+            match interface {
+                "CanvasRenderingContext2D" => {
+                    CanvasRenderingContext2dTemplateDeclaration::initialize_prototype_template(scope, prototype);
+                }
+                "OffscreenCanvasRenderingContext2D" => {
+                    OffscreenCanvasRenderingContext2dTemplateDeclaration::initialize_prototype_template(scope, prototype);
+                }
+                _ => unreachable!("2D canvas context interface"),
+            }
+        }
     };
 }
 
+pub(super) use canvas_2d_templates;
+
 canvas_2d_templates! {
+    install_canvas_2d_bindings;
+
     #[webapi(accessor_property, resolved_getter = super::canvas::canvas_context_owner_getter)]
     canvas: (),
     #[webapi(
@@ -248,12 +267,6 @@ canvas_2d_templates! {
     )]
     stroke_text: (),
 
-    #[webapi(method = "save", length = 0, resolved_callback = canvas_context_save_callback)]
-    save: (),
-
-    #[webapi(method = "restore", length = 0, resolved_callback = canvas_context_restore_callback)]
-    restore: (),
-
     #[webapi(method = "scale", length = 2, resolved_callback = canvas_context_scale_callback)]
     scale: (),
 
@@ -272,9 +285,6 @@ canvas_2d_templates! {
         resolved_callback = canvas_context_set_transform_callback
     )]
     set_transform: (),
-
-    #[webapi(method = "reset", length = 0, resolved_callback = canvas_context_reset_callback)]
-    reset: (),
 
     #[webapi(
         method = "resetTransform",
@@ -377,19 +387,10 @@ pub(super) fn install_media_file_template_bindings<'s>(
             let proto = template.prototype_template(scope);
             OffscreenCanvasTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
         }
-        "CanvasRenderingContext2D" => {
+        "CanvasRenderingContext2D" | "OffscreenCanvasRenderingContext2D" => {
             let proto = template.prototype_template(scope);
-            CanvasRenderingContext2dTemplateDeclaration::initialize_prototype_template(
-                scope, proto,
-            );
-            install_canvas_path_bindings(scope, proto, spec_name);
-            install_canvas_draw_image_bindings(scope, proto, spec_name);
-        }
-        "OffscreenCanvasRenderingContext2D" => {
-            let proto = template.prototype_template(scope);
-            OffscreenCanvasRenderingContext2dTemplateDeclaration::initialize_prototype_template(
-                scope, proto,
-            );
+            install_canvas_2d_bindings(scope, proto, spec_name);
+            install_canvas_drawing_state_bindings(scope, proto, spec_name);
             install_canvas_path_bindings(scope, proto, spec_name);
             install_canvas_draw_image_bindings(scope, proto, spec_name);
         }
