@@ -3,11 +3,10 @@ use moli_webapi::canvas_context_values::ImageSmoothingQuality;
 use moli_webapi_declare::WebApiInstance;
 
 use super::backing_store::{
-    canvas_like_dimensions, canvas_like_origin_clean, canvas_like_pixels, canvas_like_pixels_copy,
-    canvas_owner_from_context, with_canvas_like_pixels_mut,
+    canvas_like_origin_clean, canvas_like_pixels_copy, canvas_owner_from_context,
+    with_canvas_like_pixels_mut,
 };
 use super::color::{canvas_srgb_components, serialize_canvas_color};
-use super::helpers::{DrawImageCoordinates, parse_draw_image_args};
 use super::path::{canvas_raster_region, stroke_raster_region};
 use super::path2d::path_2d_object;
 use super::state::{
@@ -19,15 +18,14 @@ use crate::context_bootstrap::image_data::{
     build_image_data_object, build_image_data_object_with_bytes, image_data_bytes_from_object,
     image_data_dimensions_from_object,
 };
-use crate::native_bridge::CanvasImageSize;
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
-    CompositeOperation, DrawImageBlit, ScaleFilter, TextBaseline, blit_draw_image_composited,
-    blit_image_data, byte_len, clear_transformed_rect, composite_rgba8_over, draw_text_composited,
-    extract_image_data, measure_text_vertical_bounds, measure_text_width,
+    CompositeOperation, TextBaseline, blit_image_data, byte_len, clear_transformed_rect,
+    composite_rgba8_over, draw_text_composited, extract_image_data, measure_text_vertical_bounds,
+    measure_text_width,
 };
 use moli_layout::{
     PaintBrush, PaintColor, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape, PaintSnapshot,
@@ -1840,193 +1838,6 @@ pub(crate) fn canvas_context_text_baseline_setter_callback<'s>(
     }
 }
 
-pub(crate) fn canvas_context_draw_image_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(canvas) = canvas_owner_from_context(scope, instance.target()) else {
-        return;
-    };
-    // Coordinate conversion can resize or repaint the source. Never keep
-    // the old pixel buffer or presentation size across a call to script.
-    let Some((source, coordinates)) = parse_draw_image_args(scope, &args) else {
-        return;
-    };
-    if !coordinates.is_finite() {
-        return;
-    }
-    let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
-        return;
-    };
-    let frame_pixels = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
-        let Some(pixels) = moli_webapi::video_frame::draw_pixels(scope, source) else {
-            return;
-        };
-        Some(pixels)
-    } else {
-        None
-    };
-    let bitmap_pixels = if super::image_bitmap::image_bitmap_receiver_branded(scope, source) {
-        let Some(pixels) = super::image_bitmap::image_bitmap_pixels_copy(scope, source) else {
-            crate::context_bootstrap::throw_dom_exception_value(
-                scope,
-                "The ImageBitmap is detached.",
-                "InvalidStateError",
-            );
-            return;
-        };
-        Some(pixels)
-    } else {
-        None
-    };
-    let image = if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
-        || web_api_interfaces::SVGImageElement::is_instance(scope, source)
-    {
-        let Some(image) = image_element_for_draw(scope, instance.target(), source, canvas) else {
-            return;
-        };
-        Some(image)
-    } else {
-        None
-    };
-    let owned_pixels;
-    let canvas_pixels;
-    let (source_pixels, source_width, source_height, presentation_size, origin_clean) =
-        if let Some((pixels, width, height)) = &frame_pixels {
-            canvas_pixels = None;
-            (
-                pixels.as_slice(),
-                *width,
-                *height,
-                (f64::from(*width), f64::from(*height)),
-                true,
-            )
-        } else if let Some((image, presentation_size, origin_clean)) = &image {
-            canvas_pixels = None;
-            (
-                image.rgba.as_slice(),
-                image.width,
-                image.height,
-                *presentation_size,
-                *origin_clean,
-            )
-        } else if let Some((pixels, width, height)) =
-            bitmap_pixels.or_else(|| html_image_pixels_copy(scope, source))
-        {
-            canvas_pixels = None;
-            owned_pixels = pixels;
-            (
-                owned_pixels.as_slice(),
-                width,
-                height,
-                (f64::from(width), f64::from(height)),
-                true,
-            )
-        } else {
-            let Some(storage) = canvas_like_pixels(scope, source) else {
-                return;
-            };
-            let (width, height) = (storage.width, storage.height);
-            canvas_pixels = Some(storage);
-            (
-                &[][..],
-                width,
-                height,
-                (f64::from(width), f64::from(height)),
-                canvas_like_origin_clean(scope, source),
-            )
-        };
-    let (width, height) = presentation_size;
-    if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
-        return;
-    }
-    let Some(mut blit) = normalized_draw_image_args(coordinates, width, height) else {
-        return;
-    };
-    // Resolve the transform after argument conversion, which can run script.
-    // Axis-aligned positive scales can reuse the regular image blitter.
-    {
-        let path = canvas_path_state(scope, instance.target());
-        let state = path.borrow();
-        if state.inverse_transform().is_none() {
-            return;
-        }
-        let [a, b, c, d, _, _] = state.transform().coefficients;
-        if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
-            (blit.dest_x, blit.dest_y) = state.map_point(blit.dest_x, blit.dest_y);
-            blit.dest_width *= a;
-            blit.dest_height *= d;
-            if ![blit.dest_x, blit.dest_y, blit.dest_width, blit.dest_height]
-                .into_iter()
-                .all(f64::is_finite)
-                || blit.dest_width == 0.0
-                || blit.dest_height == 0.0
-            {
-                return;
-            }
-        }
-    }
-    // Convert from the source's presentation coordinates to its bitmap.
-    let scale_x = f64::from(source_width) / width;
-    let scale_y = f64::from(source_height) / height;
-    blit.source_x *= scale_x;
-    blit.source_y *= scale_y;
-    blit.source_width *= scale_x;
-    blit.source_height *= scale_y;
-
-    let filter = if context_bool_slot(
-        scope,
-        instance.target(),
-        CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
-    )
-    .unwrap_or(true)
-    {
-        ScaleFilter::Bilinear
-    } else {
-        ScaleFilter::Nearest
-    };
-    let (operation, alpha) = with_paint_state(scope, instance.target(), |state| {
-        (state.operation, state.alpha)
-    });
-    let _ = with_canvas_like_pixels_mut(scope, canvas, origin_clean, |pixels, width, height| {
-        // No V8 code runs while the source and destination slices are live.
-        let canvas_source = canvas_pixels
-            .as_ref()
-            .map(|source| unsafe { source.draw_source(pixels) });
-        let source_pixels = canvas_source.as_deref().unwrap_or(source_pixels);
-        blit_draw_image_composited(
-            pixels,
-            width,
-            height,
-            source_pixels,
-            source_width,
-            source_height,
-            blit,
-            filter,
-            operation,
-            alpha,
-        );
-    });
-}
-
-fn image_element_for_draw<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    source: v8::Local<'s, v8::Object>,
-    canvas: v8::Local<'s, v8::Object>,
-) -> Option<(moli_image::PixelLease, (f64, f64), bool)> {
-    let realm = canvas_context_relevant_context(scope, context)?;
-    let default_size = canvas_like_dimensions(scope, canvas)?;
-    super::image_source::image_element_pixels(
-        scope,
-        source,
-        realm,
-        CanvasImageSize::Draw { default_size },
-    )
-}
-
 pub(crate) fn canvas_context_save_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
@@ -2398,27 +2209,9 @@ fn image_data_dimension_from_long(scope: &mut v8::PinScope<'_, '_>, value: i32) 
     Some(value.unsigned_abs())
 }
 
-fn normalized_draw_image_args(
-    coordinates: DrawImageCoordinates,
-    source_width: f64,
-    source_height: f64,
-) -> Option<DrawImageBlit> {
-    // A negative extent grows the rectangle toward decreasing coordinates.
-    // The pixel order within the resulting rectangle is unchanged.
-    let normalize = |[x, y, w, h]: [f64; 4]| {
-        [
-            if w < 0.0 { x + w } else { x },
-            if h < 0.0 { y + h } else { y },
-            w.abs(),
-            h.abs(),
-        ]
-    };
-    let (source, dest) = coordinates.rectangles(source_width, source_height);
-    let [sx, sy, sw, sh] = normalize(source);
-    let [dx, dy, dw, dh] = normalize(dest);
-    DrawImageBlit::new(sx, sy, sw, sh, dx, dy, dw, dh)
-}
-
 fn blank_image_data(width: u32, height: u32) -> Vec<u8> {
     vec![0; byte_len(width, height).unwrap_or(0)]
 }
+
+mod draw_image;
+pub(crate) use draw_image::install_canvas_draw_image_bindings;

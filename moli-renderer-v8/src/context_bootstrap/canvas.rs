@@ -42,9 +42,9 @@ pub(crate) use backing_store::{
     canvas_like_has_context, canvas_like_pixels_copy, html_canvas_identity,
 };
 mod bitmap_renderer;
+mod color;
 pub(crate) use bitmap_renderer::build_bitmap_renderer_context;
 mod blob_serialization;
-mod color;
 pub(crate) use blob_serialization::{
     CanvasBlobCompletion, CanvasBlobEncodeJob, CanvasBlobFile, CanvasBlobPromise, CanvasBlobTask,
     CanvasBlobTaskEffect, canvas_to_blob_callback,
@@ -81,13 +81,12 @@ pub(crate) use context2d::{
     canvas_context_begin_path_callback, canvas_context_bezier_curve_to_callback,
     canvas_context_close_path_callback, canvas_context_create_conic_gradient_callback,
     canvas_context_create_image_data_callback, canvas_context_create_linear_gradient_callback,
-    canvas_context_create_radial_gradient_callback, canvas_context_draw_image_callback,
-    canvas_context_ellipse_callback, canvas_context_fill_callback,
-    canvas_context_fill_style_getter_callback, canvas_context_fill_style_setter_callback,
-    canvas_context_fill_text_callback, canvas_context_font_getter_callback,
-    canvas_context_font_setter_callback, canvas_context_get_image_data_callback,
-    canvas_context_get_line_dash_callback, canvas_context_global_alpha_getter_callback,
-    canvas_context_global_alpha_setter_callback,
+    canvas_context_create_radial_gradient_callback, canvas_context_ellipse_callback,
+    canvas_context_fill_callback, canvas_context_fill_style_getter_callback,
+    canvas_context_fill_style_setter_callback, canvas_context_fill_text_callback,
+    canvas_context_font_getter_callback, canvas_context_font_setter_callback,
+    canvas_context_get_image_data_callback, canvas_context_get_line_dash_callback,
+    canvas_context_global_alpha_getter_callback, canvas_context_global_alpha_setter_callback,
     canvas_context_global_composite_operation_getter_callback,
     canvas_context_global_composite_operation_setter_callback,
     canvas_context_image_smoothing_enabled_getter_callback,
@@ -111,7 +110,8 @@ pub(crate) use context2d::{
     canvas_context_stroke_style_getter_callback, canvas_context_stroke_style_setter_callback,
     canvas_context_stroke_text_callback, canvas_context_text_baseline_getter_callback,
     canvas_context_text_baseline_setter_callback, canvas_context_transform_callback,
-    canvas_context_translate_callback, install_canvas_rect_bindings,
+    canvas_context_translate_callback, install_canvas_draw_image_bindings,
+    install_canvas_rect_bindings,
 };
 pub(crate) use image_bitmap::create_image_bitmap_from_blob;
 pub(super) use image_bitmap::settle_blob_bitmap;
