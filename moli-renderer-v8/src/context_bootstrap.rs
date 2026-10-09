@@ -62,6 +62,7 @@ mod picture_in_picture_tests;
 #[cfg(test)]
 pub(crate) use picture_in_picture_tests::closed_window_for_test as closed_picture_in_picture_window_for_test;
 mod media_metadata;
+mod media_recorder;
 mod video_playback_quality;
 pub(crate) use video_playback_quality::{
     get_video_playback_quality, new_snapshot as new_video_playback_quality,
