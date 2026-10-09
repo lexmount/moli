@@ -6,11 +6,22 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 pub(crate) use moli_webapi::canvas_context_values::{
+    CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT, CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
     CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
-    OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT,
+    CANVAS_CONTEXT_LINE_CAP_SLOT, CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
+    CANVAS_CONTEXT_LINE_DASH_SLOT, CANVAS_CONTEXT_LINE_JOIN_SLOT, CANVAS_CONTEXT_LINE_WIDTH_SLOT,
+    CANVAS_CONTEXT_MITER_LIMIT_SLOT, DEFAULT_GLOBAL_ALPHA, DEFAULT_GLOBAL_COMPOSITE_OPERATION,
+    DEFAULT_LINE_CAP, DEFAULT_LINE_DASH_OFFSET, DEFAULT_LINE_JOIN, DEFAULT_LINE_WIDTH,
+    DEFAULT_MITER_LIMIT, OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT,
     build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
     offscreen_canvas_constructor_callback,
 };
+
+/// Composite operations accepted by the 2D context. Unrecognized or
+/// differently capitalized keywords leave the current value unchanged.
+pub(crate) fn canvas_composite_operation_canonical(value: &str) -> Option<&'static str> {
+    moli_canvas::CompositeOperation::parse(value).map(moli_canvas::CompositeOperation::as_str)
+}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLCanvasElement)]
@@ -34,13 +45,13 @@ struct HtmlCanvasElementPrototypeAccessorsDeclaration {
 
 mod backing_store;
 pub(crate) use backing_store::CanvasPixels;
+#[cfg(feature = "webgpu")]
+pub(crate) use backing_store::canvas_like_has_context;
 #[cfg(test)]
 pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
 #[cfg(feature = "webgpu")]
-pub(crate) use backing_store::{
-    canvas_like_has_context, canvas_like_pixels_copy, html_canvas_identity,
-};
+pub(crate) use backing_store::{canvas_like_pixels_copy, html_canvas_identity};
 mod bitmap_renderer;
 mod color;
 pub(crate) use bitmap_renderer::build_bitmap_renderer_context;
@@ -50,6 +61,7 @@ pub(crate) use blob_serialization::{
     CanvasBlobTaskEffect, canvas_to_blob_callback,
 };
 mod context2d;
+mod drawing_state;
 mod helpers;
 mod image_bitmap;
 mod offscreen;
@@ -101,18 +113,18 @@ pub(crate) use context2d::{
     canvas_context_line_width_getter_callback, canvas_context_line_width_setter_callback,
     canvas_context_measure_text_callback, canvas_context_miter_limit_getter_callback,
     canvas_context_miter_limit_setter_callback, canvas_context_move_to_callback,
-    canvas_context_put_image_data_callback, canvas_context_quadratic_curve_to_callback,
-    canvas_context_rect_callback, canvas_context_reset_callback,
-    canvas_context_reset_transform_callback, canvas_context_restore_callback,
-    canvas_context_rotate_callback, canvas_context_save_callback, canvas_context_scale_callback,
-    canvas_context_set_line_dash_callback, canvas_context_set_transform_callback,
-    canvas_context_stroke_callback, canvas_context_stroke_rect_callback,
-    canvas_context_stroke_style_getter_callback, canvas_context_stroke_style_setter_callback,
-    canvas_context_stroke_text_callback, canvas_context_text_baseline_getter_callback,
-    canvas_context_text_baseline_setter_callback, canvas_context_transform_callback,
-    canvas_context_translate_callback, install_canvas_draw_image_bindings,
-    install_canvas_rect_bindings,
+    canvas_context_noop_callback, canvas_context_put_image_data_callback,
+    canvas_context_quadratic_curve_to_callback, canvas_context_rect_callback,
+    canvas_context_reset_transform_callback, canvas_context_rotate_callback,
+    canvas_context_scale_callback, canvas_context_set_line_dash_callback,
+    canvas_context_set_transform_callback, canvas_context_stroke_callback,
+    canvas_context_stroke_rect_callback, canvas_context_stroke_style_getter_callback,
+    canvas_context_stroke_style_setter_callback, canvas_context_stroke_text_callback,
+    canvas_context_text_baseline_getter_callback, canvas_context_text_baseline_setter_callback,
+    canvas_context_transform_callback, canvas_context_translate_callback,
+    install_canvas_draw_image_bindings, install_canvas_rect_bindings,
 };
+pub(crate) use drawing_state::install_canvas_drawing_state_bindings;
 pub(crate) use image_bitmap::create_image_bitmap_from_blob;
 pub(super) use image_bitmap::settle_blob_bitmap;
 pub(crate) use image_bitmap::{

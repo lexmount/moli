@@ -3,8 +3,7 @@
 //! The isolate owns the table. Weak context handles remove entries on GC;
 //! dropping the isolate also drops every remaining entry without needing GC.
 
-use moli_canvas::{BitmapFont, CompositeOperation, DEFAULT_FONT, TextBaseline};
-use moli_layout::{LayoutTransform2D, PaintLineCap, PaintLineJoin};
+use moli_canvas::{BitmapFont, DEFAULT_FONT, TextBaseline};
 use moli_webapi_declare::WebApiInstance;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
@@ -107,52 +106,14 @@ struct TextState {
     rendering: TextRendering,
 }
 
-// Save and restore the parsed paint values as a unit. Keep Web IDL
-// doubles intact until a draw needs an f32 representation.
-#[derive(Clone)]
-pub(super) struct PaintState {
-    fill: CanvasStyle,
-    stroke: CanvasStyle,
-    pub(super) alpha: f64,
-    pub(super) operation: CompositeOperation,
-    pub(super) line_width: f64,
-    pub(super) line_cap: PaintLineCap,
-    pub(super) line_join: PaintLineJoin,
-    pub(super) miter_limit: f64,
-    pub(super) dash_offset: f64,
-    pub(super) dash: Option<Rc<[f64]>>,
-}
-
-impl Default for PaintState {
-    fn default() -> Self {
-        Self {
-            fill: CanvasStyle::Color(AbsoluteColor::BLACK),
-            stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
-            alpha: 1.0,
-            operation: CompositeOperation::SourceOver,
-            line_width: 1.0,
-            line_cap: PaintLineCap::Butt,
-            line_join: PaintLineJoin::Miter,
-            miter_limit: 10.0,
-            dash_offset: 0.0,
-            dash: None,
-        }
-    }
-}
-
 struct DrawingState {
     path: Rc<RefCell<Canvas2dPathState>>,
-    saved: Vec<SavedDrawingState>,
+    saved_styles: Vec<(CanvasStyle, CanvasStyle, TextState)>,
     // Alternate labels often switch between two fonts. The absolute bitmap
     // size depends only on the shorthand, so the last font is safe to reuse.
     previous_font: Option<Rc<CanvasFont>>,
-    paint: PaintState,
-    text: TextState,
-}
-
-struct SavedDrawingState {
-    transform: LayoutTransform2D,
-    paint: PaintState,
+    fill: CanvasStyle,
+    stroke: CanvasStyle,
     text: TextState,
 }
 
@@ -210,15 +171,8 @@ text_hint!(
     font_variant_caps_setter
 );
 
-impl PaintState {
-    pub(super) fn style(&self, slot: StyleSlot) -> &CanvasStyle {
-        match slot {
-            StyleSlot::Fill => &self.fill,
-            StyleSlot::Stroke => &self.stroke,
-        }
-    }
-
-    fn style_mut(&mut self, slot: StyleSlot) -> &mut CanvasStyle {
+impl DrawingState {
+    fn style(&mut self, slot: StyleSlot) -> &mut CanvasStyle {
         match slot {
             StyleSlot::Fill => &mut self.fill,
             StyleSlot::Stroke => &mut self.stroke,
@@ -292,9 +246,10 @@ fn with_canvas_state<'s, T>(
             object,
             CanvasResource::Drawing(DrawingState {
                 path: Rc::default(),
-                saved: Vec::new(),
+                saved_styles: Vec::new(),
                 previous_font: None,
-                paint: PaintState::default(),
+                fill: CanvasStyle::Color(AbsoluteColor::BLACK),
+                stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
                 text: TextState::default(),
             }),
         )
@@ -334,18 +289,16 @@ pub(super) fn pattern_state<'s>(
     }
 }
 
-// Coerce JS arguments before entering this closure. Coercion can run
-// script that changes the same context, including restoring saved state.
-pub(super) fn with_paint_state<'s, T>(
+pub(super) fn canvas_style<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    update: impl FnOnce(&mut PaintState) -> T,
-) -> T {
-    with_canvas_state(scope, context, |state| update(&mut state.paint))
+    slot: StyleSlot,
+) -> CanvasStyle {
+    with_canvas_state(scope, context, |state| state.style(slot).clone())
 }
 
 impl StyleSlot {
-    const fn pattern_key(self) -> &'static str {
+    fn pattern_key(self) -> &'static str {
         match self {
             Self::Fill => "__moliFillPattern",
             Self::Stroke => "__moliStrokePattern",
@@ -378,7 +331,7 @@ impl StyleSlot {
         }
         set_private_value(scope, context, self.pattern_key(), object.into());
         with_canvas_state(scope, context, |state| {
-            *state.paint.style_mut(self) = CanvasStyle::Pattern(pattern)
+            *state.style(self) = CanvasStyle::Pattern(pattern)
         });
     }
 
@@ -389,7 +342,7 @@ impl StyleSlot {
         color: AbsoluteColor,
     ) {
         let old = with_canvas_state(scope, context, |state| {
-            std::mem::replace(state.paint.style_mut(self), CanvasStyle::Color(color))
+            std::mem::replace(state.style(self), CanvasStyle::Color(color))
         });
         if matches!(old, CanvasStyle::Pattern(_)) {
             set_private_value(scope, context, self.pattern_key(), v8::null(scope).into());
@@ -455,73 +408,17 @@ pub(super) fn set_canvas_text_baseline<'s>(
     with_canvas_state(scope, context, |state| state.text.baseline = baseline);
 }
 
-// Keep JS objects (including pattern wrappers) reachable only through the
-// context. Each private frame links to its predecessor via the final slot.
-const SAVED_STATE: &str = "__moliCanvasSavedState";
-const DRAWING_SLOTS: [&str; 5] = [
-    super::CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
-    super::CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
-    StyleSlot::Fill.pattern_key(),
-    StyleSlot::Stroke.pattern_key(),
-    SAVED_STATE,
-];
-
-pub(super) fn save_canvas_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) {
-    let values = DRAWING_SLOTS.map(|slot| {
-        get_private_value(scope, context, slot).unwrap_or_else(|| v8::undefined(scope).into())
-    });
-    let frame = v8::Array::new_with_elements(scope, &values);
-    set_private_value(scope, context, SAVED_STATE, frame.into());
-    with_canvas_state(scope, context, |state| {
-        // The default path and the bitmap survive restore(). Only the
-        // transform used when adding future segments belongs to the stack.
-        state.saved.push(SavedDrawingState {
-            transform: state.path.borrow().transform(),
-            paint: state.paint.clone(),
-            text: state.text.clone(),
-        });
-    });
-}
-
-pub(super) fn restore_canvas_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) {
-    let Some(frame) = get_private_object(scope, context, SAVED_STATE) else {
-        return;
-    };
-    for (index, slot) in DRAWING_SLOTS.iter().enumerate() {
-        let value = frame
-            .get_index(scope, index as u32)
-            .expect("private canvas state slot");
-        set_private_value(scope, context, slot, value);
-    }
-    with_canvas_state(scope, context, |state| {
-        let saved = state.saved.pop().expect("matching native canvas frame");
-        let [a, b, c, d, e, f] = saved.transform.coefficients;
-        state.path.borrow_mut().set_transform(a, b, c, d, e, f);
-        state.paint = saved.paint;
-        state.text = saved.text;
-    });
-}
-
 pub(super) fn reset_canvas_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) {
     if get_private_value(scope, context, CANVAS_STATE_SLOT).is_some() {
-        set_private_value(scope, context, SAVED_STATE, v8::undefined(scope).into());
-        for style in [StyleSlot::Fill, StyleSlot::Stroke] {
-            set_private_value(scope, context, style.pattern_key(), v8::null(scope).into());
-        }
+        StyleSlot::Fill.set_color(scope, context, AbsoluteColor::BLACK);
+        StyleSlot::Stroke.set_color(scope, context, AbsoluteColor::BLACK);
         with_canvas_state(scope, context, |state| {
-            state.saved.clear();
+            state.saved_styles.clear();
             state.previous_font = None;
             *state.path.borrow_mut() = Canvas2dPathState::default();
-            state.paint = PaintState::default();
             state.text = TextState::default();
         });
     }
@@ -570,4 +467,28 @@ mod tests {
             "isolate teardown must not depend on GC"
         );
     }
+}
+
+pub(super) fn save_canvas_styles<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    with_canvas_state(scope, context, |state| {
+        state
+            .saved_styles
+            .push((state.fill.clone(), state.stroke.clone(), state.text.clone()));
+    });
+}
+
+pub(super) fn restore_canvas_styles<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    with_canvas_state(scope, context, |state| {
+        if let Some((fill, stroke, text)) = state.saved_styles.pop() {
+            state.fill = fill;
+            state.stroke = stroke;
+            state.text = text;
+        }
+    });
 }

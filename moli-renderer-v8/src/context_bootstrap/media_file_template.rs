@@ -20,15 +20,15 @@ use super::canvas::{
     canvas_context_line_join_setter_callback, canvas_context_line_width_getter_callback,
     canvas_context_line_width_setter_callback, canvas_context_measure_text_callback,
     canvas_context_miter_limit_getter_callback, canvas_context_miter_limit_setter_callback,
-    canvas_context_put_image_data_callback, canvas_context_reset_callback,
-    canvas_context_reset_transform_callback, canvas_context_restore_callback,
-    canvas_context_rotate_callback, canvas_context_save_callback, canvas_context_scale_callback,
-    canvas_context_set_line_dash_callback, canvas_context_set_transform_callback,
+    canvas_context_noop_callback, canvas_context_put_image_data_callback,
+    canvas_context_reset_transform_callback, canvas_context_rotate_callback,
+    canvas_context_scale_callback, canvas_context_set_line_dash_callback,
+    canvas_context_set_transform_callback,
     canvas_context_stroke_rect_callback, canvas_context_stroke_style_getter_callback,
     canvas_context_stroke_style_setter_callback, canvas_context_stroke_text_callback,
     canvas_context_text_baseline_getter_callback, canvas_context_text_baseline_setter_callback,
     canvas_context_transform_callback, canvas_context_translate_callback,
-    install_canvas_draw_image_bindings, install_canvas_path_bindings, install_canvas_rect_bindings, install_canvas_template_bindings,
+    install_canvas_draw_image_bindings, install_canvas_drawing_state_bindings, install_canvas_path_bindings, install_canvas_rect_bindings, install_canvas_template_bindings,
     install_canvas_transform_bindings, offscreen_canvas_convert_to_blob_callback,
     offscreen_canvas_get_context_callback,
 };
@@ -231,12 +231,6 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     )]
     stroke_text: (),
 
-    #[webapi(method = "save", length = 0, resolved_callback = canvas_context_save_callback)]
-    save: (),
-
-    #[webapi(method = "restore", length = 0, resolved_callback = canvas_context_restore_callback)]
-    restore: (),
-
     #[webapi(method = "scale", length = 2, resolved_callback = canvas_context_scale_callback)]
     scale: (),
 
@@ -255,9 +249,6 @@ struct CanvasRenderingContext2dTemplateDeclaration {
         resolved_callback = canvas_context_set_transform_callback
     )]
     set_transform: (),
-
-    #[webapi(method = "reset", length = 0, resolved_callback = canvas_context_reset_callback)]
-    reset: (),
 
     #[webapi(
         method = "resetTransform",
@@ -357,6 +348,7 @@ pub(super) fn install_media_file_template_bindings<'s>(
                 scope, proto,
             );
             install_canvas_transform_bindings(scope, proto, spec_name);
+            install_canvas_drawing_state_bindings(scope, proto);
             install_canvas_rect_bindings(scope, proto, spec_name);
             install_canvas_path_bindings(scope, proto, spec_name);
             install_canvas_draw_image_bindings(scope, proto, spec_name);
