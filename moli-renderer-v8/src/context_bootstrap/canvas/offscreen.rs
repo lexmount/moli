@@ -209,10 +209,12 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     let scope = &mut v8::ContextScope::new(scope, realm);
     let context = match kind {
         CanvasContextKind::TwoD => build_offscreen_canvas_rendering_context_2d_object(scope),
+        CanvasContextKind::BitmapRenderer => {
+            build_bitmap_renderer_context(scope, args.this(), args.get(1))
+        }
         CanvasContextKind::WebGl => build_webgl_context_object(scope),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope),
         CanvasContextKind::WebGpu => super::super::webgpu::canvas::build(scope, args.this()),
-        CanvasContextKind::BitmapRenderer => None,
     };
     let Some(context) = context else {
         rv.set_null();
@@ -233,17 +235,19 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         OFFSCREEN_CANVAS_CONTEXT_SLOT,
         context.into(),
     );
-    let kind = v8str(scope, kind.label());
+    let kind_label = v8str(scope, kind.label());
     set_private_value(
         scope,
         args.this(),
         OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT,
-        kind.into(),
+        kind_label.into(),
     );
     if let Some(settings) = settings {
         settings.initialize(scope, context);
     }
-    attach_canvas_like_context_object(scope, args.this(), context);
+    if kind != CanvasContextKind::BitmapRenderer {
+        attach_canvas_like_context_object(scope, args.this(), context);
+    }
     rv.set(context.into());
 }
 

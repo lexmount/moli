@@ -1,6 +1,6 @@
 use crate::{
     context_bootstrap::{
-        CanvasContextKind, attach_canvas_like_context_object,
+        CanvasContextKind, attach_canvas_like_context_object, build_bitmap_renderer_context,
         build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
         build_webgl_context_object, build_webgl2_context_object, canvas_like_to_data_url,
     },
@@ -15,6 +15,7 @@ use super::set_reflected_attribute;
 const CANVAS_CONTEXT_KIND_SLOT: &str = "__moliCanvasContextKind";
 const PLACEHOLDER_MODE: &str = "placeholder";
 const CANVAS_CONTEXT_2D_SLOT: &str = "__moliCanvasContext2D";
+const CANVAS_CONTEXT_BITMAP_RENDERER_SLOT: &str = "__moliCanvasContextBitmapRenderer";
 const CANVAS_CONTEXT_WEBGL_SLOT: &str = "__moliCanvasContextWebGL";
 const CANVAS_CONTEXT_WEBGL2_SLOT: &str = "__moliCanvasContextWebGL2";
 
@@ -35,10 +36,10 @@ struct CanvasToDataUrlArgs {
 fn canvas_context_slot(kind: CanvasContextKind) -> Option<&'static str> {
     Some(match kind {
         CanvasContextKind::TwoD => CANVAS_CONTEXT_2D_SLOT,
+        CanvasContextKind::BitmapRenderer => CANVAS_CONTEXT_BITMAP_RENDERER_SLOT,
         CanvasContextKind::WebGl => CANVAS_CONTEXT_WEBGL_SLOT,
         CanvasContextKind::WebGl2 => CANVAS_CONTEXT_WEBGL2_SLOT,
         CanvasContextKind::WebGpu => "__moliCanvasContextWebGPU",
-        CanvasContextKind::BitmapRenderer => return None,
     })
 }
 
@@ -62,12 +63,19 @@ fn require_canvas_control(scope: &mut v8::PinScope<'_, '_>, mode: Option<&str>) 
 fn build_canvas_context_for_kind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: CanvasContextKind,
+    canvas: v8::Local<'s, v8::Object>,
+    options: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     match kind {
         CanvasContextKind::TwoD => build_canvas_rendering_context_2d_object(scope).map(Into::into),
+        CanvasContextKind::BitmapRenderer => {
+            build_bitmap_renderer_context(scope, canvas, options).map(Into::into)
+        }
         CanvasContextKind::WebGl => build_webgl_context_object(scope).map(Into::into),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope).map(Into::into),
-        CanvasContextKind::BitmapRenderer | CanvasContextKind::WebGpu => None,
+        CanvasContextKind::WebGpu => {
+            crate::context_bootstrap::webgpu::canvas::build(scope, canvas).map(Into::into)
+        }
     }
 }
 
@@ -253,12 +261,7 @@ pub(crate) fn canvas_get_context_callback<'s>(
     let relevant_context =
         node_relevant_context(scope, canvas).unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    let context = if kind == CanvasContextKind::WebGpu {
-        crate::context_bootstrap::webgpu::canvas::build(target_scope, canvas).map(Into::into)
-    } else {
-        build_canvas_context_for_kind(target_scope, kind)
-    };
-    let Some(value) = context else {
+    let Some(value) = build_canvas_context_for_kind(target_scope, kind, canvas, args.get(1)) else {
         rv.set_null();
         return;
     };

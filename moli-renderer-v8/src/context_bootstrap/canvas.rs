@@ -42,6 +42,8 @@ pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean}
 pub(crate) use backing_store::{
     canvas_like_has_context, canvas_like_pixels_copy, html_canvas_identity,
 };
+mod bitmap_renderer;
+pub(crate) use bitmap_renderer::build_bitmap_renderer_context;
 mod blob_serialization;
 mod color;
 pub(crate) use blob_serialization::{
@@ -193,6 +195,7 @@ pub(super) fn install_canvas_template_bindings<'s>(
         "ImageBitmap" => {
             image_bitmap::install_image_bitmap_template_bindings(scope, template);
         }
+        "ImageBitmapRenderingContext" => bitmap_renderer::install(scope, template),
         "TextMetrics" => {
             moli_webapi::text_metrics::install_text_metrics_template_bindings(scope, template);
         }
