@@ -362,6 +362,7 @@ impl SharedScannedImagePreloadLoad {
                             descriptor,
                             pixels,
                             svg,
+                            canvas_source: None,
                             _decoded_bytes_permit: Some(ready.decoded_bytes_permit),
                         });
                         load.finish(ScannedImagePreloadOutcome {
