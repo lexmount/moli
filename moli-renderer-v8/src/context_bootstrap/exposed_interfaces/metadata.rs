@@ -134,11 +134,6 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "TextMetrics",
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2D",
-    "VideoColorSpace",
-    "VideoFrame",
-    "AudioData",
-    "VideoDecoder",
-    "VideoEncoder",
     "WebGLRenderingContext",
     "WebGL2RenderingContext",
     "WebGLObject",
@@ -256,8 +251,6 @@ const SECURE_CONTEXT_ONLY_INTERFACE_NAMES: &[&str] = &[
     "IdleDetector",
     "Clipboard",
     "ClipboardItem",
-    "VideoDecoder",
-    "VideoEncoder",
 ];
 const WORKER_ONLY_INTERFACE_NAMES: &[&str] = &["WorkerNavigator", "WorkerLocation"];
 const WINDOW_DEDICATED_AND_SHARED_WORKER_INTERFACE_NAMES: &[&str] = &[
@@ -277,8 +270,6 @@ const WINDOW_AND_DEDICATED_WORKER_INTERFACE_NAMES: &[&str] = &[
     "VideoFrame",
     "AudioData",
     "VideoColorSpace",
-    "VideoDecoder",
-    "VideoEncoder",
     "RTCEncodedAudioFrame",
     "RTCEncodedVideoFrame",
     "EncodedAudioChunk",
@@ -612,7 +603,6 @@ fn exposure_for_name(name: &str) -> ExposureSet {
             ExposureSet::DEDICATED_AND_SHARED_WORKER
         }
         _ if moli_webapi::webgpu::descriptor(name).is_some() => ExposureSet::ALL_REALMS,
-        "VideoDecoder" | "VideoEncoder" => ExposureSet::WINDOW_AND_DEDICATED_WORKER,
         _ if WORKER_ONLY_INTERFACE_NAMES.contains(&name) => ExposureSet::WORKERS,
         _ if STORAGE_INTERFACE_NAMES.contains(&name)
             || shared_worker_interface_names().any(|candidate| candidate == name)
