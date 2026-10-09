@@ -1,9 +1,10 @@
 use super::backing_store::{
     attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_has_context,
-    canvas_like_origin_clean, reset_canvas_like_backing_store, set_canvas_like_origin_clean,
-    with_canvas_like_pixels_mut,
+    canvas_like_origin_clean, canvas_like_pixels_copy, reset_canvas_like_backing_store,
+    set_canvas_like_origin_clean, with_canvas_like_pixels_mut,
 };
 use super::image_bitmap::build_image_bitmap_object;
+use super::blob_serialization::CanvasBlobEncodeJob;
 use super::*;
 use crate::util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value, v8str,
@@ -12,7 +13,7 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi::canvas_context_values::build_offscreen_canvas_rendering_context_2d_object;
 use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, web_api_object_target};
 
 const OFFSCREEN_CANVAS_CONTEXT_SLOT: &str = "__moliOffscreenCanvasContext";
 const OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT: &str = "__moliOffscreenCanvasContextKind";
@@ -218,35 +219,55 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ConvertToBlobArgs>(scope, &args) else {
         return;
     };
-    let canvas = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated OffscreenCanvas");
-    if !canvas_like_origin_clean(scope, canvas) {
-        webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
+    let Some(canvas) = web_api_object_target(scope, args.this()) else {
         return;
-    }
+    };
     if matches!(
         canvas_like_dimensions(scope, canvas),
         Some((0, _)) | Some((_, 0))
     ) {
-        webidl::throw_dom_exception(scope, "IndexSizeError", "The canvas has no pixels.");
+        super::super::throw_dom_exception_value(
+            scope,
+            "The canvas has no pixels.",
+            "IndexSizeError",
+        );
         return;
     }
-    let Some(blob) = canvas_like_to_blob(
-        scope,
-        canvas,
-        &parsed.options.mime_type,
-        parsed.options.quality,
-    ) else {
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        rv.set(v8::undefined(scope).into());
         return;
     };
-    if blob.is_null() {
-        webidl::throw_dom_exception(scope, "EncodingError", "Could not encode the canvas.");
+    let promise = resolver.get_promise(scope);
+    if !canvas_like_origin_clean(scope, canvas) {
+        let error = crate::context_bootstrap::new_dom_exception_value(
+            scope,
+            "Canvas is not origin-clean.",
+            "SecurityError",
+        );
+        let _ = resolver.reject(scope, error);
+        rv.set(promise.into());
         return;
     }
-    if let Some(resolver) = v8::PromiseResolver::new(scope) {
-        let _ = resolver.resolve(scope, blob);
-        rv.set(resolver.get_promise(scope).into());
+    let canvas_context = canvas
+        .get_creation_context(scope)
+        .unwrap_or_else(|| scope.get_current_context());
+    let encode = CanvasBlobEncodeJob::new(
+        canvas_like_pixels_copy(scope, canvas),
+        &parsed.options.mime_type,
+        parsed.options.quality,
+    );
+    if let Some(host_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) {
+        let _ = unsafe { &mut *host_ptr }.queue_canvas_blob_promise_task(
+            scope,
+            canvas_context,
+            resolver,
+            encode,
+        );
+    } else {
+        let _ =
+            crate::worker::queue_worker_canvas_blob_task(scope, resolver, canvas_context, encode);
     }
+    rv.set(promise.into());
 }
 
 /// `OffscreenCanvas.prototype.transferToImageBitmap()`: hands the current bitmap to a new
