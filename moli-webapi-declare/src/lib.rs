@@ -320,7 +320,7 @@ pub mod __private;
 
 pub use constructor::{
     capture_web_api_constructor_intrinsics, initialize_web_api_constructor_receiver,
-    web_api_constructor_with_deferred_prototype,
+    web_api_constructor_with_deferred_prototype, web_api_reflect_set,
 };
 #[doc(hidden)]
 pub use interface::StaticInterface;
