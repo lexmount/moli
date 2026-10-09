@@ -20,7 +20,7 @@ video_enum!(VideoMatrixCoefficients, Matrix);
 // WebIDL reads dictionary members in lexicographic order.
 #[derive(Clone, Copy, Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "VideoColorSpaceInit", snapshot)]
-pub(crate) struct VideoColorSpaceInit {
+pub struct VideoColorSpaceInit {
     #[webidl(nullable, converter = "boolean")]
     #[webidl(snapshot_order = 3, snapshot_slot = FULL_RANGE_SLOT)]
     full_range: Option<bool>,
