@@ -1,9 +1,8 @@
 use super::backing_store::{
-    attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_has_context,
-    canvas_like_origin_clean, canvas_like_pixels_copy, reset_canvas_like_backing_store,
-    set_canvas_like_origin_clean, with_canvas_like_pixels_mut,
+    attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_origin_clean,
+    canvas_like_pixels_copy,
+    reset_canvas_like_backing_store, transfer_canvas_bitmap,
 };
-use super::image_bitmap::build_image_bitmap_object;
 use super::blob_serialization::CanvasBlobEncodeJob;
 use super::*;
 use crate::context_bootstrap::{
@@ -60,6 +59,13 @@ struct OffscreenCanvasPrototypeAccessorsDeclaration {
     oncontextrestored: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::OffscreenCanvas, enumerable)]
+struct OffscreenCanvasTransferDeclaration {
+    #[webapi(method, resolved_callback = transfer_to_image_bitmap)]
+    transfer_to_image_bitmap: (),
+}
+
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "OffscreenCanvas.getContext")]
 struct OffscreenCanvasGetContextArgs {
@@ -89,6 +95,41 @@ pub(super) fn install_offscreen_canvas_template_bindings<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     OffscreenCanvasPrototypeAccessorsDeclaration::initialize_prototype_template(scope, prototype);
+    OffscreenCanvasTransferDeclaration::initialize_prototype_template(scope, prototype);
+}
+
+fn transfer_to_image_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let canvas = instance.target();
+    if get_private_value(scope, canvas, OFFSCREEN_CANVAS_CONTEXT_SLOT).is_none() {
+        super::super::throw_dom_exception_value(
+            scope,
+            "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': Cannot transfer an ImageBitmap from an OffscreenCanvas with no context",
+            "InvalidStateError",
+        );
+        return;
+    }
+    const ALLOCATION_ERROR: &str = "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': ImageBitmap construction failed";
+    if !canvas_like_dimensions(scope, canvas).is_some_and(|(width, height)| width > 0 && height > 0)
+    {
+        super::super::throw_dom_exception_value(scope, ALLOCATION_ERROR, "UnknownError");
+        return;
+    }
+    let realm = canvas
+        .get_creation_context(scope)
+        .unwrap_or_else(|| scope.get_current_context());
+    let bitmap = {
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        transfer_canvas_bitmap(scope, canvas)
+    };
+    match bitmap {
+        Some(bitmap) => rv.set(bitmap.into()),
+        None => super::super::throw_dom_exception_value(scope, ALLOCATION_ERROR, "UnknownError"),
+    }
 }
 
 fn offscreen_canvas_attribute_getter_callback<'s>(
@@ -308,84 +349,6 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
             crate::worker::queue_worker_canvas_blob_task(scope, resolver, canvas_context, encode);
     }
     rv.set(promise.into());
-}
-
-/// `OffscreenCanvas.prototype.transferToImageBitmap()`: hands the current bitmap to a new
-/// `ImageBitmap` and leaves the canvas with a transparent-black bitmap of the same size. The
-/// rendering context and its state (transform, styles, ...) are kept, as the HTML Standard asks.
-///
-/// Moli's `ImageBitmap` carries only its dimensions today (see `createImageBitmap`), so the
-/// returned object does too.
-pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    const PREFIX: &str = "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas'";
-    let canvas = args.this();
-    if !canvas_like_has_context(scope, canvas) {
-        webidl::throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            &format!(
-                "{PREFIX}: Cannot transfer an ImageBitmap from an OffscreenCanvas with no context"
-            ),
-        );
-        return;
-    }
-    #[cfg(feature = "webgl")]
-    if let Some(gl) = super::webgl::for_canvas(scope, canvas) {
-        if let Some((w, h)) = canvas_like_dimensions(scope, canvas)
-            && w > 0
-            && h > 0
-            && let Some(data) = gl.pixels()
-        {
-            let store = v8::ArrayBuffer::new_backing_store_from_vec(data).make_shared();
-            let buf = v8::ArrayBuffer::with_backing_store(scope, &store);
-            if let Some(bitmap) =
-                moli_webapi::image_bitmap::build_image_bitmap_from_rgba(scope, w, h, buf)
-            {
-                gl.reset(scope, canvas);
-                rv.set(bitmap.into());
-                return;
-            }
-        }
-        webidl::throw_dom_exception(scope, "UnknownError", "Unable to snapshot the WebGL canvas");
-        return;
-    }
-    #[cfg(feature = "webgpu")]
-    if super::super::webgpu::canvas::active(scope, canvas) {
-        if let Some((bytes, w, h)) = super::canvas_like_pixels_copy(scope, canvas)
-            && let Some(data) = moli_v8_util::array_buffer_from_bytes(scope, bytes)
-            && let Some(bitmap) =
-                moli_webapi::image_bitmap::build_image_bitmap_from_rgba(scope, w, h, data)
-        {
-            super::super::webgpu::canvas::reset(scope, canvas);
-            rv.set(bitmap.into());
-        } else {
-            webidl::throw_dom_exception(scope, "UnknownError", "WebGPU canvas readback failed");
-        }
-        return;
-    }
-    let bitmap = match canvas_like_dimensions(scope, canvas) {
-        Some((width, height)) if width > 0 && height > 0 => {
-            build_image_bitmap_object(scope, width, height)
-        }
-        _ => None,
-    };
-    if let Some(bitmap) = bitmap
-        && with_canvas_like_pixels_mut(scope, canvas, true, |bytes, _width, _height| bytes.fill(0))
-    {
-        set_canvas_like_origin_clean(scope, canvas, true);
-        rv.set(bitmap.into());
-        return;
-    }
-    // Chromium reports a zero-sized or unallocatable canvas as UnknownError.
-    webidl::throw_dom_exception(
-        scope,
-        "UnknownError",
-        &format!("{PREFIX}: ImageBitmap construction failed"),
-    );
 }
 
 const OFFSCREEN_CANVAS_ATTRIBUTE_SLOTS: &[&str] =

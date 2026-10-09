@@ -122,7 +122,6 @@ pub(crate) use image_bitmap::{
 pub(crate) use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
 pub(crate) use offscreen::{
     offscreen_canvas_convert_to_blob_callback, offscreen_canvas_get_context_callback,
-    offscreen_canvas_transfer_to_image_bitmap_callback,
 };
 pub(crate) use pattern::canvas_context_create_pattern_callback;
 
