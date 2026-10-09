@@ -84,8 +84,10 @@ pub(crate) use backing_store::CanvasPixels;
 #[cfg(test)]
 pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
-mod blob_serialization;
 mod color;
+mod bitmap_renderer;
+pub(crate) use bitmap_renderer::build_bitmap_renderer_context;
+mod blob_serialization;
 pub(crate) use blob_serialization::{
     CanvasBlobCallbackTask, CanvasBlobCallbackTaskEffect, CanvasBlobEncodeJob,
     canvas_to_blob_callback,
@@ -199,6 +201,7 @@ pub(super) fn install_canvas_template_bindings<'s>(
         "ImageBitmap" => {
             image_bitmap::install_image_bitmap_template_bindings(scope, template);
         }
+        "ImageBitmapRenderingContext" => bitmap_renderer::install(scope, template),
         "TextMetrics" => {
             moli_webapi::text_metrics::install_text_metrics_template_bindings(scope, template);
         }
