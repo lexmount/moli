@@ -1,10 +1,11 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 
 use moli_layout::{LayoutImageContent, LayoutImageResource};
+use moli_parkable_image::ParkableImage;
 use parking_lot::Mutex;
 
 use super::{
@@ -95,6 +96,7 @@ impl ImageResourceSlot {
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
     pub(super) decoded: Option<Arc<DecodedImage>>,
+    pub(super) canvas_source: Option<CanvasImageSource>,
 }
 
 impl ReadyImageResource {
@@ -120,6 +122,29 @@ fn layout_image(
         intrinsic_width,
         intrinsic_height,
         content,
+    }
+}
+
+/// Metadata-only image loads retain their accepted response, not a URL lookup.
+/// Canvas demand decodes it once; the resource owns the pixels and their permit.
+pub(super) struct CanvasImageSource {
+    encoded: ParkableImage,
+    decoded: OnceLock<Arc<DecodedImage>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct CanvasImageReadError;
+
+impl ReadyImageResource {
+    pub(super) fn raster_pixels(&self) -> Option<Arc<moli_image::RgbaImage>> {
+        let ready = self
+            .decoded
+            .as_ref()
+            .or_else(|| self.canvas_source.as_ref()?.decoded.get())?;
+        match &ready.content {
+            DecodedImageContent::Raster(pixels) => Some(pixels.clone()),
+            DecodedImageContent::Svg { .. } => None,
+        }
     }
 }
 
@@ -411,8 +436,24 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
+        encoded: ParkableImage,
     ) -> bool {
-        self.complete_ready(identity, descriptor, None)
+        let canvas_source = matches!(
+            descriptor.decode_metadata,
+            super::ImageDecodeMetadata::Raster(_)
+        )
+        .then_some(CanvasImageSource {
+            encoded,
+            decoded: OnceLock::new(),
+        });
+        self.complete_ready(
+            identity,
+            ReadyImageResource {
+                descriptor,
+                decoded: None,
+                canvas_source,
+            },
+        )
     }
 
     pub(super) fn complete_decode(
@@ -428,7 +469,14 @@ impl ImageResourceStore {
             }) if current == identity => descriptor.clone(),
             _ => return false,
         };
-        self.complete_ready(identity, descriptor, Some(ready))
+        self.complete_ready(
+            identity,
+            ReadyImageResource {
+                descriptor,
+                decoded: Some(ready),
+                canvas_source: None,
+            },
+        )
     }
 
     /// Once Fetch has returned bytes, a URL hit may belong to a different
@@ -449,14 +497,20 @@ impl ImageResourceStore {
         else {
             return false;
         };
-        self.complete_ready(identity, descriptor.clone(), Some(decoded))
+        self.complete_ready(
+            identity,
+            ReadyImageResource {
+                descriptor: descriptor.clone(),
+                decoded: Some(decoded),
+                canvas_source: None,
+            },
+        )
     }
 
     fn complete_ready(
         &mut self,
         identity: &ImageResourceRequestIdentity,
-        descriptor: ImageResponseDescriptor,
-        decoded: Option<Arc<DecodedImage>>,
+        resource: ReadyImageResource,
     ) -> bool {
         let Some(slot) = self.slots.get_mut(&identity.element) else {
             return false;
@@ -464,10 +518,7 @@ impl ImageResourceStore {
         if slot.identity != *identity {
             return false;
         }
-        let resource = Arc::new(ReadyImageResource {
-            descriptor,
-            decoded,
-        });
+        let resource = Arc::new(resource);
         self.ready_by_request.insert(
             identity.document_handle,
             identity.request_key.clone(),
@@ -539,34 +590,38 @@ impl ImageResourceStore {
         element: DomHandle,
         origin: &moli_url::WebOrigin,
         size: super::CanvasImageSize,
-    ) -> Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
-        let slot = self.slots.get(&element)?;
-        let ImageResourceState::Ready(resource) = &slot.state else {
-            return None;
+    ) -> Result<Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)>, CanvasImageReadError> {
+        let Some(slot) = self.slots.get(&element) else {
+            return Ok(None);
         };
-        let url = url::Url::parse(slot.identity.request_key.url()).ok()?;
+        if matches!(slot.state, ImageResourceState::Failed) {
+            return Err(CanvasImageReadError);
+        }
+        let Some((resource, density)) = slot.current_ready() else {
+            return Ok(None);
+        };
+        let Ok(url) = url::Url::parse(slot.identity.request_key.url()) else {
+            return Ok(None);
+        };
         let local_data = url.scheme() == "data";
         let readable = local_data || resource.descriptor.readable_from_request_origin;
         if !local_data && url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
-            return None;
+            return Ok(None);
         }
-        let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
-        let (pixels, presentation_size) = match (
-            &resource.decoded.as_ref()?.content,
-            resource.descriptor.decode_metadata,
-        ) {
-            (DecodedImageContent::Raster(pixels), super::ImageDecodeMetadata::Raster(metadata)) => {
+        match resource.descriptor.decode_metadata {
+            super::ImageDecodeMetadata::Raster(metadata) => {
                 let (width, height) = metadata.presentation_dimensions();
-                (
-                    pixels.clone(),
-                    (f64::from(width) / density, f64::from(height) / density),
-                )
+                let presentation = (f64::from(width) / density, f64::from(height) / density);
+                Ok(self
+                    .decode_raster_for_canvas(resource)?
+                    .map(|pixels| (pixels, presentation, readable)))
             }
-            (
-                DecodedImageContent::Svg { document, .. },
-                super::ImageDecodeMetadata::Svg(metadata),
-            ) => {
+            super::ImageDecodeMetadata::Svg(metadata) => Ok((|| {
+                let DecodedImageContent::Svg { document, .. } = &resource.decoded.as_ref()?.content
+                else {
+                    return None;
+                };
                 let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
                 let raster =
                     moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
@@ -578,11 +633,48 @@ impl ImageResourceStore {
                 let pixels = Arc::new(
                     moli_image::RgbaImage::try_new(image.width, image.height, image.rgba).ok()?,
                 );
-                (pixels, (f64::from(bitmap.0), f64::from(bitmap.1)))
-            }
-            _ => return None,
+                Some((pixels, (f64::from(bitmap.0), f64::from(bitmap.1)), readable))
+            })()),
+        }
+    }
+
+    fn decode_raster_for_canvas(
+        &self,
+        resource: &ReadyImageResource,
+    ) -> Result<Option<Arc<moli_image::RgbaImage>>, CanvasImageReadError> {
+        if let Some(pixels) = resource.raster_pixels() {
+            return Ok(Some(pixels));
+        }
+        let Some(source) = resource.canvas_source.as_ref() else {
+            return Ok(None);
         };
-        Some((pixels, presentation_size, readable))
+        let decoded = self
+            .decode
+            .decode_for_canvas(resource.descriptor.decode_metadata, &source.encoded)
+            .map_err(|error| {
+                tracing::debug!(%error, "canvas image resource decode failed");
+                CanvasImageReadError
+            })?;
+        let _ = source.decoded.set(decoded);
+        self.visual_generation.bump();
+        Ok(resource.raster_pixels())
+    }
+
+    #[cfg(test)]
+    fn raster_for_canvas(
+        &self,
+        element: DomHandle,
+    ) -> Result<Option<Arc<moli_image::RgbaImage>>, CanvasImageReadError> {
+        let Some(slot) = self.slots.get(&element) else {
+            return Ok(None);
+        };
+        if matches!(slot.state, ImageResourceState::Failed) {
+            return Err(CanvasImageReadError);
+        }
+        match slot.current_ready() {
+            Some((resource, _)) => self.decode_raster_for_canvas(resource),
+            None => Ok(None),
+        }
     }
 
     pub(super) fn ready(&self, element: DomHandle) -> Option<&ReadyImageResource> {
@@ -930,13 +1022,8 @@ mod tests {
         }
     }
 
-    fn one_pixel_descriptor() -> ImageResponseDescriptor {
-        ImageResponseDescriptor::raster(moli_image::RasterImageMetadata {
-            format: moli_image::RasterImageFormat::Png,
-            width: 1,
-            height: 1,
-            preferred_density_corrected_dimensions: None,
-        })
+    fn image_identity(element: usize, sequence: u64, url: &str) -> ImageResourceRequestIdentity {
+        identity(element, sequence, 1, 1, url)
     }
 
     #[test]
@@ -1043,7 +1130,8 @@ mod tests {
         let parent_image = identity(11, 1, 10, 0, url);
         store.begin(parent_image.clone(), false);
         assert!(!store.is_ready(parent_image.element));
-        assert!(store.complete_metadata(&parent_image, one_pixel_descriptor()));
+        let (descriptor, encoded) = png(vec![0, 0, 0, 255]);
+        assert!(store.complete_metadata(&parent_image, descriptor, encoded));
         assert!(store.is_ready(parent_image.element));
 
         let frame_image = identity(21, 2, 20, 1, url);
@@ -1066,11 +1154,108 @@ mod tests {
         );
         assert!(store.has_ready_request(parent_image.document_handle, &parent_image.request_key));
 
-        assert!(store.complete_metadata(&frame_image, one_pixel_descriptor()));
+        let (descriptor, encoded) = png(vec![0, 0, 0, 255]);
+        assert!(store.complete_metadata(&frame_image, descriptor, encoded));
         assert!(store.is_ready(frame_image.element));
         assert_eq!(store.retire_document(parent_image.document_handle), 2);
         assert!(!store.has_ready_request(parent_image.document_handle, &parent_image.request_key));
         assert!(store.has_ready_request(frame_image.document_handle, &frame_image.request_key));
+    }
+
+    fn png(color: Vec<u8>) -> (ImageResponseDescriptor, ParkableImage) {
+        let pixels = moli_image::RgbaImage::try_new(1, 1, color).unwrap();
+        let encoded = moli_image::encode_png(&pixels).unwrap().bytes;
+        let descriptor =
+            ImageResponseDescriptor::raster(moli_image::probe_raster_image(&encoded).unwrap());
+        let manager = moli_parkable_image::ParkableImageManager::new(None, Default::default());
+        (descriptor, manager.from_frozen_bytes(encoded))
+    }
+
+    #[test]
+    fn canvas_demand_shares_one_decode_and_releases_its_owner_budget() {
+        let mut store = ImageResourceStore::default();
+        let identity = image_identity(10, 1, "blob:https://example.test/accepted");
+        let (descriptor, encoded) = png(vec![0, 255, 0, 255]);
+        store.begin(identity.clone(), false);
+        assert!(store.complete_metadata(&identity, descriptor, encoded));
+        assert!(store.ready_for_layout(identity.element).is_none());
+        let budget = store.decode.budget_for_test();
+        assert_eq!(budget.counters(), (0, 0, 0));
+        let before = store.visual_generation();
+        let first = store.raster_for_canvas(identity.element).unwrap().unwrap();
+        assert_eq!(first.rgba, [0, 255, 0, 255]);
+        assert_eq!(budget.counters(), (0, 0, 4));
+        assert_eq!(store.visual_generation(), before + 1);
+        let again = store.raster_for_canvas(identity.element).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(store.visual_generation(), before + 1);
+        assert!(
+            store
+                .ready_by_request
+                .get_decoded(&identity.request_key)
+                .is_some()
+        );
+
+        let other = image_identity(11, 2, identity.request_key.url());
+        store.begin(other.clone(), false);
+        let shared = store.raster_for_canvas(other.element).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &shared));
+        assert_eq!(budget.counters(), (0, 0, 4));
+        drop((first, again, shared));
+        assert!(store.retire_element(identity.element));
+        assert_eq!(budget.counters(), (0, 0, 4));
+        assert_eq!(store.retire_document(identity.document_handle), 1);
+        assert_eq!(budget.counters(), (0, 0, 0));
+        assert!(!store.has_ready_request(identity.document_handle, &identity.request_key));
+    }
+
+    #[test]
+    fn canvas_demand_retries_budget_failure_and_rejects_stale_replacements() {
+        let mut store = ImageResourceStore::default();
+        let first = image_identity(10, 1, "https://example.test/green.png");
+        let (descriptor, encoded) = png(vec![0, 255, 0, 255]);
+        store.begin(first.clone(), false);
+        assert!(store.complete_metadata(&first, descriptor.clone(), encoded.clone()));
+        let budget = store.decode.budget_for_test();
+        let held = budget
+            .reserve_decoded(super::super::budget::MAX_RETAINED_IMAGE_DECODED_BYTES)
+            .unwrap();
+        assert!(store.raster_for_canvas(first.element).is_err());
+        drop(held);
+        assert_eq!(
+            store
+                .raster_for_canvas(first.element)
+                .unwrap()
+                .unwrap()
+                .rgba,
+            [0, 255, 0, 255]
+        );
+
+        let replacement = image_identity(10, 2, "https://example.test/blue.png");
+        assert!(store.begin(replacement.clone(), true));
+        assert!(!store.is_ready(first.element));
+        assert_eq!(
+            store
+                .raster_for_canvas(first.element)
+                .unwrap()
+                .unwrap()
+                .rgba,
+            [0, 255, 0, 255]
+        );
+        assert!(!store.complete_metadata(&first, descriptor, encoded));
+        let (blue, encoded) = png(vec![0, 0, 255, 255]);
+        assert!(store.complete_metadata(&replacement, blue, encoded));
+        assert_eq!(
+            store
+                .raster_for_canvas(first.element)
+                .unwrap()
+                .unwrap()
+                .rgba,
+            [0, 0, 255, 255]
+        );
+        assert!(store.fail(&replacement));
+        assert!(store.raster_for_canvas(first.element).is_err());
+        assert_eq!(budget.counters(), (0, 0, 0));
     }
 
     #[test]
@@ -1104,6 +1289,7 @@ mod tests {
         let resource = ReadyImageResource {
             descriptor,
             decoded: None,
+            canvas_source: None,
         };
         assert_eq!(intrinsic_dimensions(&resource, 1.0), (300.0, 37.5));
         assert_eq!(intrinsic_dimensions(&resource, 2.0), (150.0, 18.75));

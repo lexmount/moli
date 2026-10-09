@@ -232,6 +232,7 @@ impl CssImageResourceStore {
         let resource = Arc::new(ReadyImageResource {
             descriptor,
             decoded: Some(ready),
+            canvas_source: None,
         });
         self.ready_by_request.insert(
             identity.document_handle,
@@ -520,6 +521,7 @@ mod tests {
         let metadata_only = Arc::new(ReadyImageResource {
             descriptor,
             decoded: None,
+            canvas_source: None,
         });
         ready_index.insert(DomHandle::new(40), metadata_only_key, &metadata_only);
         assert!(matches!(

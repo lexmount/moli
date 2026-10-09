@@ -382,6 +382,7 @@ impl SharedScannedImagePreloadLoad {
                         let resource = Arc::new(ReadyImageResource {
                             descriptor,
                             decoded: Some(ready),
+                            canvas_source: None,
                         });
                         load.finish(ScannedImagePreloadOutcome {
                             network_result,

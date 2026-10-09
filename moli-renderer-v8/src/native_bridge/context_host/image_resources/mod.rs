@@ -351,6 +351,15 @@ impl super::PageScriptHost {
         self.image_resources.ready_for_layout(element)
     }
 
+    pub(crate) fn canvas_image_pixels(
+        &self,
+        element: DomHandle,
+        origin: &moli_url::WebOrigin,
+        size: CanvasImageSize,
+    ) -> Result<Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)>, state::CanvasImageReadError> {
+        self.image_resources.canvas_image_pixels(element, origin, size)
+    }
+
     pub(crate) fn css_image_paint_snapshot(&self) -> CssImagePaintSnapshot {
         self.image_resources
             .css
@@ -488,16 +497,6 @@ impl super::PageScriptHost {
     pub(in crate::native_bridge) fn image_resource_failed(&self, element: DomHandle) -> bool {
         // A policy-skipped load has no resource slot, even after its load event.
         self.image_resources.potential_availability(element) == Some(false)
-    }
-
-    pub(crate) fn canvas_image_pixels(
-        &self,
-        element: DomHandle,
-        origin: &moli_url::WebOrigin,
-        size: CanvasImageSize,
-    ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
-        self.image_resources
-            .canvas_image_pixels(element, origin, size)
     }
 
     /// Parser-created images can reach layout before the loader runs. A later
@@ -755,7 +754,10 @@ impl super::PageScriptHost {
             };
         }
 
-        if !self.image_resources.complete_metadata(identity, descriptor) {
+        if !self
+            .image_resources
+            .complete_metadata(identity, descriptor, encoded.payload)
+        {
             return ImageResponseCompletion::Ignored;
         }
         let Some(pending) = self.pending_image_load_event_mut(element) else {

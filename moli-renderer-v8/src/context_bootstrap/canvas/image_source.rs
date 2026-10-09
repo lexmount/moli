@@ -1,4 +1,5 @@
 //! Native CanvasImageSource pixel snapshots.
+pub(super) use moli_webapi::canvas_context_values::CanvasImageSource;
 use super::backing_store::{canvas_like_origin_clean, canvas_like_pixels_copy};
 use super::image_bitmap::image_bitmap_pixels_copy;
 use crate::{
@@ -95,7 +96,17 @@ pub(super) fn image_element_pixels<'s>(
     {
         return None;
     }
-    unsafe { &*host }.canvas_image_pixels(handle, &origin, size)
+    match unsafe { &*host }.canvas_image_pixels(handle, &origin, size) {
+        Ok(pixels) => pixels,
+        Err(_) => {
+            throw_dom_exception_value(
+                scope,
+                "The source image could not be decoded.",
+                "InvalidStateError",
+            );
+            None
+        }
+    }
 }
 
 fn canvas_window_origin(context: v8::Local<'_, v8::Context>) -> Option<moli_url::WebOrigin> {
