@@ -29,6 +29,8 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
         data = v8str(scope, "onwaitingforkey")
     )]
     onwaitingforkey: (),
+    #[webapi(accessor_property, getter = crate::context_bootstrap::remote_playback::media_remote_getter)]
+    remote: (),
     #[webapi(accessor_property, getter = media::media_disable_remote_playback_getter, setter = media::media_disable_remote_playback_setter)]
     disable_remote_playback: (),
     #[webapi(accessor_property, getter = media_buffered_getter_function)]
