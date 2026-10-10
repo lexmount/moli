@@ -5,13 +5,19 @@ pub(crate) fn register_webcrypto_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     promise: &PendingCryptoPromise<'s>,
 ) -> Option<(tokio::runtime::Handle, WebCryptoCompletionSink)> {
+    register_crypto_resolver_task(scope, promise.resolver())
+}
+
+/// Share exact-owner crypto execution with certificate generation, without
+/// allowing either API to dispatch a completion into a replacement Window.
+pub(crate) fn register_crypto_resolver_task<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+) -> Option<(tokio::runtime::Handle, WebCryptoCompletionSink)> {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return None;
     };
-    Some((
-        handle,
-        WebCryptoCompletionSink::register(scope, promise.resolver())?,
-    ))
+    Some((handle, WebCryptoCompletionSink::register(scope, resolver)?))
 }
 
 pub(crate) fn spawn_webcrypto_bytes_task<F>(
