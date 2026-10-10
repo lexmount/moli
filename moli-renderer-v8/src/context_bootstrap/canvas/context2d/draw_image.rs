@@ -1,11 +1,7 @@
 use super::{CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, canvas_context_relevant_context, context_bool_slot};
 use crate::context_bootstrap::canvas::{
-    backing_store::{
-        canvas_like_dimensions, canvas_like_origin_clean, canvas_like_pixels_copy, canvas_owner_from_context,
-        with_canvas_like_pixels_mut,
-    },
-    image_bitmap::image_bitmap_pixels_copy,
-    image_source::{CanvasImageSource, image_element_pixels},
+    backing_store::{canvas_like_dimensions, canvas_owner_from_context, with_canvas_like_pixels_mut},
+    image_source::{CanvasImageSource, image_source_pixels_with_presentation_size},
 };
 use crate::native_bridge::CanvasImageSize;
 use crate::{context_bootstrap::throw_dom_exception_value, web_api_interfaces, webidl};
@@ -190,8 +186,14 @@ fn canvas_context_draw_image_callback<'s>(
                 true,
             )
         } else {
+            let realm = canvas_context_relevant_context(scope, context);
+            let Some(default_size) = canvas_like_dimensions(scope, canvas) else {
+                return;
+            };
             let Some((bytes, width, height, presentation_size, origin_clean)) =
-                source_pixels(scope, context, canvas, source)
+                image_source_pixels_with_presentation_size(
+                    scope, source, realm, CanvasImageSize::Draw { default_size },
+                )
             else {
                 return;
             };
@@ -235,39 +237,4 @@ fn canvas_context_draw_image_callback<'s>(
             filter,
         );
     });
-}
-
-fn source_pixels<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    canvas: v8::Local<'s, v8::Object>,
-    source: v8::Local<'s, v8::Object>,
-) -> Option<(Vec<u8>, u32, u32, (f64, f64), bool)> {
-    if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
-        let pixels = image_bitmap_pixels_copy(scope, source);
-        if pixels.is_none() {
-            throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
-        }
-        return pixels.map(|(bytes, width, height)| {
-            (bytes, width, height, (f64::from(width), f64::from(height)), true)
-        });
-    }
-    if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
-        || web_api_interfaces::SVGImageElement::is_instance(scope, source)
-    {
-        let realm = canvas_context_relevant_context(scope, context)?;
-        let default_size = canvas_like_dimensions(scope, canvas)?;
-        let (pixels, presentation_size, origin_clean) =
-            image_element_pixels(scope, source, realm, CanvasImageSize::Draw { default_size })?;
-        Some((pixels.rgba.clone(), pixels.width, pixels.height, presentation_size, origin_clean))
-    } else if web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
-        || web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
-    {
-        canvas_like_pixels_copy(scope, source).map(|(bytes, width, height)| {
-            (bytes, width, height, (f64::from(width), f64::from(height)), canvas_like_origin_clean(scope, source))
-        })
-    } else {
-        // HTML video still needs a native pixel producer.
-        None
-    }
 }
