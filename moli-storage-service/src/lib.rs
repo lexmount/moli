@@ -12,6 +12,12 @@ mod io_queue;
 mod opfs_executor;
 mod opfs_leases;
 mod quota;
+mod web_locks;
+
+pub use web_locks::{
+    WebLockClient, WebLockEvent, WebLockEventSink, WebLockInfo, WebLockMode, WebLockQuery,
+    WebLockRequest, WebLockRequestId, WebLockRequestKind, WebLockSnapshot, WebLocks,
+};
 
 pub use buckets::{
     DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME,
@@ -64,6 +70,7 @@ pub struct StorageService {
     quota_queue: io_queue::StorageIoQueue,
     quota_coordinator: quota::StorageQuotaCoordinator,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
+    web_locks: WebLocks,
 }
 
 /// Shared partition lifetime handle for [`StorageService`].
@@ -100,6 +107,7 @@ impl StorageService {
             quota_queue: io_queue::StorageIoQueue::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
+            web_locks: WebLocks::default(),
         })
     }
 
@@ -111,6 +119,7 @@ impl StorageService {
             quota_queue: io_queue::StorageIoQueue::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
+            web_locks: WebLocks::default(),
         }))
     }
 
@@ -121,6 +130,12 @@ impl StorageService {
     /// retained for synchronous Web APIs and migration of existing callers.
     pub fn with_opfs<T>(&self, operation: impl FnOnce(&Opfs) -> T) -> T {
         self.opfs.run_sync(operation)
+    }
+
+    /// The lock manager belongs to this storage partition, including in-memory
+    /// partitions. It is never shared through a process-global origin map.
+    pub fn web_locks(&self) -> &WebLocks {
+        &self.web_locks
     }
 
     /// Run an OPFS operation on this partition's serial IO sequence.
