@@ -2386,6 +2386,7 @@ mod css_keyframes_receivers;
 mod device_events;
 mod document_location_materialization;
 mod document_svg_root;
+mod image_bitmap_tasks;
 mod reporting_observer;
 mod payment_events;
 
