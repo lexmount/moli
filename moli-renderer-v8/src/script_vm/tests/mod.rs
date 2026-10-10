@@ -2366,6 +2366,7 @@ mod document_svg_root;
 mod image_bitmap_tasks;
 mod reporting_observer;
 mod payment_events;
+mod web_locks;
 
 mod svg_length_native_receivers;
 
