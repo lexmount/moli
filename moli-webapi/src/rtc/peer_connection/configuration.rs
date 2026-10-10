@@ -2,7 +2,7 @@
 //! Argument conversion completes before inspecting or changing connection state.
 
 use super::{
-    RTC_PEER_CONNECTION_CONFIGURATION_SLOT, RTC_PEER_CONNECTION_LOCAL_DESCRIPTION_SLOT,
+    RTC_PEER_CONNECTION_CONFIGURATION_SLOT,
     RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT,
 };
 use crate::interfaces as web_api_interfaces;
@@ -232,9 +232,7 @@ pub(super) fn set_configuration<'s>(
     let matches_identity = parsed.configuration.peer_identity.is_none()
         || get_private_value(scope, target, TARGET_PEER_IDENTITY)
             .is_some_and(|identity| identity.strict_equals(property(scope, next, "peerIdentity")));
-    let local_description =
-        get_private_value(scope, target, RTC_PEER_CONNECTION_LOCAL_DESCRIPTION_SLOT)
-            .expect("native local description");
+    let local_description = super::signaling::local_description(scope, target);
     let unchanged = matches_identity
         && ["bundlePolicy", "rtcpMuxPolicy"]
             .into_iter()
