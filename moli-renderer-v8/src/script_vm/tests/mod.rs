@@ -2370,7 +2370,6 @@ mod convolver_interfaces;
 mod credential_interface_exposure_interfaces;
 mod credential_interfaces;
 mod credential_signals;
-mod media_streams;
 #[cfg(feature = "devtools")]
 mod mouse_click_pointer_events;
 mod mouse_layer_coordinates;
@@ -2489,6 +2488,8 @@ mod media_key_status_map;
 mod media_metadata;
 mod media_recorder;
 mod media_source_closed;
+mod media_streams;
+mod media_track_constraints;
 mod midi_frontend;
 mod midi_owner_interfaces;
 #[cfg(feature = "devtools")]
