@@ -9,6 +9,7 @@ use crate::{
 };
 
 mod canvas_capture;
+pub(super) mod constraints;
 mod image_capture;
 
 pub(super) use canvas_capture::{capture_stream, note_canvas_write};
@@ -20,6 +21,7 @@ const SOURCE: &str = "__moliMediaTrackSource";
 const KIND: &str = "__moliMediaSourceKind";
 const LABEL: &str = "__moliMediaSourceLabel";
 const MUTED: &str = "__moliMediaSourceMuted";
+const REMOTE: &str = "__moliMediaSourceRemote";
 const ENABLED: &str = "__moliMediaTrackEnabled";
 const READY_STATE: &str = "__moliMediaTrackReadyState";
 const CONTENT_HINT: &str = "__moliMediaTrackContentHint";
@@ -130,8 +132,10 @@ struct TrackPrototype {
     stop: (),
     #[webapi(method, length = 0, callback = initial_track_dictionary)]
     get_capabilities: (),
-    #[webapi(method, length = 0, callback = initial_track_dictionary)]
+    #[webapi(method, length = 0, callback = constraints::get_constraints)]
     get_constraints: (),
+    #[webapi(method, length = 0, callback = constraints::apply_constraints, returns_promise)]
+    apply_constraints: (),
 }
 
 pub(super) fn install<'s>(
@@ -615,6 +619,7 @@ fn new_track<'s>(
         .initialize(scope, object)
         .expect("media track identity");
     initialize_event_target(scope, object);
+    constraints::initialize(scope, object);
     if let Some(canvas) = canvas {
         canvas_capture::register(scope, canvas, object);
     }
@@ -643,6 +648,7 @@ pub(super) fn new_remote_track<'s>(
         crate::util::v8_string(scope, &format!("remote {kind}"))?.into(),
     );
     set_private_value(scope, source, MUTED, v8::Boolean::new(scope, true).into());
+    set_private_value(scope, source, REMOTE, v8::Boolean::new(scope, true).into());
     new_track(scope, source, true, v8str(scope, "live").into())
 }
 
@@ -706,6 +712,7 @@ fn clone_track<'s>(
     let clone = new_track(scope, source, enabled, state)?;
     let hint = get_private_value(scope, track, CONTENT_HINT).expect("native track content hint");
     set_private_value(scope, clone, CONTENT_HINT, hint);
+    constraints::copy(scope, track, clone);
     Some(clone)
 }
 
@@ -748,5 +755,6 @@ pub(crate) fn inert_track_for_test<'s>(
     let label = v8::String::new_from_two_byte(scope, label, v8::NewStringType::Normal).unwrap();
     set_private_value(scope, source, LABEL, label.into());
     set_private_value(scope, source, MUTED, v8::Boolean::new(scope, false).into());
+    set_private_value(scope, source, REMOTE, v8::Boolean::new(scope, false).into());
     new_track(scope, source, true, v8str(scope, "live").into()).unwrap()
 }
