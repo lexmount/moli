@@ -45,25 +45,13 @@ fn borrowed_rtc_configuration_methods_use_the_active_connection() {
 #[test]
 fn rtc_configuration_snapshots_preserve_certificate_identity_and_immutability() {
     let mut vm = new_storage_page_task_executor_test_vm("https://rtc-configuration.test/");
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for name in ["certificate", "secondCertificate"] {
-            let certificate = moli_webapi_declare::web_api_object(scope);
-            crate::web_api_interfaces::RTCCertificate::DESCRIPTOR
-                .initialize(scope, certificate)
-                .unwrap();
-            assert_eq!(
-                global.create_data_property(
-                    scope,
-                    crate::util::v8str(scope, name).into(),
-                    certificate.into()
-                ),
-                Some(true)
-            );
-        }
-        Ok(())
-    })
+    vm.eval(r#"
+      const makeCertificate = () => RTCPeerConnection.generateCertificate({name:'ECDSA',namedCurve:'P-256'});
+      Promise.all([makeCertificate(), makeCertificate()]).then(([first, second]) => {
+        globalThis.certificate = first;
+        globalThis.secondCertificate = second;
+      });
+    "#)
     .unwrap();
     assert_eq!(vm.eval(r#"(() => {
       Object.setPrototypeOf(secondCertificate, null);
