@@ -49,7 +49,7 @@ async fn rtc_data_channel_init_borrowed_members_share_pc_and_channel_slots() {
       if(second.id!==32||second.label!=='second')throw Error('proxy PC creation');
       let conversions=0;try{Reflect.getOwnPropertyDescriptor(RTCDataChannel.prototype,'binaryType').set.call(new Proxy(channel,{}),{toString(){conversions++;return 'blob'}})}catch(e){error=e}
       if(!(error instanceof TypeError)||conversions!==0)throw Error('author proxy conversion');
-      channel.close();if(channel.readyState!=='closed')throw Error('proxy close');
-      pc.close();return true;
+      channel.close();if(channel.readyState!=='closing')throw Error('proxy close');
+      pc.close();if(channel.readyState!=='closed'||second.readyState!=='closed')throw Error('proxy PC close');return true;
     })()"#).unwrap(), "true");
 }
