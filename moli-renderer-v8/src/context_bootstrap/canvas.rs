@@ -125,10 +125,8 @@ pub(crate) use context2d::{
     install_canvas_draw_image_bindings, install_canvas_rect_bindings,
 };
 pub(crate) use drawing_state::install_canvas_drawing_state_bindings;
-pub(crate) use image_bitmap::create_image_bitmap_from_blob;
-pub(super) use image_bitmap::settle_blob_bitmap;
 pub(crate) use image_bitmap::{
-    BitmapRejection, BitmapTaskResult, settle_bitmap_task_result,
+    BitmapRejection, BitmapTaskResult, create_image_bitmap_callback, settle_bitmap_task_result,
     window_create_image_bitmap_callback,
 };
 pub(crate) use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
