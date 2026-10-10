@@ -2532,6 +2532,7 @@ mod response_blob_mime;
 mod retained_child_window;
 mod rtc_certificate;
 mod rtc_dtmf_sender;
+mod rtc_stats;
 mod rtp_sender;
 mod rtp_transceivers;
 mod script_terminal_completion;
