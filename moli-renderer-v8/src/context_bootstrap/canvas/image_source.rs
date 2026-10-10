@@ -1,6 +1,8 @@
 //! Shared CanvasImageSource identity and native pixel snapshots.
-use super::backing_store::{canvas_like_origin_clean, canvas_like_pixels_copy};
-use super::image_bitmap::image_bitmap_pixels_copy;
+use super::{
+    backing_store::{canvas_like_origin_clean, canvas_like_pixels_copy},
+    image_bitmap::image_bitmap_pixels_copy,
+};
 use crate::{context_bootstrap::throw_dom_exception_value, web_api_interfaces};
 
 pub(in crate::context_bootstrap) struct CanvasImageSource;
@@ -30,7 +32,9 @@ pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let (pixels, width, height, origin_clean) = image_source_snapshot(scope, source)?;
+    let realm = scope.get_current_context();
+    let (pixels, width, height, _, origin_clean) =
+        image_source_pixels_with_density(scope, source, Some(realm))?;
     if !origin_clean {
         throw_dom_exception_value(
             scope,
@@ -42,26 +46,27 @@ pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
     Some((pixels, width, height))
 }
 
-fn image_source_snapshot<'s>(
+pub(super) fn image_source_pixels_with_density<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
-) -> Option<(Vec<u8>, u32, u32, bool)> {
+    realm: Option<v8::Local<'s, v8::Context>>,
+) -> Option<(Vec<u8>, u32, u32, f64, bool)> {
     if web_api_interfaces::VideoFrame::is_instance(scope, source) {
         return super::super::video_frame::rendered_pixels(scope, source)
-            .map(|(bytes, width, height)| (bytes, width, height, true));
+            .map(|(bytes, width, height)| (bytes, width, height, 1.0, true));
     }
     if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
         let pixels = image_bitmap_pixels_copy(scope, source);
         if pixels.is_none() {
             throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
         }
-        return pixels.map(|(bytes, width, height)| (bytes, width, height, true));
+        return pixels.map(|(bytes, width, height)| (bytes, width, height, 1.0, true));
     }
     if web_api_interfaces::HTMLImageElement::is_instance(scope, source) {
         let (host, handle) =
             crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
                 .ok()?;
-        let realm = scope.get_current_context();
+        let realm = realm?;
         let origin = canvas_window_origin(realm)?;
         let caller = scope.get_incumbent_context().unwrap_or(realm);
         if caller != realm
@@ -69,26 +74,24 @@ fn image_source_snapshot<'s>(
         {
             return None;
         }
-        unsafe { &*host }
-            .canvas_image_for_draw(handle, &origin)
-            .map(|(pixels, _, origin_clean)| {
-                (
-                    pixels.rgba.clone(),
-                    pixels.width,
-                    pixels.height,
-                    origin_clean,
-                )
-            })
+        match unsafe { &*host }.raster_image_for_canvas(handle, &origin) {
+            Ok(pixels) => pixels.map(|(pixels, density, origin_clean)| {
+                (pixels.rgba.clone(), pixels.width, pixels.height, density, origin_clean)
+            }),
+            Err(_) => {
+                throw_dom_exception_value(
+                    scope,
+                    "The source image could not be decoded.",
+                    "InvalidStateError",
+                );
+                None
+            }
+        }
     } else if web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
         || web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
     {
         canvas_like_pixels_copy(scope, source).map(|(bytes, width, height)| {
-            (
-                bytes,
-                width,
-                height,
-                canvas_like_origin_clean(scope, source),
-            )
+            (bytes, width, height, 1.0, canvas_like_origin_clean(scope, source))
         })
     } else {
         // Video elements and SVG image sources still need producers.
