@@ -39,7 +39,6 @@ use super::super::{
     notification_runtime::install_notification_template_bindings,
     observer_template::install_observer_template_bindings,
     opfs::install_opfs_constructor_template_bindings,
-    payment_request::install_payment_request_template_bindings,
     performance_runtime::install_performance_template_bindings,
     range_surface::install_range_template_bindings,
     remote_playback::install as install_remote_playback_template_bindings,
@@ -461,6 +460,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
     install_media_key_status_map_template_bindings(scope, template, spec.interface.name());
     super::super::picture_in_picture::install(scope, template, spec.interface.name());
     super::super::media_recorder::install(scope, template, spec.interface.name());
+    super::super::payment_request::install(scope, template, spec.interface.name());
     install_message_port_template_bindings(scope, template, spec.interface.name());
     if spec.interface.name() == "BroadcastChannel" {
         install_broadcast_channel_template_bindings(scope, template);
@@ -473,9 +473,6 @@ pub(super) fn install_constructor_template_bindings<'s>(
     }
     if spec.interface.name() == "CloseWatcher" {
         install_close_watcher_template_bindings(scope, template);
-    }
-    if spec.interface.name() == "PaymentRequest" {
-        install_payment_request_template_bindings(scope, template);
     }
     if spec.interface.name() == "IdleDeadline" {
         crate::window_host::install_idle_deadline_template_bindings(scope, template);
