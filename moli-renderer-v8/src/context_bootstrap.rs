@@ -24,7 +24,6 @@ pub(crate) use canvas::{native_webgl_enabled, taint_canvas_for_capture_test};
 pub(crate) use owner_promise::OwnerPromiseResult;
 mod chrome_runtime;
 mod close_watchers;
-mod payment_request;
 #[cfg(feature = "devtools")]
 pub(crate) use close_watchers::process_close_watchers;
 mod constructors;
@@ -64,6 +63,7 @@ pub(crate) use picture_in_picture_tests::closed_window_for_test as closed_pictur
 pub(crate) mod media_key_status_map;
 mod media_metadata;
 mod media_recorder;
+mod payment_request;
 pub(crate) mod remote_playback;
 mod video_playback_quality;
 pub(crate) use video_playback_quality::{
