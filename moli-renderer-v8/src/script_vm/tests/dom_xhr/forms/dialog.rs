@@ -264,6 +264,14 @@ async fn dialog_toggle_events_cancel_opening_and_coalesce_state_changes() {
         &loader,
     );
 
+    vm.eval("globalThis.__dialogTimerControl = setTimeout(() => {}, 0); true")
+        .expect("callback timer control should evaluate");
+    assert!(vm.has_ready_timeout());
+    vm.eval("clearTimeout(__dialogTimerControl); requestAnimationFrame(() => {}); true")
+        .expect("frame control should evaluate");
+    assert!(vm.next_rendering_deadline().is_some());
+    assert!(vm.next_timeout_deadline().is_none());
+
     let before_toggle = vm
         .eval(
             r#"
@@ -306,7 +314,7 @@ async fn dialog_toggle_events_cancel_opening_and_coalesce_state_changes() {
     );
 
     assert!(
-        !vm.has_ready_timeout(),
+        vm.next_timeout_deadline().is_none(),
         "dialog toggle events must not create synthetic Page timers"
     );
     assert!(
