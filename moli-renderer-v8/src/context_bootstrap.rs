@@ -58,6 +58,10 @@ pub(crate) use picture_in_picture_tests::closed_window_for_test as closed_pictur
 pub(crate) mod media_key_status_map;
 mod media_metadata;
 mod media_recorder;
+mod media_streams;
+pub(crate) use media_streams::constraints::MediaTrackConstraintsTask;
+#[cfg(test)]
+pub(crate) use media_streams::inert_track_for_test;
 mod payment_request;
 pub(crate) mod remote_playback;
 mod video_color_space;
@@ -102,9 +106,6 @@ mod media_cues;
 pub(crate) use media_cues::new_media_error_value;
 mod media_file_template;
 mod media_queries;
-mod media_streams;
-#[cfg(test)]
-pub(crate) use media_streams::inert_track_for_test;
 #[cfg(all(
     feature = "media-ext",
     any(target_os = "linux", target_os = "macos"),
