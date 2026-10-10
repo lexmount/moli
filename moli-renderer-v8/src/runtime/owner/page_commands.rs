@@ -925,12 +925,7 @@ impl RendererOwnerHandle {
                     ))
                     .into();
                 }
-                entry.page_vm().vm().append_live_command_output_prefix();
-                let output = entry.page_vm_mut().settle_renderer_output_publication();
                 self.restore_live_page_entry(token, entry);
-                if let Some(output) = output {
-                    self.publish_renderer_output(output);
-                }
                 RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
                     turn: Box::new(RenderRuntimeTurn::WaitLivePageRuntimeExpressionAwait {
                         token,
