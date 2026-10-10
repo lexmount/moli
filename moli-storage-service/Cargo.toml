@@ -13,6 +13,7 @@ moli-fetch-types = { path = "../moli-types/moli-fetch-types" }
 moli-header-field = { path = "../moli-header-field" }
 anyhow = "1.0.100"
 base64 = "0.22.1"
+indexmap = "2.6"
 moli-crypto = { path = "../moli-crypto" }
 moli-file-api = { path = "../moli-file-api" }
 moli-indexeddb = { path = "../moli-indexeddb" }
