@@ -12,7 +12,10 @@ use crate::{
     web_api_interfaces, webidl,
 };
 use layout::{Layout, PixelFormat, PlaneLayout, Rect, orientation};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiObject, initialize_web_api_constructor_receiver,
+    web_api_object_target,
+};
 use std::{borrow::Cow, ops::Range};
 
 const INFO: &str = "__moliVideoFrameInfo";
@@ -248,18 +251,15 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     let Some(parsed) = parse_constructor_args(scope, &args) else {
         return;
     };
+    if !initialize_web_api_constructor_receiver(scope, args.this(), "VideoFrame") {
+        return;
+    }
     let Some((info, data)) = construct(scope, parsed) else {
         return;
     };
     declaration(scope, &info, data)
         .initialize(scope, args.this())
         .expect("VideoFrame native slots");
-    moli_v8_util::apply_webidl_constructor_prototype_fallback(
-        scope,
-        args.this(),
-        args.new_target(),
-        "VideoFrame",
-    );
     rv.set(args.this().into());
 }
 
