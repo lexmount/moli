@@ -447,7 +447,8 @@ mod tests {
             RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateTaskId,
             RendererPageRenderingUpdateTaskKind, RendererPageSharedWorkerClientEventOwner,
             RendererPageUserInteractionOwner, RendererPageWebCryptoTaskId,
-            RendererPageWebCryptoTaskOwner, RendererPageWebSocketOwner,
+            RendererPageWebCryptoTaskOwner, RendererPageWebLocksTaskId,
+            RendererPageWebLocksTaskOwner, RendererPageWebSocketOwner,
             RendererPageWebSocketReadiness, RendererPageWindowMessageOwner,
             RendererPageWindowMessageTaskId,
         },
@@ -796,6 +797,21 @@ mod tests {
                     WindowExecutionContextAccessPolicy::EnforceWebOrigin,
                 ),
                 RendererPageBitmapTaskId::new(order),
+            ),
+        }
+    }
+    fn web_locks_descriptor(ready_at: Instant, order: u64) -> RendererPageReadyDescriptor {
+        RendererPageReadyDescriptor::WebLocksTask {
+            ready: ready_metadata(ready_at, order),
+            owner: RendererPageWebLocksTaskOwner::new(
+                RendererDocumentToken::new_for_testing(crate::PageId::new_for_testing(1), 1),
+                WindowExecutionContextIdentity::new(
+                    WindowExecutionContextOwner::Frame(LocalWindowId(7)),
+                    OwnerDispatchScope::Top,
+                    RuntimeObservableContextToken::from_raw(11),
+                    WindowExecutionContextAccessPolicy::EnforceWebOrigin,
+                ),
+                RendererPageWebLocksTaskId::new(order),
             ),
         }
     }
@@ -1388,6 +1404,7 @@ mod tests {
             service_worker_client_message_descriptor,
             bitmap_descriptor,
             webcrypto_descriptor,
+            web_locks_descriptor,
             indexed_db_descriptor,
             opfs_descriptor,
             internal_loading_descriptor,
