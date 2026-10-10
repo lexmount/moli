@@ -60,6 +60,7 @@ mod media_metadata;
 mod media_recorder;
 mod media_streams;
 pub(crate) use media_streams::constraints::MediaTrackConstraintsTask;
+pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 #[cfg(test)]
 pub(crate) use media_streams::inert_track_for_test;
 mod payment_request;
