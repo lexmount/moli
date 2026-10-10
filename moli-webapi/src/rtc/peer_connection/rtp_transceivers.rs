@@ -44,3 +44,9 @@ pub(super) fn create_offer<'s>(
 ) -> Option<String> {
     (runtime(scope).create_offer)(scope, pc, data)
 }
+
+pub(super) fn closed<'s>(scope: &mut v8::PinScope<'s, '_>, pc: v8::Local<'s, v8::Object>) -> bool {
+    moli_v8_util::get_private_value(scope, pc, super::RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT)
+        .expect("PC state")
+        .strict_equals(moli_v8_util::v8str(scope, "closed").into())
+}
