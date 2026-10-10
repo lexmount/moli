@@ -2440,6 +2440,8 @@ mod request_body_transfer;
 mod canvas_blob_serialization;
 mod response_body_clone;
 
+mod rtp_transceivers;
+
 #[test]
 fn module_error_prefix_preserves_failure_metadata() {
     let key = ModuleMapKey::java_script(Url::parse("https://modules.test/failure.js").unwrap());

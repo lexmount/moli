@@ -740,6 +740,7 @@ mod page_task_capabilities;
 mod page_task_enqueue;
 mod parser_owned_classic;
 mod storage_tasks;
+mod webrtc;
 pub(crate) use parser_owned_classic::*;
 mod parser_module_terminal;
 mod popup_close;
