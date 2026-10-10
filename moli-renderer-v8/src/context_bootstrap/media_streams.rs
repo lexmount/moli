@@ -128,6 +128,10 @@ struct TrackPrototype {
     get_settings: (),
     #[webapi(method, length = 0, callback = stop_track)]
     stop: (),
+    #[webapi(method, length = 0, callback = initial_track_dictionary)]
+    get_capabilities: (),
+    #[webapi(method, length = 0, callback = initial_track_dictionary)]
+    get_constraints: (),
 }
 
 pub(super) fn install<'s>(
@@ -407,18 +411,30 @@ fn content_hint_setter<'s>(
         return;
     };
     let track = target(scope, args.this());
-    let kind = source_value(scope, track, KIND).to_rust_string_lossy(scope);
-    let allowed = match kind.as_str() {
+    let allowed = match track_kind(scope, track).as_str() {
         "audio" => &["", "speech", "speech-recognition", "music"][..],
         "video" => &["", "motion", "detail", "text"][..],
-        _ => return,
+        _ => unreachable!("native media tracks have an audio or video source"),
     };
-    if let Some(hint) = allowed
+    // Invalid DOMStrings, including lone surrogates and case variants, leave
+    // the previous hint unchanged. Source kind is never read through JS.
+    let Some(hint) = allowed
         .iter()
         .find(|hint| hint.encode_utf16().eq(parsed.value.0.iter().copied()))
-    {
-        set_private_value(scope, track, CONTENT_HINT, v8str(scope, hint).into());
-    }
+    else {
+        return;
+    };
+    set_private_value(scope, track, CONTENT_HINT, v8str(scope, hint).into());
+}
+
+fn initial_track_dictionary<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // WebIDL dictionaries are fresh in the callee realm; modifying a returned
+    // object cannot invent source or track state.
+    rv.set(v8::Object::new(scope).into());
 }
 
 fn active_getter<'s>(
