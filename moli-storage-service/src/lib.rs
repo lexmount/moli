@@ -12,6 +12,12 @@ mod io_queue;
 mod opfs_executor;
 mod opfs_leases;
 mod quota;
+mod web_locks;
+
+pub use web_locks::{
+    WebLockClient, WebLockEvent, WebLockEventSink, WebLockInfo, WebLockMode, WebLockQuery,
+    WebLockRequest, WebLockRequestId, WebLockRequestKind, WebLockSnapshot, WebLocks,
+};
 
 pub use buckets::{
     BucketLease as StorageBucketLease, CacheStorageBucket, CacheStorageCache, CacheStorageClient,
@@ -65,6 +71,7 @@ pub struct StorageService {
     quota_coordinator: quota::BucketOrder,
     active_buckets: Arc<buckets::ActiveBuckets>,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
+    web_locks: WebLocks,
 }
 
 /// Shared partition lifetime handle for [`StorageService`].
@@ -142,6 +149,7 @@ impl StorageService {
             quota_coordinator: quota::BucketOrder::default(),
             active_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
+            web_locks: WebLocks::default(),
         })
     }
 
@@ -149,6 +157,12 @@ impl StorageService {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_opfs<T>(&self, operation: impl FnOnce(&Opfs) -> T) -> T {
         self.opfs.with_fixture(operation)
+    }
+
+    /// The lock manager belongs to this storage partition, including in-memory
+    /// partitions. It is never shared through a process-global origin map.
+    pub fn web_locks(&self) -> &WebLocks {
+        &self.web_locks
     }
 
     /// Run internal filesystem work such as quota snapshots and writer

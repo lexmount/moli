@@ -11,6 +11,7 @@ test-support = ["moli-sqlite/test-support", "moli-opfs/test-support"]
 [dependencies]
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }
 anyhow = "1.0.100"
+indexmap = "2.6"
 moli-crypto = { path = "../moli-crypto" }
 moli-file-api = { path = "../moli-file-api" }
 moli-indexeddb = { path = "../moli-indexeddb" }
