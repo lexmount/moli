@@ -12,6 +12,7 @@ use moli_webidl::{self as webidl, WebIdlDictionarySerialize};
 
 pub mod certificate;
 mod configuration;
+pub mod operations;
 mod peer_options;
 pub mod rtp_capabilities;
 pub mod rtp_transceivers;
@@ -223,7 +224,10 @@ pub fn rtc_peer_connection_constructor_callback<'s>(
         rv.set_undefined();
         return;
     }
-    rtp_transceivers::initialize_pc(scope, args.this());
+    if rtp_transceivers::initialize_pc(scope, args.this()).is_none() {
+        return;
+    }
+    operations::initialize(scope, args.this());
     rv.set(args.this().into());
 }
 
@@ -340,33 +344,57 @@ fn rtc_peer_connection_create_offer_callback<'s>(
         );
         return;
     }
-    let data = get_private_value(
+    let options = i32::from(audio == 1) | (i32::from(video == 1) << 1);
+    let payload = v8::Integer::new(scope, options);
+    if let Some(promise) = operations::enqueue(
         scope,
         instance.target(),
-        RTC_PEER_CONNECTION_HAS_DATA_CHANNEL_SLOT,
-    )
-    .is_some_and(|value| value.boolean_value(scope));
-    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("RTCPeerConnection receiver");
+        operations::Kind::CreateOffer,
+        payload.into(),
+    ) {
+        rv.set(promise.into());
+    }
+}
+
+fn offer_sdp<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    audio: bool,
+    video: bool,
+) -> String {
+    let data = get_private_value(scope, target, RTC_PEER_CONNECTION_HAS_DATA_CHANNEL_SLOT)
+        .expect("data channel flag")
+        .boolean_value(scope);
     let mut sdp = rtp_transceivers::create_offer(scope, target, data)
-        .unwrap_or_else(|| build_signaling_only_offer(audio == 1, video == 1, data));
+        .unwrap_or_else(|| build_signaling_only_offer(audio, video, data));
     let config = configuration::configuration(scope, target);
-    // Fingerprints are session-level attributes and therefore cover every
-    // bundled media section. Author-visible certificate getters are not read.
+    let config = moli_webapi_declare::WebApiValue::to_v8_value(&config, scope)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        .expect("native config record");
     let mut fingerprints = String::new();
     certificate::connection_fingerprints(scope, config, &mut fingerprints);
     let at = sdp.find("m=").unwrap_or(sdp.len());
     sdp.insert_str(at, &fingerprints);
+    sdp
+}
+pub fn complete_create_offer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    request: v8::Local<'s, v8::Object>,
+    pc: v8::Local<'s, v8::Object>,
+) -> bool {
+    let options = operations::payload(scope, request)
+        .int32_value(scope)
+        .expect("native offer options");
+    let sdp = offer_sdp(scope, pc, options & 1 != 0, options & 2 != 0);
     let Some(sdp) = v8_string(scope, &sdp) else {
-        rv.set_undefined();
-        return;
+        return false;
     };
     let offer = RtcSessionDescriptionInitDeclaration::new(v8str(scope, "offer").into(), sdp)
         .bind(scope)
-        .expect("RTC offer declaration should bind");
-    set_resolved_promise(scope, &mut rv, offer.into());
+        .expect("offer dictionary");
+    operations::resolve(scope, request, offer.into());
+    true
 }
-
 fn rtc_peer_connection_set_local_description_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
@@ -377,50 +405,127 @@ fn rtc_peer_connection_set_local_description_callback<'s>(
     else {
         return;
     };
-    if !ensure_peer_open(scope, instance.target()) {
-        return;
-    }
+    let pc = instance.target();
+    let sdp = parsed.description.sdp.into_value(scope);
     let kind = parsed
         .description
         .r#type
-        .unwrap_or(session_description::SdpType::Offer);
-    let mut sdp = parsed.description.sdp.into_value(scope);
-    if kind == session_description::SdpType::Offer && sdp.length() == 0 {
-        let data = get_private_value(
-            scope,
-            instance.target(),
-            RTC_PEER_CONNECTION_HAS_DATA_CHANNEL_SLOT,
-        )
-        .is_some_and(|value| value.is_true());
-        sdp = v8_string(scope, &build_signaling_only_offer(false, false, data))
-            .expect("default offer SDP");
+        .map(|kind| v8str(scope, webidl::WebIdlEnumSnapshot::snapshot_token(&kind)))
+        .unwrap_or_else(|| v8str(scope, ""));
+    // Copy the dictionary now, before entering the operations chain. Author
+    // getters and subsequent mutations never run inside a networking task.
+    let snapshot = RtcSessionDescriptionInitDeclaration::new(kind.into(), sdp)
+        .bind(scope)
+        .expect("local description snapshot");
+    if let Some(promise) = operations::enqueue(
+        scope,
+        pc,
+        operations::Kind::SetLocalDescription,
+        snapshot.into(),
+    ) {
+        rv.set(promise.into());
     }
-    let Some(description) = session_description::native_description(scope, kind, sdp) else {
-        return;
+}
+pub fn complete_set_local_description<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    request: v8::Local<'s, v8::Object>,
+    pc: v8::Local<'s, v8::Object>,
+) -> bool {
+    let snapshot = v8::Local::<v8::Object>::try_from(operations::payload(scope, request))
+        .expect("description snapshot");
+    let kind = snapshot
+        .get(scope, v8str(scope, "type").into())
+        .expect("copied type")
+        .to_rust_string_lossy(scope);
+    let mut sdp = v8::Local::<v8::String>::try_from(
+        snapshot
+            .get(scope, v8str(scope, "sdp").into())
+            .expect("copied SDP"),
+    )
+    .expect("SDP string");
+    let kind = if kind.is_empty() {
+        "offer"
+    } else {
+        kind.as_str()
     };
-    set_private_value(
-        scope,
-        instance.target(),
-        RTC_PEER_CONNECTION_LOCAL_DESCRIPTION_SLOT,
-        description.into(),
-    );
-    set_private_value(
-        scope,
-        instance.target(),
-        RTC_PEER_CONNECTION_PENDING_LOCAL_DESCRIPTION_SLOT,
-        description.into(),
-    );
-    set_string_slot(
-        scope,
-        instance.target(),
-        RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT,
-        "have-local-offer",
-    );
-    // Moli has no UDP/STUN/DTLS transport. Keep the ICE gatherer in its
-    // initial state and publish no candidate events rather than fabricating
-    // host/server-reflexive addresses or synchronously completing an
-    // operation that Chromium starts on a later networking task.
-    set_resolved_promise(scope, &mut rv, v8::undefined(scope).into());
+    let state = get_private_value(scope, pc, RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT)
+        .expect("signaling state")
+        .to_rust_string_lossy(scope);
+    if !(kind == "offer" && matches!(state.as_str(), "stable" | "have-local-offer")
+        || kind == "rollback" && state == "have-local-offer")
+    {
+        v8::tc_scope!(let caught, scope);
+        crate::embedding::throw_dom_exception_value(
+            caught,
+            "The description is incompatible with the signaling state.",
+            "InvalidStateError",
+        );
+        let reason = caught.exception().expect("description error");
+        caught.reset();
+        operations::reject(caught, request, reason);
+        return true;
+    }
+    if kind == "rollback" {
+        set_private_value(
+            scope,
+            pc,
+            RTC_PEER_CONNECTION_PENDING_LOCAL_DESCRIPTION_SLOT,
+            v8::null(scope).into(),
+        );
+        let current = get_private_value(
+            scope,
+            pc,
+            RTC_PEER_CONNECTION_CURRENT_LOCAL_DESCRIPTION_SLOT,
+        )
+        .expect("current local description");
+        set_private_value(
+            scope,
+            pc,
+            RTC_PEER_CONNECTION_LOCAL_DESCRIPTION_SLOT,
+            current,
+        );
+        set_string_slot(
+            scope,
+            pc,
+            RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT,
+            "stable",
+        );
+    } else {
+        if sdp.length() == 0 {
+            let text = offer_sdp(scope, pc, false, false);
+            let Some(value) = v8_string(scope, &text) else {
+                return false;
+            };
+            sdp = value;
+        }
+        let Some(kind) = v8_string(scope, kind) else {
+            return false;
+        };
+        let Some(description) = session_description::from_parts(scope, kind, sdp) else {
+            return false;
+        };
+        set_private_value(
+            scope,
+            pc,
+            RTC_PEER_CONNECTION_LOCAL_DESCRIPTION_SLOT,
+            description.into(),
+        );
+        set_private_value(
+            scope,
+            pc,
+            RTC_PEER_CONNECTION_PENDING_LOCAL_DESCRIPTION_SLOT,
+            description.into(),
+        );
+        set_string_slot(
+            scope,
+            pc,
+            RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT,
+            "have-local-offer",
+        );
+    }
+    // No ICE/DTLS transport or fabricated candidates are produced.
+    operations::resolve(scope, request, v8::undefined(scope).into());
+    true
 }
 
 fn rtc_peer_connection_close_callback<'s>(
@@ -429,15 +534,15 @@ fn rtc_peer_connection_close_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("RTCPeerConnection receiver");
+    let target = instance.target();
     rtp_transceivers::close(scope, target);
+    operations::close(scope, target);
     for (slot, state) in [
         (RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT, "closed"),
         (RTC_PEER_CONNECTION_ICE_CONNECTION_STATE_SLOT, "closed"),
         (RTC_PEER_CONNECTION_CONNECTION_STATE_SLOT, "closed"),
     ] {
-        set_string_slot(scope, instance.target(), slot, state);
+        set_string_slot(scope, target, slot, state);
     }
     rv.set_undefined();
 }
