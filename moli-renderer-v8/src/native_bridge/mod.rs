@@ -15,8 +15,7 @@ pub(crate) use context_host::{
     PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase,
     ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext,
     SharedResourceTimingBufferRegistry, WindowAccessOrigin, WindowDocumentTaskTarget,
-    WindowOriginKey, caller_can_access_window,
-    contexts_can_script_access as window_contexts_allow_access, inspector_window_context_id,
+    WindowOriginKey, caller_can_access_window, inspector_window_context_id,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::{MouseReleaseFollowUp, PublishedFrameGeometry};
@@ -75,12 +74,12 @@ pub(crate) use collections::{
 pub(crate) use context_host::DetachedChildBrowsingContextDocumentSnapshot;
 pub(crate) use context_host::{
     DocumentExecutionContext, ImageDecodeRequestId, IsolatedWindowWorld,
-    PrebootstrappedChildDefaultContext, RuntimeObservableContextToken, WindowEventAccess,
-    WindowSecurityOrigin, cross_origin_lightweight_popup_id,
-    current_runtime_observable_context_token, defer_active_lightweight_popup_restore,
-    enter_active_lightweight_popup_scope, enter_top_level_lightweight_popup_scope,
-    install_child_window_proxy_access_check_handlers, install_isolated_window_world_definition,
-    install_runtime_observable_context_token_for_context, is_cross_origin_top_window_proxy,
+    PrebootstrappedChildDefaultContext, RuntimeObservableContextToken, WindowEventAccess, WindowSecurityOrigin,
+    cross_origin_lightweight_popup_id, current_runtime_observable_context_token,
+    defer_active_lightweight_popup_restore, enter_active_lightweight_popup_scope,
+    enter_top_level_lightweight_popup_scope, install_child_window_proxy_access_check_handlers,
+    install_isolated_window_world_definition, install_runtime_observable_context_token_for_context,
+    is_cross_origin_top_window_proxy, is_cross_origin_window_proxy,
     isolated_window_world_for_context, lightweight_popup_id_from_window,
     remember_isolated_window_context, restore_active_lightweight_popup_scope,
     restore_deferred_active_lightweight_popup_scope_if_present,
