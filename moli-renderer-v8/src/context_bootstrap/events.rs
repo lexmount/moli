@@ -108,8 +108,8 @@ pub(crate) fn construct_original_text_input_event<'s>(
 
 pub(crate) use base::{
     clear_event_composed_path, define_event_property, event_backing, event_internal_bool_flag,
-    event_is_dispatching, initialize_event_object, mark_event_trusted, set_event_internal_flag,
-    set_event_trusted,
+    event_is_dispatching, initialize_event_object, initialize_event_object_with_type,
+    mark_event_trusted, set_event_internal_flag, set_event_trusted,
 };
 
 pub(crate) fn event_is_error_event<'s>(
