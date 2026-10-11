@@ -122,6 +122,9 @@ moli_webapi_declare::declare_web_api_catalog! {
     RTCIceTransport: EventTarget;
     RTCPeerConnectionIceErrorEvent: Event;
     RTCRtpScriptTransform;
+    RTCRtpScriptTransformer: EventTarget;
+    RTCTransformEvent: Event;
+    KeyFrameRequestEvent: Event;
     RTCRtpSender;
     RTCRtpTransceiver;
     RTCSctpTransport: EventTarget;
