@@ -1,3 +1,4 @@
+use super::page_fixture::assert_page_fixture;
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -55,4 +56,15 @@ async fn windowless_documents_adopt_native_nodes_across_real_pages() {
         "{response}"
     );
     assert_eq!(response["result"]["result"]["value"], "[]", "{response}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn windowless_documents_adopt_body_and_frameset_across_real_pages() {
+    assert_page_fixture(
+        include_str!(
+            "../../../../../moli-renderer-v8/tests/fixtures/windowless-cross-page-adoption.js"
+        ),
+        96,
+    )
+    .await;
 }

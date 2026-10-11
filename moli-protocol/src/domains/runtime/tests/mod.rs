@@ -220,6 +220,7 @@ mod inspector;
 mod media_range;
 mod navigation;
 mod objects;
+mod page_fixture;
 mod service_worker;
 mod shared_worker;
 mod windowless_adoption;

@@ -30,9 +30,9 @@ pub(in crate::native_bridge::document) use self::clone::*;
 pub(in crate::native_bridge::document) use self::collections::*;
 pub(in crate::native_bridge::document) use self::document_state::*;
 pub(in crate::native_bridge) use self::method_forwarders::{
-    detached_adopt_node_method_callback, detached_blur_method_callback,
-    detached_click_method_callback, detached_create_cdata_section_method_callback,
-    detached_create_comment_method_callback, detached_create_document_fragment_method_callback,
+    detached_blur_method_callback, detached_click_method_callback,
+    detached_create_cdata_section_method_callback, detached_create_comment_method_callback,
+    detached_create_document_fragment_method_callback,
     detached_create_processing_instruction_method_callback,
     detached_create_text_node_method_callback, detached_focus_method_callback,
     detached_get_attribute_method_callback, detached_get_attribute_names_method_callback,
