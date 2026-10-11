@@ -12,6 +12,7 @@ mod fetch_pause_removal;
 mod inspector_json;
 mod navigation_debugger;
 mod prepared_document_actions;
+mod runtime_console_order;
 mod shared_script_cancellation;
 mod target_message;
 
