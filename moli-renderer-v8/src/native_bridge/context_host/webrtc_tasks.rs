@@ -1,4 +1,4 @@
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::page_task_queue::{RendererPageWebRtcTaskId, RendererPageWebRtcTaskKind};
 
@@ -36,13 +36,7 @@ impl PageScriptHost {
         };
         let id = self
             .webrtc_tasks
-            .allocate_task_id(RendererPageWebRtcTaskId::from_raw);
-        self.webrtc_tasks.push(PendingExactWindowDocumentTask::new(
-            id,
-            target,
-            kind,
-            v8::Global::new(scope, object),
-        ));
+            .insert(target, kind, v8::Global::new(scope, object));
         if self
             .page_task_capabilities
             .get()
