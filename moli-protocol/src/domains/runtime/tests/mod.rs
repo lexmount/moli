@@ -216,6 +216,7 @@ mod bindings;
 mod console;
 mod evaluate;
 mod font_referrer;
+mod inherited_window_origins;
 mod inspector;
 mod media_range;
 mod navigation;

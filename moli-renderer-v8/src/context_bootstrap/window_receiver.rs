@@ -57,7 +57,7 @@ pub(super) fn require_window_member_access<'s>(
         throw_type_error(scope, "Illegal invocation");
         return false;
     }
-    !crate::native_bridge::is_cross_origin_top_window_proxy(scope, receiver)
+    !crate::native_bridge::is_cross_origin_window_proxy(scope, receiver)
         || deny_window_access(scope)
 }
 
@@ -77,7 +77,7 @@ pub(crate) fn require_same_origin_window_receiver<'s>(
         return allowed;
     }
     // Access-only policies on fetch and popup wrappers check the proxy first.
-    if crate::native_bridge::is_cross_origin_top_window_proxy(scope, receiver) {
+    if crate::native_bridge::is_cross_origin_window_proxy(scope, receiver) {
         return deny_window_access(scope);
     }
     if crate::web_api_interfaces::Window::is_instance(scope, receiver) {
