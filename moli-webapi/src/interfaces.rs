@@ -139,6 +139,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     SpeechSynthesisErrorEvent: SpeechSynthesisEvent;
     SpeechSynthesisEvent: Event;
     WebTransport;
+    WebTransportSendGroup;
+    WebTransportDatagramsWritable: WritableStream;
     WebTransportBidirectionalStream;
     WebTransportDatagramDuplexStream;
     WebTransportError: DOMException;
