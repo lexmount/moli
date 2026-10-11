@@ -710,6 +710,7 @@ mod script_preparation_error;
 #[cfg(feature = "devtools")]
 pub(crate) use inspector::dispatch_inspector_main_owner_wake;
 mod canvas_blob_serialization;
+mod device_sensor;
 pub(crate) use inspector::{dispatch_inspector_io_owner_wake, page_close_termination_active};
 mod document_context_transition;
 mod font_loading;
