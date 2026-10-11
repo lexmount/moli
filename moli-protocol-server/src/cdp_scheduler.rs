@@ -1932,6 +1932,7 @@ impl CdpScheduler {
         &mut self,
         predecessor: &moli_core::RendererOutputFence,
     ) -> ProtocolOutputSequence {
+        self.apply_protocol_state_events();
         self.deliver_renderer_output_through(predecessor.cursor())
     }
 
