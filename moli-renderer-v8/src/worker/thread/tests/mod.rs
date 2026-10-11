@@ -1637,6 +1637,7 @@ mod offscreen_canvas_blob;
 mod offscreen_canvas_transfer;
 mod reporting_observer;
 mod payment_events;
+mod rtp_script_transform;
 mod strict_script_mime;
 mod web_locks;
 
