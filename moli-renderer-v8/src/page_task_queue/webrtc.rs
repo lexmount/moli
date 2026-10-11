@@ -6,15 +6,12 @@ use super::{
 };
 use crate::{native_bridge::WindowDocumentTaskTarget, runtime::RendererDocumentToken};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct RendererPageWebRtcTaskId(u64);
-impl RendererPageWebRtcTaskId {
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self(raw)
-    }
+slotmap::new_key_type! {
+    pub(crate) struct RendererPageWebRtcTaskId;
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageWebRtcTaskKind {
+    InitializeRtpSFrame,
     TrackEnded,
     NegotiationNeeded,
     CreateOffer,
