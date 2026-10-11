@@ -64,6 +64,19 @@
             assert(media.dispatchEvent(new Event(type, {cancelable:true})), 'only false cancels');
             assert(order.join() === 'before,after,reactivated', 'reactivation appends');
           });
+          check(targetName + '/conversion preserves object and clears primitives', () => {
+            const media = owner.createElement(tag);
+            let reads = 0;
+            const object = {get handleEvent() { reads++; throw Error('unexpected callback interface'); }};
+            descriptor.set.call(media, object);
+            assert(descriptor.get.call(media) === object, 'object identity');
+            assert(media.dispatchEvent(new Event(type)) && reads === 0, 'noncallable object stays silent');
+            for (const value of [undefined, null, false, 0, '', Symbol('handler'), 1n]) {
+              descriptor.set.call(media, () => {});
+              descriptor.set.call(media, value);
+              assert(descriptor.get.call(media) === null, 'primitive converts to null');
+            }
+          });
         }
       }
       const real = realm.document.createElement('audio');
@@ -90,6 +103,36 @@
         }
       }
       for (const tag of ['audio', 'video']) {
+        check(prefix + '/' + tag + '/content attribute and borrowed getter realm', () => {
+          const media = realm.document.createElement(tag);
+          media.setAttribute(name, 'this.setAttribute("data-fired", event.type); return false');
+          const borrowed = Object.getOwnPropertyDescriptor((realm === window ? child : window).HTMLMediaElement.prototype, name).get;
+          const handler = borrowed.call(media);
+          assert(typeof handler === 'function' && Object.getPrototypeOf(handler) === realm.Function.prototype, 'target realm compilation');
+          assert(borrowed.call(media) === handler && media[name] === handler, 'compiled function identity');
+          assert(!media.dispatchEvent(new Event(type, {cancelable:true})) && media.getAttribute('data-fired') === type, 'content dispatch');
+          media.removeAttribute(name);
+          assert(media[name] === null && media.dispatchEvent(new Event(type, {cancelable:true})), 'content removal');
+        });
+        check(prefix + '/' + tag + '/empty content attribute is callable', () => {
+          const media = realm.document.createElement(tag);
+          media.setAttribute(name, '');
+          const handler = media[name];
+          assert(typeof handler === 'function' && handler === media[name], 'empty body creates stable handler');
+          assert(media.dispatchEvent(new Event(type, {cancelable:true})), 'empty body does not cancel');
+        });
+        check(prefix + '/' + tag + '/IDL replacement and attribute removal', () => {
+          const media = realm.document.createElement(tag);
+          media.setAttribute(name, 'throw Error("replaced content handler")');
+          let count = 0;
+          const handler = () => {count++;};
+          descriptor.set.call(media, handler);
+          assert(media[name] === handler && media.getAttribute(name).includes('replaced'), 'IDL value overrides content without changing attribute');
+          media.dispatchEvent(new Event(type));
+          assert(count === 1, 'replacement invokes once');
+          media.removeAttribute(name);
+          assert(media[name] === null, 'attribute removal clears current handler');
+        });
         check(prefix + '/' + tag + '/windowless content is disabled, authored callback works', () => {
           const media = detached.createElement(tag);
           media.setAttribute(name, 'throw Error("windowless inline callback")');

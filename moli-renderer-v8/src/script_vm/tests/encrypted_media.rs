@@ -137,3 +137,149 @@ fn encrypted_media_session_handlers_use_native_event_targets_and_borrowed_member
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn encrypted_media_element_handlers_use_native_bindings_and_ordered_dispatch() {
+    for url in [
+        "http://eme-handlers.test/",
+        "https://eme-handlers.test/",
+        "data:text/html,<body>",
+    ] {
+        let mut vm = new_storage_test_vm(url);
+        vm.eval(include_str!("encrypted_media_handlers.js"))
+            .unwrap();
+        assert_eq!(
+            vm.eval("__uiEventResults.complete").unwrap(),
+            "true",
+            "{url}"
+        );
+        assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "168", "{url}");
+        assert_eq!(
+            vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+                .unwrap(),
+            "[]",
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn encrypted_media_element_content_handlers_compile_from_parser_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://eme-handler-parser.test/",
+        r#"<!doctype html><body>
+          <audio id="audio"
+            onencrypted="__handlerTrace.push('audio:' + event.type)"
+            onwaitingforkey="__handlerTrace.push('audio:' + event.type)"></audio>
+          <video id="video"
+            onencrypted="__handlerTrace.push('video:' + event.type)"
+            onwaitingforkey="__handlerTrace.push('video:' + event.type)"></video>
+          <button id="empty" onclick=""></button>
+        "#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+              globalThis.__handlerTrace = [];
+              for (const id of ['audio', 'video']) {
+                const media = document.getElementById(id);
+                for (const type of ['encrypted', 'waitingforkey']) {
+                  const name = 'on' + type;
+                  const handler = media[name];
+                  if (typeof handler !== 'function' || handler !== media[name]) {
+                    throw Error('parser handler identity: ' + id + '/' + name);
+                  }
+                  media.dispatchEvent(new Event(type));
+                }
+              }
+              const empty = document.getElementById('empty');
+              const handler = empty.onclick;
+              if (typeof handler !== 'function' || empty.onclick !== handler ||
+                  !empty.dispatchEvent(new Event('click', {cancelable:true}))) {
+                throw Error('empty global event-handler body');
+              }
+              return __handlerTrace.join();
+            })()"#,
+        )
+        .unwrap(),
+        "audio:encrypted,audio:waitingforkey,video:encrypted,video:waitingforkey"
+    );
+}
+
+#[test]
+fn encrypted_media_element_handlers_support_borrowed_accessors() {
+    let mut vm = new_parsed_test_vm("https://eme-handler-proxy.test/", "<!doctype html><body>");
+    vm.eval(
+        r#"document.body.innerHTML = '<iframe></iframe>';
+        globalThis.other = document.querySelector('iframe').contentWindow;
+        globalThis.audioTarget = document.createElement('audio');
+        globalThis.videoTarget = document.implementation.createHTMLDocument('').createElement('video');
+"#,
+    )
+    .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        for name in ["audioTarget", "videoTarget"] {
+            let value = global
+                .get(scope, crate::util::v8str(scope, name).into())
+                .unwrap();
+            let target = v8::Local::<v8::Object>::try_from(value).unwrap();
+            assert!(crate::web_api_interfaces::HTMLMediaElement::is_instance(
+                scope, target
+            ));
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+              for (const realm of [window, other]) {
+                for (const media of [audioTarget, videoTarget]) {
+                  for (const name of ['onencrypted', 'onwaitingforkey', 'onclick']) {
+                    const prototype = name === 'onclick' ? realm.HTMLElement.prototype : realm.HTMLMediaElement.prototype;
+                    const {get, set} = Object.getOwnPropertyDescriptor(prototype, name);
+                    let calls = 0;
+                    const callback = function(event) {
+                      if (this !== media || event.currentTarget !== media) throw Error('native event target');
+                      calls++;
+                    };
+                    set.call(media, callback);
+                    if (get.call(media) !== callback || media[name] !== callback) throw Error('native handler identity');
+                    media.dispatchEvent(new Event(name.slice(2)));
+                    if (calls !== 1) throw Error('native dispatch');
+                    let traps = 0;
+                    const author = new Proxy(media, {
+                      get() {traps++; throw 42;}, getPrototypeOf() {traps++; throw 42;}
+                    });
+                    const revoked = Proxy.revocable(media, {}); revoked.revoke();
+                    for (const receiver of [author, revoked.proxy, Object.create(media)]) {
+                      for (const operation of [get, set]) {
+                        let error;
+                        try { operation.call(receiver, callback); } catch (caught) { error = caught; }
+                        if (!error || Object.getPrototypeOf(error) !== realm.TypeError.prototype || traps !== 0) {
+                          throw Error('invalid receiver accepted');
+                        }
+                      }
+                    }
+                    set.call(media, null);
+                    if (get.call(media) !== null || media[name] !== null) throw Error('native clear');
+                    if (media.ownerDocument.defaultView) {
+                      media.setAttribute(name, 'this.setAttribute("data-proxy-fired", event.type)');
+                      const content = get.call(media);
+                      if (typeof content !== 'function' || content !== media[name]) throw Error('native content handler');
+                      media.dispatchEvent(new Event(name.slice(2)));
+                      if (media.getAttribute('data-proxy-fired') !== name.slice(2)) throw Error('native content dispatch');
+                      media.removeAttribute(name);
+                    }
+                  }
+                }
+              }
+              return true;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+}
