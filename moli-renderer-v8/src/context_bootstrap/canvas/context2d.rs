@@ -1714,9 +1714,6 @@ pub(crate) fn canvas_context_text_baseline_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "textBaseline getter") {
-        return;
-    }
     let baseline = canvas_text_baseline(scope, args.this());
     rv.set(v8::String::new(scope, baseline.as_str()).unwrap().into());
 }
@@ -1726,9 +1723,6 @@ pub(crate) fn canvas_context_text_baseline_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "textBaseline setter") {
-        return;
-    }
     if let Some(value) = canvas_context_dom_string_value(
         scope,
         args.get(0),
