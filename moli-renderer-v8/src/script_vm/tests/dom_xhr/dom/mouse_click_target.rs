@@ -467,15 +467,31 @@ fn mouse_move_without_buttons_retires_a_pending_click() {
 #[test]
 fn removing_one_chorded_press_preserves_the_other_buttons_activation() {
     for (removed_button, removed_mask, kept_button, kept_mask) in
-        [(0, 1, 1, 4), (1, 4, 0, 1), (2, 2, 0, 1)]
+        [(0, 1, 1, 4), (1, 4, 0, 1), (2, 2, 0, 1), (0, 1, 2, 2)]
     {
         let mut vm = scan_link_vm();
         vm.eval(
             "window.activations = []; for (const type of ['click', 'auxclick']) document.addEventListener(type, event => { activations.push([event.type, event.target.id, event.button, event.buttons, event.isTrusted]); event.preventDefault(); }); document.addEventListener('contextmenu', event => event.preventDefault());",
         ).expect("record all chorded activations");
         let dispatch = |vm: &mut StandaloneScriptVmHarness, x, event, button, buttons| {
-            vm.dispatch_mouse_event_at_point(x, 20.0, event, button, Some(buttons), 0.0, 0.0)
-                .expect("chorded coordinate input should dispatch");
+            vm.dispatch_mouse_event_at_point_with_pointer_and_modifiers(
+                x,
+                20.0,
+                event,
+                button,
+                Some(buttons),
+                1,
+                0.0,
+                0.0,
+                crate::runtime::RendererPointerEventProperties {
+                    pointer_id: 17,
+                    pointer_type: "mouse".to_owned(),
+                    ..Default::default()
+                },
+                0,
+                false,
+            )
+            .expect("chorded coordinate input should dispatch");
         };
         dispatch(&mut vm, 20.0, "mousedown", removed_button, removed_mask);
         dispatch(
