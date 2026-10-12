@@ -563,6 +563,7 @@ impl DocumentRuntime {
             value,
             reaction_policy,
             RuntimeMutationOptions::js_dom_api(),
+            None,
         )
     }
 
@@ -642,6 +643,7 @@ impl DocumentRuntime {
         value: &str,
         reaction_policy: AttributeChangedReactionPolicy,
         mutation_options: RuntimeMutationOptions,
+        source_location: Option<Arc<crate::dom::native::SourceLocation>>,
     ) -> bool {
         let started = dom_binding_timing_started();
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
@@ -661,6 +663,7 @@ impl DocumentRuntime {
             .dom_host
             .set_attribute_mutation_outcome(handle, name, value)
             .into_parts();
+        self.set_attribute_source_location(handle, None, name, source_location);
         let old_value_text = old_value.as_deref().map(DomStringValue::as_str_lossy);
         let additional_attribute_changes =
             Self::additional_attribute_changes(&effects, handle, None, name);
@@ -775,6 +778,7 @@ impl DocumentRuntime {
             .dom_host
             .set_attribute_utf16_units_mutation_outcome(handle, name, value, units)
             .into_parts();
+        self.set_attribute_source_location(handle, None, name, None);
         let old_value_text = old_value.as_deref().map(DomStringValue::as_str_lossy);
         let additional_attribute_changes =
             Self::additional_attribute_changes(&effects, handle, None, name);
@@ -1311,6 +1315,7 @@ impl DocumentRuntime {
             NamespacedAttributeWrite::Svg(ref write) => write.apply(&mut self.dom_host),
         };
         let (effects, old_value, new_value) = outcome.into_parts();
+        self.set_attribute_source_location(handle, namespace, local_name, None);
         let old_value_text = old_value.as_deref().map(DomStringValue::as_str_lossy);
         let additional_attribute_changes =
             Self::additional_attribute_changes(&effects, handle, namespace, local_name);
@@ -1395,16 +1400,19 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         attribute: &crate::dom::native::Attribute,
+        source_location: Option<Arc<crate::dom::native::SourceLocation>>,
     ) -> bool {
         let namespace = (!attribute.namespace().is_empty()).then_some(attribute.namespace());
         if namespace.is_none() && attribute.prefix().is_none() {
-            self.set_attribute_with_reaction_policy(
+            self.set_attribute_with_reaction_policy_and_options(
                 scope,
                 host_ptr,
                 handle,
                 attribute.local_name(),
                 attribute.value(),
                 AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+                RuntimeMutationOptions::js_dom_api(),
+                source_location,
             )
         } else {
             let qualified_name = attribute.name();
@@ -1623,6 +1631,22 @@ impl DocumentRuntime {
             effects,
             RuntimeMutationOptions::js_dom_api(),
         );
+    }
+
+    pub(super) fn set_attribute_source_location(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        name: &str,
+        location: Option<Arc<crate::dom::native::SourceLocation>>,
+    ) {
+        if let Some(element) = self
+            .dom_host
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+        {
+            element.set_attribute_source_location(namespace.unwrap_or_default(), name, location);
+        }
     }
 
     fn retained_old_style_state_for_impact(
