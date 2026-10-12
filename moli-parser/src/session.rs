@@ -4,7 +4,7 @@ use html5ever::{
     ParseOpts,
     tendril::StrTendril,
     tokenizer::{
-        BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+        BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
     },
     tree_builder::{Tracer, TreeBuilder, TreeBuilderOpts, TreeSink},
 };
@@ -13,6 +13,7 @@ use moli_dom::native::NativeNodeId;
 use moli_script::script_element_nonce_is_nonceable;
 
 use super::{
+    ParserSourcePosition,
     html::{
         DocumentSink, HtmlFragmentContext, ParseHandle, ParserFinishDiscoverySignals,
         ParserInputQueue,
@@ -233,6 +234,23 @@ impl<'host> EmbedderPausingTreeBuilder<'host> {
 
 impl TokenSink for EmbedderPausingTreeBuilder<'_> {
     type Handle = TokenizerPause;
+
+    fn process_tag_token_with_position(
+        &self,
+        tag: Tag,
+        line_number: u64,
+        column_number: u64,
+    ) -> TokenSinkResult<Self::Handle> {
+        let previous = self
+            .sink()
+            .replace_current_tag_position(Some(ParserSourcePosition {
+                line: line_number,
+                column: column_number,
+            }));
+        let result = self.process_token(Token::TagToken(tag), line_number);
+        self.sink().replace_current_tag_position(previous);
+        result
+    }
 
     fn process_token(&self, token: Token, line_number: u64) -> TokenSinkResult<Self::Handle> {
         // html5ever requires character, comment, doctype and EOF tokens to
@@ -563,6 +581,7 @@ pub(super) fn html_parse_opts_with_scripting(scripting_enabled: bool) -> ParseOp
         // DOM strings have no transport bytes at all. html5ever checks the
         // flag at every feed, including resumes immediately after a script.
         tokenizer: TokenizerOpts {
+            track_tag_positions: true,
             discard_bom: false,
             ..TokenizerOpts::default()
         },
