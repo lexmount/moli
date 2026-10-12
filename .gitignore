@@ -10,6 +10,8 @@
 /vendor/*
 !/vendor/v8-158.1.0/
 !/vendor/v8-158.1.0/**
+!/vendor/html5ever-0.40.1/
+!/vendor/html5ever-0.40.1/**
 !/vendor/url-2.5.8/
 !/vendor/url-2.5.8/**
 /.moli
