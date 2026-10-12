@@ -8,6 +8,8 @@
 /node_modules
 /tmp
 /vendor/*
+!/vendor/html5ever-0.40.1/
+!/vendor/html5ever-0.40.1/**
 !/vendor/url-2.5.8/
 !/vendor/url-2.5.8/**
 /.moli
