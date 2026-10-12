@@ -7,8 +7,7 @@ use super::backing_store::{
 };
 use super::color::{canvas_srgb_components, serialize_canvas_color};
 use super::state::{
-    CanvasStyle, StyleSlot, canvas_path_state, canvas_style, canvas_text_baseline,
-    set_canvas_text_baseline,
+    CanvasStyle, StyleSlot, canvas_path_state, canvas_style,
 };
 use super::*;
 use crate::context_bootstrap::image_data::{
@@ -1885,7 +1884,10 @@ fn draw_canvas_context_text<'s>(
     };
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let baseline = canvas_text_baseline(scope, context);
+    let baseline = context_string_slot(scope, context, CANVAS_CONTEXT_TEXT_BASELINE_SLOT)
+        .as_deref()
+        .and_then(TextBaseline::parse)
+        .unwrap_or_default();
     let paint = context_paint(scope, context, style, transform);
     if paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY {
         let rgba = paint.ink.components().map(clamp_unit_f32);
@@ -1922,31 +1924,6 @@ fn draw_canvas_context_text<'s>(
         transform,
     };
     rasterize_canvas_fragment(scope, canvas, fragment, paint);
-}
-
-pub(crate) fn canvas_context_text_baseline_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let baseline = canvas_text_baseline(scope, args.this());
-    rv.set(v8::String::new(scope, baseline.as_str()).unwrap().into());
-}
-
-pub(crate) fn canvas_context_text_baseline_setter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if let Some(value) = canvas_context_dom_string_value(
-        scope,
-        args.get(0),
-        "CanvasRenderingContext2D",
-        "textBaseline",
-    ) && let Some(baseline) = TextBaseline::parse(&value)
-    {
-        set_canvas_text_baseline(scope, args.this(), baseline);
-    }
 }
 
 pub(crate) fn canvas_context_noop_callback(
@@ -2139,7 +2116,10 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     };
     let font = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let baseline = canvas_text_baseline(scope, args.this());
+    let baseline = context_string_slot(scope, args.this(), CANVAS_CONTEXT_TEXT_BASELINE_SLOT)
+        .as_deref()
+        .and_then(TextBaseline::parse)
+        .unwrap_or_default();
     let (actual_bounding_box_ascent, actual_bounding_box_descent) =
         measure_text_vertical_bounds(&parsed.text, &font, baseline);
     let declaration = CanvasTextMetricsDeclaration {
