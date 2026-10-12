@@ -23,8 +23,9 @@ mod transform;
 mod util;
 
 pub use color::{
-    is_valid_css_color, parse_canvas_color, parse_css_color_scheme_flags,
-    parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes,
+    is_valid_css_color, parse_absolute_css_color, parse_canvas_color, parse_css_color_for_canvas,
+    parse_css_color_scheme_flags, parse_css_color_to_opaque_srgb_hex,
+    parse_css_color_to_srgb_bytes,
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};

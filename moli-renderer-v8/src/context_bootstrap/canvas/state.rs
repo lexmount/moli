@@ -3,7 +3,7 @@
 //! The isolate owns the table. Weak context handles remove entries on GC;
 //! dropping the isolate also drops every remaining entry without needing GC.
 
-use moli_canvas::{BitmapFont, DEFAULT_FONT, TextBaseline};
+use moli_canvas::{BitmapFont, DEFAULT_FONT};
 use moli_webapi_declare::WebApiInstance;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
@@ -45,25 +45,6 @@ pub(super) enum CanvasStyle {
 }
 
 #[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
-#[strum(serialize_all = "lowercase")]
-enum FontKerning {
-    #[default]
-    Auto,
-    Normal,
-    None,
-}
-
-#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
-#[strum(serialize_all = "camelCase")]
-enum TextRendering {
-    #[default]
-    Auto,
-    OptimizeSpeed,
-    OptimizeLegibility,
-    GeometricPrecision,
-}
-
-#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 enum FontStretch {
     UltraCondensed,
@@ -99,11 +80,8 @@ struct CanvasFont {
 #[derive(Clone, Default)]
 struct TextState {
     font: Option<Rc<CanvasFont>>,
-    baseline: TextBaseline,
     stretch: FontStretch,
     caps: FontVariantCaps,
-    kerning: FontKerning,
-    rendering: TextRendering,
 }
 
 struct DrawingState {
@@ -144,19 +122,6 @@ macro_rules! text_hint {
         }
     };
 }
-
-text_hint!(
-    kerning,
-    FontKerning,
-    font_kerning_getter,
-    font_kerning_setter
-);
-text_hint!(
-    rendering,
-    TextRendering,
-    text_rendering_getter,
-    text_rendering_setter
-);
 
 text_hint!(
     stretch,
@@ -361,18 +326,17 @@ pub(super) fn canvas_font<'s>(
     )
 }
 
-pub(super) fn canvas_font_and_baseline<'s>(
+pub(super) fn canvas_bitmap_font<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-) -> (BitmapFont, TextBaseline) {
+) -> BitmapFont {
     with_canvas_state(scope, context, |state| {
-        let bitmap = state
+        state
             .text
             .font
             .as_ref()
             .map(|font| font.bitmap)
-            .unwrap_or_default();
-        (bitmap, state.text.baseline)
+            .unwrap_or_default()
     })
 }
 
@@ -398,14 +362,6 @@ pub(super) fn set_canvas_font<'s>(
             .font
             .replace(Rc::new(CanvasFont { source, bitmap }));
     });
-}
-
-pub(super) fn set_canvas_text_baseline<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    baseline: TextBaseline,
-) {
-    with_canvas_state(scope, context, |state| state.text.baseline = baseline);
 }
 
 pub(super) fn reset_canvas_state<'s>(

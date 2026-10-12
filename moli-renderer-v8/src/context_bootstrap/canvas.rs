@@ -10,7 +10,10 @@ pub(crate) use moli_webapi::canvas_context_values::{
     CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
     CANVAS_CONTEXT_LINE_CAP_SLOT, CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
     CANVAS_CONTEXT_LINE_DASH_SLOT, CANVAS_CONTEXT_LINE_JOIN_SLOT, CANVAS_CONTEXT_LINE_WIDTH_SLOT,
-    CANVAS_CONTEXT_MITER_LIMIT_SLOT, DEFAULT_GLOBAL_ALPHA, DEFAULT_GLOBAL_COMPOSITE_OPERATION,
+    CANVAS_CONTEXT_MITER_LIMIT_SLOT, CANVAS_CONTEXT_SHADOW_BLUR_SLOT,
+    CANVAS_CONTEXT_SHADOW_COLOR_SLOT, CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT,
+    CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT, CANVAS_CONTEXT_TEXT_ALIGN_SLOT,
+    CANVAS_CONTEXT_TEXT_BASELINE_SLOT, DEFAULT_GLOBAL_ALPHA, DEFAULT_GLOBAL_COMPOSITE_OPERATION,
     DEFAULT_LINE_CAP, DEFAULT_LINE_DASH_OFFSET, DEFAULT_LINE_JOIN, DEFAULT_LINE_WIDTH,
     DEFAULT_MITER_LIMIT, OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT,
     build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
@@ -52,8 +55,10 @@ pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
 #[cfg(feature = "webgpu")]
 pub(crate) use backing_store::{canvas_like_pixels_copy, html_canvas_identity};
-mod bitmap_renderer;
 mod color;
+mod style_state;
+pub(crate) use style_state::install_canvas_style_state_bindings;
+mod bitmap_renderer;
 pub(crate) use bitmap_renderer::build_bitmap_renderer_context;
 mod blob_serialization;
 pub(crate) use blob_serialization::{
@@ -70,9 +75,7 @@ mod path2d;
 mod pattern;
 mod state;
 pub(super) use state::{
-    font_kerning_getter, font_kerning_setter, font_stretch_getter, font_stretch_setter,
-    font_variant_caps_getter, font_variant_caps_setter, text_rendering_getter,
-    text_rendering_setter,
+    font_stretch_getter, font_stretch_setter, font_variant_caps_getter, font_variant_caps_setter,
 };
 mod transform;
 #[cfg(feature = "webgl")]
@@ -120,7 +123,6 @@ pub(crate) use context2d::{
     canvas_context_set_transform_callback, canvas_context_stroke_callback,
     canvas_context_stroke_rect_callback, canvas_context_stroke_style_getter_callback,
     canvas_context_stroke_style_setter_callback, canvas_context_stroke_text_callback,
-    canvas_context_text_baseline_getter_callback, canvas_context_text_baseline_setter_callback,
     canvas_context_transform_callback, canvas_context_translate_callback,
     install_canvas_draw_image_bindings, install_canvas_rect_bindings,
 };
