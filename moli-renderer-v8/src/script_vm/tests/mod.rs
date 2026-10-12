@@ -693,7 +693,7 @@ async fn run_window_promise_rejection_task_for_test(
     page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
     loader: &ResourceRequestClient,
 ) -> bool {
-    page.run_selected_task_executor_turn(
+    page.run_one_exact_selected_page_task_executor_turn(
         crate::runtime::PageSelectedTaskTestSelector::DomManipulation(
             PageDomManipulationTestFamily::PromiseRejection,
         ),
@@ -753,6 +753,16 @@ fn new_parsed_page_task_executor_test_vm(
         loader,
     );
     configure_page_task_executor_test_vm(page)
+}
+
+fn new_empty_page_task_executor_test_vm(
+    url: &str,
+) -> crate::runtime::PageVmTaskExecutorTestHarness {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let dom_host = DomHost::from_dom(NativeDom::new(Url::parse(url).expect("test URL")));
+    configure_page_task_executor_test_vm(
+        crate::runtime::PageVmTaskExecutorTestHarness::new_with_dom_host(dom_host, &loader),
+    )
 }
 
 fn new_streamed_parser_page_task_executor_test_vm(
