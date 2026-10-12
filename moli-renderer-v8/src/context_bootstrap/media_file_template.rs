@@ -28,9 +28,8 @@ use super::canvas::{
     canvas_context_set_transform_callback,
     canvas_context_stroke_rect_callback, canvas_context_stroke_style_getter_callback,
     canvas_context_stroke_style_setter_callback, canvas_context_stroke_text_callback,
-    canvas_context_text_baseline_getter_callback, canvas_context_text_baseline_setter_callback,
     canvas_context_transform_callback, canvas_context_translate_callback,
-    install_canvas_draw_image_bindings, install_canvas_drawing_state_bindings, install_canvas_path_bindings, install_canvas_template_bindings,
+    install_canvas_draw_image_bindings, install_canvas_drawing_state_bindings, install_canvas_path_bindings, install_canvas_style_state_bindings, install_canvas_template_bindings,
     offscreen_canvas_convert_to_blob_callback,
     offscreen_canvas_get_context_callback,
 };
@@ -144,14 +143,10 @@ canvas_2d_templates! {
     )]
     fill_style: (),
 
-    #[webapi(accessor_property = "fontKerning", resolved_getter = super::canvas::font_kerning_getter, resolved_setter = super::canvas::font_kerning_setter)]
-    font_kerning: (),
     #[webapi(accessor_property = "fontStretch", resolved_getter = super::canvas::font_stretch_getter, resolved_setter = super::canvas::font_stretch_setter)]
     font_stretch: (),
     #[webapi(accessor_property = "fontVariantCaps", resolved_getter = super::canvas::font_variant_caps_getter, resolved_setter = super::canvas::font_variant_caps_setter)]
     font_variant_caps: (),
-    #[webapi(accessor_property = "textRendering", resolved_getter = super::canvas::text_rendering_getter, resolved_setter = super::canvas::text_rendering_setter)]
-    text_rendering: (),
     #[webapi(
         accessor_property = "font",
         resolved_getter = canvas_context_font_getter_callback,
@@ -159,12 +154,6 @@ canvas_2d_templates! {
     )]
     font: (),
 
-    #[webapi(
-        accessor_property = "textBaseline",
-        resolved_getter = canvas_context_text_baseline_getter_callback,
-        resolved_setter = canvas_context_text_baseline_setter_callback
-    )]
-    text_baseline: (),
 
     #[webapi(
         accessor_property = "imageSmoothingEnabled",
@@ -391,6 +380,7 @@ pub(super) fn install_media_file_template_bindings<'s>(
             let proto = template.prototype_template(scope);
             install_canvas_2d_bindings(scope, proto, spec_name);
             install_canvas_drawing_state_bindings(scope, proto, spec_name);
+            install_canvas_style_state_bindings(scope, proto, spec_name);
             install_canvas_path_bindings(scope, proto, spec_name);
             install_canvas_draw_image_bindings(scope, proto, spec_name);
         }
