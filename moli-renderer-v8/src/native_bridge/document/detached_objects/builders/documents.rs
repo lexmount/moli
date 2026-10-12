@@ -3,6 +3,14 @@ use crate::dom::native::DomHost;
 use crate::util::context_host_ptr_from_global_bridge;
 use url::Url;
 
+#[derive(Clone, Copy)]
+pub(crate) enum DetachedDocumentBuildContext<'a> {
+    Windowless,
+    BrowsingContextProjection {
+        inherited_meta_policies: &'a [String],
+    },
+}
+
 fn detached_document_constructor_name(kind: &str) -> &'static str {
     if kind == "html" {
         "HTMLDocument"
@@ -27,6 +35,7 @@ fn new_detached_document_shell<'s>(
     content_type: &str,
     url: Url,
     scripting_enabled: bool,
+    build_context: DetachedDocumentBuildContext<'_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let runtime = unsafe { &mut *runtime_ptr };
@@ -38,7 +47,7 @@ fn new_detached_document_shell<'s>(
     let _ = runtime
         .dom_host_mut()
         .set_document_scripting_enabled_for_handle(handle, scripting_enabled);
-    wrap_detached_document(scope, kind, content_type, handle)
+    wrap_detached_document(scope, kind, content_type, handle, build_context)
 }
 
 fn wrap_detached_document<'s>(
@@ -46,6 +55,7 @@ fn wrap_detached_document<'s>(
     kind: &str,
     content_type: &str,
     handle: DomHandle,
+    build_context: DetachedDocumentBuildContext<'_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let document = new_detached_node_object(scope, detached_document_constructor_name(kind))?;
     let state = new_detached_state_object(scope, "document", 9, "#document")?;
@@ -59,6 +69,11 @@ fn wrap_detached_document<'s>(
     let runtime = unsafe { &mut *runtime_ptr };
     let source = runtime.current_realm_document_execution_context(scope);
     runtime.set_inert_document_execution_context(handle, source);
+    if matches!(build_context, DetachedDocumentBuildContext::Windowless) {
+        let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
+        let context = document.get_creation_context(scope)?;
+        unsafe { &mut *runtime_ptr }.register_windowless_document_csp_context(handle, context);
+    }
     define_detached_native_handle(scope, document, handle);
     set_detached_document_content_type(scope, document, content_type)?;
     Some(document)
@@ -88,7 +103,14 @@ pub(in crate::native_bridge) fn pair_detached_document_clone<'s>(
         .to_owned()
     });
     let content_type = metadata.content_type().to_owned();
-    wrap_detached_document(scope, &kind, &content_type, clone_handle)?;
+    let cloned = wrap_detached_document(
+        scope,
+        &kind,
+        &content_type,
+        clone_handle,
+        DetachedDocumentBuildContext::Windowless,
+    )?;
+    crate::native_bridge::document::inherit_detached_document_origin(scope, cloned, source);
     Some(())
 }
 
@@ -117,6 +139,15 @@ fn import_detached_document_children_from_host<'s>(
                 true,
                 &mut imported_handles,
             )?;
+        if !preserve_parser_frames {
+            // Admit these attributes using the new Document's relevant global
+            // before insertion reactions or adoption can change their owner.
+            unsafe { &mut *runtime_ptr }.initialize_cloned_event_handler_content_attributes(
+                scope,
+                runtime_ptr,
+                imported,
+            );
+        }
         if preserve_parser_frames {
             // This is a navigation Document projection, not author importNode.
             // Preserve parser frame identity before insertion can discover its
@@ -178,8 +209,16 @@ pub(crate) fn build_inert_document<'s>(
     let handle = host.parse_inert_document(metadata, parse)?;
     let lazy = host.dom().len() - handle.index() > EAGER_DOCUMENT_WRAPPER_LIMIT;
     let roots = host.child_handles(handle).collect::<Vec<_>>();
-    let document = wrap_detached_document(scope, kind, content_type, handle)?;
-    unsafe { &mut *runtime_ptr }.finish_inert_document_parse(scope, runtime_ptr, handle, &roots);
+    let document = wrap_detached_document(
+        scope,
+        kind,
+        content_type,
+        handle,
+        DetachedDocumentBuildContext::Windowless,
+    )?;
+    let runtime = unsafe { &mut *runtime_ptr };
+    runtime.initialize_cloned_event_handler_content_attributes(scope, runtime_ptr, handle);
+    runtime.finish_inert_document_parse(scope, runtime_ptr, handle, &roots);
     if !lazy {
         for root in roots {
             let object = detached_native_object_for_handle(scope, runtime_ptr, root)?;
@@ -196,8 +235,7 @@ pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>
     parsed: DomHost,
     content_type: Option<&str>,
     character_set: Option<&str>,
-    preserve_parser_frames: bool,
-    inherited_meta_policies: Option<&[String]>,
+    build_context: DetachedDocumentBuildContext<'_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let url = detached_document_url(&parsed);
     let quirks_mode = parsed.dom().document()?.quirks_mode();
@@ -205,14 +243,26 @@ pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>
     let content_type = content_type.unwrap_or(parsed.dom().document()?.content_type());
     let character_set = character_set.unwrap_or(parsed.dom().document()?.character_set());
     let allow_declarative_shadow_roots = parsed.dom().document()?.allow_declarative_shadow_roots();
-    let document = new_detached_document_shell(scope, kind, content_type, url, scripting_enabled)?;
-    if let Some(policies) = inherited_meta_policies {
+    let document = new_detached_document_shell(
+        scope,
+        kind,
+        content_type,
+        url,
+        scripting_enabled,
+        build_context,
+    )?;
+    if let DetachedDocumentBuildContext::BrowsingContextProjection {
+        inherited_meta_policies,
+    } = build_context
+    {
         let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
         let document_handle = detached_native_handle(scope, document)?;
         // Importing the parsed tree can deliver its own meta policies. Seed
         // inherited policies first so both sets retain their delivery order.
-        unsafe { &*runtime_ptr }
-            .initialize_inherited_meta_content_security_policies(document_handle, policies);
+        unsafe { &*runtime_ptr }.initialize_inherited_meta_content_security_policies(
+            document_handle,
+            inherited_meta_policies,
+        );
     }
     if let Some(document_handle) = detached_native_handle(scope, document)
         && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
@@ -225,6 +275,10 @@ pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>
         );
     }
     set_detached_document_character_set(scope, document, character_set)?;
+    let preserve_parser_frames = matches!(
+        build_context,
+        DetachedDocumentBuildContext::BrowsingContextProjection { .. }
+    );
     import_detached_document_children_from_host(scope, document, &parsed, preserve_parser_frames)?;
     Some(document)
 }
@@ -323,6 +377,7 @@ pub(in crate::native_bridge::document) fn build_detached_html_document_object<'s
         "text/html",
         Url::parse("about:blank").expect("static about:blank parses"),
         false,
+        DetachedDocumentBuildContext::Windowless,
     )?;
     populate_native_html_document_shell(scope, document, title)?;
     Some(document)
@@ -349,6 +404,7 @@ pub(in crate::native_bridge::document) fn build_detached_document_object<'s>(
         content_type,
         Url::parse("about:blank").expect("static about:blank parses"),
         false,
+        DetachedDocumentBuildContext::Windowless,
     )?;
     if let Some(doctype) = doctype {
         let doctype = if detached_is_node(scope, doctype) {

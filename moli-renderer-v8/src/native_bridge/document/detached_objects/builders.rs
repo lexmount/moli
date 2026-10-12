@@ -13,11 +13,12 @@ pub(in crate::native_bridge::document) use character_data::{
     build_detached_text_object,
 };
 pub(in crate::native_bridge) use documents::pair_detached_document_clone;
+pub(crate) use documents::{
+    DetachedDocumentBuildContext, build_detached_document_object_from_dom_host_with_content_type,
+    build_inert_document,
+};
 pub(in crate::native_bridge::document) use documents::{
     build_detached_document_object, build_detached_html_document_object,
-};
-pub(crate) use documents::{
-    build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
 };
 pub(in crate::native_bridge::document) use elements::build_detached_element_object;
 pub(crate) use names::is_valid_pi_target;

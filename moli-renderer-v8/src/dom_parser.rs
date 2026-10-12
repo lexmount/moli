@@ -15,6 +15,7 @@ use super::{
     native_bridge::{
         OwnerDispatchScope,
         document::{
+            DetachedDocumentBuildContext,
             build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
         },
     },
@@ -376,8 +377,9 @@ pub(crate) fn parse_browsing_context_document_projection_from_source<'s>(
         parsed,
         content_type,
         character_set,
-        true,
-        Some(inherited_meta_policies),
+        DetachedDocumentBuildContext::BrowsingContextProjection {
+            inherited_meta_policies,
+        },
     )
 }
 
