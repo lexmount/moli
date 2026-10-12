@@ -24,7 +24,7 @@ fn image_data_constructors_and_clone_graphs_preserve_native_state_across_realms(
 #[test]
 fn image_data_borrowed_accessors_preserve_identity() {
     let mut vm = new_storage_page_task_executor_test_vm("https://image-data-proxy.test/");
-    vm.eval("globalThis.imageDataNative=new ImageData(new Float16Array([-1,0.5,2,1]),1,1,{colorSpace:'display-p3',pixelFormat:'rgba-float16'});").unwrap();
+    vm.eval("globalThis.imageDataNative=new ImageData(new Float16Array([0.91748046875,0.2003173828125,0.1385498046875,1]),1,1,{colorSpace:'display-p3',pixelFormat:'rgba-float16'});").unwrap();
     assert_eq!(vm.eval(r#"(() => {
         for(const name of ['width','height','data','colorSpace','pixelFormat']) {
             const get=Object.getOwnPropertyDescriptor(ImageData.prototype,name).get;
@@ -36,7 +36,7 @@ fn image_data_borrowed_accessors_preserve_identity() {
         const context=new OffscreenCanvas(1,1).getContext('2d');
         context.putImageData(imageDataNative,0,0);
         return Array.from(context.getImageData(0,0,1,1).data).join();
-    })()"#).unwrap(), "0,128,255,255");
+    })()"#).unwrap(), "255,0,0,255");
 }
 
 #[test]
