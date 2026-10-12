@@ -526,7 +526,7 @@ async fn borrowed_fetch_uses_receiver_realm_and_keeps_reaction_realm_independent
     )
     .expect("borrowed Fetch child should be exposed");
     assert!(
-        vm.run_selected_task_executor_turn(
+        vm.run_one_exact_selected_page_task_executor_turn(
             crate::runtime::PageSelectedTaskTestSelector::ChildRealmMaterialization,
             &loader,
         )
