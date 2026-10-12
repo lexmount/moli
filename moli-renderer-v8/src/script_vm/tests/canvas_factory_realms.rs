@@ -79,15 +79,17 @@ fn cloned_image_data_shares_object_references_but_owns_its_pixel_copy() {
   const image = new ImageData(pixels, 1);
   const copy = structuredClone({ image, same: image, pixels });
   copy.image.data[0] = 7;
+  // ImageData sub-serializes its data in the same clone graph as pixels.
   return [
-    copy.same === copy.image, copy.image !== image, copy.image.data !== copy.pixels,
+    copy.same === copy.image, copy.image !== image, copy.image.data === copy.pixels,
+    copy.pixels.buffer !== pixels.buffer,
     copy.pixels[0], image.data[0], copy.same.data[0],
   ].join('|');
 })()
 "#,
         )
-        .expect("separate cloned ImageData pixels from a separately cloned view");
-    assert_eq!(result, "true|true|true|1|1|7");
+        .expect("preserve the shared pixel view within the clone and isolate the original");
+    assert_eq!(result, "true|true|true|true|7|1|7");
 }
 
 #[test]
