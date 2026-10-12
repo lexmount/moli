@@ -109,7 +109,7 @@ members = [
     "moli-http-cache",
     "moli-wpt-compat"
 ]
-exclude = ["vendor/url-2.5.8"]
+exclude = ["vendor/html5ever-0.40.1", "vendor/url-2.5.8"]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
@@ -125,6 +125,7 @@ fontique = { git = "https://github.com/lexmount/parley", rev = "b456e278105eccf3
 # Share fontations between shaping, raster rendering and PDF font subsetting.
 subsetter = { git = "https://github.com/lexmount/subsetter", rev = "8d3815245835af309559c3b4a872d6a0a54913a9" }
 url = { path = "vendor/url-2.5.8" }
+html5ever = { path = "vendor/html5ever-0.40.1" }
 xml5ever = { git = "https://github.com/lexmount/html5ever", rev = "4574311c63e79bba7d4ddb98cb0562d8dad499ee" }
 # Share the SIMD runtime with moli-renderer-v8's XML escaper.
 v_htmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d498ffae80e836bc046501f6dfde47a" }
