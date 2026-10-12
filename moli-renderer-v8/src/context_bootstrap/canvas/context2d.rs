@@ -7,8 +7,7 @@ use super::backing_store::{
 use super::color::{CanvasColorStyle, canvas_srgb_components, serialize_canvas_color};
 use super::helpers::canvas_unrestricted_double_arg;
 use super::state::{
-    canvas_color, canvas_path_state, canvas_text_baseline, set_canvas_color,
-    set_canvas_text_baseline,
+    canvas_color, canvas_path_state, set_canvas_color,
 };
 use super::*;
 use crate::context_bootstrap::image_data::{
@@ -1667,36 +1666,14 @@ fn draw_canvas_context_text<'s>(
 ) {
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let baseline = canvas_text_baseline(scope, context);
+    let baseline = context_string_slot(scope, context, CANVAS_CONTEXT_TEXT_BASELINE_SLOT)
+        .as_deref()
+        .and_then(TextBaseline::parse)
+        .unwrap_or_default();
     let color = canvas_srgb_components(canvas_color(scope, context, style)).map(clamp_unit_f32);
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         draw_text_with_baseline(pixels, width, height, text, x, y, &font, baseline, color);
     });
-}
-
-pub(crate) fn canvas_context_text_baseline_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let baseline = canvas_text_baseline(scope, args.this());
-    rv.set(v8::String::new(scope, baseline.as_str()).unwrap().into());
-}
-
-pub(crate) fn canvas_context_text_baseline_setter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if let Some(value) = canvas_context_dom_string_value(
-        scope,
-        args.get(0),
-        "CanvasRenderingContext2D",
-        "textBaseline",
-    ) && let Some(baseline) = TextBaseline::parse(&value)
-    {
-        set_canvas_text_baseline(scope, args.this(), baseline);
-    }
 }
 
 pub(crate) fn canvas_context_noop_callback(

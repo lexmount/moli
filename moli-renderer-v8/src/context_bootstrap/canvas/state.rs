@@ -3,7 +3,6 @@
 //! The isolate owns the table. Weak context handles remove entries on GC;
 //! dropping the isolate also drops every remaining entry without needing GC.
 
-use moli_canvas::TextBaseline;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
 
@@ -25,8 +24,7 @@ struct CanvasStateEntry {
     path: Rc<RefCell<Canvas2dPathState>>,
     fill: AbsoluteColor,
     stroke: AbsoluteColor,
-    text_baseline: TextBaseline,
-    saved_styles: Vec<(AbsoluteColor, AbsoluteColor, TextBaseline)>,
+    saved_styles: Vec<(AbsoluteColor, AbsoluteColor)>,
 }
 
 impl CanvasStateEntry {
@@ -81,7 +79,6 @@ fn with_canvas_state<'s, T>(
                 path: Rc::new(RefCell::new(Canvas2dPathState::default())),
                 fill: AbsoluteColor::BLACK,
                 stroke: AbsoluteColor::BLACK,
-                text_baseline: TextBaseline::default(),
                 saved_styles: Vec::new(),
             },
         );
@@ -122,21 +119,6 @@ pub(super) fn set_canvas_color<'s>(
     with_canvas_state(scope, context, |state| *state.color(style) = color);
 }
 
-pub(super) fn canvas_text_baseline<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> TextBaseline {
-    with_canvas_state(scope, context, |state| state.text_baseline)
-}
-
-pub(super) fn set_canvas_text_baseline<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    baseline: TextBaseline,
-) {
-    with_canvas_state(scope, context, |state| state.text_baseline = baseline);
-}
-
 pub(super) fn reset_canvas_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
@@ -146,7 +128,6 @@ pub(super) fn reset_canvas_state<'s>(
             *state.path.borrow_mut() = Canvas2dPathState::default();
             state.fill = AbsoluteColor::BLACK;
             state.stroke = AbsoluteColor::BLACK;
-            state.text_baseline = TextBaseline::default();
             state.saved_styles.clear();
         });
     }
@@ -202,7 +183,7 @@ pub(super) fn save_canvas_styles<'s>(
     context: v8::Local<'s, v8::Object>,
 ) {
     with_canvas_state(scope, context, |state| {
-        state.saved_styles.push((state.fill, state.stroke, state.text_baseline));
+        state.saved_styles.push((state.fill, state.stroke));
     });
 }
 
@@ -211,10 +192,9 @@ pub(super) fn restore_canvas_styles<'s>(
     context: v8::Local<'s, v8::Object>,
 ) {
     with_canvas_state(scope, context, |state| {
-        if let Some((fill, stroke, baseline)) = state.saved_styles.pop() {
+        if let Some((fill, stroke)) = state.saved_styles.pop() {
             state.fill = fill;
             state.stroke = stroke;
-            state.text_baseline = baseline;
         }
     });
 }
