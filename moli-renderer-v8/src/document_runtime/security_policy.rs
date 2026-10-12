@@ -513,7 +513,7 @@ impl DocumentRuntime {
         };
         DocumentContentSecurityPolicyCheck {
             enforced_violations: check(
-                self.document_content_security_policy_strings_for_optional_document(
+                self.document_content_security_policies_for_optional_document(
                     document,
                     &policy_container.response_content_security_policies,
                     &policy_container.content_security_reporting_endpoints,
@@ -521,7 +521,7 @@ impl DocumentRuntime {
                 ContentSecurityPolicyDisposition::Enforce,
             ),
             report_only_violations: check(
-                document_response_content_security_policy_strings(
+                document_response_content_security_policies(
                     &policy_container.response_content_security_report_only_policies,
                     &policy_container.content_security_reporting_endpoints,
                 ),

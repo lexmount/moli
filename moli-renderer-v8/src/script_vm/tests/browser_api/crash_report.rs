@@ -7,7 +7,7 @@ async fn initialize_buffer(
     loader: &ResourceRequestClient,
 ) {
     assert!(
-        page.run_selected_task_executor_turn(
+        page.run_one_exact_selected_page_task_executor_turn(
             PageSelectedTaskTestSelector::DomManipulation(
                 PageDomManipulationTestFamily::CrashReportInitialization
             ),

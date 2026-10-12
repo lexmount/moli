@@ -15,7 +15,7 @@ async fn assert_promise_rejection_task_times_out(
         Duration::from_millis(500),
     );
     let error = vm
-        .run_selected_task_executor_turn(
+        .run_one_exact_selected_page_task_executor_turn(
             PageSelectedTaskTestSelector::DomManipulation(
                 PageDomManipulationTestFamily::PromiseRejection,
             ),
