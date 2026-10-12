@@ -2364,6 +2364,7 @@ mod canvas_drawing_state;
 mod canvas_fill_rect;
 mod canvas_paths;
 mod canvas_transfer_to_image_bitmap;
+mod canvas_pixel_geometry;
 mod canvas_style_state;
 mod canvas_transform_snapshots;
 
