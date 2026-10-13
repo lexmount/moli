@@ -3,7 +3,7 @@
 use super::{
     backing_store::{canvas_owner_from_context, reset_canvas_like_backing_store},
     helpers::CANVAS_DRAWING_SLOTS,
-    state::{canvas_path_state, restore_canvas_styles, save_canvas_styles},
+    state::canvas_path_state,
 };
 use crate::{
     util::{get_private_object, get_private_value, new_null_prototype_object, set_private_value},
@@ -67,7 +67,6 @@ fn save_callback<'s>(
     let context = instance.target();
     let saved = new_null_prototype_object(scope);
     copy_drawing_slots(scope, context, saved);
-    save_canvas_styles(scope, context);
     let transform = canvas_path_state(scope, context).borrow().transform();
     let values = transform
         .coefficients
@@ -102,7 +101,6 @@ fn restore_callback<'s>(
             .expect("saved transform contains six own numeric values")
     });
     copy_drawing_slots(scope, saved, context);
-    restore_canvas_styles(scope, context);
     canvas_path_state(scope, context)
         .borrow_mut()
         .restore_transform(LayoutTransform2D::new(coefficients));

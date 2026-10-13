@@ -222,17 +222,6 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     let Some(gl_settings) = super::webgl::options(scope, kind, args.get(1)) else {
         return;
     };
-    let settings = if kind == CanvasContextKind::TwoD {
-        let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
-            scope,
-            args.get(1),
-        ) else {
-            return;
-        };
-        Some(settings)
-    } else {
-        None
-    };
     if let Some(context) = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_SLOT) {
         let same_kind = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT)
             .and_then(|value| value.to_string(scope))
@@ -250,7 +239,13 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         .unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, realm);
     let context = match kind {
-        CanvasContextKind::TwoD => build_offscreen_canvas_rendering_context_2d_object(scope),
+        CanvasContextKind::TwoD => {
+            let Some(settings) = parse_canvas_2d_settings(scope, args.get(1)) else {
+                return;
+            };
+            build_offscreen_canvas_rendering_context_2d_object(scope)
+                .and_then(|context| settings.initialize(scope, context))
+        }
         CanvasContextKind::BitmapRenderer => {
             build_bitmap_renderer_context(scope, args.this(), args.get(1))
         }
@@ -284,9 +279,6 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT,
         kind_label.into(),
     );
-    if let Some(settings) = settings {
-        settings.initialize(scope, context);
-    }
     if kind != CanvasContextKind::BitmapRenderer {
         attach_canvas_like_context_object(scope, args.this(), context);
     }

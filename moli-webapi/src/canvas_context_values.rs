@@ -6,8 +6,9 @@ pub mod transform;
 use crate::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
 use crate::image_data::new_uint8_clamped_array_from_bytes;
 use crate::interfaces as web_api_interfaces;
+use moli_canvas::DEFAULT_FONT;
 use moli_v8_util::{set_private_value, throw_type_error};
-use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration};
+use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration, WebApiValue};
 use moli_webidl as webidl;
 use std::str::FromStr;
 
@@ -38,8 +39,12 @@ impl CanvasImageSource {
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
+pub const CANVAS_CONTEXT_FILL_STYLE_SLOT: &str = "__moliCanvasContextFillStyle";
 pub const CANVAS_CONTEXT_FONT_KERNING_SLOT: &str = "__moliCanvasContextFontKerning";
+pub const CANVAS_CONTEXT_FONT_STRETCH_SLOT: &str = "__moliCanvasContextFontStretch";
+pub const CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT: &str = "__moliCanvasContextFontVariantCaps";
 pub const CANVAS_CONTEXT_TEXT_RENDERING_SLOT: &str = "__moliCanvasContextTextRendering";
+pub const CANVAS_CONTEXT_FONT_SLOT: &str = "__moliCanvasContextFont";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT: &str =
     "__moliCanvasContextImageSmoothingEnabled";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT: &str =
@@ -52,6 +57,7 @@ pub const CANVAS_CONTEXT_LINE_CAP_SLOT: &str = "__moliCanvasContextLineCap";
 pub const CANVAS_CONTEXT_LINE_JOIN_SLOT: &str = "__moliCanvasContextLineJoin";
 pub const CANVAS_CONTEXT_MITER_LIMIT_SLOT: &str = "__moliCanvasContextMiterLimit";
 pub const CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT: &str = "__moliCanvasContextLineDashOffset";
+pub const CANVAS_CONTEXT_STROKE_STYLE_SLOT: &str = "__moliCanvasContextStrokeStyle";
 pub const CANVAS_CONTEXT_LINE_DASH_SLOT: &str = "__moliCanvasContextLineDash";
 pub const CANVAS_CONTEXT_SHADOW_BLUR_SLOT: &str = "__moliCanvasContextShadowBlur";
 pub const CANVAS_CONTEXT_SHADOW_COLOR_SLOT: &str = "__moliCanvasContextShadowColor";
@@ -67,6 +73,54 @@ pub const DEFAULT_LINE_CAP: &str = "butt";
 pub const DEFAULT_LINE_JOIN: &str = "miter";
 pub const DEFAULT_MITER_LIMIT: f64 = 10.0;
 pub const DEFAULT_LINE_DASH_OFFSET: f64 = 0.0;
+
+pub const COLOR_SERIALIZATION: &str = "__moliCanvasColorSerialization";
+pub const COLOR_CHANNELS: &str = "__moliCanvasColorChannels";
+
+#[derive(WebApiObject)]
+#[webapi(plain)]
+struct CanvasColorDeclaration {
+    #[webapi(slot = COLOR_SERIALIZATION)]
+    serialization: String,
+    #[webapi(slot = COLOR_CHANNELS)]
+    channels: [f32; 4],
+}
+
+/// Immutable native color value. save/restore traces this object without
+/// reparsing a lossy CSS serialization or aliasing author-owned data.
+pub struct CanvasStyleColor {
+    serialization: String,
+    channels: [f32; 4],
+}
+
+impl CanvasStyleColor {
+    pub fn black() -> Self {
+        Self {
+            serialization: "#000000".to_owned(),
+            channels: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    pub fn transparent() -> Self {
+        Self {
+            serialization: "rgba(0, 0, 0, 0)".to_owned(),
+            channels: [0.0; 4],
+        }
+    }
+
+    pub fn new(serialization: String, channels: [f32; 4]) -> Self {
+        Self { serialization, channels }
+    }
+}
+
+impl<'s> WebApiValue<'s> for CanvasStyleColor {
+    fn to_v8_value(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        CanvasColorDeclaration::new(self.serialization.clone(), self.channels)
+            .bind(scope)
+            .ok()
+            .map(Into::into)
+    }
+}
 
 // Initialization, reset and save/restore use the same list of implemented
 // drawing attributes. New native attributes must join this declaration.
@@ -84,7 +138,11 @@ macro_rules! canvas_drawing_slots {
 }
 
 canvas_drawing_slots! {
+    fill_style: CanvasStyleColor => CANVAS_CONTEXT_FILL_STYLE_SLOT = CanvasStyleColor::black();
+    font: &'static str => CANVAS_CONTEXT_FONT_SLOT = DEFAULT_FONT;
     font_kerning: &'static str => CANVAS_CONTEXT_FONT_KERNING_SLOT = "auto";
+    font_stretch: &'static str => CANVAS_CONTEXT_FONT_STRETCH_SLOT = "normal";
+    font_variant_caps: &'static str => CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT = "normal";
     text_rendering: &'static str => CANVAS_CONTEXT_TEXT_RENDERING_SLOT = "auto";
     image_smoothing_enabled: bool => CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT = true;
     image_smoothing_quality: &'static str => CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT = "low";
@@ -95,9 +153,10 @@ canvas_drawing_slots! {
     line_join: &'static str => CANVAS_CONTEXT_LINE_JOIN_SLOT = DEFAULT_LINE_JOIN;
     miter_limit: f64 => CANVAS_CONTEXT_MITER_LIMIT_SLOT = DEFAULT_MITER_LIMIT;
     line_dash_offset: f64 => CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT = DEFAULT_LINE_DASH_OFFSET;
+    stroke_style: CanvasStyleColor => CANVAS_CONTEXT_STROKE_STYLE_SLOT = CanvasStyleColor::black();
     line_dash: Vec<f64> => CANVAS_CONTEXT_LINE_DASH_SLOT = Vec::new();
     shadow_blur: f64 => CANVAS_CONTEXT_SHADOW_BLUR_SLOT = 0.0;
-    shadow_color: &'static str => CANVAS_CONTEXT_SHADOW_COLOR_SLOT = "rgba(0, 0, 0, 0)";
+    shadow_color: CanvasStyleColor => CANVAS_CONTEXT_SHADOW_COLOR_SLOT = CanvasStyleColor::transparent();
     shadow_offset_x: f64 => CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT = 0.0;
     shadow_offset_y: f64 => CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT = 0.0;
     text_align: &'static str => CANVAS_CONTEXT_TEXT_ALIGN_SLOT = "start";

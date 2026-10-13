@@ -219,14 +219,9 @@ pub(super) fn convert<'s>(
                         throw_type_error(scope, "Expected a texture image source");
                         return None;
                     };
-                    let (data, w, h) = if let Some((w, h)) =
-                        moli_webapi::image_data::image_data_dimensions_from_object(scope, obj)
-                    {
-                        (
-                            moli_webapi::image_data::image_data_bytes_from_object(scope, obj)?,
-                            w,
-                            h,
-                        )
+                    let (data, w, h) = if web_api_interfaces::ImageData::is_instance(scope, obj) {
+                        crate::context_bootstrap::image_data::image_data_pixel_snapshot(scope, obj)?
+                            .into_rgba8()?
                     } else {
                         super::super::image_source::image_source_pixels(
                             scope,

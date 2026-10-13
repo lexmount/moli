@@ -1,23 +1,17 @@
-use cssparser::color::clamp_unit_f32;
 use moli_webapi::canvas_context_values::ImageSmoothingQuality;
 use moli_webapi_declare::WebApiInstance;
 
-use super::backing_store::{canvas_owner_from_context, with_canvas_like_pixels_mut};
-use super::color::{canvas_srgb_components, serialize_canvas_color};
-use super::path::{canvas_raster_region, stroke_raster_region};
+use super::backing_store::{canvas_owner_from_context, with_canvas_image_mut};
 use super::path2d::path_2d_object;
-use super::state::{
-    CanvasStyle, StyleSlot, canvas_bitmap_font, canvas_font, canvas_path_state, canvas_style,
-    set_canvas_font,
-};
+use super::state::canvas_path_state;
 use super::*;
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
-    CompositeOperation, TextBaseline, clear_transformed_rect, composite_rgba8_over,
-    draw_text_composited, measure_text_vertical_bounds, measure_text_width,
+    DEFAULT_FONT, TextBaseline, draw_text_with_baseline, measure_text_vertical_bounds,
+    measure_text_width,
 };
 use moli_layout::{
     PaintBrush, PaintColor, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape, PaintSnapshot,
@@ -275,97 +269,18 @@ pub(super) fn is_canvas_context_receiver<'s>(
     .is_some()
 }
 
-pub(crate) fn canvas_context_fill_style_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    get_canvas_style(scope, instance.target(), rv, StyleSlot::Fill);
-}
-
-pub(crate) fn canvas_context_fill_style_setter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    assign_canvas_style(scope, instance.target(), args, rv, StyleSlot::Fill);
-}
-
-fn get_canvas_style<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-    style: StyleSlot,
-) {
-    let CanvasStyle::Color(color) = canvas_style(scope, context, style) else {
-        if let Some(pattern) = style.pattern_object(scope, context) {
-            rv.set(pattern.into());
-        }
-        return;
-    };
-    let css = serialize_canvas_color(color);
-    rv.set(
-        v8_string(scope, &css)
-            .unwrap_or_else(|| v8::String::empty(scope))
-            .into(),
-    );
-}
-
-fn assign_canvas_style<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-    style: StyleSlot,
-) {
-    let property = match style {
-        StyleSlot::Fill => "fillStyle",
-        StyleSlot::Stroke => "strokeStyle",
-    };
-    if let Ok(pattern) = v8::Local::<v8::Object>::try_from(args.get(0))
-        && web_api_interfaces::CanvasPattern::is_instance(scope, pattern)
-    {
-        style.set_pattern(scope, context, pattern);
-        rv.set_undefined();
-        return;
-    }
-    let color =
-        canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", property)
-            .and_then(|value| {
-                moli_css_parse::parse_canvas_color(&value, || {
-                    use crate::native_bridge::{
-                        element::StyleObservation, node_runtime_and_handle_from_object_or_detached,
-                    };
-                    // DOMString conversion may have moved the canvas or changed its style.
-                    let canvas = canvas_owner_from_context(scope, context)?;
-                    let (runtime, handle) =
-                        node_runtime_and_handle_from_object_or_detached(scope, canvas).ok()?;
-                    let runtime = unsafe { &*runtime };
-                    if !runtime.node_is_connected_for_web_api(handle) {
-                        return None;
-                    }
-                    let style = StyleObservation::new(runtime)
-                        .read(handle)
-                        .computed_values()?;
-                    Some(style.clone_color())
-                })
-            });
-    if let Some(color) = color {
-        style.set_color(scope, context, color);
-    }
-    rv.set_undefined();
-}
-
 pub(crate) fn canvas_context_font_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = canvas_font(scope, instance.target()) {
+    let value = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT)
+        .unwrap_or_else(|| "10px sans-serif".to_owned());
+    if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
+    } else {
+        rv.set(v8::String::empty(scope).into());
     }
 }
 
@@ -381,7 +296,7 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    set_canvas_font(scope, instance.target(), font);
+    set_context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT, &font);
     rv.set_undefined();
 }
 
@@ -682,43 +597,17 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
     }
     let transform = state.transform();
     drop(state);
-    let paint = context_paint(scope, context, StyleSlot::Fill, transform);
-    // Axis-aligned rectangles with whole-pixel edges have uniform coverage.
-    // Fractional edges and non-axis-aligned shapes still need antialiasing.
-    if let Some(pattern) = &paint.pattern
-        && let [_, 0.0, 0.0, _, _, _] = transform.coefficients
-    {
-        let bounds = kurbo::Affine::new(transform.coefficients).transform_rect_bbox(
-            kurbo::Rect::from_origin_size((parsed.x, parsed.y), (parsed.width, parsed.height))
-                .abs(),
-        );
-        if bounds.is_finite() && bounds == bounds.round() {
-            let alpha = clamp_unit_f32(paint.ink.alpha);
-            with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-                let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-                composite_canvas_region(
-                    pixels,
-                    width,
-                    surface.intersect(bounds),
-                    paint.operation,
-                    |x, y, dst| {
-                        pattern.composite_row(dst, x, y, paint.operation, |_| alpha);
-                    },
-                );
-            });
-            return;
-        }
-    }
     // Rectangles use local coordinates and must leave the default path untouched.
     let mut rectangle = super::path::Canvas2dPathState::default();
     rectangle.rect(parsed.x, parsed.y, parsed.width, parsed.height);
     let fragment = PaintFragment::Fill {
         fill_rule: moli_layout::PaintFillRule::NonZero,
         shape: PaintShape::Path(rectangle.paint_path()),
-        brush: PaintBrush::Solid(paint.ink),
+        brush: PaintBrush::Solid(PaintColor::WHITE),
         transform,
     };
-    rasterize_canvas_fragment(scope, canvas, fragment, paint);
+    let color = context_fill_color(scope, context);
+    rasterize_canvas_fragment(scope, canvas, fragment, color);
 }
 
 fn canvas_context_clear_rect_callback<'s>(
@@ -756,8 +645,8 @@ fn canvas_context_clear_rect_callback<'s>(
     ]
     .map(|(x, y)| state.map_point(x, y));
     drop(state);
-    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        clear_transformed_rect(pixels, width, height, corners);
+    let _ = with_canvas_image_mut(scope, canvas, true, |image| {
+        image.pixels.clear_transformed_rect(corners);
     });
 }
 
@@ -1130,7 +1019,6 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         }
         current.transform()
     };
-    let paint = context_paint(scope, context, StyleSlot::Fill, transform);
     let fragment = with_path_state(&path_state, |state| {
         if state.is_empty() || state.inverse_transform().is_none() {
             return None;
@@ -1138,7 +1026,7 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         Some(PaintFragment::Fill {
             fill_rule: rule.paint_rule(),
             shape: PaintShape::Path(state.paint_path()),
-            brush: PaintBrush::Solid(paint.ink),
+            brush: PaintBrush::Solid(PaintColor::WHITE),
             transform: if explicit_path.is_some() {
                 transform
             } else {
@@ -1147,7 +1035,8 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         })
     });
     if let Some(fragment) = fragment {
-        rasterize_canvas_fragment(scope, canvas, fragment, paint);
+        let color = context_fill_color(scope, context);
+        rasterize_canvas_fragment(scope, canvas, fragment, color);
     }
     rv.set_undefined();
 }
@@ -1178,7 +1067,6 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
         }
         current.transform()
     };
-    let paint = context_paint(scope, context, StyleSlot::Stroke, transform);
     let fragment = with_path_state(&path_state, |state| {
         if state.is_empty() {
             return None;
@@ -1192,11 +1080,11 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
                 state.stroke_path()?
             },
             transform,
-            paint.ink,
         )))
     });
     if let Some(fragment) = fragment {
-        rasterize_canvas_fragment(scope, canvas, fragment, paint);
+        let color = context_style_color(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
+        rasterize_canvas_fragment(scope, canvas, fragment, color);
     }
     rv.set_undefined();
 }
@@ -1247,9 +1135,9 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
     let Some((path, transform)) = path else {
         return;
     };
-    let paint = context_paint(scope, context, StyleSlot::Stroke, transform);
-    let stroke = context_stroke(scope, context, path, transform, paint.ink);
-    rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke), paint);
+    let stroke = context_stroke(scope, context, path, transform);
+    let color = context_style_color(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
+    rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke), color);
 }
 
 pub(crate) fn canvas_context_line_width_getter_callback<'s>(
@@ -1407,24 +1295,6 @@ pub(crate) fn canvas_context_line_join_setter_callback<'s>(
     rv.set_undefined();
 }
 
-pub(crate) fn canvas_context_stroke_style_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    get_canvas_style(scope, instance.target(), rv, StyleSlot::Stroke);
-}
-
-pub(crate) fn canvas_context_stroke_style_setter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    assign_canvas_style(scope, instance.target(), args, rv, StyleSlot::Stroke);
-}
-
 fn canvas_context_positive_number_assign<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     holder: v8::Local<'s, v8::Object>,
@@ -1468,41 +1338,29 @@ fn with_path_state<T>(
     update(&mut state.borrow_mut())
 }
 
-/// Resolve one drawing operation before borrowing the canvas pixels. The
-/// pattern always uses the current CTM, even for an already transformed path.
-struct CanvasPaint {
-    ink: PaintColor,
-    pattern: Option<moli_canvas::PatternSampler>,
-    operation: CompositeOperation,
-}
-
-fn context_paint<'s>(
+fn context_paint_color<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    slot: StyleSlot,
-    ctm: PaintTransform2D,
-) -> CanvasPaint {
-    let global_alpha = context_number_slot(scope, context, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
-        .unwrap_or(DEFAULT_GLOBAL_ALPHA);
-    let (ink, pattern) = match canvas_style(scope, context, slot) {
-        CanvasStyle::Color(color) => {
-            let [r, g, b, a] = canvas_srgb_components(color);
-            (
-                PaintColor::new(r, g, b, (f64::from(a) * global_alpha) as f32),
-                None,
-            )
-        }
-        // Only the alpha channel of a pattern's shape raster is used.
-        CanvasStyle::Pattern(pattern) => (
-            PaintColor::new(0.0, 0.0, 0.0, global_alpha as f32),
-            Some(pattern.sampler(ctm)),
-        ),
-    };
-    CanvasPaint {
-        ink,
-        pattern,
-        operation: context_composite_operation(scope, context),
-    }
+) -> [f32; 4] {
+    context_style_color(scope, context, CANVAS_CONTEXT_FILL_STYLE_SLOT)
+}
+
+fn context_global_alpha<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> f64 {
+    context_number_slot(scope, context, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
+        .unwrap_or(DEFAULT_GLOBAL_ALPHA)
+}
+
+fn context_style_color<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    slot: &'static str,
+) -> [f32; 4] {
+    let mut color = super::style_state::context_style_channels(scope, context, slot);
+    color[3] *= context_global_alpha(scope, context) as f32;
+    color
 }
 
 fn context_stroke<'s>(
@@ -1510,7 +1368,6 @@ fn context_stroke<'s>(
     context: v8::Local<'s, v8::Object>,
     path: moli_layout::PaintPath,
     transform: PaintTransform2D,
-    color: PaintColor,
 ) -> PaintStroke {
     let join = match context_string_slot(scope, context, CANVAS_CONTEXT_LINE_JOIN_SLOT).as_deref() {
         Some("round") => PaintLineJoin::Round,
@@ -1524,7 +1381,7 @@ fn context_stroke<'s>(
     };
     PaintStroke {
         path,
-        color,
+        color: PaintColor::WHITE,
         width: context_number_slot(scope, context, CANVAS_CONTEXT_LINE_WIDTH_SLOT)
             .unwrap_or(DEFAULT_LINE_WIDTH) as f32,
         join,
@@ -1555,113 +1412,30 @@ fn context_line_dash<'s>(
         .collect()
 }
 
-fn context_composite_operation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> CompositeOperation {
-    context_string_slot(
-        scope,
-        context,
-        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
-    )
-    .as_deref()
-    .and_then(CompositeOperation::parse)
-    .unwrap_or_default()
-}
-
 fn rasterize_canvas_fragment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
-    mut fragment: PaintFragment,
-    paint: CanvasPaint,
+    fragment: PaintFragment,
+    color: [f32; 4],
 ) {
-    let CanvasPaint {
-        pattern, operation, ..
-    } = paint;
-    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-        let (region, transform) = match &mut fragment {
-            PaintFragment::Fill {
-                shape, transform, ..
-            } => (
-                canvas_raster_region(surface, shape.bounds(), 0.0, *transform),
-                transform,
-            ),
-            PaintFragment::Stroke(stroke) => {
-                (stroke_raster_region(surface, stroke), &mut stroke.transform)
-            }
-            _ => unreachable!("Canvas path drawing only rasterizes fills and strokes"),
-        };
-        let region_width = region.width() as u32;
-        let region_height = region.height() as u32;
-        if region_width == 0 || region_height == 0 {
-            if operation.affects_transparent_source() {
-                pixels.fill(0);
-            }
+    let _ = with_canvas_image_mut(scope, canvas, true, |image| {
+        let width = image.pixels.width();
+        let height = image.pixels.height();
+        if width == 0 || height == 0 {
             return;
         }
-        let offset = PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, -region.x0, -region.y0]);
-        *transform = offset.concatenate(*transform);
         let mut snapshot = PaintSnapshot::new(
-            PaintViewport::new(region_width, region_height, 1.0),
+            PaintViewport::new(width, height, 1.0),
             PaintColor::new(0.0, 0.0, 0.0, 0.0),
         );
         snapshot.push_fragment(fragment);
         if let Ok(raster) = moli_paint::raster_snapshot(&snapshot)
-            && raster.width == region_width
-            && raster.height == region_height
+            && raster.width == width
+            && raster.height == height
         {
-            let mut rows = raster.rgba.chunks_exact(region_width as usize * 4);
-            composite_canvas_region(pixels, width, region, operation, |x, y, destination| {
-                let source = rows.next().expect("one raster row per destination row");
-                if let Some(pattern) = &pattern {
-                    let mask = source.as_chunks::<4>().0;
-                    pattern.composite_row(destination, x, y, operation, |i| mask[i][3]);
-                } else if operation == CompositeOperation::SourceOver {
-                    composite_rgba8_over(destination.as_flattened_mut(), source);
-                } else {
-                    for (dst, src) in destination.iter_mut().zip(source.as_chunks::<4>().0) {
-                        *dst = operation.apply_rgba8(*dst, *src);
-                    }
-                }
-            });
+            let _ = image.pixels.composite_solid(&raster.rgba, color);
         }
     });
-}
-
-/// Direct fills and cropped rasters must both apply unbounded operators to
-/// the transparent source outside the shape, including off-canvas draws.
-fn composite_canvas_region(
-    pixels: &mut [u8],
-    width: u32,
-    region: kurbo::Rect,
-    operation: CompositeOperation,
-    mut draw_row: impl FnMut(u32, u32, &mut [[u8; 4]]),
-) {
-    let unbounded = operation.affects_transparent_source();
-    if region.is_zero_area() || pixels.is_empty() {
-        if unbounded {
-            pixels.fill(0);
-        }
-        return;
-    }
-    let pixels = pixels.as_chunks_mut::<4>().0;
-    let stride = width as usize;
-    let top = region.y0 as usize * stride;
-    let bottom = region.y1 as usize * stride;
-    if unbounded {
-        pixels[..top].fill([0; 4]);
-        pixels[bottom..].fill([0; 4]);
-    }
-    for (y, row) in (region.y0 as u32..).zip(pixels[top..bottom].chunks_exact_mut(stride)) {
-        let left = region.x0 as usize;
-        let right = region.x1 as usize;
-        if unbounded {
-            row[..left].fill([0; 4]);
-            row[right..].fill([0; 4]);
-        }
-        draw_row(left as u32, y, &mut row[left..right]);
-    }
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -1762,7 +1536,7 @@ pub(crate) fn canvas_context_fill_text_callback<'s>(
         &parsed.text,
         parsed.x,
         parsed.y,
-        StyleSlot::Fill,
+        CANVAS_CONTEXT_FILL_STYLE_SLOT,
     );
 }
 
@@ -1788,7 +1562,7 @@ pub(crate) fn canvas_context_stroke_text_callback<'s>(
         &parsed.text,
         parsed.x,
         parsed.y,
-        StyleSlot::Stroke,
+        CANVAS_CONTEXT_STROKE_STYLE_SLOT,
     );
 }
 
@@ -1799,60 +1573,38 @@ fn draw_canvas_context_text<'s>(
     text: &str,
     x: f64,
     y: f64,
-    style: StyleSlot,
+    style: &'static str,
 ) {
-    if text.is_empty() {
-        return;
-    }
-    let transform = {
-        let path = canvas_path_state(scope, context);
-        let state = path.borrow();
-        if state.inverse_transform().is_none() {
-            return;
-        }
-        state.transform()
-    };
-    let font = canvas_bitmap_font(scope, context);
+    let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
+        .unwrap_or_else(|| DEFAULT_FONT.to_owned());
+    let font = moli_css_parse::absolute_font_size_px(&font)
+        .map(moli_canvas::BitmapFont::from_size_px)
+        .unwrap_or_default();
+    let color = context_style_color(scope, context, style);
     let baseline = context_string_slot(scope, context, CANVAS_CONTEXT_TEXT_BASELINE_SLOT)
         .as_deref()
         .and_then(TextBaseline::parse)
         .unwrap_or_default();
-    let paint = context_paint(scope, context, style, transform);
-    if paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY {
-        let rgba = paint.ink.components().map(clamp_unit_f32);
-        let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-            draw_text_composited(
-                pixels,
-                width,
-                height,
-                text,
-                x,
-                y,
-                font,
-                baseline,
-                rgba,
-                paint.operation,
-            );
-        });
-        return;
-    }
-
-    // Both text styles use the bitmap font's coverage. Transform the glyphs
-    // with the CTM, but apply the pattern's own transform only when sampling.
-    let mut glyphs = super::path::Canvas2dPathState::default();
-    moli_canvas::visit_text_rects(text, x, y, font, baseline, |x, y, w, h| {
-        glyphs.rect(x, y, w, h);
+    let _ = with_canvas_image_mut(scope, canvas, true, |image| {
+        let width = image.pixels.width();
+        let height = image.pixels.height();
+        let Some(length) = moli_canvas::byte_len(width, height) else {
+            return;
+        };
+        let mut coverage = vec![0; length];
+        draw_text_with_baseline(
+            &mut coverage,
+            width,
+            height,
+            text,
+            x,
+            y,
+            font,
+            baseline,
+            [1.0; 4],
+        );
+        let _ = image.pixels.composite_solid(&coverage, color);
     });
-    if glyphs.is_empty() {
-        return;
-    }
-    let fragment = PaintFragment::Fill {
-        fill_rule: moli_layout::PaintFillRule::NonZero,
-        shape: PaintShape::Path(glyphs.paint_path()),
-        brush: PaintBrush::Solid(paint.ink),
-        transform,
-    };
-    rasterize_canvas_fragment(scope, canvas, fragment, paint);
 }
 
 pub(crate) fn canvas_context_noop_callback(
@@ -2044,7 +1796,11 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextMeasureTextArgs>(scope, &args) else {
         return;
     };
-    let font = canvas_bitmap_font(scope, instance.target());
+    let font = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT)
+        .unwrap_or_else(|| DEFAULT_FONT.to_owned());
+    let font = moli_css_parse::absolute_font_size_px(&font)
+        .map(moli_canvas::BitmapFont::from_size_px)
+        .unwrap_or_default();
     let baseline = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_TEXT_BASELINE_SLOT)
         .as_deref()
         .and_then(TextBaseline::parse)
@@ -2065,7 +1821,7 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     rv.set(metrics.into());
 }
 
-pub(super) fn canvas_context_relevant_context<'s>(
+fn canvas_context_relevant_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Context>> {
