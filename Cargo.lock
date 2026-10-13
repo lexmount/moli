@@ -4988,6 +4988,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "font8x8",
+ "half",
  "moli-base64",
  "moli-image",
  "moli-web-mime",

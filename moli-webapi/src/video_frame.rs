@@ -943,9 +943,23 @@ pub fn rendered_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let backing = require_open(scope, object)?.get_backing_store();
-    let info = read_info(scope, object);
-    pixels::render(scope, &info, frame_bytes(&backing))
+    let (pixels, width, height) = draw_pixels(scope, object)?;
+    let bytes = match pixels.0 {
+        DrawPixels::Rendered(bytes) => bytes,
+        DrawPixels::Packed { backing, range } => {
+            let source = &frame_bytes(&backing)[range];
+            let mut bytes = Vec::new();
+            pixels::result(
+                scope,
+                bytes
+                    .try_reserve_exact(source.len())
+                    .map_err(|_| moli_video_frame::PixelError::Allocation),
+            )?;
+            bytes.extend_from_slice(source);
+            bytes
+        }
+    };
+    Some((bytes, width, height))
 }
 
 fn snapshot_image<'s>(

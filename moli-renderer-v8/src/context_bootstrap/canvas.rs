@@ -6,12 +6,13 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 pub(crate) use moli_webapi::canvas_context_values::{
-    CANVAS_CONTEXT_SHADOW_BLUR_SLOT, CANVAS_CONTEXT_SHADOW_COLOR_SLOT, CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT, CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT, CANVAS_CONTEXT_TEXT_ALIGN_SLOT, CANVAS_CONTEXT_TEXT_BASELINE_SLOT,
+    CANVAS_CONTEXT_FILL_STYLE_SLOT, CANVAS_CONTEXT_SHADOW_BLUR_SLOT, CANVAS_CONTEXT_SHADOW_COLOR_SLOT, CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT, CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT, CANVAS_CONTEXT_TEXT_ALIGN_SLOT, CANVAS_CONTEXT_TEXT_BASELINE_SLOT,
     CANVAS_CONTEXT_FONT_SLOT, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT,
     CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
     CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT, CANVAS_CONTEXT_LINE_CAP_SLOT,
     CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT, CANVAS_CONTEXT_LINE_DASH_SLOT, CANVAS_CONTEXT_LINE_JOIN_SLOT,
-    CANVAS_CONTEXT_LINE_WIDTH_SLOT, CANVAS_CONTEXT_MITER_LIMIT_SLOT, DEFAULT_GLOBAL_ALPHA,
+    CANVAS_CONTEXT_LINE_WIDTH_SLOT, CANVAS_CONTEXT_MITER_LIMIT_SLOT,
+    CANVAS_CONTEXT_STROKE_STYLE_SLOT, DEFAULT_GLOBAL_ALPHA,
     DEFAULT_GLOBAL_COMPOSITE_OPERATION, DEFAULT_LINE_CAP, DEFAULT_LINE_DASH_OFFSET,
     DEFAULT_LINE_JOIN, DEFAULT_LINE_WIDTH, DEFAULT_MITER_LIMIT, OFFSCREEN_CANVAS_HEIGHT_SLOT,
     OFFSCREEN_CANVAS_WIDTH_SLOT, build_canvas_rendering_context_2d_object,
@@ -84,7 +85,9 @@ pub(crate) use backing_store::CanvasPixels;
 #[cfg(test)]
 pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
-mod color;
+pub(super) mod pixels;
+mod settings;
+pub(crate) use settings::{Canvas2dSettings, parse_canvas_2d_settings};
 mod style_state;
 pub(crate) use style_state::install_canvas_style_state_bindings;
 mod bitmap_renderer;
@@ -101,7 +104,6 @@ mod image_bitmap;
 mod offscreen;
 mod path;
 mod path2d;
-mod pattern;
 mod state;
 mod transform;
 use moli_webapi::webgl;
@@ -120,7 +122,6 @@ pub(crate) use context2d::{
     canvas_context_close_path_callback, canvas_context_create_conic_gradient_callback,
     canvas_context_create_linear_gradient_callback, canvas_context_create_radial_gradient_callback,
     canvas_context_ellipse_callback, canvas_context_fill_callback,
-    canvas_context_fill_style_getter_callback, canvas_context_fill_style_setter_callback,
     canvas_context_fill_text_callback, canvas_context_font_getter_callback,
     canvas_context_font_setter_callback, canvas_context_get_line_dash_callback,
     canvas_context_global_alpha_getter_callback, canvas_context_global_alpha_setter_callback,
@@ -142,8 +143,8 @@ pub(crate) use context2d::{
     canvas_context_reset_transform_callback, canvas_context_rotate_callback,
     canvas_context_scale_callback, canvas_context_set_line_dash_callback,
     canvas_context_set_transform_callback, canvas_context_stroke_callback,
-    canvas_context_stroke_rect_callback, canvas_context_stroke_style_getter_callback,
-    canvas_context_stroke_style_setter_callback, canvas_context_stroke_text_callback,
+    canvas_context_stroke_rect_callback,
+     canvas_context_stroke_text_callback,
     canvas_context_transform_callback, canvas_context_translate_callback,
     install_canvas_draw_image_bindings, install_canvas_pixel_bindings,
     install_canvas_rect_bindings, is_canvas_context_receiver,
@@ -156,7 +157,6 @@ pub(crate) use image_bitmap::{
 pub(crate) use offscreen::{
     offscreen_canvas_convert_to_blob_callback, offscreen_canvas_get_context_callback,
 };
-pub(crate) use pattern::canvas_context_create_pattern_callback;
 pub(crate) use webgl::{build_webgl_context_object, build_webgl2_context_object};
 
 #[derive(WebApiFunctionTemplate)]
@@ -180,7 +180,6 @@ pub(super) fn install_canvas_template_bindings<'s>(
 ) {
     webgl::install_template_bindings(scope, template, interface_name);
     match interface_name {
-        "CanvasPattern" => pattern::install(scope, template),
         "WebGLRenderingContext" => {
             let prototype = template.prototype_template(scope);
             WebGlCanvasDeclaration::initialize_prototype_template(scope, prototype);
