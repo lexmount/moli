@@ -58,6 +58,8 @@ pub(super) struct DocumentLayoutState {
     /// The working tree for this publication and the next Realtime pass.
     /// The frozen tree remains available while the next pass owns the world.
     retained_layout: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    #[cfg(test)]
+    retained_layout_metrics: Option<crate::layout_renderer::NativeLayoutWorkingSetMetrics>,
     /// Last used content viewport published by each live iframe owner's
     /// parent layout. Blink keeps the equivalent size on LocalFrameView; it is
     /// separate from the single latest-tree slot because a later fresh layout
@@ -235,9 +237,14 @@ impl DocumentLayoutState {
         tree: FrozenLayoutTree<DomHandle>,
         retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
         retain_paint: bool,
+        #[cfg(test)] metrics: crate::layout_renderer::NativeLayoutWorkingSetMetrics,
         #[cfg(feature = "devtools")] frame_geometry: PublishedFrameGeometry,
     ) {
         self.retained_layout = retained;
+        #[cfg(test)]
+        {
+            self.retained_layout_metrics = Some(metrics);
+        }
         if !retain_paint {
             self.discard_full_screen_paint();
         }
@@ -330,10 +337,26 @@ impl DocumentLayoutState {
         true
     }
 
+    pub(super) fn retire_embedded_layout(&mut self, frame: DomHandle) {
+        if let Some(retained) = &mut self.retained_layout {
+            retained.retire_embedded_layout(frame);
+        }
+    }
+
     pub(super) fn has_reusable_layout(&self) -> bool {
         self.retained_layout
             .as_ref()
             .is_some_and(|retained| retained.can_reuse_layout())
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_layout_metrics_for_test(
+        &self,
+    ) -> Option<crate::layout_renderer::NativeLayoutWorkingSetMetrics> {
+        if !self.has_reusable_layout() {
+            return None;
+        }
+        self.retained_layout_metrics
     }
 
     #[cfg(all(test, feature = "devtools"))]

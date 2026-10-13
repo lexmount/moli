@@ -676,6 +676,9 @@ impl PageScriptHost {
         } else {
             Vec::new()
         };
+        #[cfg(test)]
+        let retained_metrics =
+            crate::layout_renderer::NativeLayoutWorkingSetMetrics::from_pass(&pass);
         let retained = pass.take_retained_layout();
         let tree = pass.into_tree();
         #[cfg(feature = "devtools")]
@@ -696,6 +699,8 @@ impl PageScriptHost {
                 tree,
                 retained,
                 retain_paint,
+                #[cfg(test)]
+                retained_metrics,
                 #[cfg(feature = "devtools")]
                 frames.geometry,
             );

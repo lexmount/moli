@@ -385,6 +385,14 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         std::mem::take(&mut self.frames)
     }
 
+    pub fn retire_embedded_layout(&mut self, frame: N) -> bool {
+        self.frames.remove(&frame).is_some()
+            || self
+                .frames
+                .values_mut()
+                .any(|(_, child)| child.retire_embedded_layout(frame))
+    }
+
     fn into_layout_world(mut self) -> LayoutWorld<N> {
         self.discard_paint();
         self.world
