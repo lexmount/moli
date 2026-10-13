@@ -48,7 +48,7 @@ pub(super) fn packed_rgba_range(info: &VideoFrameInfo, byte_length: usize) -> Op
     (end <= byte_length).then_some(start..end)
 }
 
-fn allocate(scope: &mut v8::PinScope<'_, '_>, size: usize) -> Option<Vec<u8>> {
+pub(super) fn allocate(scope: &mut v8::PinScope<'_, '_>, size: usize) -> Option<Vec<u8>> {
     if size > moli_canvas::MAX_RGBA8_BYTE_LENGTH {
         webidl::throw_dom_exception(
             scope,

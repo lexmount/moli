@@ -8,6 +8,8 @@ pub const IMAGE_BITMAP_WIDTH_SLOT: &str = "__moliImageBitmapWidth";
 pub const IMAGE_BITMAP_HEIGHT_SLOT: &str = "__moliImageBitmapHeight";
 pub const IMAGE_BITMAP_PIXELS_SLOT: &str = "__moliImageBitmapPixels";
 pub const IMAGE_BITMAP_PREMULTIPLIED_SLOT: &str = "__moliImageBitmapPremultiplied";
+pub const IMAGE_BITMAP_COLOR_SPACE_SLOT: &str = "__moliImageBitmapColorSpace";
+pub const IMAGE_BITMAP_PIXEL_FORMAT_SLOT: &str = "__moliImageBitmapPixelFormat";
 
 const IMAGE_BITMAP_DIMENSION_SLOTS: &[&str] = &[IMAGE_BITMAP_WIDTH_SLOT, IMAGE_BITMAP_HEIGHT_SLOT];
 
@@ -75,6 +77,10 @@ pub fn build_image_bitmap_from_rgba<'s>(
     let pixels = v8::Uint8ClampedArray::new(scope, rgba, 0, rgba.byte_length())?;
     let bitmap = build_image_bitmap_object(scope, width, height)?;
     set_private_value(scope, bitmap, IMAGE_BITMAP_PIXELS_SLOT, pixels.into());
+    let color_space = moli_v8_util::v8str(scope, "srgb");
+    set_private_value(scope, bitmap, IMAGE_BITMAP_COLOR_SPACE_SLOT, color_space.into());
+    let pixel_format = moli_v8_util::v8str(scope, "rgba-unorm8");
+    set_private_value(scope, bitmap, IMAGE_BITMAP_PIXEL_FORMAT_SLOT, pixel_format.into());
     Some(bitmap)
 }
 
@@ -90,7 +96,12 @@ pub fn snapshot_image_bitmap<'s>(
         return None;
     }
     let bitmap = build_image_bitmap_object(scope, width, height)?;
-    for slot in [IMAGE_BITMAP_PIXELS_SLOT, IMAGE_BITMAP_PREMULTIPLIED_SLOT] {
+    for slot in [
+        IMAGE_BITMAP_PIXELS_SLOT,
+        IMAGE_BITMAP_PREMULTIPLIED_SLOT,
+        IMAGE_BITMAP_COLOR_SPACE_SLOT,
+        IMAGE_BITMAP_PIXEL_FORMAT_SLOT,
+    ] {
         if let Some(value) = get_private_value(scope, source, slot) {
             set_private_value(scope, bitmap, slot, value);
         }

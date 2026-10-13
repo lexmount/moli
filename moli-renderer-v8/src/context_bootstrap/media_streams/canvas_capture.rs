@@ -343,7 +343,7 @@ impl<'s> Frame<'s> {
             return None;
         }
         let backing =
-            v8::ArrayBuffer::new_backing_store_from_vec(pixels.pixels_copy()).make_shared();
+            v8::ArrayBuffer::new_backing_store_from_vec(pixels.pixels_copy()?).make_shared();
         Some(Self {
             buffer: v8::ArrayBuffer::with_backing_store(scope, &backing),
             width: pixels.width,

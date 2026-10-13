@@ -1,16 +1,13 @@
-use std::{cell::Cell, ptr::NonNull};
-
-use super::super::image_data::new_uint8_clamped_array_from_bytes;
+use super::super::image_data::{ImageDataColorSpace, ImageDataPixelFormat};
 use super::{OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT};
+use super::{pixels::CanvasImage, settings::Canvas2dSettings};
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::webidl;
 use crate::{
     document_runtime::DomHandle,
     native_bridge::{PageScriptHost, node_runtime_and_handle_from_object_or_detached},
 };
-use moli_canvas::{
-    byte_len as canvas_byte_len, encode_data_url, encode_jpeg_data_url,
-};
+use moli_canvas::{AlphaMode, PixelBuffer, encode_data_url, encode_jpeg_data_url};
 use moli_webapi_declare::WebApiObject;
 
 use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
@@ -21,7 +18,10 @@ const CANVAS_2D_CONTEXT_SLOT: &str = "__moliCanvas2DContext";
 const CANVAS_BITMAP_VALID_SLOT: &str = "__moliCanvasBitmapValid";
 const CANVAS_BITMAP_WIDTH_SLOT: &str = "__moliCanvasBitmapWidth";
 const CANVAS_BITMAP_HEIGHT_SLOT: &str = "__moliCanvasBitmapHeight";
+const CANVAS_BITMAP_PREMULTIPLIED_SLOT: &str = "__moliCanvasBitmapPremultiplied";
 const CANVAS_BITMAP_OPAQUE_SLOT: &str = "__moliCanvasBitmapOpaque";
+const CANVAS_COLOR_SPACE_SLOT: &str = "__moliCanvasColorSpace";
+const CANVAS_PIXEL_FORMAT_SLOT: &str = "__moliCanvasPixelFormat";
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
@@ -44,8 +44,23 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
     }
     let _ = CanvasContextOwnerDeclaration::new(canvas).initialize(scope, context);
     set_private_value(scope, context, CANVAS_OWNER_SLOT, canvas.into());
-    if super::context2d::is_canvas_context_receiver(scope, context) {
+    let is_2d = super::context2d::is_canvas_context_receiver(scope, context);
+    if is_2d {
         set_private_value(scope, canvas, CANVAS_2D_CONTEXT_SLOT, context.into());
+        set_private_value(
+            scope,
+            canvas,
+            CANVAS_BITMAP_PREMULTIPLIED_SLOT,
+            v8::Boolean::new(scope, true).into(),
+        );
+        let settings = Canvas2dSettings::for_context(scope, context);
+        set_canvas_pixel_settings(scope, canvas, settings.color_space, settings.pixel_format());
+        set_private_value(
+            scope,
+            canvas,
+            CANVAS_BITMAP_OPAQUE_SLOT,
+            v8::Boolean::new(scope, !settings.alpha).into(),
+        );
     }
     set_private_value(
         scope,
@@ -53,7 +68,13 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
         CANVAS_HAS_CONTEXT_SLOT,
         v8::Boolean::new(scope, true).into(),
     );
-    let _ = ensure_canvas_like_backing_store(scope, canvas);
+    if is_2d {
+        // Acquiring the first 2D context initializes its configured bitmap,
+        // including opaque alpha, even if dimensions allocated a blank surface.
+        reset_canvas_like_backing_store(scope, canvas);
+    } else {
+        let _ = ensure_canvas_like_backing_store(scope, canvas);
+    }
 }
 
 pub(super) fn canvas_like_has_context<'s>(
@@ -105,27 +126,30 @@ pub(crate) fn reset_canvas_like_backing_store<'s>(
         CANVAS_BITMAP_VALID_SLOT,
         v8::Boolean::new(scope, false).into(),
     );
-    if let Some(context) = canvas_2d_context(scope, canvas) {
+    let context = canvas_2d_context(scope, canvas);
+    set_private_value(
+        scope,
+        canvas,
+        CANVAS_BITMAP_PREMULTIPLIED_SLOT,
+        v8::Boolean::new(scope, context.is_some()).into(),
+    );
+    if let Some(context) = context {
         super::context2d::reset_canvas_context_state(scope, context);
     }
     let Some((width, height)) = canvas_like_dimensions(scope, canvas) else {
         remove_html_canvas_pixels(scope, canvas);
         return;
     };
-    let Some(len) = canvas_byte_len(width, height) else {
+    let Some(image) = blank_canvas_image(scope, canvas, width, height) else {
         remove_html_canvas_pixels(scope, canvas);
         return;
     };
-    let pixels = blank_canvas_pixels(scope, canvas, len);
-    let Some(bytes) = new_uint8_clamped_array_from_bytes(scope, pixels) else {
+    let Some(bytes) = image.into_view(scope) else {
         remove_html_canvas_pixels(scope, canvas);
         return;
     };
     set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, bytes.into());
-    if let Some(storage) = CanvasPixels::from_view(scope, bytes, width, height) {
-        crate::context_bootstrap::media_streams::note_canvas_write(scope, canvas, &storage);
-        replace_html_canvas_pixels(scope, canvas, storage);
-    }
+    replace_html_canvas_pixels(scope, canvas, bytes, width, height, true);
 }
 
 pub(super) fn initialize_canvas_bitmap_renderer<'s>(
@@ -152,6 +176,12 @@ pub(super) fn clear_canvas_bitmap_output<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) {
+    set_canvas_pixel_settings(
+        scope,
+        canvas,
+        ImageDataColorSpace::Srgb,
+        ImageDataPixelFormat::RgbaUnorm8,
+    );
     set_private_value(
         scope,
         canvas,
@@ -165,29 +195,9 @@ pub(super) fn set_canvas_bitmap_output<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
     data: super::image_bitmap::BitmapData<'s>,
-) -> Option<()> {
-    let opaque = get_private_value(scope, canvas, CANVAS_BITMAP_OPAQUE_SLOT)
-        .is_some_and(|value| value.boolean_value(scope));
-    let input = CanvasPixels::from_view(scope, data.pixels, data.width, data.height)?;
-    // Keep attached canvas backings in straight-alpha RGBA format.
-    let view = if opaque || data.premultiplied {
-        let mut pixels = input.pixels_copy();
-        if opaque {
-            if !data.premultiplied {
-                moli_canvas::premultiply_rgba8_in_place(&mut pixels)?;
-            }
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel[3] = 255;
-            }
-        } else {
-            super::image_bitmap::unpremultiply_bitmap_pixels(&mut pixels, true);
-        }
-        new_uint8_clamped_array_from_bytes(scope, pixels)?
-    } else {
-        data.pixels
-    };
-    let storage = CanvasPixels::from_view(scope, view, data.width, data.height)?;
-    set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, view.into());
+) {
+    set_canvas_pixel_settings(scope, canvas, data.color_space, data.pixel_format);
+    set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, data.pixels.into());
     set_private_value(
         scope,
         canvas,
@@ -203,11 +213,16 @@ pub(super) fn set_canvas_bitmap_output<'s>(
     set_private_value(
         scope,
         canvas,
+        CANVAS_BITMAP_PREMULTIPLIED_SLOT,
+        v8::Boolean::new(scope, data.premultiplied).into(),
+    );
+    set_private_value(
+        scope,
+        canvas,
         CANVAS_BITMAP_VALID_SLOT,
         v8::Boolean::new(scope, true).into(),
     );
-    replace_html_canvas_pixels(scope, canvas, storage);
-    Some(())
+    replace_html_canvas_pixels(scope, canvas, data.pixels, data.width, data.height, false);
 }
 
 pub(super) fn transfer_canvas_bitmap<'s>(
@@ -215,8 +230,8 @@ pub(super) fn transfer_canvas_bitmap<'s>(
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let (pixels, width, height) = canvas_like_pixel_view(scope, canvas)?;
-    let blank = blank_canvas_pixels(scope, canvas, pixels.byte_length());
-    let replacement = new_uint8_clamped_array_from_bytes(scope, blank)?;
+    let replacement = blank_canvas_image(scope, canvas, width, height)?.into_view(scope)?;
+    let (color_space, pixel_format) = canvas_pixel_settings(scope, canvas);
     let premultiplied = get_private_value(scope, canvas, CANVAS_BITMAP_PREMULTIPLIED_SLOT)
         .is_some_and(|value| value.boolean_value(scope));
     let bitmap = super::image_bitmap::build_image_bitmap_from_data(
@@ -226,6 +241,8 @@ pub(super) fn transfer_canvas_bitmap<'s>(
             width,
             height,
             premultiplied,
+            color_space,
+            pixel_format,
         },
     )?;
     // Both allocations succeeded: move the old view without resetting drawing
@@ -235,7 +252,7 @@ pub(super) fn transfer_canvas_bitmap<'s>(
         scope,
         canvas,
         CANVAS_BITMAP_PREMULTIPLIED_SLOT,
-        v8::Boolean::new(scope, false).into(),
+        v8::Boolean::new(scope, premultiplied).into(),
     );
     Some(bitmap)
 }
@@ -248,20 +265,28 @@ fn has_valid_bitmap_output<'s>(
         .is_some_and(|value| value.boolean_value(scope))
 }
 
-fn blank_canvas_pixels<'s>(
+fn blank_canvas_image<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
-    len: usize,
-) -> Vec<u8> {
-    let mut pixels = vec![0; len];
+    width: u32,
+    height: u32,
+) -> Option<CanvasImage> {
+    let (color_space, pixel_format) = canvas_pixel_settings(scope, canvas);
+    let mut pixels = PixelBuffer::blank_with_alpha_mode(
+        width,
+        height,
+        pixel_format.native(),
+        canvas_alpha_mode(scope, canvas),
+    )?;
     if get_private_value(scope, canvas, CANVAS_BITMAP_OPAQUE_SLOT)
         .is_some_and(|value| value.boolean_value(scope))
     {
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel[3] = 255;
-        }
+        pixels.force_opaque();
     }
-    pixels
+    Some(CanvasImage {
+        pixels,
+        color_space,
+    })
 }
 
 pub(super) fn canvas_2d_context<'s>(
@@ -322,148 +347,132 @@ pub(super) fn canvas_owner_from_context<'s>(
     get_private_object(scope, context, CANVAS_OWNER_SLOT)
 }
 
-pub(super) fn with_canvas_like_pixels_mut<'s, F>(
+pub(super) fn with_canvas_image_mut<'s, F>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
     origin_clean: bool,
     mutate: F,
 ) -> bool
 where
-    F: FnOnce(&mut [u8], u32, u32),
+    F: FnOnce(&mut CanvasImage),
 {
-    let Some(storage) = canvas_like_pixels(scope, canvas) else {
+    let Some((view, width, height)) = canvas_like_pixel_view(scope, canvas) else {
         return false;
     };
-    // The backing store is private to the canvas and belongs to this isolate.
-    // The pixel operation runs on the owner thread without calling JavaScript.
-    let pixels = unsafe { std::slice::from_raw_parts_mut(storage.data().as_ptr(), storage.len()) };
-    mutate(pixels, storage.width, storage.height);
+    let (space, format) = canvas_pixel_settings(scope, canvas);
+    let alpha_mode = canvas_alpha_mode(scope, canvas);
+    let Some(mut image) = CanvasImage::from_view(view, width, height, format, space, alpha_mode)
+    else {
+        return false;
+    };
+    mutate(&mut image);
+    if get_private_value(scope, canvas, CANVAS_BITMAP_OPAQUE_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+    {
+        image.pixels.force_opaque();
+    }
+    if write_bytes_to_view(scope, view, image.pixels.bytes()).is_none() {
+        return false;
+    }
     if !origin_clean {
         set_canvas_like_origin_clean(scope, canvas, false);
     }
-    // Capture may only sample after the taint state of this write is known.
-    crate::context_bootstrap::media_streams::note_canvas_write(scope, canvas, &storage);
-    replace_html_canvas_pixels(scope, canvas, storage);
+    replace_html_canvas_pixels(scope, canvas, view, width, height, true);
     true
-}
-
-/// Private, fixed-size canvas storage. Only immutable snapshots leave the
-/// renderer thread. Multiple views in this thread may own the same backing.
-#[derive(Clone)]
-pub(crate) struct CanvasPixels {
-    backing: v8::SharedRef<v8::BackingStore>,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
-impl CanvasPixels {
-    fn from_view<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        view: v8::Local<'s, v8::Uint8ClampedArray>,
-        width: u32,
-        height: u32,
-    ) -> Option<Self> {
-        let backing = view.buffer(scope)?.get_backing_store();
-        if view.byte_offset() != 0
-            || view.byte_length() != canvas_byte_len(width, height)?
-            || view.byte_length() != backing.byte_length()
-            || backing.is_shared()
-            || backing.is_resizable_by_user_javascript()
-        {
-            return None;
-        }
-        Some(Self {
-            backing,
-            width,
-            height,
-        })
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.backing.byte_length()
-    }
-
-    fn data(&self) -> NonNull<u8> {
-        self.backing
-            .data()
-            .map(NonNull::cast)
-            .unwrap_or_else(NonNull::dangling)
-    }
-
-    pub(crate) fn same_storage(&self, other: &Self) -> bool {
-        std::ptr::eq(&*self.backing, &*other.backing)
-            && self.width == other.width
-            && self.height == other.height
-    }
-
-    pub(crate) fn pixels_copy(&self) -> Vec<u8> {
-        self.backing.iter().map(Cell::get).collect()
-    }
-
-    /// The caller must keep the isolate and the source allocation quiescent
-    /// until the returned slice is dropped.
-    pub(super) unsafe fn draw_source<'a>(
-        &'a self,
-        destination: &[u8],
-    ) -> std::borrow::Cow<'a, [u8]> {
-        if self.data().as_ptr().cast_const() == destination.as_ptr() {
-            // A self draw must finish sampling the old pixels before writing.
-            std::borrow::Cow::Owned(destination.to_vec())
-        } else {
-            // Canvas backings are disjoint allocations. The Canvas drawing
-            // callback performs no script calls while it holds this borrow.
-            let bytes = unsafe { std::slice::from_raw_parts(self.data().as_ptr(), self.len()) };
-            std::borrow::Cow::Borrowed(bytes)
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_owned(width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        assert_eq!(Some(rgba.len()), canvas_byte_len(width, height));
-        Self {
-            backing: v8::ArrayBuffer::new_backing_store_from_vec(rgba).make_shared(),
-            width,
-            height,
-        }
-    }
 }
 
 pub(super) fn canvas_like_pixels_copy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let storage = canvas_like_pixels(scope, canvas)?;
-    Some((storage.pixels_copy(), storage.width, storage.height))
+    canvas_image_snapshot(scope, canvas)?.into_rgba8()
 }
 
-pub(super) fn canvas_like_pixels<'s>(
+pub(super) fn canvas_image_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
-) -> Option<CanvasPixels> {
+) -> Option<CanvasImage> {
+    let (view, width, height) = canvas_like_pixel_view(scope, canvas)?;
+    let (color_space, format) = canvas_pixel_settings(scope, canvas);
+    let alpha_mode = canvas_alpha_mode(scope, canvas);
+    let mut image = CanvasImage::from_view(view, width, height, format, color_space, alpha_mode)?;
+    let opaque = get_private_value(scope, canvas, CANVAS_BITMAP_OPAQUE_SLOT)
+        .is_some_and(|value| value.boolean_value(scope));
+    if opaque && canvas_2d_context(scope, canvas).is_none() {
+        image.pixels.premultiply();
+        image.pixels.force_opaque();
+    }
+    Some(image)
+}
+
+fn canvas_alpha_mode<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> AlphaMode {
+    if get_private_value(scope, canvas, CANVAS_BITMAP_PREMULTIPLIED_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+    {
+        AlphaMode::Premultiplied
+    } else {
+        AlphaMode::Straight
+    }
+}
+
+fn canvas_like_pixel_view<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> Option<(v8::Local<'s, v8::ArrayBufferView>, u32, u32)> {
     let (width, height) = canvas_like_dimensions(scope, canvas)?;
     let view = ensure_canvas_like_backing_store(scope, canvas)?;
-    CanvasPixels::from_view(scope, view, width, height)
+    Some((view, width, height))
 }
 
 fn ensure_canvas_like_backing_store<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Uint8ClampedArray>> {
+) -> Option<v8::Local<'s, v8::ArrayBufferView>> {
     let (width, height) = canvas_like_dimensions(scope, canvas)?;
-    let expected_len = canvas_byte_len(width, height)?;
+    let (_, format) = canvas_pixel_settings(scope, canvas);
+    let expected_len = format.byte_len(width, height)?;
     if let Some(existing) = get_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT)
-        .and_then(|value| v8::Local::<v8::Uint8ClampedArray>::try_from(value).ok())
+        .and_then(|value| v8::Local::<v8::ArrayBufferView>::try_from(value).ok())
         && existing.byte_length() == expected_len
+        && existing.is_float16_array() == (format == ImageDataPixelFormat::RgbaFloat16)
     {
         return Some(existing);
     }
-    let pixels = blank_canvas_pixels(scope, canvas, expected_len);
-    let bytes = new_uint8_clamped_array_from_bytes(scope, pixels)?;
+    let image = blank_canvas_image(scope, canvas, width, height)?;
+    let bytes = image.into_view(scope)?;
     set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, bytes.into());
-    if let Some(storage) = CanvasPixels::from_view(scope, bytes, width, height) {
-        replace_html_canvas_pixels(scope, canvas, storage);
-    }
+    replace_html_canvas_pixels(scope, canvas, bytes, width, height, false);
     Some(bytes)
+}
+
+fn set_canvas_pixel_settings<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+    color_space: ImageDataColorSpace,
+    format: ImageDataPixelFormat,
+) {
+    let space = crate::util::v8str(scope, color_space.label());
+    set_private_value(scope, canvas, CANVAS_COLOR_SPACE_SLOT, space.into());
+    let format = crate::util::v8str(scope, format.label());
+    set_private_value(scope, canvas, CANVAS_PIXEL_FORMAT_SLOT, format.into());
+}
+
+fn canvas_pixel_settings<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> (ImageDataColorSpace, ImageDataPixelFormat) {
+    let color_space = get_private_value(scope, canvas, CANVAS_COLOR_SPACE_SLOT)
+        .and_then(|value| value.to_string(scope))
+        .and_then(|value| value.to_rust_string_lossy(scope).parse().ok())
+        .unwrap_or(ImageDataColorSpace::Srgb);
+    let format = get_private_value(scope, canvas, CANVAS_PIXEL_FORMAT_SLOT)
+        .and_then(|value| value.to_string(scope))
+        .and_then(|value| value.to_rust_string_lossy(scope).parse().ok())
+        .unwrap_or_default();
+    (color_space, format)
 }
 
 fn html_canvas_identity<'s>(
@@ -481,12 +490,97 @@ fn html_canvas_identity<'s>(
 fn replace_html_canvas_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
-    storage: CanvasPixels,
+    view: v8::Local<'s, v8::ArrayBufferView>,
+    width: u32,
+    height: u32,
+    notify_capture: bool,
 ) {
     let Some((runtime_ptr, handle)) = html_canvas_identity(scope, canvas) else {
         return;
     };
-    let _ = unsafe { &mut *runtime_ptr }.replace_canvas_pixels(handle, storage);
+    let host = unsafe { &mut *runtime_ptr };
+    let (color_space, format) = canvas_pixel_settings(scope, canvas);
+    let alpha_mode = canvas_alpha_mode(scope, canvas);
+    let opaque_bitmap = get_private_value(scope, canvas, CANVAS_BITMAP_OPAQUE_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+        && canvas_2d_context(scope, canvas).is_none();
+    let Some(backing) = view.buffer(scope).map(|buffer| buffer.get_backing_store()) else {
+        host.remove_canvas_pixels(handle);
+        return;
+    };
+    if view.byte_offset() != 0
+        || view.byte_length() != backing.byte_length()
+        || format.byte_len(width, height) != Some(view.byte_length())
+        || backing.is_shared()
+        || backing.is_resizable_by_user_javascript()
+    {
+        host.remove_canvas_pixels(handle);
+        return;
+    }
+    let pixels = CanvasPixels {
+        backing, width, height, color_space, format, alpha_mode, opaque_bitmap,
+    };
+    if notify_capture {
+        crate::context_bootstrap::media_streams::note_canvas_write(scope, canvas, &pixels);
+    }
+    host.replace_canvas_pixels(handle, pixels);
+}
+
+/// The canvas owns the backing on its renderer thread. Paint snapshots
+/// convert its pixels lazily and retain an independent immutable copy.
+#[derive(Clone)]
+pub(crate) struct CanvasPixels {
+    backing: v8::SharedRef<v8::BackingStore>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    color_space: ImageDataColorSpace,
+    format: ImageDataPixelFormat,
+    alpha_mode: AlphaMode,
+    opaque_bitmap: bool,
+}
+
+impl CanvasPixels {
+    pub(crate) fn len(&self) -> usize {
+        self.backing.byte_length()
+    }
+
+    pub(crate) fn same_storage(&self, other: &Self) -> bool {
+        std::ptr::eq(&*self.backing, &*other.backing)
+            && self.width == other.width
+            && self.height == other.height
+            && self.color_space == other.color_space
+            && self.format == other.format
+            && self.alpha_mode == other.alpha_mode
+            && self.opaque_bitmap == other.opaque_bitmap
+    }
+
+    pub(crate) fn pixels_copy(&self) -> Option<Vec<u8>> {
+        let bytes = self.backing.iter().map(std::cell::Cell::get).collect();
+        let mut pixels = PixelBuffer::new_with_alpha_mode(
+            self.width, self.height, self.format.native(), self.alpha_mode, bytes,
+        )?;
+        if self.opaque_bitmap {
+            pixels.premultiply();
+            pixels.force_opaque();
+        }
+        CanvasImage { pixels, color_space: self.color_space }
+            .into_rgba8()
+            .map(|(bytes, _, _)| bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_owned(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        assert_eq!(Some(rgba.len()), moli_canvas::byte_len(width, height));
+        Self {
+            backing: v8::ArrayBuffer::new_backing_store_from_vec(rgba).make_shared(),
+            width,
+            height,
+            color_space: ImageDataColorSpace::Srgb,
+            format: ImageDataPixelFormat::RgbaUnorm8,
+            alpha_mode: AlphaMode::Straight,
+            opaque_bitmap: false,
+        }
+    }
 }
 
 fn remove_html_canvas_pixels<'s>(
@@ -533,4 +627,22 @@ fn canvas_like_dimension<'s>(
         .or_else(|| webidl::optional_number_property(scope, canvas, public_name))
         .unwrap_or(0.0);
     Some(value.max(0.0).trunc() as u32)
+}
+
+fn write_bytes_to_view<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    view: v8::Local<'s, v8::ArrayBufferView>,
+    bytes: &[u8],
+) -> Option<()> {
+    if view.byte_length() != bytes.len() {
+        return None;
+    }
+    let backing_store = view.buffer(scope)?;
+    let data = backing_store.data()?;
+    let ptr = data.as_ptr() as *mut u8;
+    let byte_offset = view.byte_offset();
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(byte_offset), bytes.len());
+    }
+    Some(())
 }
