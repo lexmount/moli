@@ -1,5 +1,5 @@
 use super::*;
-use crate::context_bootstrap::canvas::{CanvasPixels, canvas_like_dimensions};
+use crate::context_bootstrap::canvas::{canvas_like_dimensions, pixels::CanvasImage};
 
 use webidl::WebIdlDictionarySerialize;
 
@@ -119,18 +119,17 @@ pub(crate) fn attach_placeholder<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>,
     );
 }
 
-pub(crate) fn pixels<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<CanvasPixels> {
+pub(in crate::context_bootstrap) fn pixels<'s>(
+    scope: &mut Scope<'s, '_>,
+    canvas: Obj<'s>,
+) -> Option<CanvasImage> {
     let s = surface(scope, canvas)?;
     if let Some(image) = s.pixels(is_placeholder(scope, canvas)) {
-        return Some(CanvasPixels::from_owned(
-            image.width,
-            image.height,
-            image.rgba.clone(),
-        ));
+        return CanvasImage::rgba8(image.width, image.height, image.rgba.clone());
     }
-    let (w, h) = canvas_like_dimensions(scope, canvas)?;
-    let len = moli_canvas::byte_len(w, h)?;
-    Some(CanvasPixels::from_owned(w, h, vec![0; len]))
+    let (width, height) = canvas_like_dimensions(scope, canvas)?;
+    let len = moli_canvas::byte_len(width, height)?;
+    CanvasImage::rgba8(width, height, vec![0; len])
 }
 
 pub(crate) fn active<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> bool {

@@ -1,8 +1,9 @@
 use crate::{
     context_bootstrap::{
-        CanvasContextKind, attach_canvas_like_context_object, build_bitmap_renderer_context,
-        build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
-        build_webgl_context_object, build_webgl2_context_object, canvas_like_to_data_url,
+        Canvas2dSettings, CanvasContextKind, attach_canvas_like_context_object,
+        build_bitmap_renderer_context, build_canvas_rendering_context_2d_object,
+        build_offscreen_canvas_object, build_webgl_context_object, build_webgl2_context_object,
+        canvas_like_to_data_url, parse_canvas_2d_settings,
     },
     dom::native::{Element, Node},
     util::{get_private_value, set_private_value, v8_string},
@@ -65,9 +66,14 @@ fn build_canvas_context_for_kind<'s>(
     kind: CanvasContextKind,
     canvas: v8::Local<'s, v8::Object>,
     options: v8::Local<'s, v8::Value>,
+    settings: Option<Canvas2dSettings>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     match kind {
-        CanvasContextKind::TwoD => build_canvas_rendering_context_2d_object(scope).map(Into::into),
+        CanvasContextKind::TwoD => {
+            let settings = settings?;
+            let context = build_canvas_rendering_context_2d_object(scope)?;
+            settings.initialize(scope, context).map(Into::into)
+        }
         CanvasContextKind::BitmapRenderer => {
             build_bitmap_renderer_context(scope, canvas, options).map(Into::into)
         }
@@ -224,7 +230,7 @@ pub(crate) fn canvas_get_context_callback<'s>(
         && (mode.is_none() || options.is_object())
     {
         let Some(settings) =
-            moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(scope, options)
+            parse_canvas_2d_settings(scope, options)
         else {
             return;
         };
@@ -261,7 +267,9 @@ pub(crate) fn canvas_get_context_callback<'s>(
     let relevant_context =
         node_relevant_context(scope, canvas).unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    let Some(value) = build_canvas_context_for_kind(target_scope, kind, canvas, args.get(1)) else {
+    let Some(value) =
+        build_canvas_context_for_kind(target_scope, kind, canvas, args.get(1), settings)
+    else {
         rv.set_null();
         return;
     };
@@ -289,9 +297,6 @@ pub(crate) fn canvas_get_context_callback<'s>(
     );
     set_private_value(target_scope, canvas, slot, value);
     if let Ok(context) = v8::Local::<v8::Object>::try_from(value) {
-        if let Some(settings) = settings {
-            settings.initialize(target_scope, context);
-        }
         attach_canvas_like_context_object(target_scope, canvas, context);
     }
     rv.set(value);

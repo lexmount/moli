@@ -440,7 +440,7 @@ fn encode<'s>(
     let Some(parsed) = webidl::parse_args::<EncodeArgs>(scope, &args) else {
         return;
     };
-    if super::video_frame::is_closed(scope, parsed.frame) {
+    if moli_webapi::video_frame::is_closed(scope, parsed.frame) {
         throw_type_error(scope, "The VideoFrame is closed.");
         return;
     }

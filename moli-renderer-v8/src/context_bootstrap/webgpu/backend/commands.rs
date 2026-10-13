@@ -224,8 +224,7 @@ fn external_pixels<'s>(
 ) -> Option<Vec<u8>> {
     let obj = member(scope, source, "source")?;
     let (bytes, width, height) = if crate::web_api_interfaces::ImageData::is_instance(scope, obj) {
-        let img = moli_webapi::image_data::image_data_clone_payload_from_object(scope, obj)?;
-        (img.bytes, img.width, img.height)
+        crate::context_bootstrap::image_data::image_data_pixel_snapshot(scope, obj)?.into_rgba8()?
     } else {
         // Reuse CanvasImageSource snapshots, including origin-clean and
         // detached image checks, before crossing the device timeline.
