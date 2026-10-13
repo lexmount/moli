@@ -162,6 +162,12 @@ where
         }
     }
 
+    pub fn has_reusable_layout_work(&self) -> bool {
+        self.retained_layout
+            .as_deref()
+            .is_some_and(crate::RetainedLayoutWorld::can_reuse_layout)
+    }
+
     pub fn take_retained_layout(&mut self) -> Option<Box<crate::RetainedLayoutWorld<N>>> {
         self.retained_layout.take()
     }
@@ -177,6 +183,14 @@ where
 
     pub fn validate_retention_budget(&self) -> Result<(), LayoutError> {
         self.tree.validate_retention_budget()
+    }
+
+    /// Final inline computations reused from a previous pass by the retained world.
+    pub fn retained_inline_layout_hits(&self) -> usize {
+        self.retained_layout
+            .as_deref()
+            .and_then(|retained| retained.world.inline_numeric_reuse.as_deref())
+            .map_or(0, crate::inline::InlineNumericReuse::hits)
     }
 
     pub fn answer_queries(&self, batch: &LayoutQueryBatch<N>) -> LayoutAnswers<N> {

@@ -15,6 +15,10 @@ mod source_view;
 pub(crate) use source_view::native_replaced_image;
 pub(crate) use source_view::native_scroll_offset;
 mod style_resolver;
+#[cfg(test)]
+mod working_sets;
+#[cfg(test)]
+pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
 
 use std::{cell::RefCell, collections::HashMap};
 
@@ -48,13 +52,20 @@ pub(crate) fn layout_viewport_for_surface(surface: ViewportSurface) -> LayoutVie
 pub(crate) struct LayoutPassFeedback<'a> {
     host: &'a PageScriptHost,
     previous: HashMap<DomHandle, QueryContainerSizes>,
-    screen_style_coverage: Option<HashMap<DomHandle, ScreenStyleCoverage>>,
+    screen: Option<ScreenLayoutFeedback>,
+}
+
+#[derive(Default)]
+pub(crate) struct ScreenLayoutFeedback {
+    pub(crate) documents: HashMap<DomHandle, ScreenStyleCoverage>,
+    #[cfg(test)]
+    pub(crate) working_set_metrics: HashMap<DomHandle, NativeLayoutWorkingSetMetrics>,
 }
 
 impl LayoutPassFeedback<'_> {
-    pub(crate) fn commit(mut self) -> HashMap<DomHandle, ScreenStyleCoverage> {
+    pub(crate) fn commit(mut self) -> ScreenLayoutFeedback {
         self.previous.clear();
-        self.screen_style_coverage.take().unwrap_or_default()
+        self.screen.take().unwrap_or_default()
     }
 }
 
@@ -87,7 +98,7 @@ pub(crate) fn build_native_layout_pass<'a>(
     let mut feedback = LayoutPassFeedback {
         host: runtime,
         previous: HashMap::new(),
-        screen_style_coverage: (inputs == LayoutInputRetention::Realtime).then(HashMap::new),
+        screen: (inputs == LayoutInputRetention::Realtime).then(ScreenLayoutFeedback::default),
     };
     let css_images = request
         .requests_paint()
@@ -102,7 +113,7 @@ pub(crate) fn build_native_layout_pass<'a>(
         environment_override,
         &mut Vec::new(),
         &mut feedback.previous,
-        &mut feedback.screen_style_coverage,
+        &mut feedback.screen,
         inputs == LayoutInputRetention::Frozen,
         retained,
     )?;
@@ -119,7 +130,7 @@ fn build_native_layout_pass_recursive(
     environment_override: Option<crate::style_engine::StyloStyleEnvironment>,
     document_stack: &mut Vec<DomHandle>,
     original_container_sizes: &mut HashMap<DomHandle, QueryContainerSizes>,
-    screen_style_coverage: &mut Option<HashMap<DomHandle, ScreenStyleCoverage>>,
+    screen: &mut Option<ScreenLayoutFeedback>,
     freeze_svg_inputs: bool,
     mut retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
 ) -> Result<LayoutPassResult<DomHandle>, moli_layout::LayoutError> {
@@ -146,7 +157,7 @@ fn build_native_layout_pass_recursive(
     );
     let source_ready = profile_started.map(|_| std::time::Instant::now());
     let mut styles_ready = None;
-    let collect_screen_styles = screen_style_coverage.is_some();
+    let collect_screen_styles = screen.is_some();
     let mut document_coverage = collect_screen_styles.then(ScreenStyleCoverage::default);
     let mut retained_frames = retained
         .as_deref_mut()
@@ -197,7 +208,7 @@ fn build_native_layout_pass_recursive(
             document_stack,
             embedded_document_services,
             original_container_sizes,
-            screen_style_coverage,
+            screen,
         };
         let finish = |services: &mut DocumentLayoutServices| {
             let mut measured = measure_prepared_layout_pass(prepared, services)?;
@@ -304,11 +315,18 @@ fn build_native_layout_pass_recursive(
             finish(services)
         }
     })();
-    if result.is_ok()
-        && let (Some(coverage), Some(document_coverage)) =
-            (screen_style_coverage.as_mut(), document_coverage)
+    if let (Ok(pass), Some(screen), Some(document_coverage)) =
+        (&result, screen.as_mut(), document_coverage)
     {
-        coverage.insert(document, document_coverage);
+        screen.documents.insert(document, document_coverage);
+        #[cfg(test)]
+        if pass.has_reusable_layout_work() {
+            screen
+                .working_set_metrics
+                .insert(document, NativeLayoutWorkingSetMetrics::from_pass(pass));
+        }
+        #[cfg(not(test))]
+        let _ = pass;
     }
     if let (Some(started), Some(source_ready), Some(styles_ready)) =
         (profile_started, source_ready, styles_ready)
@@ -353,7 +371,7 @@ struct NativeEmbeddedFrameRenderer<'a> {
     document_stack: &'a mut Vec<DomHandle>,
     embedded_document_services: &'a mut HashMap<DomHandle, DocumentLayoutServices>,
     original_container_sizes: &'a mut HashMap<DomHandle, QueryContainerSizes>,
-    screen_style_coverage: &'a mut Option<HashMap<DomHandle, ScreenStyleCoverage>>,
+    screen: &'a mut Option<ScreenLayoutFeedback>,
 }
 
 impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
@@ -424,6 +442,10 @@ impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
         let retained = self
             .retained_frames
             .remove(&frame)
+            .filter(|_| {
+                self.runtime
+                    .screen_frame_layout_owner_matches(frame, document, root)
+            })
             .map(|(_, layout)| layout);
         let result = build_native_layout_pass_recursive(
             self.runtime,
@@ -435,7 +457,7 @@ impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
             self.environment_override,
             self.document_stack,
             self.original_container_sizes,
-            self.screen_style_coverage,
+            self.screen,
             self.freeze_svg_inputs,
             retained,
         );
