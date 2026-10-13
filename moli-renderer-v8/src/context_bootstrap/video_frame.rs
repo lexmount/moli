@@ -943,9 +943,17 @@ pub(in crate::context_bootstrap) fn rendered_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let backing = require_open(scope, object)?.get_backing_store();
-    let info = read_info(scope, object);
-    render_pixels(scope, &info, frame_bytes(&backing))
+    let (pixels, width, height) = draw_pixels(scope, object)?;
+    let bytes = match pixels {
+        VideoFrameDrawPixels::Rendered(bytes) => bytes,
+        packed => {
+            let source = packed.as_slice();
+            let mut bytes = pixels::allocate(scope, source.len())?;
+            bytes.copy_from_slice(source);
+            bytes
+        }
+    };
+    Some((bytes, width, height))
 }
 
 fn render_pixels(

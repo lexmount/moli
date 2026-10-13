@@ -118,7 +118,6 @@ fn transfer_from_image_bitmap<'s>(
         throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
         return;
     };
-    if set_canvas_bitmap_output(scope, canvas, data).is_some() {
-        detach_image_bitmap(scope, bitmap);
-    }
+    set_canvas_bitmap_output(scope, canvas, data);
+    detach_image_bitmap(scope, bitmap);
 }

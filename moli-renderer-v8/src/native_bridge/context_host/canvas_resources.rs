@@ -27,10 +27,10 @@ impl CanvasResourceStore {
         let mut changed = false;
         for (&old, &new) in handles {
             if let Some(pixels) = source.pixels_by_element.remove(&old) {
-                source.retained_bytes -= pixels.byte_len();
+                source.retained_bytes -= pixels.storage.len();
                 self.retained_bytes = self
                     .retained_bytes
-                    .checked_add(pixels.byte_len())
+                    .checked_add(pixels.storage.len())
                     .expect("retained canvas byte accounting fits usize");
                 assert!(self.pixels_by_element.insert(new, pixels).is_none());
                 changed = true;
@@ -101,7 +101,7 @@ impl CanvasResourceStore {
             let pixels = moli_image::RgbaImage::try_new(
                 storage.width,
                 storage.height,
-                storage.pixels_copy(),
+                storage.pixels_copy()?,
             )
             .ok()?;
             *snapshot = Some(Arc::new(pixels));
@@ -176,9 +176,9 @@ mod tests {
         let unmoved_source = DomHandle::new(8);
         let target_node = DomHandle::new(12);
         let unmoved_target = DomHandle::new(7);
-        assert!(source.replace(source_node, 1, 1, vec![1, 2, 3, 4]));
-        assert!(source.replace(unmoved_source, 1, 1, vec![5, 6, 7, 8]));
-        assert!(target.replace(unmoved_target, 1, 1, vec![9, 10, 11, 12]));
+        assert!(source.replace(source_node, CanvasPixels::from_owned(1, 1, vec![1, 2, 3, 4])));
+        assert!(source.replace(unmoved_source, CanvasPixels::from_owned(1, 1, vec![5, 6, 7, 8])));
+        assert!(target.replace(unmoved_target, CanvasPixels::from_owned(1, 1, vec![9, 10, 11, 12])));
         let retained = source.get(source_node).unwrap();
         target.transfer_from(&mut source, &HashMap::from([(source_node, target_node)]));
         assert!(source.get(source_node).is_none());
