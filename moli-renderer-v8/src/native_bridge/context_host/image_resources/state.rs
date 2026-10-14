@@ -10,7 +10,7 @@ use super::{
     ImageResourceRequestIdentity, ImageResponseDescriptor,
     budget::ImageDecodedBytesPermit,
     css::CssImageResourceStore,
-    decode::{DecodedImageContent, ImageDecodeCoordinator, ReadyDecodedImage},
+    decode::{DecodedImageContent, ImageDecodeCoordinator, RasterImagePixels, ReadyDecodedImage},
     preload::{ScannedImagePreloadStore, SharedScannedImagePreloadLoad},
 };
 use crate::document_runtime::DomHandle;
@@ -64,7 +64,7 @@ enum ImageResourceState {
 
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
-    pub(super) pixels: Option<Arc<moli_image::RgbaImage>>,
+    pub(super) pixels: Option<RasterImagePixels>,
     pub(super) svg: Option<Arc<moli_image::SvgImage>>,
     pub(super) canvas_source: Option<CanvasImageSource>,
     pub(super) _decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
@@ -82,6 +82,10 @@ pub(crate) struct CanvasImageReadError;
 
 impl ReadyImageResource {
     pub(super) fn raster_pixels(&self) -> Option<Arc<moli_image::RgbaImage>> {
+        self.raster_source().map(|source| source.srgb)
+    }
+
+    fn raster_source(&self) -> Option<RasterImagePixels> {
         self.pixels.clone().or_else(|| {
             let ready = self.canvas_source.as_ref()?.decoded.get()?;
             match &ready.content {
@@ -417,7 +421,7 @@ impl ImageResourceStore {
     pub(super) fn raster_for_canvas(
         &self,
         element: DomHandle,
-    ) -> Result<Option<(Arc<moli_image::RgbaImage>, (f64, f64))>, CanvasImageReadError> {
+    ) -> Result<Option<(RasterImagePixels, (f64, f64))>, CanvasImageReadError> {
         let Some(slot) = self.slots.get(&element) else {
             return Ok(None);
         };
@@ -428,15 +432,15 @@ impl ImageResourceStore {
             return Ok(None);
         };
         let density = if density > 0.0 { density } else { 1.0 };
-        let with_presentation_size = |pixels: Arc<moli_image::RgbaImage>| {
+        let with_presentation_size = |pixels: RasterImagePixels| {
             let (width, height) = match resource.descriptor.decode_metadata {
                 super::ImageDecodeMetadata::Raster(metadata) => metadata.presentation_dimensions(),
-                super::ImageDecodeMetadata::Svg(_) => (pixels.width, pixels.height),
+                super::ImageDecodeMetadata::Svg(_) => (pixels.srgb.width, pixels.srgb.height),
             };
             let size = (f64::from(width) / density, f64::from(height) / density);
             (pixels, size)
         };
-        if let Some(pixels) = resource.raster_pixels() {
+        if let Some(pixels) = resource.raster_source() {
             return Ok(Some(with_presentation_size(pixels)));
         }
         let Some(source) = resource.canvas_source.as_ref() else {
@@ -451,7 +455,7 @@ impl ImageResourceStore {
             })?;
         let _ = source.decoded.set(decoded);
         self.visual_generation.bump();
-        Ok(resource.raster_pixels().map(with_presentation_size))
+        Ok(resource.raster_source().map(with_presentation_size))
     }
 
     pub(super) fn is_ready(&self, element: DomHandle) -> bool {
@@ -614,6 +618,7 @@ mod tests {
                 .raster_for_canvas(same_document.element)
                 .unwrap()
                 .unwrap()
+                .srgb
                 .rgba,
             [255, 0, 0, 255]
         );
@@ -638,6 +643,7 @@ mod tests {
                 .raster_for_canvas(other_document.element)
                 .unwrap()
                 .unwrap()
+                .srgb
                 .rgba,
             [0, 255, 0, 255]
         );
@@ -647,9 +653,62 @@ mod tests {
                 .raster_for_canvas(first.element)
                 .unwrap()
                 .unwrap()
+                .srgb
                 .rgba,
             [255, 0, 0, 255]
         );
+    }
+
+    #[test]
+    fn profiled_image_budget_admission_cache_and_retirement_cover_all_color_planes() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-image/tests/data/color_profiles/Display-P3-FF0000FF.png"
+        ));
+        let metadata = moli_image::probe_raster_image(bytes).unwrap();
+        let retained = metadata.decoded_byte_len();
+        let mut store = ImageResourceStore::default();
+        let budget = store.decode.budget_for_test();
+        let identity = image_identity(20, 1, "https://images.test/profile.png");
+        let manager = moli_parkable_image::ParkableImageManager::new(
+            None,
+            moli_parkable_image::ParkableImagePolicy::default(),
+        );
+        store.begin(identity.clone(), false);
+        assert!(store.complete_metadata(
+            &identity,
+            ImageResponseDescriptor::raster(metadata),
+            manager.from_frozen_bytes(bytes.to_vec())
+        ));
+        let blocked = budget
+            .reserve_decoded(super::super::budget::MAX_RETAINED_IMAGE_DECODED_BYTES - retained + 1)
+            .unwrap();
+        assert!(store.raster_for_canvas(identity.element).is_err());
+        drop(blocked);
+        assert_eq!(budget.counters(), (0, 0, 0));
+
+        let first = store.raster_for_canvas(identity.element).unwrap().unwrap();
+        let again = store.raster_for_canvas(identity.element).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first.srgb, &again.srgb));
+        assert!(Arc::ptr_eq(
+            first.color_managed.as_ref().unwrap(),
+            again.color_managed.as_ref().unwrap()
+        ));
+        assert_eq!(budget.counters(), (0, 0, retained));
+        let same_document = image_identity(21, 2, identity.request_key.url());
+        store.begin(same_document.clone(), false);
+        let shared = store
+            .raster_for_canvas(same_document.element)
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            first.color_managed.as_ref().unwrap(),
+            shared.color_managed.as_ref().unwrap()
+        ));
+        assert_eq!(budget.counters(), (0, 0, retained));
+        drop((first, again, shared));
+        assert_eq!(store.retire_document(identity.document_handle), 2);
+        assert_eq!(budget.counters(), (0, 0, 0));
     }
 
     #[test]
@@ -670,11 +729,11 @@ mod tests {
         assert_eq!(budget.counters(), (0, 0, 0));
         let before = store.visual_generation();
         let first = store.raster_for_canvas(identity.element).unwrap().unwrap();
-        assert_eq!(first.rgba, [0, 255, 0, 255]);
+        assert_eq!(first.srgb.rgba, [0, 255, 0, 255]);
         assert_eq!(budget.counters(), (0, 0, 4));
         assert_eq!(store.visual_generation(), before + 1);
         let again = store.raster_for_canvas(identity.element).unwrap().unwrap();
-        assert!(Arc::ptr_eq(&first, &again));
+        assert!(Arc::ptr_eq(&first.srgb, &again.srgb));
         assert_eq!(store.visual_generation(), before + 1);
         assert!(
             store
@@ -686,7 +745,7 @@ mod tests {
         let other = image_identity(11, 2, identity.request_key.url());
         store.begin(other.clone(), false);
         let shared = store.raster_for_canvas(other.element).unwrap().unwrap();
-        assert!(Arc::ptr_eq(&first, &shared));
+        assert!(Arc::ptr_eq(&first.srgb, &shared.srgb));
         assert_eq!(budget.counters(), (0, 0, 4));
         drop((first, again, shared));
         assert!(store.retire_element(identity.element));
@@ -718,6 +777,7 @@ mod tests {
                 .raster_for_canvas(first.element)
                 .unwrap()
                 .unwrap()
+                .srgb
                 .rgba,
             [0, 255, 0, 255]
         );
@@ -731,6 +791,7 @@ mod tests {
                 .raster_for_canvas(first.element)
                 .unwrap()
                 .unwrap()
+                .srgb
                 .rgba,
             [0, 255, 0, 255]
         );
@@ -743,6 +804,7 @@ mod tests {
                 .raster_for_canvas(first.element)
                 .unwrap()
                 .unwrap()
+                .srgb
                 .rgba,
             [0, 0, 255, 255]
         );
