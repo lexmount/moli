@@ -61,6 +61,8 @@ pub(crate) use blob_serialization::{
     CanvasBlobTaskEffect, canvas_to_blob_callback,
 };
 mod clipping;
+mod gradient;
+pub(crate) use gradient::install_canvas_gradient_bindings;
 mod context2d;
 mod drawing_state;
 mod helpers;
@@ -82,12 +84,11 @@ pub(crate) use backing_store::{
 pub(crate) use context2d::{
     canvas_context_arc_callback, canvas_context_arc_to_callback,
     canvas_context_begin_path_callback, canvas_context_bezier_curve_to_callback,
-    canvas_context_close_path_callback, canvas_context_create_conic_gradient_callback,
-    canvas_context_create_linear_gradient_callback, canvas_context_create_radial_gradient_callback,
-    canvas_context_ellipse_callback, canvas_context_fill_callback,
-    canvas_context_fill_text_callback, canvas_context_font_getter_callback,
-    canvas_context_font_setter_callback, canvas_context_get_line_dash_callback,
-    canvas_context_global_alpha_getter_callback, canvas_context_global_alpha_setter_callback,
+    canvas_context_close_path_callback, canvas_context_ellipse_callback,
+    canvas_context_fill_callback, canvas_context_fill_text_callback,
+    canvas_context_font_getter_callback, canvas_context_font_setter_callback,
+    canvas_context_get_line_dash_callback, canvas_context_global_alpha_getter_callback,
+    canvas_context_global_alpha_setter_callback,
     canvas_context_global_composite_operation_getter_callback,
     canvas_context_global_composite_operation_setter_callback,
     canvas_context_image_smoothing_enabled_getter_callback,
@@ -150,7 +151,6 @@ pub(super) fn install_canvas_template_bindings<'s>(
             let prototype = template.prototype_template(scope);
             WebGl2CanvasDeclaration::initialize_prototype_template(scope, prototype);
         }
-        "CanvasGradient" => moli_webapi::canvas_gradient::install(scope, template),
         "HTMLCanvasElement" => {
             let prototype = template.prototype_template(scope);
             HtmlCanvasElementPrototypeAccessorsDeclaration::initialize_prototype_template(
