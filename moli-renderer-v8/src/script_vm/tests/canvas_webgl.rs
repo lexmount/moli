@@ -1491,19 +1491,27 @@ fn canvas_pattern_text_transforms_glyphs_and_samples_with_global_alpha() {
       ctx[method]('F', 0, 0);
       const original = ctx.getImageData(0, 0, 8, 8).data;
       if (!original.some((v,i) => i%4 === 3 && v === 255)) return 'blank reference';
-      ctx.clearRect(0, 0, 48, 24);
-      ctx.translate(13, 3);
-      ctx.scale(2, 2);
-      ctx.globalAlpha = 0.5;
-      ctx[method]('F', 0, 0);
-      const moved = ctx.getImageData(0, 0, 48, 24).data;
-      for (let y = 0; y < 24; ++y) {
-        for (let x = 0; x < 48; ++x) {
-          const u = Math.floor((x - 13)/2), v = Math.floor((y - 3)/2);
-          const ink = u >= 0 && u < 8 && v >= 0 && v < 8 && original[4*(v*8+u)+3];
-          const i = 4*(y*48+x);
-          if (moved[i+3] !== (ink ? 128 : 0)) return [method, 'alpha', x, y, moved[i+3]].join();
-          if (ink && moved[i+(u%2 ? 0 : 2)] !== 255) return [method, 'tile', x, y].join();
+      // At 2x scale the sample is a quarter texel from the nearest center.
+      for (const smooth of [false, true]) {
+        ctx.imageSmoothingEnabled = smooth;
+        ctx.resetTransform();
+        ctx.clearRect(0, 0, 48, 24);
+        ctx.translate(13, 3);
+        ctx.scale(2, 2);
+        ctx.globalAlpha = 0.5;
+        ctx[method]('F', 0, 0);
+        const moved = ctx.getImageData(0, 0, 48, 24).data;
+        for (let y = 0; y < 24; ++y) {
+          for (let x = 0; x < 48; ++x) {
+            const u = Math.floor((x - 13)/2), v = Math.floor((y - 3)/2);
+            const ink = u >= 0 && u < 8 && v >= 0 && v < 8 && original[4*(v*8+u)+3];
+            const i = 4*(y*48+x);
+            if (moved[i+3] !== (ink ? 128 : 0)) return [method, 'alpha', x, y, moved[i+3]].join();
+            if (ink && (moved[i+(u%2 ? 0 : 2)] !== (smooth ? 191 : 255) ||
+                        moved[i+(u%2 ? 2 : 0)] !== (smooth ? 64 : 0))) {
+              return [method, 'tile', smooth, x, y].join();
+            }
+          }
         }
       }
     }

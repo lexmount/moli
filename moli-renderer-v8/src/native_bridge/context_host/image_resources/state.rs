@@ -678,32 +678,30 @@ impl ImageResourceStore {
         Some(layout_image(image.source.as_deref()?, image.size.concrete))
     }
 
-    pub(super) fn canvas_image_source(
+    pub(super) fn canvas_image_pixels(
         &self,
         element: DomHandle,
-        origin: &moli_url::WebOrigin,
-    ) -> Option<CanvasImageSource> {
-        let slot = self.slots.get(&element)?;
-        let ImageResourceState::Ready(resource) = &slot.state else {
-            return None;
+        size: super::CanvasImageSize,
+    ) -> Result<Option<(Arc<moli_image::RgbaImage>, (f64, f64))>, CanvasImageReadError> {
+        let Some(slot) = self.slots.get(&element) else {
+            return Ok(None);
         };
-        let url = url::Url::parse(slot.identity.request_key.url()).ok()?;
-        let local_data = url.scheme() == "data";
-        let readable = local_data || resource.descriptor.readable_from_request_origin;
-        if !local_data && url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
-            return None;
+        if matches!(slot.state, ImageResourceState::Failed) {
+            return Err(CanvasImageReadError);
         }
-        let density = slot.identity.request_key.density();
+        let Some((resource, density)) = slot.current_ready() else {
+            return Ok(None);
+        };
         let density = if density > 0.0 { density } else { 1.0 };
-        Some(CanvasImageSource {
+        CanvasImageSource {
             source: match &resource.source {
                 ReadySource::CanvasOnly(source) | ReadySource::Renderable(source) => source.clone(),
-                ReadySource::MetadataOnly => return None,
+                ReadySource::MetadataOnly => return Ok(None),
             },
             metadata: resource.descriptor.decode_metadata,
             density,
-            readable,
-        })
+            readable: resource.descriptor.origin_clean,
+        }.pixels(size).map(|p| p.map(|(pixels, size, _)| (pixels, size))).map_err(|_| CanvasImageReadError)
     }
 
     pub(super) fn ready_request(
@@ -765,6 +763,11 @@ impl ImageResourceStore {
             descriptor,
             slot.identity.request_key.density(),
         ))
+    }
+
+    pub(super) fn origin_clean(&self, element: DomHandle) -> Option<bool> {
+        let (resource, _) = self.slots.get(&element)?.current_ready()?;
+        Some(resource.descriptor.origin_clean)
     }
 
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
@@ -1054,6 +1057,9 @@ fn intrinsic_dimensions(descriptor: &ImageResponseDescriptor, density: f64) -> (
 }
 
 /// A capability-checked input that can be read after releasing the host borrow.
+#[derive(Debug)]
+pub(crate) struct CanvasImageReadError;
+
 pub(crate) struct CanvasImageSource {
     source: Arc<ImageSource>,
     metadata: super::ImageDecodeMetadata,

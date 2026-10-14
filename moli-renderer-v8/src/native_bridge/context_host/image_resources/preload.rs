@@ -310,6 +310,7 @@ impl SharedScannedImagePreloadLoad {
         network_result: SharedNavigationResponseResult,
         encoded: Option<crate::resource::EncodedImage>,
         response_is_decode_eligible: bool,
+        origin_clean: bool,
     ) {
         if self.try_outcome().is_some() {
             return;
@@ -338,15 +339,12 @@ impl SharedScannedImagePreloadLoad {
                     .ok()
                     .zip(encoded.as_ref())
                     .and_then(|(response, encoded)| {
-                        let request_url = url::Url::parse(self.request_key().url()).ok()?;
                         crate::network_host::image_response_descriptor_from_parkable(
                             response,
                             &encoded.payload,
+                            origin_clean,
                         )
-                        .map(|descriptor| {
-                            // Scanned preloads use the network directly.
-                            descriptor.with_canvas_readback(&request_url, response, true)
-                        })
+
                     })
             })
             .flatten();
@@ -564,6 +562,7 @@ mod tests {
             Arc::new(Err("network failed".to_owned())),
             None,
             false,
+            false,
         );
         let outcome = claimed
             .try_outcome()
@@ -630,6 +629,7 @@ mod tests {
             Arc::new(Ok(response)),
             Some(crate::resource::EncodedImage::uncached(encoded)),
             true,
+            true,
         );
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), load.wait_outcome())
             .await
@@ -650,19 +650,12 @@ mod tests {
             .expect("the exact element should claim the decoded preload");
         let encoded = outcome.encoded().unwrap();
         let mut descriptor = outcome.resource.as_ref().unwrap().descriptor.clone();
-        descriptor.readable_from_request_origin = false;
+        descriptor.origin_clean = false;
         drop(claimed);
         drop(outcome);
         drop(load);
         assert!(resources.complete_claimed_preload(&identity, &descriptor, &encoded));
-        assert!(
-            resources
-                .canvas_image_source(
-                    element,
-                    &moli_url::WebOrigin::from_serialized("https://example.test")
-                )
-                .is_none()
-        );
+        assert_eq!(resources.origin_clean(element), Some(false));
         let ready = resources
             .ready_for_layout(element)
             .expect("the exact element should bind the decoded preload");
@@ -716,6 +709,7 @@ mod tests {
             Arc::new(Ok(response)),
             Some(crate::resource::EncodedImage::uncached(encoded)),
             false,
+            true,
         );
         let outcome = load
             .try_outcome()

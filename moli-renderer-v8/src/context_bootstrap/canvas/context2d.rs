@@ -599,7 +599,9 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
         brush: PaintBrush::Solid(PaintColor::WHITE),
         transform,
     };
-    let color = context_fill_paint(scope, context);
+    let Some(color) = context_fill_paint(scope, context) else {
+        return;
+    };
     rasterize_canvas_fragment(scope, context, canvas, fragment, color);
 }
 
@@ -628,7 +630,7 @@ fn canvas_context_clear_rect_callback<'s>(
         return;
     };
     let opaque = !super::settings::Canvas2dSettings::for_context(scope, context).alpha;
-    super::clipping::draw_with_clip(scope, context, canvas, true, |image, clip| {
+    super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
         image
             .pixels
             .clear_transformed_rect(corners, clip, opaque)
@@ -993,7 +995,9 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         })
     });
     if let Some(fragment) = fragment {
-        let color = context_fill_paint(scope, context);
+        let Some(color) = context_fill_paint(scope, context) else {
+            return;
+        };
         rasterize_canvas_fragment(scope, context, canvas, fragment, color);
     }
     rv.set_undefined();
@@ -1041,7 +1045,10 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
         )))
     });
     if let Some(fragment) = fragment {
-        let color = context_style_paint(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
+        let Some(color) = context_style_paint(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT)
+        else {
+            return;
+        };
         rasterize_canvas_fragment(scope, context, canvas, fragment, color);
     }
     rv.set_undefined();
@@ -1094,10 +1101,13 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
         return;
     };
     let stroke = context_stroke(scope, context, path, transform);
-    let color = context_style_paint(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
+    let Some(color) = context_style_paint(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT)
+    else {
+        return;
+    };
     rasterize_canvas_fragment(
         scope,
-        args.this(),
+        context,
         canvas,
         PaintFragment::Stroke(stroke),
         color,
@@ -1305,7 +1315,7 @@ fn with_path_state<T>(
 fn context_fill_paint<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-) -> super::style_state::CanvasPaint {
+) -> Option<super::style_state::CanvasPaint> {
     context_style_paint(scope, context, CANVAS_CONTEXT_FILL_STYLE_SLOT)
 }
 
@@ -1321,7 +1331,7 @@ fn context_style_paint<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     slot: &'static str,
-) -> super::style_state::CanvasPaint {
+) -> Option<super::style_state::CanvasPaint> {
     let context = moli_webapi_declare::web_api_object_target(scope, context)
         .expect("validated Canvas paint receiver");
     let alpha = context_global_alpha(scope, context) as f32;
@@ -1419,7 +1429,7 @@ fn rasterize_canvas_fragment<'s>(
     fragment: PaintFragment,
     paint: super::style_state::CanvasPaint,
 ) {
-    super::clipping::draw_with_clip(scope, context, canvas, true, |image, clip| {
+    super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
         let width = image.pixels.width();
         let height = image.pixels.height();
         if width == 0 || height == 0 {
@@ -1518,12 +1528,14 @@ fn draw_canvas_context_text<'s>(
     let font = moli_css_parse::absolute_font_size_px(&font)
         .map(moli_canvas::BitmapFont::from_size_px)
         .unwrap_or_default();
-    let color = context_style_paint(scope, context, slot);
+    let Some(color) = context_style_paint(scope, context, slot) else {
+        return;
+    };
     let baseline = context_string_slot(scope, context, CANVAS_CONTEXT_TEXT_BASELINE_SLOT)
         .as_deref()
         .and_then(TextBaseline::parse)
         .unwrap_or_default();
-    super::clipping::draw_with_clip(scope, context, canvas, true, |image, clip| {
+    super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
         let width = image.pixels.width();
         let height = image.pixels.height();
         let Some(length) = moli_canvas::byte_len(width, height) else {

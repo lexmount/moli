@@ -48,9 +48,8 @@ pub(super) fn image_load_is_deferred(runtime: &PageScriptHost, handle: DomHandle
     if runtime.pending_image_load_event(handle).is_some() {
         return false;
     }
-    if let Some(document) = runtime.dom_host().owner_document_handle(handle)
-        && image_selected_request_key(runtime, handle)
-            .is_some_and(|request_key| runtime.has_ready_image_request(document, &request_key))
+    if image_selected_request_key(runtime, handle)
+        .is_some_and(|request_key| runtime.has_ready_image_request(handle, &request_key))
     {
         return false;
     }
