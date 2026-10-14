@@ -21,8 +21,6 @@ pub(crate) use moli_webapi::canvas_context_values::{
     offscreen_canvas_constructor_callback,
 };
 
-/// Composite operations accepted by the 2D context. Unrecognized or
-/// differently capitalized keywords leave the current value unchanged.
 pub(crate) fn canvas_composite_operation_canonical(value: &str) -> Option<&'static str> {
     moli_canvas::CompositeOperation::parse(value).map(moli_canvas::CompositeOperation::as_str)
 }
