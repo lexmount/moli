@@ -369,9 +369,10 @@ mod tests {
         use crate::resource::{DecodedImageContent, image_budget::SharedImageResourceBudget};
         let budget = SharedImageResourceBudget::default();
         Arc::new(DecodedImage::new(
-            DecodedImageContent::Raster(Arc::new(
-                moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap(),
-            )),
+            DecodedImageContent::Raster(super::super::decode::RasterImagePixels {
+                srgb: Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap()),
+                color_managed: None,
+            }),
             budget.reserve_decoded(4).unwrap(),
         ))
     }
@@ -383,6 +384,7 @@ mod tests {
             CssImageResourceStore::new(ReadyImageResourceIndex::default(), generation.clone());
         let descriptor = ImageResponseDescriptor::raster(moli_image::RasterImageMetadata {
             format: moli_image::RasterImageFormat::Png,
+            color_precision: moli_image::RasterColorPrecision::Unorm8,
             width: 1,
             height: 1,
             preferred_density_corrected_dimensions: None,
@@ -437,6 +439,7 @@ mod tests {
         let url = "https://example.test/shared.png";
         let descriptor = ImageResponseDescriptor::raster(moli_image::RasterImageMetadata {
             format: moli_image::RasterImageFormat::Png,
+            color_precision: moli_image::RasterColorPrecision::Unorm8,
             width: 1,
             height: 1,
             preferred_density_corrected_dimensions: None,

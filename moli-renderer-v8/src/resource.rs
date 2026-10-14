@@ -99,8 +99,23 @@ impl Drop for DecodedImage {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct RasterImagePixels {
+    pub(crate) srgb: Arc<moli_image::RgbaImage>,
+    pub(crate) color_managed: Option<Arc<moli_image::ColorManagedRasterImage>>,
+}
+
+impl From<moli_image::DecodedRasterImage> for RasterImagePixels {
+    fn from(decoded: moli_image::DecodedRasterImage) -> Self {
+        Self {
+            srgb: Arc::new(decoded.image),
+            color_managed: decoded.color_managed.map(Arc::new),
+        }
+    }
+}
+
 pub(crate) enum DecodedImageContent {
-    Raster(Arc<moli_image::RgbaImage>),
+    Raster(RasterImagePixels),
     Svg {
         document: Arc<moli_svg_dom::SvgImageDocument>,
         base_url: Option<Arc<url::Url>>,

@@ -148,6 +148,8 @@ pub(super) enum ImageDecodeQueueError {
     EncodedByteLimit,
 }
 
+pub(crate) use crate::resource::RasterImagePixels;
+
 pub(super) enum ImageDecodeResult {
     Ready(Arc<DecodedImage>),
     Failed(String),
@@ -459,7 +461,7 @@ fn decode_snapshot(
         ImageDecodeMetadata::Raster(metadata) => {
             let decoded = moli_image::decode_raster_image_with_metadata(&snapshot, metadata)
                 .map_err(|error| error.to_string())?;
-            DecodedImageContent::Raster(Arc::new(decoded.image))
+            DecodedImageContent::Raster(decoded.into())
         }
         ImageDecodeMetadata::Svg(_) => {
             let base = base_url.as_deref().cloned().unwrap_or_else(|| {
@@ -505,7 +507,7 @@ fn decode_image(
         ImageDecodeMetadata::Raster(metadata) => {
             let decoded = moli_image::decode_raster_image_with_metadata(snapshot, metadata)
                 .map_err(|error| error.to_string())?;
-            DecodedImageContent::Raster(Arc::new(decoded.image))
+            DecodedImageContent::Raster(decoded.into())
         }
         ImageDecodeMetadata::Svg(_) => {
             let base = base_url.as_deref().cloned().unwrap_or_else(|| {
