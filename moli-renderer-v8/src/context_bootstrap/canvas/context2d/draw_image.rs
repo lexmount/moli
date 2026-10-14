@@ -100,6 +100,10 @@ enum Coordinates {
 }
 
 impl Coordinates {
+    fn has_zero_source_size(&self) -> bool {
+        matches!(self, Self::Cropped([_, _, width, height, ..]) if *width == 0.0 || *height == 0.0)
+    }
+
     fn is_finite(&self) -> bool {
         let coordinates: &[f64] = match self {
             Self::Natural(coordinates) => coordinates,
@@ -169,7 +173,7 @@ fn canvas_context_draw_image_callback<'s>(
         return;
     };
     let realm = canvas_context_relevant_context(scope, context);
-    let Some((image, presentation_size, origin_clean)) = source_pixels(scope, source, realm) else {
+    let Some((image, presentation_size)) = source_pixels(scope, source, realm) else {
         return;
     };
     let width = image.pixels.width();
@@ -181,6 +185,12 @@ fn canvas_context_draw_image_callback<'s>(
             "InvalidStateError",
         );
         return;
+    }
+    if coordinates.has_zero_source_size() {
+        return;
+    }
+    if !image.origin_clean {
+        super::super::backing_store::set_canvas_origin_clean(scope, canvas, false);
     }
     let (presentation_width, presentation_height) = presentation_size;
     let Some(mut blit) = coordinates.blit(presentation_width, presentation_height) else {
@@ -204,7 +214,6 @@ fn canvas_context_draw_image_callback<'s>(
         scope,
         context,
         canvas,
-        origin_clean,
         |target, clip| {
             let format = if image.color_space != target.color_space {
                 ImageDataPixelFormat::RgbaFloat16

@@ -92,65 +92,93 @@ impl ReadyImageResource {
     }
 }
 
-/// Weak exact-request index shared by HTML image slots and CSS image slots.
-///
-/// The index owns no decoded resource. It only lets independent consumers of
-/// the same URL/CORS/density tuple reuse an immutable resource while at least
-/// one document-owned slot still retains it.
+/// Immutable pixel resources can be shared by CSS consumers. Accepted HTML
+/// image responses are indexed separately by document: fetch acceptance and
+/// origin-clean status cannot be inherited from another document's request.
 #[derive(Clone, Default)]
 pub(super) struct ReadyImageResourceIndex {
-    inner: Arc<Mutex<ReadyImageResourceSnapshot>>,
+    inner: Arc<Mutex<ReadyImageResources>>,
 }
+
+#[derive(Default)]
+struct ReadyImageResources {
+    shared: ReadyImageResourceSnapshot,
+    accepted: HashMap<DomHandle, DocumentImageResources>,
+}
+
+type DocumentImageResources = HashMap<ImageRequestKey, Weak<ReadyImageResource>>;
 
 /// Freezes the exact requests available to a paint without keeping their
 /// decoded content alive after the owning slots are retired.
 #[derive(Clone, Default)]
-pub(super) struct ReadyImageResourceSnapshot(
-    Arc<HashMap<ImageRequestKey, Weak<ReadyImageResource>>>,
-);
+pub(super) struct ReadyImageResourceSnapshot(Arc<DocumentImageResources>);
 
 impl ReadyImageResourceSnapshot {
-    fn get(&self, request: &ImageRequestKey) -> Option<Arc<ReadyImageResource>> {
-        self.0.get(request).and_then(Weak::upgrade)
-    }
-
-    /// CSS paint may only reuse content that has actually been decoded.
-    /// An HTML image slot can be metadata-ready under `Mock` layout; treating
-    /// that entry as paint-ready would suppress the CSS consumer's fetch while
-    /// providing neither pixels nor a vector tree.
+    /// Layout can reuse decoded pixels independently of HTML request acceptance.
     pub(super) fn get_decoded(&self, request: &ImageRequestKey) -> Option<Arc<ReadyImageResource>> {
-        self.get(request)
+        self.0
+            .get(request)
+            .and_then(Weak::upgrade)
             .filter(|resource| resource.raster_pixels().is_some() || resource.svg.is_some())
     }
 }
 
 impl ReadyImageResourceIndex {
     pub(super) fn snapshot(&self) -> ReadyImageResourceSnapshot {
-        self.inner.lock().clone()
+        self.inner.lock().shared.clone()
     }
 
-    pub(super) fn get(&self, request: &ImageRequestKey) -> Option<Arc<ReadyImageResource>> {
-        self.inner.lock().get(request)
-    }
-
-    pub(super) fn get_decoded(&self, request: &ImageRequestKey) -> Option<Arc<ReadyImageResource>> {
-        self.inner.lock().get_decoded(request)
-    }
-
-    pub(super) fn insert(&self, request: ImageRequestKey, resource: &Arc<ReadyImageResource>) {
-        Arc::make_mut(&mut self.inner.lock().0).insert(request, Arc::downgrade(resource));
-    }
-
-    pub(super) fn contains_live(&self, request: &ImageRequestKey) -> bool {
+    pub(super) fn get(
+        &self,
+        document: DomHandle,
+        request: &ImageRequestKey,
+    ) -> Option<Arc<ReadyImageResource>> {
         self.inner
             .lock()
-            .0
+            .accepted
+            .get(&document)?
             .get(request)
+            .and_then(Weak::upgrade)
+    }
+
+    /// Layout reuses immutable decoded content; this does not accept an HTML
+    /// image request or grant its document origin-clean Canvas access.
+    pub(super) fn get_decoded(&self, request: &ImageRequestKey) -> Option<Arc<ReadyImageResource>> {
+        self.inner.lock().shared.get_decoded(request)
+    }
+
+    pub(super) fn insert(
+        &self,
+        document: DomHandle,
+        request: ImageRequestKey,
+        resource: &Arc<ReadyImageResource>,
+    ) {
+        let mut store = self.inner.lock();
+        let weak = Arc::downgrade(resource);
+        Arc::make_mut(&mut store.shared.0).insert(request.clone(), weak.clone());
+        store
+            .accepted
+            .entry(document)
+            .or_default()
+            .insert(request, weak);
+    }
+
+    pub(super) fn contains_live(&self, document: DomHandle, request: &ImageRequestKey) -> bool {
+        self.inner
+            .lock()
+            .accepted
+            .get(&document)
+            .and_then(|entries| entries.get(request))
             .is_some_and(|resource| resource.strong_count() > 0)
     }
 
     pub(super) fn prune_dead(&self) {
-        Arc::make_mut(&mut self.inner.lock().0).retain(|_, resource| resource.strong_count() > 0);
+        let mut store = self.inner.lock();
+        Arc::make_mut(&mut store.shared.0).retain(|_, resource| resource.strong_count() > 0);
+        store.accepted.retain(|_, entries| {
+            entries.retain(|_, resource| resource.strong_count() > 0);
+            !entries.is_empty()
+        });
     }
 }
 
@@ -185,7 +213,9 @@ impl ImageResourceStore {
         identity: ImageResourceRequestIdentity,
         retain_current: bool,
     ) -> bool {
-        let ready = self.ready_by_request.get(&identity.request_key);
+        let ready = self
+            .ready_by_request
+            .get(identity.document_handle, &identity.request_key);
         // The latest admission owns transport and decode. An available HTML
         // image keeps its current response until the replacement settles.
         let retained_current = if retain_current && ready.is_none() {
@@ -307,7 +337,10 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
     ) -> bool {
-        let Some(resource) = self.ready_by_request.get(&identity.request_key) else {
+        let Some(resource) = self
+            .ready_by_request
+            .get(identity.document_handle, &identity.request_key)
+        else {
             return false;
         };
         let Some(slot) = self.slots.get_mut(&identity.element) else {
@@ -344,8 +377,11 @@ impl ImageResourceStore {
             return false;
         }
         let resource = Arc::new(resource);
-        self.ready_by_request
-            .insert(identity.request_key.clone(), &resource);
+        self.ready_by_request.insert(
+            identity.document_handle,
+            identity.request_key.clone(),
+            &resource,
+        );
         slot.state = ImageResourceState::Ready(resource);
         slot.retained_current = None;
         slot.scanned_preload = None;
@@ -381,35 +417,27 @@ impl ImageResourceStore {
     pub(super) fn raster_for_canvas(
         &self,
         element: DomHandle,
-        origin: &moli_url::WebOrigin,
-    ) -> Result<Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)>, CanvasImageReadError> {
+    ) -> Result<Option<(Arc<moli_image::RgbaImage>, (f64, f64))>, CanvasImageReadError> {
         let Some(slot) = self.slots.get(&element) else {
             return Ok(None);
         };
         if matches!(slot.state, ImageResourceState::Failed) {
             return Err(CanvasImageReadError);
         }
-        let ImageResourceState::Ready(resource) = &slot.state else {
+        let Some((resource, density)) = slot.current_ready() else {
             return Ok(None);
         };
-        let Ok(url) = url::Url::parse(slot.identity.request_key.url()) else {
-            return Ok(None);
-        };
-        let readable = resource.descriptor.readable_from_request_origin;
-        let origin_clean = url.scheme() == "data" || readable;
-        if !matches!(url.scheme(), "data" | "file") && !(readable && origin.same_origin_url(&url)) {
-            return Ok(None);
-        }
-        let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
-        let super::ImageDecodeMetadata::Raster(metadata) = resource.descriptor.decode_metadata
-        else {
-            return Ok(None);
+        let with_presentation_size = |pixels: Arc<moli_image::RgbaImage>| {
+            let (width, height) = match resource.descriptor.decode_metadata {
+                super::ImageDecodeMetadata::Raster(metadata) => metadata.presentation_dimensions(),
+                super::ImageDecodeMetadata::Svg(_) => (pixels.width, pixels.height),
+            };
+            let size = (f64::from(width) / density, f64::from(height) / density);
+            (pixels, size)
         };
-        let (width, height) = metadata.presentation_dimensions();
-        let presentation_size = (f64::from(width) / density, f64::from(height) / density);
         if let Some(pixels) = resource.raster_pixels() {
-            return Ok(Some((pixels, presentation_size, origin_clean)));
+            return Ok(Some(with_presentation_size(pixels)));
         }
         let Some(source) = resource.canvas_source.as_ref() else {
             return Ok(None);
@@ -423,7 +451,7 @@ impl ImageResourceStore {
             })?;
         let _ = source.decoded.set(decoded);
         self.visual_generation.bump();
-        Ok(resource.raster_pixels().map(|pixels| (pixels, presentation_size, origin_clean)))
+        Ok(resource.raster_pixels().map(with_presentation_size))
     }
 
     pub(super) fn is_ready(&self, element: DomHandle) -> bool {
@@ -432,8 +460,17 @@ impl ImageResourceStore {
             .is_some_and(|slot| matches!(slot.state, ImageResourceState::Ready(_)))
     }
 
-    pub(super) fn has_ready_request(&self, request_key: &ImageRequestKey) -> bool {
-        self.ready_by_request.contains_live(request_key)
+    pub(super) fn has_ready_request(
+        &self,
+        document: DomHandle,
+        request_key: &ImageRequestKey,
+    ) -> bool {
+        self.ready_by_request.contains_live(document, request_key)
+    }
+
+    pub(super) fn origin_clean(&self, element: DomHandle) -> Option<bool> {
+        let resource = self.slots.get(&element)?.current_ready()?;
+        Some(resource.descriptor.origin_clean)
     }
 
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
@@ -563,6 +600,59 @@ mod tests {
     }
 
     #[test]
+    fn image_resource_acceptance_and_taint_do_not_cross_document_boundaries() {
+        let mut store = ImageResourceStore::default();
+        let first = image_identity(10, 1, "https://images.test/image.png");
+        let (descriptor, bytes) = png(vec![255, 0, 0, 255]);
+        store.begin(first.clone(), false);
+        assert!(store.complete_metadata(&first, descriptor.with_origin_clean(false), bytes));
+        let same_document = image_identity(11, 2, first.request_key.url());
+        store.begin(same_document.clone(), false);
+        assert_eq!(store.origin_clean(same_document.element), Some(false));
+        assert_eq!(
+            store
+                .raster_for_canvas(same_document.element)
+                .unwrap()
+                .unwrap()
+                .rgba,
+            [255, 0, 0, 255]
+        );
+
+        let mut other_document = image_identity(12, 3, first.request_key.url());
+        other_document.document_handle = DomHandle::new(2);
+        other_document.document_owner =
+            FrameDocumentTaskOwner::new(FrameSchedulerLaneId(4), LocalWindowId(5), DocumentId(6));
+        store.begin(other_document.clone(), false);
+        assert!(!store.is_ready(other_document.element));
+        assert!(
+            store
+                .raster_for_canvas(other_document.element)
+                .unwrap()
+                .is_none()
+        );
+        let (descriptor, bytes) = png(vec![0, 255, 0, 255]);
+        assert!(store.complete_metadata(&other_document, descriptor, bytes));
+        assert_eq!(store.origin_clean(other_document.element), Some(true));
+        assert_eq!(
+            store
+                .raster_for_canvas(other_document.element)
+                .unwrap()
+                .unwrap()
+                .rgba,
+            [0, 255, 0, 255]
+        );
+        assert_eq!(store.origin_clean(first.element), Some(false));
+        assert_eq!(
+            store
+                .raster_for_canvas(first.element)
+                .unwrap()
+                .unwrap()
+                .rgba,
+            [255, 0, 0, 255]
+        );
+    }
+
+    #[test]
     fn canvas_demand_shares_one_decode_and_releases_its_owner_budget() {
         let mut store = ImageResourceStore::default();
         let identity = image_identity(10, 1, "blob:https://example.test/accepted");
@@ -603,7 +693,7 @@ mod tests {
         assert_eq!(budget.counters(), (0, 0, 4));
         assert_eq!(store.retire_document(identity.document_handle), 1);
         assert_eq!(budget.counters(), (0, 0, 0));
-        assert!(!store.has_ready_request(&identity.request_key));
+        assert!(!store.has_ready_request(identity.document_handle, &identity.request_key));
     }
 
     #[test]
@@ -612,7 +702,11 @@ mod tests {
         let first = image_identity(10, 1, "https://example.test/green.png");
         let (descriptor, encoded) = png(vec![0, 255, 0, 255]);
         store.begin(first.clone(), false);
-        assert!(store.complete_metadata(&first, descriptor, encoded.clone()));
+        assert!(store.complete_metadata(
+            &first,
+            descriptor.with_origin_clean(false),
+            encoded.clone()
+        ));
         let budget = store.decode.budget_for_test();
         let held = budget
             .reserve_decoded(super::super::budget::MAX_RETAINED_IMAGE_DECODED_BYTES)
@@ -631,6 +725,7 @@ mod tests {
         let replacement = image_identity(10, 2, "https://example.test/blue.png");
         assert!(store.begin(replacement.clone(), true));
         assert!(!store.is_ready(first.element));
+        assert_eq!(store.origin_clean(first.element), Some(false));
         assert_eq!(
             store
                 .raster_for_canvas(first.element)
@@ -642,6 +737,7 @@ mod tests {
         assert!(!store.complete_metadata(&first, descriptor, encoded));
         let (blue, encoded) = png(vec![0, 0, 255, 255]);
         assert!(store.complete_metadata(&replacement, blue, encoded));
+        assert_eq!(store.origin_clean(first.element), Some(true));
         assert_eq!(
             store
                 .raster_for_canvas(first.element)
