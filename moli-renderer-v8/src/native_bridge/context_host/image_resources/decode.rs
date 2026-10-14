@@ -144,6 +144,8 @@ pub(super) enum ImageDecodeQueueError {
     QueueByteLimit,
 }
 
+pub(crate) use crate::resource::RasterImagePixels;
+
 pub(super) enum ImageDecodeResult {
     Ready(Arc<ImageSource>),
     Failed(String),

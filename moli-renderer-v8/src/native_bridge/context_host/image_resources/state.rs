@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use super::{
     ImageResourceRequestIdentity, ImageResponseDescriptor,
     css::CssImageResourceStore,
-    decode::{DecodeInbox, DecodeMessage, ImageDecodeCoordinator},
+    decode::{DecodeInbox, DecodeMessage, ImageDecodeCoordinator, RasterImagePixels},
     preload::{ScannedImagePreloadStore, SharedScannedImagePreloadLoad},
 };
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
@@ -682,7 +682,7 @@ impl ImageResourceStore {
         &self,
         element: DomHandle,
         size: super::CanvasImageSize,
-    ) -> Result<Option<(Arc<moli_image::RgbaImage>, (f64, f64))>, CanvasImageReadError> {
+    ) -> Result<Option<(RasterImagePixels, (f64, f64))>, CanvasImageReadError> {
         let Some(slot) = self.slots.get(&element) else {
             return Ok(None);
         };
@@ -1250,9 +1250,10 @@ mod tests {
         );
         let next = identity(11, 2, 10, 0, "https://example.test/next.png");
         let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let (descriptor, _) = png(vec![255, 0, 0, 255]);
         store.begin(first.clone(), false);
         store
-            .mark_decode_queued(&first, one_pixel_descriptor())
+            .mark_decode_queued(&first, descriptor.clone())
             .unwrap();
         assert!(store.complete_decode(
             &first,
@@ -1300,9 +1301,7 @@ mod tests {
         check_display(&store);
         store.begin(next.clone(), false);
         check_display(&store);
-        let route = store
-            .mark_decode_queued(&next, one_pixel_descriptor())
-            .unwrap();
+        let route = store.mark_decode_queued(&next, descriptor).unwrap();
         store.publish_layout_size(next.element, next.sequence);
         check_display(&store);
         let post = || {

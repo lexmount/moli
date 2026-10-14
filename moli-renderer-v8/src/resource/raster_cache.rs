@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use smallvec::SmallVec;
 
 use super::{
-    Resident,
+    RasterImagePixels,
     image_budget::{ImageDecodedBytesPermit, ImageResourceBudgetError, SharedImageResourceBudget},
 };
 
@@ -52,7 +52,7 @@ struct Usage {
 }
 
 enum Pixels {
-    Ready(PixelLease),
+    Ready(RasterImagePixels),
     Invalid,
 }
 
@@ -78,7 +78,14 @@ impl Index {
 
     fn evict_one(&mut self) -> bool {
         let key = self.entries.iter().find_map(|(&key, entry)| match entry {
-            Pixels::Ready(p) if Arc::strong_count(p) > 1 => None,
+            Pixels::Ready(p)
+                if Arc::strong_count(&p.srgb) > 1
+                    || p.color_managed
+                        .as_ref()
+                        .is_some_and(|colors| Arc::strong_count(colors) > 1) =>
+            {
+                None
+            }
             _ => Some(key),
         });
         let Some(key) = key else { return false };
@@ -107,7 +114,7 @@ impl Index {
         let original = if plan.can_reuse_original()
             && let Some(Pixels::Ready(p)) = self.entries.to_back(&full)
         {
-            Some(p)
+            Some(&p.srgb)
         } else {
             None
         };
@@ -402,7 +409,7 @@ impl RasterSource {
     }
 
     #[cfg(test)]
-    pub(crate) fn prime(&self, decoded: PixelLease) {
+    pub(crate) fn prime(&self, decoded: RasterImagePixels) {
         let (key, _) = self.content().unwrap();
         self.cache.index.lock().insert(
             (key, Variant::Level(self.dimensions())),
@@ -476,8 +483,20 @@ impl RasterSource {
     }
 
     fn paint_pixels(&self, plan: RasterDecodePlan) -> Result<Option<PixelLease>, ImageUnavailable> {
+        self.acquire(plan, |pixels| pixels.srgb.clone())
+    }
+
+    pub(crate) fn canvas_pixels(&self) -> Result<Option<RasterImagePixels>, ImageUnavailable> {
+        self.acquire(RasterDecodePlan::new(self.metadata, 1.), Clone::clone)
+    }
+
+    fn acquire<T>(
+        &self,
+        plan: RasterDecodePlan,
+        consume: impl Fn(&RasterImagePixels) -> T,
+    ) -> Result<Option<T>, ImageUnavailable> {
         loop {
-            match self.try_pixels(plan, Arc::clone) {
+            match self.try_pixels(plan, &consume) {
                 Ok(pixels) => return Ok(pixels),
                 Err(AcquisitionError::Busy(progress)) => progress.wait(),
                 Err(AcquisitionError::Unavailable(reason)) => return Err(reason),
@@ -488,7 +507,7 @@ impl RasterSource {
     fn try_pixels<T>(
         &self,
         plan: RasterDecodePlan,
-        consume: impl FnOnce(&PixelLease) -> T,
+        consume: impl FnOnce(&RasterImagePixels) -> T,
     ) -> Result<Option<T>, AcquisitionError> {
         let (content, input) = self.content()?;
         let cache = &self.cache;
@@ -528,7 +547,7 @@ impl RasterSource {
             let data = plan
                 .reduce_original(&original)
                 .ok_or(ImageUnavailable::Input)?;
-            Pixels::Ready(Arc::new(Resident { data, permit }))
+            Pixels::Ready(RasterImagePixels::new(data, None, permit))
         } else {
             self.decode(input, plan, permit)?
         };
@@ -551,32 +570,34 @@ impl RasterSource {
             None => self.read_input()?,
         };
         let snapshot = &input.snapshot;
-        let result = match plan.decode_once(snapshot) {
-            Ok(Some(image)) => Ok(image),
-            Err(error) => Err(error),
-            Ok(None) => {
-                drop(permit);
-                let fallback = plan.full_decode_fallback().expect("scaled decode");
-                permit = self
-                    .cache
-                    .reserve(fallback.peak_rgba_bytes())
-                    .map_err(|_| ImageUnavailable::PixelBudget)?;
-                fallback.decode(snapshot)
+        let result = if plan.region().is_none() && plan.dimensions() == self.dimensions() {
+            moli_image::decode_raster_image_with_metadata(snapshot, self.metadata)
+                .map(|decoded| (decoded.image, decoded.color_managed))
+        } else {
+            match plan.decode_once(snapshot) {
+                Ok(Some(image)) => Ok(image),
+                Err(error) => Err(error),
+                Ok(None) => {
+                    drop(permit);
+                    let fallback = plan.full_decode_fallback().expect("scaled decode");
+                    permit = self
+                        .cache
+                        .reserve(fallback.peak_rgba_bytes())
+                        .map_err(|_| ImageUnavailable::PixelBudget)?;
+                    fallback.decode(snapshot)
+                }
             }
+            .map(|image| (image, None))
         };
-        let image = match result {
+        let (image, colors) = match result {
             Ok(image) => image,
             Err(error) => {
                 tracing::debug!(%error, "invalid image pixel stream");
                 return Ok(Pixels::Invalid);
             }
         };
-        permit.shrink_to(image.rgba.len());
         permit.record_raster(self.metadata, snapshot.len(), &image);
-        Ok(Pixels::Ready(Arc::new(Resident {
-            data: image,
-            permit,
-        })))
+        Ok(Pixels::Ready(RasterImagePixels::new(image, colors, permit)))
     }
 }
 

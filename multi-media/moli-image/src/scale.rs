@@ -71,6 +71,7 @@ impl RasterDecodePlan {
         );
         let method = match source.format {
             _ if output == (source.width, source.height) => Method::Full,
+            _ if source.color_precision != crate::RasterColorPrecision::Unorm8 => Method::Full,
             RasterImageFormat::Jpeg => Method::Jpeg(divisor.min(8)),
             RasterImageFormat::WebP => Method::WebP,
             RasterImageFormat::Png
@@ -93,6 +94,7 @@ impl RasterDecodePlan {
     pub fn for_region(source: RasterImageMetadata, region: RasterRegion) -> Option<Self> {
         let level = RasterRegion::level_size((source.width, source.height), region.divisor)?;
         if source.format != RasterImageFormat::Png
+            || source.color_precision != crate::RasterColorPrecision::Unorm8
             || region.width == 0
             || region.height == 0
             || region.x.checked_add(region.width)? > level.0
@@ -142,6 +144,16 @@ impl RasterDecodePlan {
     /// reservation. PNG also retains four channel sums per output column.
     pub fn peak_rgba_bytes(self) -> usize {
         let bytes = |(w, h)| crate::rgba::checked_rgba_len(w, h).unwrap_or(usize::MAX);
+        if matches!(self.method, Method::Full) {
+            let working = self.source.decoded_byte_len();
+            return if self.intermediate() == self.output
+                || self.region.is_some_and(|r| r.divisor == 1)
+            {
+                working
+            } else {
+                working.saturating_add(self.output_bytes())
+            };
+        }
         if self.region.is_some_and(|r| r.divisor == 1) {
             // A full retry crops its own buffer in place.
             return bytes(self.intermediate());

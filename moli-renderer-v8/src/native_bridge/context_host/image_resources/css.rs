@@ -360,6 +360,7 @@ mod tests {
             CssImageResourceStore::new(ReadyImageResourceIndex::default(), generation.clone());
         let descriptor = ImageResponseDescriptor::raster(moli_image::RasterImageMetadata {
             format: moli_image::RasterImageFormat::Png,
+            color_precision: moli_image::RasterColorPrecision::Unorm8,
             width: 1,
             height: 1,
             preferred_density_corrected_dimensions: None,
@@ -409,6 +410,7 @@ mod tests {
         let url = "https://example.test/shared.png";
         let descriptor = ImageResponseDescriptor::raster(moli_image::RasterImageMetadata {
             format: moli_image::RasterImageFormat::Png,
+            color_precision: moli_image::RasterColorPrecision::Unorm8,
             width: 1,
             height: 1,
             preferred_density_corrected_dimensions: None,

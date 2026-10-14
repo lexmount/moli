@@ -61,6 +61,37 @@ pub(crate) enum ImageDecodeMetadata {
 #[derive(Clone, Default, Debug)]
 pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<ImageSource>>>);
 
+#[derive(Clone)]
+pub(crate) struct RasterImagePixels {
+    pub(crate) srgb: moli_image::PixelLease,
+    pub(crate) color_managed: Option<Arc<Resident<moli_image::ColorManagedRasterImage>>>,
+}
+
+impl RasterImagePixels {
+    fn new(
+        image: moli_image::RgbaImage,
+        colors: Option<moli_image::ColorManagedRasterImage>,
+        mut permit: ImageDecodedBytesPermit,
+    ) -> Self {
+        // Paint and Canvas can outlive each other. Charge each plane until
+        // its own last view is dropped, including after cache eviction.
+        let color_managed = colors.map(|data| {
+            Arc::new(Resident {
+                data,
+                permit: permit.split_off(image.rgba.len()),
+            })
+        });
+        permit.shrink_to(image.rgba.len());
+        Self {
+            srgb: Arc::new(Resident {
+                data: image,
+                permit,
+            }),
+            color_managed,
+        }
+    }
+}
+
 /// A shareable response version. Request URL, permissions, source density and
 /// load events always stay with the consumer. Neither kind borrows a Document.
 pub(crate) enum ImageSource {
@@ -138,10 +169,7 @@ impl ImageSource {
             moli_image::probe_raster_image(&bytes).unwrap(),
         )
         .unwrap();
-        source.prime(Arc::new(Resident {
-            data: image,
-            permit,
-        }));
+        source.prime(RasterImagePixels::new(image, None, permit));
         Self::Raster(source)
     }
 }
