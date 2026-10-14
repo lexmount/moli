@@ -6,11 +6,11 @@
 use moli_v8_util::CachedPrivateSlot;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use super::path::Canvas2dPathState;
+use super::{clipping::CanvasClipRegion, path::Canvas2dPathState};
 
 struct CanvasStateSlot;
 impl CachedPrivateSlot for CanvasStateSlot {
-    const NAME: &str = "__moliCanvasPathState";
+    const NAME: &str = "__moliCanvasNativeState";
 }
 
 type StateStore = Rc<RefCell<CanvasStates>>;
@@ -23,13 +23,16 @@ struct CanvasStates {
 
 struct CanvasStateEntry {
     _context: v8::Weak<v8::Object>,
-    state: Rc<RefCell<Canvas2dPathState>>,
+    state: Rc<RefCell<NativeCanvasState>>,
 }
 
-pub(super) fn canvas_path_state<'s>(
+fn canvas_native_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-) -> Rc<RefCell<Canvas2dPathState>> {
+) -> Rc<RefCell<NativeCanvasState>> {
+    // Registered native proxies share the target's private identity. Saved
+    // drawing-state objects are plain internal objects and keep their own key.
+    let context = moli_webapi_declare::web_api_object_target(scope, context).unwrap_or(context);
     let store = if let Some(store) = scope.get_slot::<StateStore>() {
         store.clone()
     } else {
@@ -67,7 +70,7 @@ pub(super) fn canvas_path_state<'s>(
             }
         }),
     );
-    let state = Rc::new(RefCell::new(Canvas2dPathState::default()));
+    let state = Rc::new(RefCell::new(NativeCanvasState::default()));
     store.borrow_mut().entries.insert(
         id,
         CanvasStateEntry {
@@ -80,18 +83,119 @@ pub(super) fn canvas_path_state<'s>(
     state
 }
 
-pub(super) fn reset_canvas_path_state<'s>(
+#[derive(Default)]
+struct NativeCanvasState {
+    // Path2D, contexts and saved drawing-state objects share lifetime tracking,
+    // but allocate only the native components they actually use.
+    path: Option<Rc<RefCell<Canvas2dPathState>>>,
+    clipping: Option<Rc<RefCell<CanvasClipRegion>>>,
+}
+
+pub(super) fn canvas_path_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
+    object: v8::Local<'s, v8::Object>,
+) -> Rc<RefCell<Canvas2dPathState>> {
+    canvas_native_state(scope, object)
+        .borrow_mut()
+        .path
+        .get_or_insert_with(|| Rc::new(RefCell::new(Canvas2dPathState::default())))
+        .clone()
+}
+
+pub(super) fn canvas_clipping_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Rc<RefCell<CanvasClipRegion>> {
+    canvas_native_state(scope, object)
+        .borrow_mut()
+        .clipping
+        .get_or_insert_with(|| Rc::new(RefCell::new(CanvasClipRegion::default())))
+        .clone()
+}
+
+pub(super) fn reset_canvas_native_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
 ) {
-    if CanvasStateSlot::get(scope, context).is_some() {
-        *canvas_path_state(scope, context).borrow_mut() = Canvas2dPathState::default();
+    if CanvasStateSlot::get(scope, object).is_some() {
+        let state = canvas_native_state(scope, object);
+        let state = state.borrow();
+        if let Some(path) = &state.path {
+            *path.borrow_mut() = Canvas2dPathState::default();
+        }
+        if let Some(clipping) = &state.clipping {
+            *clipping.borrow_mut() = CanvasClipRegion::default();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_clips_survive_owner_gc_and_native_state_is_reclaimed() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let (context, original, saved) = {
+            let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+            let scope = &mut scope.init();
+            let context = v8::Context::new(scope, Default::default());
+            let scope = &mut v8::ContextScope::new(scope, context);
+            let owner = v8::Object::new(scope);
+            let snapshot = crate::util::new_null_prototype_object(scope);
+            let region = canvas_clipping_state(scope, owner);
+            let mut path = Canvas2dPathState::default();
+            path.rect(0.0, 0.0, 2.0, 4.0);
+            region
+                .borrow_mut()
+                .intersect(path, super::super::path2d::CanvasFillRule::Nonzero);
+            let captured = region.borrow().clone();
+            let retained = canvas_clipping_state(scope, snapshot);
+            *retained.borrow_mut() = captured;
+            let key = crate::util::v8str(scope, "retainedClip");
+            context
+                .global(scope)
+                .create_data_property(scope, key.into(), snapshot.into())
+                .unwrap();
+            (
+                v8::Global::new(scope, context),
+                Rc::downgrade(&region),
+                Rc::downgrade(&retained),
+            )
+        };
+        isolate.low_memory_notification();
+        assert!(original.upgrade().is_none());
+        assert!(saved.upgrade().is_some());
+        {
+            let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+            let scope = &mut scope.init();
+            let local = v8::Local::new(scope, &context);
+            let scope = &mut v8::ContextScope::new(scope, local);
+            let key = crate::util::v8str(scope, "retainedClip");
+            let global = local.global(scope);
+            let object =
+                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+            let region = canvas_clipping_state(scope, object);
+            let mask = region.borrow().mask(4, 4).unwrap().unwrap();
+            assert_eq!(mask.rgba[3], 255);
+            assert_eq!(mask.rgba[3 * 4 + 3], 0);
+            let null = v8::null(scope);
+            global
+                .create_data_property(scope, key.into(), null.into())
+                .unwrap();
+        }
+        isolate.low_memory_notification();
+        assert!(saved.upgrade().is_none());
+        assert!(
+            isolate
+                .get_slot::<StateStore>()
+                .unwrap()
+                .borrow()
+                .entries
+                .is_empty()
+        );
+    }
 
     #[test]
     fn path_state_is_reclaimed_with_context_gc_and_isolate_destruction() {

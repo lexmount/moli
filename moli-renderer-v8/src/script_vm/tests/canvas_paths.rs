@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn canvas_clipping_borrowed_methods_share_state_and_reject_proxies() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-clip-proxy.test/");
+    vm.eval("globalThis.clipContext=new OffscreenCanvas(8,8).getContext('2d');globalThis.clipPath=new Path2D();clipPath.rect(0,0,4,8);clipContext.fillStyle='red';clipContext.fillRect(0,0,8,8);").unwrap();
+    assert_eq!(vm.eval(r#"(() => {
+        const clip=OffscreenCanvasRenderingContext2D.prototype.clip;
+        clip.call(clipContext,clipPath);
+        clipContext.fillStyle='lime';clipContext.fillRect(0,0,8,8);
+        const pixel=(x)=>Array.from(clipContext.getImageData(x,1,1,1).data).join();
+        if(pixel(1)!=='0,255,0,255'||pixel(6)!=='255,0,0,255')return false;
+        OffscreenCanvasRenderingContext2D.prototype.clearRect.call(clipContext,0,0,8,8);
+        if(pixel(1)!=='0,0,0,0'||pixel(6)!=='255,0,0,255')return false;
+        let conversions=0,traps=0;
+        for(const [receiver,path] of [[new Proxy(clipContext,{get(){traps++;throw Error('trap');}}),clipPath],[clipContext,new Proxy(clipPath,{get(){traps++;throw Error('trap');}})]]) {
+            let rejected=false;try{clip.call(receiver,path,{toString(){conversions++;return 'nonzero';}});}catch(error){rejected=error instanceof TypeError;}
+            if(!rejected)return false;
+        }
+        return conversions===0&&traps===0;
+    })()"#).unwrap(),"true");
+}
+
+#[test]
 fn canvas_path_numeric_range_preserves_finite_geometry_across_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://canvas-path-range.test/");
     vm.eval("document.body.innerHTML='<iframe id=other></iframe>'")
