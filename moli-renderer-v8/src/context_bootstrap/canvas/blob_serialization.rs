@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-use super::backing_store::{canvas_like_origin_clean, canvas_like_pixels_copy};
+use super::backing_store::canvas_like_pixels_copy;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLCanvasElement.toBlob")]
@@ -254,8 +254,7 @@ pub(crate) fn canvas_to_blob_callback<'s>(
         .then(|| quality.number_value(scope))
         .flatten();
     let canvas = args.this();
-    if !canvas_like_origin_clean(scope, canvas) {
-        webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
+    if !super::backing_store::require_canvas_origin_clean(scope, canvas) {
         return;
     }
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {

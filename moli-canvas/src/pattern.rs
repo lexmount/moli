@@ -19,6 +19,16 @@ pub enum PatternRepetition {
     NoRepeat,
 }
 
+impl PatternRepetition {
+    pub fn repeats_x(self) -> bool {
+        matches!(self, Self::Repeat | Self::RepeatX)
+    }
+
+    pub fn repeats_y(self) -> bool {
+        matches!(self, Self::Repeat | Self::RepeatY)
+    }
+}
+
 /// A pattern retains its source snapshot and repetition mode across draws.
 #[derive(Clone)]
 pub struct PatternTile {
@@ -32,11 +42,10 @@ impl PatternTile {
         if image.rgba.is_empty() || !surface_matches_len(&image.rgba, image.width, image.height) {
             return None;
         }
-        use PatternRepetition::*;
         Some(Self {
             image,
-            repeat_x: matches!(repetition, Repeat | RepeatX),
-            repeat_y: matches!(repetition, Repeat | RepeatY),
+            repeat_x: repetition.repeats_x(),
+            repeat_y: repetition.repeats_y(),
         })
     }
 
