@@ -4,8 +4,7 @@ use super::canvas_context_relevant_context;
 use crate::context_bootstrap::canvas::{pixels::CanvasImage, settings::Canvas2dSettings};
 use crate::context_bootstrap::{
     canvas::backing_store::{
-        canvas_image_snapshot, canvas_like_origin_clean, canvas_owner_from_context,
-        with_canvas_image_mut,
+        canvas_image_snapshot, canvas_owner_from_context, with_canvas_image_mut,
     },
     image_data::{
         ImageDataSettingsMembers, build_image_data_object, build_image_data_object_with_pixels,
@@ -190,6 +189,15 @@ fn get_image_data<'s>(
     };
     let rect = ImageDataRect::new(parsed.x, parsed.y, parsed.width, parsed.height);
     let (width, height) = (rect.width(), rect.height());
+    if width == 0 || height == 0 {
+        webidl::throw_index_size_error(scope);
+        return;
+    }
+    if let Some(canvas) = canvas_owner_from_context(scope, context)
+        && !super::super::backing_store::require_canvas_origin_clean(scope, canvas)
+    {
+        return;
+    }
     if validate_dimensions(scope, width, height, parsed.settings).is_none() {
         return;
     }
@@ -197,14 +205,7 @@ fn get_image_data<'s>(
         .settings
         .color_space
         .unwrap_or(Canvas2dSettings::for_context(scope, context).color_space);
-    let canvas = canvas_owner_from_context(scope, context);
-    if let Some(canvas) = canvas
-        && !canvas_like_origin_clean(scope, canvas)
-    {
-        webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
-        return;
-    }
-    let pixels = canvas
+    let pixels = canvas_owner_from_context(scope, context)
         .and_then(|canvas| canvas_image_snapshot(scope, canvas))
         .and_then(|image| {
             image.convert(
@@ -222,6 +223,7 @@ fn get_image_data<'s>(
     let image = CanvasImage {
         pixels,
         color_space,
+        origin_clean: true,
     };
     let relevant = canvas_context_relevant_context(scope, context)
         .unwrap_or_else(|| scope.get_current_context());

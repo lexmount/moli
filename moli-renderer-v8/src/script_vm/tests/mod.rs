@@ -2366,6 +2366,7 @@ mod canvas_gradients;
 mod canvas_hdr_pixels;
 mod canvas_paths;
 mod canvas_transfer_to_image_bitmap;
+mod canvas_patterns;
 mod canvas_pixel_geometry;
 mod canvas_pixel_settings;
 mod canvas_style_state;

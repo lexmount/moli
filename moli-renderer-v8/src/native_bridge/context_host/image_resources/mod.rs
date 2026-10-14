@@ -70,7 +70,7 @@ pub(crate) struct ImageResponseDescriptor {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(super) decode_metadata: ImageDecodeMetadata,
-    pub(crate) readback: CanvasReadback,
+    pub(crate) origin_clean: bool,
     pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
     #[cfg(feature = "molio")]
     pub(crate) download: Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>>,
@@ -82,7 +82,7 @@ impl ImageResponseDescriptor {
             width: metadata.width,
             height: metadata.height,
             decode_metadata: ImageDecodeMetadata::Raster(metadata),
-            readback: CanvasReadback::Tainted,
+            origin_clean: true,
             svg_base_url: None,
             #[cfg(feature = "molio")]
             download: None,
@@ -95,11 +95,18 @@ impl ImageResponseDescriptor {
             width,
             height,
             decode_metadata: ImageDecodeMetadata::Svg(metadata),
-            readback: CanvasReadback::Tainted,
+            origin_clean: true,
             svg_base_url: None,
             #[cfg(feature = "molio")]
             download: None,
         })
+    }
+
+    pub(crate) fn with_origin_clean(self, origin_clean: bool) -> Self {
+        Self {
+            origin_clean,
+            ..self
+        }
     }
 
     pub(crate) fn with_response_url(mut self, url: &url::Url) -> Self {
@@ -107,73 +114,6 @@ impl ImageResponseDescriptor {
             self.svg_base_url = Some(std::sync::Arc::new(url.clone()));
         }
         self
-    }
-}
-
-/// Pixel readback is independent of whether an image is drawable.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CanvasReadback {
-    Tainted,
-    SameOrigin,
-    Clean,
-}
-
-impl CanvasReadback {
-    pub(crate) fn for_fetch(
-        request: &url::Url,
-        response: &crate::protocol_types::NavigationResponse,
-        origin: &moli_url::WebOrigin,
-        response_type: crate::types::FetchResponseType,
-        web_security_disabled: bool,
-    ) -> Self {
-        if response_type == crate::types::FetchResponseType::Cors {
-            return Self::Clean;
-        }
-        if response_type.is_readable()
-            && (origin.same_origin_url(request)
-                || (request.scheme() == "file" && web_security_disabled))
-        {
-            return Self::for_direct_response(request, response);
-        }
-        Self::Tainted
-    }
-
-    // Scanned preloads also use this path, before the drawing realm is known.
-    fn for_direct_response(
-        request: &url::Url,
-        response: &crate::protocol_types::NavigationResponse,
-    ) -> Self {
-        if request.scheme() == "file"
-            && response.final_url == *request
-            && response.redirect_chain.is_empty()
-        {
-            return Self::Clean;
-        }
-        let urls = moli_fetch::FetchUrlList::new(&response.final_url, &response.redirect_chain);
-        if matches!(request.scheme(), "http" | "https")
-            && !urls.has_cross_origin_url(&moli_url::WebOrigin::from_url(request))
-        {
-            Self::SameOrigin
-        } else {
-            Self::Tainted
-        }
-    }
-
-    fn allows(self, request: &str, origin: &moli_url::WebOrigin) -> bool {
-        match self {
-            Self::Clean => true,
-            Self::Tainted => false,
-            Self::SameOrigin => url::Url::parse(request).is_ok_and(|url| {
-                // Only the local loader can admit a blob, after checking its
-                // creator's storage key and opaque origin identity.
-                if url.scheme() == "blob" {
-                    moli_url::WebOrigin::from_url(&url).ascii_serialization()
-                        == origin.ascii_serialization()
-                } else {
-                    origin.same_origin_url(&url)
-                }
-            }),
-        }
     }
 }
 
@@ -471,6 +411,23 @@ impl super::PageScriptHost {
         self.image_resources.ready_for_layout(element)
     }
 
+    pub(crate) fn canvas_image_pixels(
+        &self,
+        element: DomHandle,
+        size: CanvasImageSize,
+    ) -> Result<Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64))>, state::CanvasImageReadError> {
+        let selected = crate::native_bridge::element::image_selected_request_key(self, element);
+        if self
+            .image_resources
+            .identity(element)
+            .is_some_and(|identity| Some(&identity.request_key) != selected.as_ref())
+        {
+            // The source attributes changed and their update is still queued.
+            return Ok(None);
+        }
+        self.image_resources.canvas_image_pixels(element, size)
+    }
+
     pub(crate) fn css_image_paint_snapshot(&self) -> CssImagePaintSnapshot {
         self.image_resources
             .css
@@ -657,14 +614,6 @@ impl super::PageScriptHost {
         self.image_resources.potential_availability(element) == Some(false)
     }
 
-    pub(crate) fn canvas_image_source(
-        &self,
-        element: DomHandle,
-        origin: &moli_url::WebOrigin,
-    ) -> Option<state::CanvasImageSource> {
-        self.image_resources.canvas_image_source(element, origin)
-    }
-
     /// Parser-created images can reach layout before the loader runs. A later
     /// reselection still counts even if it removed the last source entirely.
     pub(crate) fn image_source_selection_started(&self, handle: DomHandle) -> bool {
@@ -715,11 +664,19 @@ impl super::PageScriptHost {
 
     pub(crate) fn has_ready_image_request(
         &self,
-        document: DomHandle,
+        element: DomHandle,
         request_key: &ImageRequestKey,
     ) -> bool {
-        self.image_resources
-            .has_ready_request(document, request_key)
+        self.dom_host()
+            .owner_document_handle(element)
+            .is_some_and(|document| {
+                self.image_resources
+                    .has_ready_request(document, request_key)
+            })
+    }
+
+    pub(crate) fn image_resource_origin_clean(&self, element: DomHandle) -> Option<bool> {
+        self.image_resources.origin_clean(element)
     }
 
     pub(crate) fn image_resource_intrinsic_dimensions(

@@ -109,7 +109,7 @@ mod image_loads;
 mod image_resources;
 mod script_preparation_errors;
 pub(crate) use image_resources::{
-    CanvasImageSize, CanvasReadback, CssImageDecodeCompletion, CssImagePaintSnapshot,
+    CanvasImageSize, CssImageDecodeCompletion, CssImagePaintSnapshot,
     CssImageResourceAdmission, CssImageResourceRequestIdentity, ImageResponseDescriptor,
     ScannedImagePreloadAdmission,
 };

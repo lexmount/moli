@@ -82,13 +82,12 @@ pub(super) fn draw_with_clip<'s, F>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     canvas: v8::Local<'s, v8::Object>,
-    origin_clean: bool,
     draw: F,
 ) where
     F: FnOnce(&mut super::pixels::CanvasImage, Option<&[u8]>) -> Result<(), moli_paint::PaintError>,
 {
     let clipping = region(scope, context);
-    let result = super::backing_store::try_with_canvas_image_mut(scope, canvas, origin_clean, |image| {
+    let result = super::backing_store::try_with_canvas_image_mut(scope, canvas, |image| {
         let mask = clipping.mask(image.pixels.width(), image.pixels.height())?;
         draw(image, mask.as_ref().map(|mask| mask.rgba.as_slice()))
     });

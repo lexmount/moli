@@ -305,7 +305,7 @@ enum ImageSubresourceTerminal<'a> {
     Response {
         response: &'a crate::protocol_types::NavigationResponse,
         encoded: &'a crate::resource::EncodedImage,
-        readback: crate::native_bridge::CanvasReadback,
+        origin_clean: bool,
     },
     Failure,
     PreloadFailure,
@@ -318,9 +318,7 @@ impl ImageSubresourceTerminal<'_> {
         initiator_type: &'static str,
     ) -> crate::context_bootstrap::ResourcePerformanceEntry {
         match self {
-            Self::Response {
-                response, encoded, ..
-            } => {
+            Self::Response { response, encoded, .. } => {
                 crate::context_bootstrap::ResourcePerformanceEntry::from_network_response_with_body_size(
                     request_url.as_str(),
                     initiator_type,
@@ -358,13 +356,12 @@ fn apply_image_subresource_terminal(
         ImageSubresourceTerminal::Response {
             response,
             encoded,
-            readback,
+            origin_clean,
         } => crate::network_host::image_response_descriptor_from_parkable(
-            response,
-            &encoded.payload,
-            *readback,
-        )
-        .map(|descriptor| (descriptor, (*encoded).clone())),
+            response, &encoded.payload, *origin_clean,
+        ).map(|descriptor| (descriptor,
+            (*encoded).clone()
+        )),
         ImageSubresourceTerminal::Failure | ImageSubresourceTerminal::PreloadFailure => None,
     };
     let completion = context_host

@@ -35,7 +35,7 @@ globalThis.canvasChecks = (() => {{
 
 #[test]
 fn canvas_patterns_preserve_source_snapshots_and_apply_pattern_transforms() {
-    check_canvas_operations(include_str!("canvas_patterns.js"), "", 288);
+    check_canvas_operations(include_str!("canvas_patterns.js"), "", 304);
 }
 
 #[test]

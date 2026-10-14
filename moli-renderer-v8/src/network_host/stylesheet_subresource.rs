@@ -61,6 +61,7 @@ pub(crate) fn start_stylesheet_subresource_fetch(
                 if let Some(identity) = identity {
                     let descriptor = super::image::local_image_response_descriptor(
                         &request_url,
+                        &environment.request_origin,
                         &response,
                         &encoded,
                     );
