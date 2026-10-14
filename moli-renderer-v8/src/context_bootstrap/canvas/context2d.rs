@@ -650,31 +650,20 @@ fn canvas_context_clear_rect_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextClearRectArgs>(scope, &args) else {
         return;
     };
-    let CanvasContextClearRectArgs {
-        x,
-        y,
-        width,
-        height,
-    } = parsed;
-    if width == 0.0 || height == 0.0 || ![x, y, width, height].into_iter().all(f64::is_finite) {
+    if parsed.width == 0.0 || parsed.height == 0.0 {
         return;
     }
+    let Some(corners) = canvas_path_state(scope, context).borrow().rect_corners(
+        parsed.x,
+        parsed.y,
+        parsed.width,
+        parsed.height,
+    ) else {
+        return;
+    };
     let Some(canvas) = canvas_owner_from_context(scope, context) else {
         return;
     };
-    let path_state = canvas_path_state(scope, context);
-    let state = path_state.borrow();
-    if state.inverse_transform().is_none() {
-        return;
-    }
-    let corners = [
-        (x, y),
-        (x + width, y),
-        (x + width, y + height),
-        (x, y + height),
-    ]
-    .map(|(x, y)| state.map_point(x, y));
-    drop(state);
     let _ = with_canvas_image_mut(scope, canvas, true, |image| {
         image.pixels.clear_transformed_rect(corners);
     });
