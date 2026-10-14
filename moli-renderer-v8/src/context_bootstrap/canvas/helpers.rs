@@ -1,9 +1,9 @@
-pub(super) use moli_webapi::canvas_context_values::CANVAS_DRAWING_SLOTS;
 use super::style_state::CanvasStyleColor;
 use crate::native_bridge::{
     element::StyleObservation,
     node_runtime_and_handle_from_object_or_detached,
 };
+pub(super) use moli_webapi::canvas_context_values::CANVAS_DRAWING_SLOTS;
 
 pub(super) fn canonical_canvas_color<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -26,7 +26,12 @@ pub(super) fn canonical_canvas_color<'s>(
     let converted = color.absolute.to_color_space(color_space.stylo());
     Some(CanvasStyleColor::new(
         color.serialize(),
-        [converted.components.0, converted.components.1, converted.components.2, converted.alpha],
+        [
+            converted.components.0,
+            converted.components.1,
+            converted.components.2,
+            converted.alpha,
+        ],
     ))
 }
 

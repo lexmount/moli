@@ -286,7 +286,7 @@ fn put_image_data<'s>(
     let Some(canvas) = canvas_owner_from_context(scope, context) else {
         return;
     };
-    let _ = with_canvas_image_mut(scope, canvas, true, |target| {
+    let _ = with_canvas_image_mut(scope, canvas, |target| {
         if let Some(image) = image.convert(
             target.color_space,
             crate::context_bootstrap::image_data::ImageDataPixelFormat::from_native(
