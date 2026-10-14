@@ -120,26 +120,31 @@ pub(crate) fn create_image_bitmap_callback<'s>(
         BitmapInput::Pixels(image) => {
             producer.send(parameters.apply(image));
         }
-        BitmapInput::Blob(bytes) => {
-            let decode = move || {
-                let result = moli_image::decode_raster_image(&bytes)
-                    .map_err(|_| BitmapRejection::InvalidState)
-                    .and_then(|decoded| {
-                        CanvasImage::rgba8(
-                            decoded.image.width,
-                            decoded.image.height,
-                            decoded.image.rgba,
-                        )
-                        .ok_or(BitmapRejection::InvalidState)
-                    })
-                    .and_then(|image| parameters.apply(image));
-                producer.send(result);
-            };
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn_blocking(decode);
-            } else {
-                std::thread::spawn(decode);
-            }
+        BitmapInput::Blob(data) => {
+            data.read_all(Box::new(move |bytes| {
+                let decode = move || {
+                    let result = bytes
+                        .map_err(|_| BitmapRejection::InvalidState)
+                        .and_then(|bytes| {
+                            moli_image::decode_raster_image_with_color_conversion(
+                                &bytes,
+                                parameters.options.color_conversion(),
+                            )
+                            .map_err(|_| BitmapRejection::InvalidState)
+                        })
+                        .and_then(|decoded| {
+                            CanvasImage::from_decoded_raster(decoded)
+                                .ok_or(BitmapRejection::InvalidState)
+                        })
+                        .and_then(|image| parameters.apply(image));
+                    producer.send(result);
+                };
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn_blocking(decode);
+                } else {
+                    std::thread::spawn(decode);
+                }
+            }));
         }
     }
 }
@@ -218,7 +223,7 @@ struct BitmapCropArgs<'s> {
 }
 
 enum BitmapInput {
-    Blob(Vec<u8>),
+    Blob(moli_file_api::BlobData),
     Pixels(CanvasImage),
 }
 
@@ -229,7 +234,7 @@ fn snapshot_bitmap_source<'s>(
 ) -> Option<BitmapInput> {
     let source = moli_webapi_declare::web_api_object_target(scope, source)?;
     if web_api_interfaces::Blob::is_instance(scope, source) {
-        return crate::blob::blob_bytes_from_object(scope, source).map(BitmapInput::Blob);
+        return crate::blob::blob_data_from_object(scope, source).map(BitmapInput::Blob);
     }
     let image = if web_api_interfaces::ImageData::is_instance(scope, source) {
         crate::context_bootstrap::image_data::image_data_pixel_snapshot(scope, source)?
@@ -242,7 +247,9 @@ fn snapshot_bitmap_source<'s>(
                 resize_height: parameters.options.resize_height,
             }
         };
-        super::image_source::image_source_image(scope, source, size)?
+        super::image_source::image_source_image_with_conversion(
+            scope, source, parameters.options.color_conversion(), size,
+        )?
     };
     if image.pixels.width() == 0 || image.pixels.height() == 0 {
         return None;
