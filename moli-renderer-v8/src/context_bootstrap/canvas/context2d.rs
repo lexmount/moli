@@ -69,19 +69,6 @@ pub(crate) fn install_canvas_rect_bindings<'s>(
 }
 
 #[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "CanvasRenderingContext2D.createLinearGradient")]
-struct CanvasContextLinearGradientArgs {
-    #[webidl(required, converter = "double")]
-    _x0: f64,
-    #[webidl(required, converter = "double")]
-    _y0: f64,
-    #[webidl(required, converter = "double")]
-    _x1: f64,
-    #[webidl(required, converter = "double")]
-    _y1: f64,
-}
-
-#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.fillText")]
 struct CanvasContextFillTextArgs {
     #[webidl(required)]
@@ -517,6 +504,7 @@ fn context_string_slot<'s>(
     object: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<String> {
+    let object = moli_webapi_declare::web_api_object_target(scope, object).unwrap_or(object);
     get_private_value(scope, object, slot)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
@@ -527,6 +515,7 @@ fn context_bool_slot<'s>(
     object: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<bool> {
+    let object = moli_webapi_declare::web_api_object_target(scope, object).unwrap_or(object);
     get_private_value(scope, object, slot).map(|value| value.boolean_value(scope))
 }
 
@@ -535,36 +524,40 @@ fn context_number_slot<'s>(
     object: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<f64> {
+    let object = moli_webapi_declare::web_api_object_target(scope, object).unwrap_or(object);
     get_private_value(scope, object, slot).and_then(|value| value.number_value(scope))
 }
 
-fn set_context_string_slot(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
+fn set_context_string_slot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
     slot: &'static str,
     value: &str,
 ) {
+    let object = moli_webapi_declare::web_api_object_target(scope, object).unwrap_or(object);
     if let Some(value) = v8_string(scope, value) {
         set_private_value(scope, object, slot, value.into());
     }
 }
 
-fn set_context_bool_slot(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
+fn set_context_bool_slot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
     slot: &'static str,
     value: bool,
 ) {
+    let object = moli_webapi_declare::web_api_object_target(scope, object).unwrap_or(object);
     let value = v8::Boolean::new(scope, value);
     set_private_value(scope, object, slot, value.into());
 }
 
-fn set_context_number_slot(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
+fn set_context_number_slot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
     slot: &'static str,
     value: f64,
 ) {
+    let object = moli_webapi_declare::web_api_object_target(scope, object).unwrap_or(object);
     let value = v8::Number::new(scope, value);
     set_private_value(scope, object, slot, value.into());
 }
@@ -606,7 +599,7 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
         brush: PaintBrush::Solid(PaintColor::WHITE),
         transform,
     };
-    let color = context_fill_color(scope, context);
+    let color = context_fill_paint(scope, context);
     rasterize_canvas_fragment(scope, context, canvas, fragment, color);
 }
 
@@ -1000,7 +993,7 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         })
     });
     if let Some(fragment) = fragment {
-        let color = context_fill_color(scope, context);
+        let color = context_fill_paint(scope, context);
         rasterize_canvas_fragment(scope, context, canvas, fragment, color);
     }
     rv.set_undefined();
@@ -1048,7 +1041,7 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
         )))
     });
     if let Some(fragment) = fragment {
-        let color = context_style_color(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
+        let color = context_style_paint(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
         rasterize_canvas_fragment(scope, context, canvas, fragment, color);
     }
     rv.set_undefined();
@@ -1101,7 +1094,7 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
         return;
     };
     let stroke = context_stroke(scope, context, path, transform);
-    let color = context_style_color(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
+    let color = context_style_paint(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
     rasterize_canvas_fragment(
         scope,
         args.this(),
@@ -1309,11 +1302,11 @@ fn with_path_state<T>(
     update(&mut state.borrow_mut())
 }
 
-fn context_paint_color<'s>(
+fn context_fill_paint<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-) -> [f32; 4] {
-    context_style_color(scope, context, CANVAS_CONTEXT_FILL_STYLE_SLOT)
+) -> super::style_state::CanvasPaint {
+    context_style_paint(scope, context, CANVAS_CONTEXT_FILL_STYLE_SLOT)
 }
 
 fn context_global_alpha<'s>(
@@ -1324,14 +1317,15 @@ fn context_global_alpha<'s>(
         .unwrap_or(DEFAULT_GLOBAL_ALPHA)
 }
 
-fn context_style_color<'s>(
+fn context_style_paint<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     slot: &'static str,
-) -> [f32; 4] {
-    let mut color = super::style_state::context_style_channels(scope, context, slot);
-    color[3] *= context_global_alpha(scope, context) as f32;
-    color
+) -> super::style_state::CanvasPaint {
+    let context = moli_webapi_declare::web_api_object_target(scope, context)
+        .expect("validated Canvas paint receiver");
+    let alpha = context_global_alpha(scope, context) as f32;
+    super::style_state::context_paint(scope, context, slot, alpha)
 }
 
 fn context_stroke<'s>(
@@ -1423,7 +1417,7 @@ fn rasterize_canvas_fragment<'s>(
     context: v8::Local<'s, v8::Object>,
     canvas: v8::Local<'s, v8::Object>,
     fragment: PaintFragment,
-    color: [f32; 4],
+    paint: super::style_state::CanvasPaint,
 ) {
     super::clipping::draw_with_clip(scope, context, canvas, true, |image, clip| {
         let width = image.pixels.width();
@@ -1442,7 +1436,12 @@ fn rasterize_canvas_fragment<'s>(
         {
             image
                 .pixels
-                .composite_solid_with_clip(&raster.rgba, color, clip)
+                .composite_source(
+                    &raster.rgba,
+                    clip,
+                    moli_canvas::CompositeOperation::SourceOver,
+                    &paint,
+                )
                 .expect("validated raster and clipping dimensions");
         }
         Ok(())
@@ -1512,14 +1511,14 @@ fn draw_canvas_context_text<'s>(
     text: &str,
     x: f64,
     y: f64,
-    style: &'static str,
+    slot: &'static str,
 ) {
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let font = moli_css_parse::absolute_font_size_px(&font)
         .map(moli_canvas::BitmapFont::from_size_px)
         .unwrap_or_default();
-    let color = context_style_color(scope, context, style);
+    let color = context_style_paint(scope, context, slot);
     let baseline = context_string_slot(scope, context, CANVAS_CONTEXT_TEXT_BASELINE_SLOT)
         .as_deref()
         .and_then(TextBaseline::parse)
@@ -1544,7 +1543,12 @@ fn draw_canvas_context_text<'s>(
         );
         image
             .pixels
-            .composite_solid_with_clip(&coverage, color, clip)
+            .composite_source(
+                &coverage,
+                clip,
+                moli_canvas::CompositeOperation::SourceOver,
+                &color,
+            )
             .expect("validated text and clipping dimensions");
         Ok(())
     });
@@ -1627,100 +1631,6 @@ pub(crate) fn canvas_context_get_line_dash_callback<'s>(
         .filter_map(|index| line_dash.get_index(scope, index))
         .collect::<Vec<_>>();
     rv.set(v8::Array::new_with_elements(scope, &values).into());
-}
-
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "CanvasRenderingContext2D.createConicGradient")]
-struct ConicGradientArgs {
-    #[webidl(required, converter = "double")]
-    _angle: f64,
-    #[webidl(required, converter = "double")]
-    _x: f64,
-    #[webidl(required, converter = "double")]
-    _y: f64,
-}
-
-pub(crate) fn canvas_context_create_conic_gradient_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if webidl::parse_args::<ConicGradientArgs>(scope, &args).is_none() {
-        return;
-    }
-    let gradient = create_canvas_gradient(scope, instance.target());
-    rv.set(gradient.into());
-}
-
-pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if webidl::parse_args::<CanvasContextLinearGradientArgs>(scope, &args).is_none() {
-        return;
-    }
-
-    let gradient = create_canvas_gradient(scope, instance.target());
-    rv.set(gradient.into());
-}
-
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "CanvasRenderingContext2D.createRadialGradient")]
-struct CanvasContextRadialGradientArgs {
-    #[webidl(required, converter = "double")]
-    _x0: f64,
-    #[webidl(required, converter = "double")]
-    _y0: f64,
-    #[webidl(required, converter = "double")]
-    r0: f64,
-    #[webidl(required, converter = "double")]
-    _x1: f64,
-    #[webidl(required, converter = "double")]
-    _y1: f64,
-    #[webidl(required, converter = "double")]
-    r1: f64,
-}
-
-/// `createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1)`.
-///
-/// The arguments are restricted `double`s, so WebIDL rejects non-finite values
-/// with a TypeError before the IndexSizeError check for negative radii.
-pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(CanvasContextRadialGradientArgs { r0, r1, .. }) = webidl::parse_args(scope, &args)
-    else {
-        return;
-    };
-    if r0 < 0.0 || r1 < 0.0 {
-        webidl::throw_dom_exception(
-            scope,
-            "IndexSizeError",
-            &format!(
-                "The {} provided is less than 0.",
-                if r0 < 0.0 { "r0" } else { "r1" }
-            ),
-        );
-        return;
-    }
-    let gradient = create_canvas_gradient(scope, instance.target());
-    rv.set(gradient.into());
-}
-
-fn create_canvas_gradient<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    let relevant_context = canvas_context_relevant_context(scope, context)
-        .unwrap_or_else(|| scope.get_current_context());
-    let scope = &mut v8::ContextScope::new(scope, relevant_context);
-    moli_webapi::canvas_gradient::build(scope)
 }
 
 pub(crate) fn canvas_context_measure_text_callback<'s>(
