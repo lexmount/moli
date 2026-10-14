@@ -6,6 +6,7 @@ mod length;
 mod markers;
 mod matrix;
 mod path;
+mod stroke;
 mod timing;
 mod transform;
 
@@ -34,6 +35,7 @@ pub use path::{
     SvgPath, SvgPathCommand, SvgPathSegment, parse_path_data, parse_path_segments,
     svg_path_from_commands,
 };
+pub use stroke::{StrokeQueryLimitExceeded, is_point_in_stroke_path};
 pub use svgtypes::{Align as SvgAlign, AngleUnit as SvgAngleUnit, AspectRatio as SvgAspectRatio};
 pub use timing::{
     SvgAnimationEvent, SvgAnimationEventKind, SvgAnimationEvents, SvgAnimationInstanceTimes,
