@@ -106,6 +106,7 @@ pub(super) fn metadata(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDecode
         RasterImageFormat::WebP,
         demux.dimensions(),
         demux.exif(),
+        crate::RasterColorPrecision::Unorm8,
     ))
 }
 

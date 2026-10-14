@@ -6,8 +6,10 @@ use image::{
 };
 
 use crate::{
-    JpegDecodeError, MAX_DECODED_RGBA_BYTES, MAX_ENCODED_IMAGE_BYTES, PngDecodeError, RgbaImage,
-    RgbaImageError, decode_jpeg, decode_png, jpeg::jpeg_metadata, png::png_metadata,
+    ColorManagedRasterImage, JpegDecodeError, MAX_DECODED_RGBA_BYTES, MAX_ENCODED_IMAGE_BYTES,
+    PngDecodeError, RasterColorPrecision, RgbaImage, RgbaImageError,
+    jpeg::{decode_jpeg_colors, jpeg_metadata},
+    png::{decode_png_colors, png_metadata},
 };
 
 /// Static raster formats admitted by the HTML image pipeline.
@@ -62,6 +64,7 @@ pub struct RasterImageMetadata {
     pub height: u32,
     /// Presentation size from EXIF before applying the selected source density.
     pub preferred_density_corrected_dimensions: Option<(u32, u32)>,
+    pub color_precision: RasterColorPrecision,
 }
 
 impl RasterImageMetadata {
@@ -69,6 +72,7 @@ impl RasterImageMetadata {
         format: RasterImageFormat,
         (width, height): (u32, u32),
         exif: Option<&[u8]>,
+        color_precision: RasterColorPrecision,
     ) -> Self {
         let preferred_density_corrected_dimensions = exif.and_then(|exif| {
             crate::exif::preferred_density_corrected_dimensions(exif, width, height)
@@ -78,6 +82,7 @@ impl RasterImageMetadata {
             width,
             height,
             preferred_density_corrected_dimensions,
+            color_precision,
         }
     }
 
@@ -86,17 +91,26 @@ impl RasterImageMetadata {
             .unwrap_or((self.width, self.height))
     }
 
-    /// Returns the validated RGBA8 allocation required by this image.
+    /// Retained layout pixels plus any high precision Canvas colors.
     pub fn decoded_byte_len(self) -> usize {
-        crate::rgba::checked_rgba_len(self.width, self.height)
-            .expect("raster metadata is validated before construction")
+        let rgba = crate::rgba::checked_rgba_len(self.width, self.height)
+            .expect("raster metadata is validated before construction");
+        rgba / 4 * self.color_precision.retained_bytes_per_pixel()
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecodedRasterImage {
     pub metadata: RasterImageMetadata,
     pub image: RgbaImage,
+    pub color_managed: Option<ColorManagedRasterImage>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum ColorProfileConversion {
+    #[default]
+    Apply,
+    Ignore,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +148,8 @@ pub enum RasterDecodeError {
     },
     #[error(transparent)]
     InvalidOutput(#[from] RgbaImageError),
+    #[error(transparent)]
+    Color(#[from] crate::ColorDecodeError),
 }
 
 pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDecodeError> {
@@ -150,10 +166,19 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
         }
         RasterImageFormat::Gif | RasterImageFormat::Bmp | RasterImageFormat::Ico => {
             let decoder = image_decoder(bytes, admitted).map_err(RasterDecodeError::Metadata)?;
-            RasterImageMetadata::from_codec(admitted, decoder.dimensions(), None)
+            RasterImageMetadata::from_codec(admitted, decoder.dimensions(), None, RasterColorPrecision::Unorm8)
         }
     };
     crate::rgba::checked_rgba_len(metadata.width, metadata.height)?;
+    if metadata.decoded_byte_len() > crate::budget::MAX_DECODED_COLOR_BYTES {
+        return Err(RgbaImageError::BufferBudgetExceeded {
+            width: metadata.width,
+            height: metadata.height,
+            required: metadata.decoded_byte_len(),
+            max: crate::budget::MAX_DECODED_COLOR_BYTES,
+        }
+        .into());
+    }
     Ok(metadata)
 }
 
@@ -172,6 +197,13 @@ pub fn decode_raster_image(bytes: &[u8]) -> Result<DecodedRasterImage, RasterDec
     decode_raster_image_with_metadata(bytes, metadata)
 }
 
+pub fn decode_raster_image_with_color_conversion(
+    bytes: &[u8],
+    conversion: ColorProfileConversion,
+) -> Result<DecodedRasterImage, RasterDecodeError> {
+    decode_raster(bytes, probe_raster_image(bytes)?, conversion)
+}
+
 /// Decodes pixels after a caller has already probed the same immutable byte
 /// buffer. This lets resource owners reserve aggregate decoded-byte budget
 /// before allocating RGBA without parsing metadata a second time.
@@ -179,20 +211,41 @@ pub fn decode_raster_image_with_metadata(
     bytes: &[u8],
     metadata: RasterImageMetadata,
 ) -> Result<DecodedRasterImage, RasterDecodeError> {
+    decode_raster(bytes, metadata, ColorProfileConversion::Apply)
+}
+
+fn decode_raster(
+    bytes: &[u8],
+    metadata: RasterImageMetadata,
+    conversion: ColorProfileConversion,
+) -> Result<DecodedRasterImage, RasterDecodeError> {
     check_encoded_budget(bytes)?;
-    let image = match metadata.format {
-        RasterImageFormat::Png => decode_png(bytes)?,
-        RasterImageFormat::Jpeg => decode_jpeg(bytes)?,
+    let convert_profile = matches!(conversion, ColorProfileConversion::Apply);
+    let (image, color_managed) = match metadata.format {
+        RasterImageFormat::Png => decode_png_colors(bytes, convert_profile)?,
+        RasterImageFormat::Jpeg => decode_jpeg_colors(bytes, convert_profile)?,
         RasterImageFormat::WebP => {
-            crate::webp::decode(bytes, metadata, (metadata.width, metadata.height))?
-                .expect("full WebP canvas needs no fallback")
+            (
+                crate::webp::decode(bytes, metadata, (metadata.width, metadata.height))?
+                    .expect("full WebP canvas needs no fallback"),
+                None,
+            )
         }
-        RasterImageFormat::Ico if let Some(icon) = crate::ico::png_icon(bytes)? => icon.decode()?,
+        RasterImageFormat::Ico if let Some(icon) = crate::ico::png_icon(bytes)? => icon.decode(convert_profile)?,
         format @ (RasterImageFormat::Gif | RasterImageFormat::Bmp | RasterImageFormat::Ico) => {
+            let profile = None;
             let decoded = decode_with_image(bytes, format)
                 .map_err(|source| RasterDecodeError::Image { format, source })?;
             let rgba = decoded.into_rgba8();
-            RgbaImage::try_new(rgba.width(), rgba.height(), rgba.into_raw())?
+            crate::color::RawColorImage {
+                width: rgba.width(),
+                height: rgba.height(),
+                samples: crate::color::ColorSamples::U8(rgba.into_raw()),
+                layout: moxcms::Layout::Rgba,
+                profile,
+                cmyk: false,
+            }
+            .finish(convert_profile)?
         }
     };
     if (image.width, image.height) != (metadata.width, metadata.height) {
@@ -203,7 +256,11 @@ pub fn decode_raster_image_with_metadata(
             actual_height: image.height,
         });
     }
-    Ok(DecodedRasterImage { metadata, image })
+    Ok(DecodedRasterImage {
+        metadata,
+        image,
+        color_managed,
+    })
 }
 
 pub(super) fn check_encoded_budget(bytes: &[u8]) -> Result<(), RasterDecodeError> {
@@ -335,6 +392,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 preferred_density_corrected_dimensions: None,
+                color_precision: RasterColorPrecision::Unorm8,
             }
         );
         assert_eq!(raster_image_dimensions(&encoded.bytes).unwrap(), (2, 2));
@@ -426,6 +484,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 preferred_density_corrected_dimensions: None,
+                color_precision: RasterColorPrecision::Unorm8,
             }
         );
         assert_eq!(metadata.decoded_byte_len(), 16);
@@ -501,6 +560,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 preferred_density_corrected_dimensions: None,
+                color_precision: RasterColorPrecision::Unorm8,
             }
         );
         let decoded_jpeg = decode_raster_image(&jpeg.bytes).unwrap();
@@ -517,6 +577,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 preferred_density_corrected_dimensions: None,
+                color_precision: RasterColorPrecision::Unorm8,
             }
         );
         let decoded_gif = decode_raster_image(gif).unwrap();
@@ -530,6 +591,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 preferred_density_corrected_dimensions: None,
+                color_precision: RasterColorPrecision::Unorm8,
             }
         );
         assert_eq!(decode_raster_image(&webp).unwrap().image, sample());

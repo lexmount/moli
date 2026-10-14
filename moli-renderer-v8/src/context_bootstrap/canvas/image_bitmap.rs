@@ -1,13 +1,10 @@
 use super::image_source::CanvasImageSource;
 use super::pixels::CanvasImage;
-use crate::native_bridge::CanvasImageSize;
 use super::*;
 use crate::context_bootstrap::image_data::{ImageDataColorSpace, ImageDataPixelFormat};
 use crate::context_bootstrap::new_dom_exception_value;
-use crate::util::{
-    context_host_ptr_from_global_bridge,
-    get_private_value, set_private_value,
-};
+use crate::native_bridge::CanvasImageSize;
+use crate::util::{context_host_ptr_from_global_bridge, get_private_value, set_private_value};
 use crate::web_api_interfaces;
 
 mod options;
@@ -24,8 +21,9 @@ pub(crate) enum BitmapRejection {
 }
 
 pub(super) use moli_webapi::image_bitmap::{
-    IMAGE_BITMAP_WIDTH_SLOT, IMAGE_BITMAP_HEIGHT_SLOT, IMAGE_BITMAP_PIXELS_SLOT,
-    IMAGE_BITMAP_PREMULTIPLIED_SLOT, IMAGE_BITMAP_ORIGIN_CLEAN_SLOT, IMAGE_BITMAP_COLOR_SPACE_SLOT, IMAGE_BITMAP_PIXEL_FORMAT_SLOT, build_image_bitmap_object, detach_image_bitmap,
+    IMAGE_BITMAP_COLOR_SPACE_SLOT, IMAGE_BITMAP_HEIGHT_SLOT, IMAGE_BITMAP_ORIGIN_CLEAN_SLOT,
+    IMAGE_BITMAP_PIXEL_FORMAT_SLOT, IMAGE_BITMAP_PIXELS_SLOT, IMAGE_BITMAP_PREMULTIPLIED_SLOT,
+    IMAGE_BITMAP_WIDTH_SLOT, build_image_bitmap_object, detach_image_bitmap,
     install_image_bitmap_template_bindings,
 };
 
@@ -121,39 +119,69 @@ pub(crate) fn create_image_bitmap_callback<'s>(
         BitmapInput::Pixels(image) => {
             producer.send(parameters.apply(image));
         }
-        BitmapInput::Blob(bytes) => {
-            if bytes.is_empty() || bytes.len() > moli_image::MAX_ENCODED_IMAGE_BYTES {
+        BitmapInput::Blob(data) => {
+            if data.is_empty() || data.len() > moli_image::MAX_ENCODED_IMAGE_BYTES {
                 producer.send(Err(BitmapRejection::InvalidState));
                 return;
             }
-            let decode = move || {
-                let result = moli_image::decode_raster_image(&bytes)
-                    .map_err(|_| BitmapRejection::InvalidState)
-                    .and_then(|decoded| {
-                        CanvasImage::rgba8(
-                            decoded.image.width,
-                            decoded.image.height,
-                            decoded.image.rgba,
-                        )
-                        .ok_or(BitmapRejection::InvalidState)
-                    })
-                    .and_then(|image| parameters.apply(image));
-                producer.send(result);
-            };
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-                    let _permit = DECODERS
-                        .acquire()
-                        .await
-                        .expect("bitmap decoder pool remains open");
-                    let _ = tokio::task::spawn_blocking(decode).await;
+                    producer.send(decode_blob(data, parameters).await);
                 });
             } else {
-                std::thread::spawn(decode);
+                data.read_all(Box::new(move |result| {
+                    std::thread::spawn(move || {
+                        producer.send(
+                            result
+                                .map_err(|_| BitmapRejection::InvalidState)
+                                .and_then(|bytes| decode_bitmap_bytes(&bytes, parameters)),
+                        );
+                    });
+                }));
             }
         }
     }
+}
+
+async fn decode_blob(
+    blob: moli_file_api::BlobData,
+    parameters: BitmapParameters,
+) -> Result<BitmapTaskResult, BitmapRejection> {
+    // Limit both the number of outstanding reads and the memory held by decoders.
+    static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let _permit = DECODERS
+        .acquire()
+        .await
+        .map_err(|_| BitmapRejection::InvalidState)?;
+    let bytes = if let Some(bytes) = blob.memory_bytes() {
+        bytes
+    } else {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        blob.read_all(Box::new(move |result| {
+            let _ = send.send(result);
+        }));
+        receive
+            .await
+            .map_err(|_| BitmapRejection::InvalidState)?
+            .map_err(|_| BitmapRejection::InvalidState)?
+            .into()
+    };
+    tokio::task::spawn_blocking(move || decode_bitmap_bytes(&bytes, parameters))
+        .await
+        .map_err(|_| BitmapRejection::InvalidState)?
+}
+
+fn decode_bitmap_bytes(
+    bytes: &[u8],
+    parameters: BitmapParameters,
+) -> Result<BitmapTaskResult, BitmapRejection> {
+    let decoded = moli_image::decode_raster_image_with_color_conversion(
+        bytes,
+        parameters.options.color_conversion(),
+    )
+    .map_err(|_| BitmapRejection::InvalidState)?;
+    let image = CanvasImage::from_decoded_raster(decoded).ok_or(BitmapRejection::InvalidState)?;
+    parameters.apply(image)
 }
 
 enum BitmapTaskProducer {
@@ -230,7 +258,7 @@ struct BitmapCropArgs<'s> {
 }
 
 enum BitmapInput {
-    Blob(Vec<u8>),
+    Blob(moli_file_api::BlobData),
     Pixels(CanvasImage),
 }
 
@@ -241,7 +269,7 @@ fn snapshot_bitmap_source<'s>(
 ) -> Option<BitmapInput> {
     let source = moli_webapi_declare::web_api_object_target(scope, source)?;
     if web_api_interfaces::Blob::is_instance(scope, source) {
-        return crate::blob::blob_bytes_from_object(scope, source).map(BitmapInput::Blob);
+        return crate::blob::blob_data_from_object(scope, source).map(BitmapInput::Blob);
     }
     let image = if web_api_interfaces::ImageData::is_instance(scope, source) {
         crate::context_bootstrap::image_data::image_data_pixel_snapshot(scope, source)?
@@ -254,7 +282,12 @@ fn snapshot_bitmap_source<'s>(
                 resize_height: parameters.options.resize_height,
             }
         };
-        super::image_source::image_source_image(scope, source, size)?
+        super::image_source::image_source_image_with_conversion(
+            scope,
+            source,
+            parameters.options.color_conversion(),
+            size,
+        )?
     };
     if image.pixels.width() == 0 || image.pixels.height() == 0 {
         return None;

@@ -152,6 +152,19 @@ pub(crate) struct ImageDecodedBytesPermit {
 }
 
 impl ImageDecodedBytesPermit {
+    /// Transfer the remainder to an independently retained pixel plane.
+    pub(super) fn split_off(&mut self, keep: usize) -> Self {
+        let remainder = self
+            .decoded_bytes
+            .checked_sub(keep)
+            .expect("reserved pixel bytes");
+        self.decoded_bytes = keep;
+        Self {
+            budget: self.budget.clone(),
+            decoded_bytes: remainder,
+        }
+    }
+
     /// Release the temporary decode surface after the final output is ready.
     pub(crate) fn shrink_to(&mut self, bytes: usize) {
         assert!(bytes <= self.decoded_bytes);

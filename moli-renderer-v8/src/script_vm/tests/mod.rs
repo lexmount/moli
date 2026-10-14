@@ -2364,6 +2364,7 @@ mod canvas_drawing_state;
 mod canvas_fill_rect;
 mod canvas_gradients;
 mod canvas_hdr_pixels;
+mod canvas_image_color;
 mod canvas_paths;
 mod canvas_transfer_to_image_bitmap;
 mod canvas_patterns;

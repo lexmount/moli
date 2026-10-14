@@ -32,12 +32,16 @@ impl PngIcon<'_> {
             RasterImageFormat::Ico,
             (metadata.width, metadata.height),
             None,
+            metadata.color_precision,
         ))
     }
 
-    pub(super) fn decode(&self) -> Result<crate::RgbaImage, IcoDecodeError> {
+    pub(super) fn decode(
+        &self,
+        convert_profile: bool,
+    ) -> Result<crate::color::DecodedColorPixels, IcoDecodeError> {
         self.metadata()?;
-        Ok(crate::decode_png(self.bytes)?)
+        Ok(crate::png::decode_png_colors(self.bytes, convert_profile)?)
     }
 }
 
