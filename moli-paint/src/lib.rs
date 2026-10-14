@@ -18,8 +18,9 @@ pub use error::PaintError;
 pub use moli_image::RgbaImage as RasterImage;
 pub use raster::raster_svg_scene;
 pub use raster::{
-    MAX_TRANSIENT_RASTER_BYTES, RasterBufferLayout, RasterPixelFormat, append_snapshot_to_scene,
-    raster_buffer_layout, raster_snapshot, raster_snapshot_into,
+    CanvasClip, MAX_TRANSIENT_RASTER_BYTES, RasterBufferLayout, RasterPixelFormat,
+    append_snapshot_to_scene, raster_buffer_layout, raster_canvas_clip_mask, raster_snapshot,
+    raster_snapshot_into,
 };
 #[cfg(feature = "molio")]
 pub use raster::{raster_damage_rows, raster_snapshot_rows_into};
