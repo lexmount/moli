@@ -21,7 +21,8 @@ pub use descriptor::{
 pub use geometry::{
     SvgFillRule, SvgGeometryBox, SvgGeometryElement, SvgGeometryPoint, SvgGeometrySegment,
     bounding_box_for_element, bounding_box_for_segments, bounding_box_for_transformed_element,
-    geometry_path, is_point_in_fill, is_point_in_fill_with_rule, path_contains, point_at_length,
+    geometry_path, is_point_in_fill, is_point_in_fill_with_rule, is_point_in_path_with_rule,
+    path_contains, point_at_length,
     segments_for_element,
 };
 pub use length::{
