@@ -47,13 +47,30 @@ pub(super) fn image_source_image<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
 ) -> Option<CanvasImage> {
+    image_source_image_with_conversion(scope, source, moli_image::ColorProfileConversion::Apply)
+}
+
+pub(super) fn image_source_image_with_conversion<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+    conversion: moli_image::ColorProfileConversion,
+) -> Option<CanvasImage> {
     let realm = scope.get_current_context();
-    image_source_image_with_density(scope, source, Some(realm)).map(|(image, _)| image)
+    snapshot_image_with_density(scope, source, conversion, Some(realm)).map(|(image, _)| image)
 }
 
 pub(super) fn image_source_image_with_density<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
+    realm: Option<v8::Local<'s, v8::Context>>,
+) -> Option<(CanvasImage, f64)> {
+    snapshot_image_with_density(scope, source, moli_image::ColorProfileConversion::Apply, realm)
+}
+
+fn snapshot_image_with_density<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+    conversion: moli_image::ColorProfileConversion,
     realm: Option<v8::Local<'s, v8::Context>>,
 ) -> Option<(CanvasImage, f64)> {
     if web_api_interfaces::VideoFrame::is_instance(scope, source) {
@@ -83,11 +100,18 @@ pub(super) fn image_source_image_with_density<'s>(
         }
         let host = unsafe { &*host };
         match host.raster_image_for_canvas(handle) {
-            Ok(Some((pixels, density))) => Some((
-                CanvasImage::rgba8(pixels.width, pixels.height, pixels.rgba.clone())?
-                    .with_origin_clean(host.image_resource_origin_clean(handle)?),
-                density,
-            )),
+            Ok(Some((pixels, density))) => {
+                let image = if let Some(managed) = pixels.color_managed {
+                    CanvasImage::from_color_managed(&managed, conversion)
+                } else {
+                    CanvasImage::rgba8(
+                        pixels.srgb.width,
+                        pixels.srgb.height,
+                        pixels.srgb.rgba.clone(),
+                    )
+                }?;
+                Some((image.with_origin_clean(host.image_resource_origin_clean(handle)?), density))
+            }
             Ok(None) => None,
             Err(_) => {
                 throw_dom_exception_value(
