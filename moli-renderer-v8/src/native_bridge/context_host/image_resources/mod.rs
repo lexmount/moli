@@ -45,7 +45,7 @@ pub(crate) struct ImageResponseDescriptor {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(super) decode_metadata: ImageDecodeMetadata,
-    pub(super) readable_from_request_origin: bool,
+    pub(crate) origin_clean: bool,
     pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
 }
 
@@ -71,7 +71,7 @@ impl ImageResponseDescriptor {
             width: metadata.width,
             height: metadata.height,
             decode_metadata: ImageDecodeMetadata::Raster(metadata),
-            readable_from_request_origin: false,
+            origin_clean: true,
             svg_base_url: None,
         }
     }
@@ -82,40 +82,22 @@ impl ImageResponseDescriptor {
             width,
             height,
             decode_metadata: ImageDecodeMetadata::Svg(metadata),
-            readable_from_request_origin: false,
+            origin_clean: true,
             svg_base_url: None,
         })
+    }
+
+    pub(crate) fn with_origin_clean(self, origin_clean: bool) -> Self {
+        Self {
+            origin_clean,
+            ..self
+        }
     }
 
     pub(crate) fn with_response_url(mut self, url: &url::Url) -> Self {
         if matches!(self.decode_metadata, ImageDecodeMetadata::Svg(_)) && !url.cannot_be_a_base() {
             self.svg_base_url = Some(std::sync::Arc::new(url.clone()));
         }
-        self
-    }
-
-    pub(crate) fn with_canvas_readback(
-        mut self,
-        request_url: &url::Url,
-        response: &crate::protocol_types::NavigationResponse,
-        readable: bool,
-    ) -> Self {
-        if request_url.scheme() == "file" {
-            self.readable_from_request_origin = readable
-                && response.final_url == *request_url
-                && response.redirect_chain.is_empty();
-            return self;
-        }
-        // Canvas readback for HTTP raster images requires first-party delivery. The whole response must remain in the request's origin,
-        // including delivery through redirects or a service worker.
-        let origin = request_url.origin();
-        self.readable_from_request_origin = readable
-            && matches!(request_url.scheme(), "http" | "https")
-            && response.final_url.origin() == origin
-            && response
-                .redirect_chain
-                .iter()
-                .all(|hop| hop.from_url.origin() == origin && hop.to_url.origin() == origin);
         self
     }
 }
@@ -305,10 +287,18 @@ impl super::PageScriptHost {
     pub(crate) fn canvas_image_pixels(
         &self,
         element: DomHandle,
-        origin: &moli_url::WebOrigin,
         size: CanvasImageSize,
-    ) -> Result<Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)>, state::CanvasImageReadError> {
-        self.image_resources.canvas_image_pixels(element, origin, size)
+    ) -> Result<Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64))>, state::CanvasImageReadError> {
+        let selected = crate::native_bridge::element::image_selected_request_key(self, element);
+        if self
+            .image_resources
+            .identity(element)
+            .is_some_and(|identity| Some(&identity.request_key) != selected.as_ref())
+        {
+            // The source attributes changed and their update is still queued.
+            return Ok(None);
+        }
+        self.image_resources.canvas_image_pixels(element, size)
     }
 
     pub(crate) fn css_image_paint_snapshot(&self) -> CssImagePaintSnapshot {
@@ -455,8 +445,21 @@ impl super::PageScriptHost {
             })
     }
 
-    pub(crate) fn has_ready_image_request(&self, request_key: &ImageRequestKey) -> bool {
-        self.image_resources.has_ready_request(request_key)
+    pub(crate) fn has_ready_image_request(
+        &self,
+        element: DomHandle,
+        request_key: &ImageRequestKey,
+    ) -> bool {
+        self.dom_host()
+            .owner_document_handle(element)
+            .is_some_and(|document| {
+                self.image_resources
+                    .has_ready_request(document, request_key)
+            })
+    }
+
+    pub(crate) fn image_resource_origin_clean(&self, element: DomHandle) -> Option<bool> {
+        self.image_resources.origin_clean(element)
     }
 
     pub(crate) fn image_resource_intrinsic_dimensions(

@@ -1,6 +1,5 @@
 use super::backing_store::{
-    attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_origin_clean,
-    canvas_like_pixels_copy,
+    attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_pixels_copy,
     reset_canvas_like_backing_store, transfer_canvas_bitmap,
 };
 use super::objects::build_offscreen_2d_context_object;
@@ -250,6 +249,18 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
     let Some(canvas) = web_api_object_target(scope, args.this()) else {
         return;
     };
+    if !super::backing_store::canvas_origin_clean(scope, canvas) {
+        if let Some(resolver) = v8::PromiseResolver::new(scope) {
+            let error = super::super::new_dom_exception_value(
+                scope,
+                "The canvas bitmap is not origin-clean",
+                "SecurityError",
+            );
+            let _ = resolver.reject(scope, error);
+            rv.set(resolver.get_promise(scope).into());
+        }
+        return;
+    }
     if matches!(
         canvas_like_dimensions(scope, canvas),
         Some((0, _)) | Some((_, 0))
@@ -266,16 +277,6 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
         return;
     };
     let promise = resolver.get_promise(scope);
-    if !canvas_like_origin_clean(scope, canvas) {
-        let error = crate::context_bootstrap::new_dom_exception_value(
-            scope,
-            "Canvas is not origin-clean.",
-            "SecurityError",
-        );
-        let _ = resolver.reject(scope, error);
-        rv.set(promise.into());
-        return;
-    }
     let canvas_context = canvas
         .get_creation_context(scope)
         .unwrap_or_else(|| scope.get_current_context());

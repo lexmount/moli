@@ -284,6 +284,7 @@ impl SharedScannedImagePreloadLoad {
         network_result: SharedNavigationResponseResult,
         encoded: Option<moli_parkable_image::ParkableImage>,
         response_is_decode_eligible: bool,
+        origin_clean: bool,
     ) {
         if self.try_outcome().is_some() {
             return;
@@ -312,14 +313,12 @@ impl SharedScannedImagePreloadLoad {
                     .ok()
                     .zip(encoded.as_ref())
                     .and_then(|(response, encoded)| {
-                        let request_url = url::Url::parse(self.request_key().url()).ok()?;
                         crate::network_host::image_response_descriptor_from_parkable(
-                            response, encoded,
+                            response,
+                            encoded,
+                            origin_clean,
                         )
-                        .map(|descriptor| {
-                            // Scanned preloads use the network directly.
-                            descriptor.with_canvas_readback(&request_url, response, true)
-                        })
+
                     })
             })
             .flatten();
@@ -427,9 +426,11 @@ impl SharedScannedImagePreloadLoad {
         }
         let outcome = state.outcome.insert(Arc::new(outcome));
         if let Some(resource) = &outcome.resource {
-            self.inner
-                .ready_by_request
-                .insert(self.inner.identity.request_key.clone(), resource);
+            self.inner.ready_by_request.insert(
+                self.inner.identity.document_handle,
+                self.inner.identity.request_key.clone(),
+                resource,
+            );
             // The shared decoded image can affect CSS paint before an
             // element claims this preload.
             self.inner.visual_generation.bump();
@@ -547,6 +548,7 @@ mod tests {
             Arc::new(Err("network failed".to_owned())),
             None,
             false,
+            false,
         );
         let outcome = claimed
             .try_outcome()
@@ -612,6 +614,7 @@ mod tests {
             RendererResourceTaskRunner::for_test(),
             Arc::new(Ok(response)),
             Some(encoded),
+            true,
             true,
         );
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), load.wait_outcome())
@@ -685,6 +688,7 @@ mod tests {
             Arc::new(Ok(response)),
             Some(encoded),
             false,
+            true,
         );
         let outcome = load
             .try_outcome()

@@ -47,7 +47,7 @@ mod backing_store;
 pub(crate) use backing_store::CanvasPixels;
 #[cfg(test)]
 pub(crate) use backing_store::taint_canvas_for_capture_test;
-pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
+pub(super) use backing_store::{canvas_like_dimensions, canvas_origin_clean};
 pub(super) mod pixels;
 mod settings;
 pub(crate) use settings::{Canvas2dSettings, parse_canvas_2d_settings};
@@ -63,6 +63,8 @@ pub(crate) use blob_serialization::{
 mod clipping;
 mod gradient;
 pub(crate) use gradient::install_canvas_gradient_bindings;
+mod pattern;
+pub(crate) use pattern::install_canvas_pattern_bindings;
 mod constructors;
 mod context2d;
 mod drawing_state;
