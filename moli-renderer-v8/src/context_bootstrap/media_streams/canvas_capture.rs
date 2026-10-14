@@ -4,7 +4,7 @@ use base64::Engine as _;
 
 use super::*;
 use crate::context_bootstrap::canvas::{
-    CanvasPixels, canvas_like_dimensions, canvas_like_origin_clean,
+    CanvasPixels, canvas_like_dimensions, canvas_origin_clean,
 };
 use crate::native_bridge::node_relevant_context;
 
@@ -84,7 +84,7 @@ pub(in crate::context_bootstrap) fn capture_stream<'s>(
         return;
     }
     let canvas = args.this();
-    if !canvas_like_origin_clean(scope, canvas) {
+    if !canvas_origin_clean(scope, canvas) {
         webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
         return;
     }
@@ -424,7 +424,7 @@ pub(crate) fn note_canvas_write<'s>(
     let Some(observers) = registry.borrow().tracks.get(&id).cloned() else {
         return;
     };
-    let clean = canvas_like_origin_clean(scope, canvas);
+    let clean = canvas_origin_clean(scope, canvas);
     let time = now();
     let mut frame = None;
     for observer in observers {
@@ -488,5 +488,5 @@ pub(super) fn clean_track_source<'s>(
     track: v8::Local<'s, v8::Object>,
 ) -> bool {
     let source = track_source(scope, track);
-    canvas(scope, source).is_some_and(|canvas| canvas_like_origin_clean(scope, canvas))
+    canvas(scope, source).is_some_and(|canvas| canvas_origin_clean(scope, canvas))
 }

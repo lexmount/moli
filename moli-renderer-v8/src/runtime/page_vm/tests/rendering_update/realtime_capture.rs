@@ -110,6 +110,7 @@ fn paused_screencast_repaints_after_a_scanned_preload_decodes() {
             Arc::new(Ok(response)),
             Some(encoded),
             true,
+            true,
         );
         tokio::time::timeout(Duration::from_secs(3), preload.wait_outcome())
             .await

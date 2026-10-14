@@ -877,6 +877,21 @@ impl ScriptVm {
                             let encoded = parkable_image
                                 .as_ref()
                                 .expect("an accepted image response must be parkable");
+                            let origin_clean = if pending.info.url.scheme() == "file" {
+                                metadata.response_type.is_readable()
+                                    && (pending.request_origin.same_origin_url(&pending.info.url)
+                                        || pending.load.request_client().web_security_disabled())
+                                    && observable_response.final_url == pending.info.url
+                                    && observable_response.redirect_chain.is_empty()
+                            } else {
+                                crate::network_host::image_response_origin_clean(
+                                    &observable_response,
+                                    &pending.request_origin,
+                                    pending.request_mode,
+                                    pending.credentials_mode,
+                                    response_filter.as_ref(),
+                                )
+                            };
                             apply_image_subresource_terminal(
                                 scope,
                                 &context_host,
@@ -887,10 +902,7 @@ impl ScriptVm {
                                 ImageSubresourceTerminal::Response {
                                     response: &observable_response,
                                     encoded,
-                                    readable: metadata.response_type.is_readable()
-                                        && (pending.request_origin.same_origin_url(&pending.info.url)
-                                            || (pending.info.url.scheme() == "file"
-                                                && pending.load.request_client().web_security_disabled())),
+                                    origin_clean,
                                 },
                             )
                         }
@@ -966,14 +978,12 @@ impl ScriptVm {
                                     if let Some(identity) = identity {
                                         let descriptor = crate::network_host::image_response_descriptor_from_parkable(
                                             &observable_response, encoded,
-                                        ).map(|descriptor| {
-                                            descriptor.with_canvas_readback(
-                                                &pending.info.url,
-                                                &observable_response,
-                                                metadata.response_type.is_readable()
-                                                    && pending.request_origin.same_origin_url(&pending.info.url),
-                                            )
-                                        });
+                                            crate::network_host::image_response_origin_clean(
+                                                &observable_response, &pending.request_origin,
+                                                pending.request_mode, pending.credentials_mode,
+                                                response_filter.as_ref(),
+                                            ),
+                                        );
                                         let _ = context_host
                                             .borrow_mut()
                                             .complete_stylesheet_css_image_response(
