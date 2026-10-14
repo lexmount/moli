@@ -1,5 +1,45 @@
 use super::*;
 
+#[test]
+fn canvas_fill_hit_testing_preserves_geometry_and_webidl_order_across_realms() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-hit-testing.test/");
+    vm.eval("document.body.innerHTML='<iframe id=other></iframe>'")
+        .unwrap();
+    vm.eval(&format!(
+        "const canvasHitProbe={};const canvasHitRealms=[globalThis,document.getElementById('other').contentWindow];\
+         globalThis.canvasHitChecks=[];\
+         for(let owner=0;owner<2;owner++)for(let callee=0;callee<2;callee++)for(const kind of ['element','offscreen'])\
+         canvasHitChecks.push(...canvasHitProbe(canvasHitRealms[owner],canvasHitRealms[callee],kind,owner+'-'+callee+'-'+kind));",
+        include_str!("canvas_hit_testing.js"),
+    )).unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(canvasHitChecks.filter(row=>!row.passed))")
+            .unwrap(),
+        "[]"
+    );
+    assert_eq!(vm.eval("canvasHitChecks.length").unwrap(), "568");
+}
+
+#[test]
+fn canvas_fill_hit_testing_accepts_real_context_and_path_arguments() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-hit-proxy.test/");
+    vm.eval("globalThis.hitContext=new OffscreenCanvas(1,1).getContext('2d');globalThis.hitPath=new Path2D();hitPath.rect(10,10,20,20);").unwrap();
+    assert_eq!(vm.eval(r#"(() => {
+        const hit=OffscreenCanvasRenderingContext2D.prototype.isPointInPath;
+        if(!hit.call(hitContext,hitPath,15,15))return false;
+        let conversions=0,traps=0;
+        const coordinate={valueOf(){conversions++;return 15;}};
+        for(const [receiver,path] of [
+            [new Proxy(hitContext,{get(){traps++;throw Error('trap');}}),hitPath],
+            [hitContext,new Proxy(hitPath,{get(){traps++;throw Error('trap');}})]]) {
+            let rejected=false;
+            try{hit.call(receiver,path,coordinate,15,'nonzero');}catch(error){rejected=error instanceof TypeError;}
+            if(!rejected)return false;
+        }
+        return conversions===0&&traps===0;
+    })()"#).unwrap(), "true");
+}
+
 pub(super) fn canvas_pixels(script: &str, points: &[(u32, u32)], expected: &[u8]) {
     for kind in ["html", "offscreen"] {
         let mut vm = new_storage_test_vm("https://canvas-paths.test/");

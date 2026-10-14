@@ -455,6 +455,18 @@ impl Canvas2dPathState {
         })
     }
 
+    /// Builds an owned `PaintPath` with conservative local bounds.
+    pub(super) fn paint_path(&self) -> PaintPath {
+        PaintPath {
+            elements: self.elements.clone(),
+            bounds: path_bounds(&self.elements),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.elements.is_empty()
+    }
+
     pub(super) fn contains_point(
         &self,
         x: f64,
@@ -484,18 +496,6 @@ impl Canvas2dPathState {
             moli_svg::SvgGeometryPoint::new(x, y),
             fill_rule,
         )
-    }
-
-    /// Builds an owned `PaintPath` with conservative local bounds.
-    pub(super) fn paint_path(&self) -> PaintPath {
-        PaintPath {
-            elements: self.elements.clone(),
-            bounds: path_bounds(&self.elements),
-        }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.elements.is_empty()
     }
 }
 

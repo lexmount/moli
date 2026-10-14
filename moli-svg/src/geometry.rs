@@ -225,7 +225,8 @@ pub fn is_point_in_fill_with_rule(
     geometry_path(element).is_some_and(|path| is_point_in_path_with_rule(&path, point, fill_rule))
 }
 
-/// Account for implicit subpath closure without mutating the caller's path.
+/// Shared SVG and Canvas fill containment, including boundaries and implicit
+/// subpath closure. The caller's path is never modified.
 pub fn is_point_in_path_with_rule(
     path: &BezPath,
     point: SvgGeometryPoint,
