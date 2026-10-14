@@ -97,6 +97,7 @@ pub(crate) use blob_serialization::{
     CanvasBlobCompletion, CanvasBlobEncodeJob, CanvasBlobFile, CanvasBlobPromise, CanvasBlobTask,
     CanvasBlobTaskEffect, canvas_to_blob_callback,
 };
+mod clipping;
 mod context2d;
 mod drawing_state;
 mod helpers;
@@ -115,7 +116,6 @@ pub(crate) use backing_store::{
     attach_canvas_like_context_object, canvas_context_owner_getter, canvas_like_to_data_url,
     reset_html_canvas_backing_store_for_dimension_assignment,
 };
-pub(crate) use context2d::canvas_context_clip_callback;
 pub(crate) use context2d::{
     canvas_context_arc_callback, canvas_context_arc_to_callback,
     canvas_context_begin_path_callback, canvas_context_bezier_curve_to_callback,
@@ -138,7 +138,6 @@ pub(crate) use context2d::{
     canvas_context_line_width_getter_callback, canvas_context_line_width_setter_callback,
     canvas_context_measure_text_callback, canvas_context_miter_limit_getter_callback,
     canvas_context_miter_limit_setter_callback, canvas_context_move_to_callback,
-    canvas_context_noop_callback,
     canvas_context_quadratic_curve_to_callback, canvas_context_rect_callback,
     canvas_context_reset_transform_callback, canvas_context_rotate_callback,
     canvas_context_scale_callback, canvas_context_set_line_dash_callback,

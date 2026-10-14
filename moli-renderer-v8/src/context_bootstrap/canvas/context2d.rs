@@ -1,6 +1,7 @@
 use moli_webapi::canvas_context_values::ImageSmoothingQuality;
 
-use super::backing_store::{canvas_owner_from_context, with_canvas_image_mut};
+use super::backing_store::canvas_owner_from_context;
+
 use super::state::canvas_path_state;
 use super::*;
 use crate::util::{get_private_value, set_private_value};
@@ -25,7 +26,7 @@ pub(super) fn reset_canvas_context_state<'s>(
 ) {
     super::helpers::init_canvas_like_context_object(scope, context);
     super::drawing_state::clear_canvas_drawing_stack(scope, context);
-    super::state::reset_canvas_state(scope, context);
+    super::state::reset_canvas_native_state(scope, context);
 }
 
 macro_rules! canvas_rect_declaration {
@@ -637,7 +638,7 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
         transform,
     };
     let color = context_fill_color(scope, context);
-    rasterize_canvas_fragment(scope, canvas, fragment, color);
+    rasterize_canvas_fragment(scope, context, canvas, fragment, color);
 }
 
 fn canvas_context_clear_rect_callback<'s>(
@@ -646,7 +647,7 @@ fn canvas_context_clear_rect_callback<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated clearRect binding validates the receiver");
+        .expect("generated clearRect receiver");
     let Some(parsed) = webidl::parse_args::<CanvasContextClearRectArgs>(scope, &args) else {
         return;
     };
@@ -664,8 +665,13 @@ fn canvas_context_clear_rect_callback<'s>(
     let Some(canvas) = canvas_owner_from_context(scope, context) else {
         return;
     };
-    let _ = with_canvas_image_mut(scope, canvas, true, |image| {
-        image.pixels.clear_transformed_rect(corners);
+    let opaque = !super::settings::Canvas2dSettings::for_context(scope, context).alpha;
+    super::clipping::draw_with_clip(scope, context, canvas, true, |image, clip| {
+        image
+            .pixels
+            .clear_transformed_rect(corners, clip, opaque)
+            .expect("validated clipping dimensions");
+        Ok(())
     });
 }
 
@@ -1004,35 +1010,6 @@ pub(crate) fn canvas_context_reset_transform_callback<'s>(
     with_path_state(&path_state, |state| state.reset_transform());
 }
 
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "CanvasRenderingContext2D.clip")]
-struct CanvasClipRuleArgs {
-    #[webidl(name = "fillRule", converter = "enum", default = CanvasFillRule::NonZero)]
-    _rule: CanvasFillRule,
-}
-
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "CanvasRenderingContext2D.clip")]
-struct CanvasClipPathArgs<'s> {
-    #[webidl(name = "path", required, interface = web_api_interfaces::Path2D)]
-    _path: v8::Local<'s, v8::Object>,
-    #[webidl(name = "fillRule", converter = "enum", default = CanvasFillRule::NonZero)]
-    _rule: CanvasFillRule,
-}
-
-pub(crate) fn canvas_context_clip_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    // Even before the backend applies a clip, argument conversion can run script.
-    if args.length() >= 2 || path_2d_object(scope, args.get(0)).is_some() {
-        let _ = webidl::parse_args::<CanvasClipPathArgs>(scope, &args);
-    } else {
-        let _ = webidl::parse_args::<CanvasClipRuleArgs>(scope, &args);
-    }
-}
-
 pub(crate) fn canvas_context_fill_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1072,7 +1049,7 @@ pub(crate) fn canvas_context_fill_callback<'s>(
     });
     if let Some(fragment) = fragment {
         let color = context_fill_color(scope, context);
-        rasterize_canvas_fragment(scope, canvas, fragment, color);
+        rasterize_canvas_fragment(scope, context, canvas, fragment, color);
     }
     rv.set_undefined();
 }
@@ -1120,7 +1097,7 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
     });
     if let Some(fragment) = fragment {
         let color = context_style_color(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
-        rasterize_canvas_fragment(scope, canvas, fragment, color);
+        rasterize_canvas_fragment(scope, context, canvas, fragment, color);
     }
     rv.set_undefined();
 }
@@ -1173,7 +1150,13 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
     };
     let stroke = context_stroke(scope, context, path, transform);
     let color = context_style_color(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT);
-    rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke), color);
+    rasterize_canvas_fragment(
+        scope,
+        args.this(),
+        canvas,
+        PaintFragment::Stroke(stroke),
+        color,
+    );
 }
 
 pub(crate) fn canvas_context_line_width_getter_callback<'s>(
@@ -1501,15 +1484,16 @@ fn context_line_dash<'s>(
 
 fn rasterize_canvas_fragment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     canvas: v8::Local<'s, v8::Object>,
     fragment: PaintFragment,
     color: [f32; 4],
 ) {
-    let _ = with_canvas_image_mut(scope, canvas, true, |image| {
+    super::clipping::draw_with_clip(scope, context, canvas, true, |image, clip| {
         let width = image.pixels.width();
         let height = image.pixels.height();
         if width == 0 || height == 0 {
-            return;
+            return Ok(());
         }
         let mut snapshot = PaintSnapshot::new(
             PaintViewport::new(width, height, 1.0),
@@ -1520,8 +1504,12 @@ fn rasterize_canvas_fragment<'s>(
             && raster.width == width
             && raster.height == height
         {
-            let _ = image.pixels.composite_solid(&raster.rgba, color);
+            image
+                .pixels
+                .composite_solid_with_clip(&raster.rgba, color, clip)
+                .expect("validated raster and clipping dimensions");
         }
+        Ok(())
     });
 }
 
@@ -1595,11 +1583,11 @@ fn draw_canvas_context_text<'s>(
         .as_deref()
         .and_then(TextBaseline::parse)
         .unwrap_or_default();
-    let _ = with_canvas_image_mut(scope, canvas, true, |image| {
+    super::clipping::draw_with_clip(scope, context, canvas, true, |image, clip| {
         let width = image.pixels.width();
         let height = image.pixels.height();
         let Some(length) = moli_canvas::byte_len(width, height) else {
-            return;
+            return Ok(());
         };
         let mut coverage = vec![0; length];
         draw_text_with_baseline(
@@ -1613,15 +1601,12 @@ fn draw_canvas_context_text<'s>(
             baseline,
             [1.0; 4],
         );
-        let _ = image.pixels.composite_solid(&coverage, color);
+        image
+            .pixels
+            .composite_solid_with_clip(&coverage, color, clip)
+            .expect("validated text and clipping dimensions");
+        Ok(())
     });
-}
-
-pub(crate) fn canvas_context_noop_callback(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
 }
 
 pub(crate) fn canvas_context_set_line_dash_callback<'s>(
