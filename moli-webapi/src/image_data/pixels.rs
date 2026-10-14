@@ -1,6 +1,6 @@
 use super::ImageDataColorSpace;
-use moli_webidl as webidl;
 use half::f16;
+use moli_webidl as webidl;
 use std::str::FromStr;
 use style::color::AbsoluteColor;
 
@@ -114,14 +114,22 @@ pub fn new_pixel_array<'s>(
     bytes: Vec<u8>,
     format: ImageDataPixelFormat,
 ) -> Option<v8::Local<'s, v8::ArrayBufferView>> {
+    let backing = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+    let buffer = v8::ArrayBuffer::with_backing_store(scope, &backing);
+    pixel_array_from_buffer(scope, buffer, format)
+}
+
+pub fn pixel_array_from_buffer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    buffer: v8::Local<'s, v8::ArrayBuffer>,
+    format: ImageDataPixelFormat,
+) -> Option<v8::Local<'s, v8::ArrayBufferView>> {
     match format {
         ImageDataPixelFormat::RgbaUnorm8 => {
-            super::new_uint8_clamped_array_from_bytes(scope, bytes).map(Into::into)
+            v8::Uint8ClampedArray::new(scope, buffer, 0, buffer.byte_length()).map(Into::into)
         }
         ImageDataPixelFormat::RgbaFloat16 => {
-            let length = bytes.len() / 2;
-            let backing = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
-            let buffer = v8::ArrayBuffer::with_backing_store(scope, &backing);
+            let length = buffer.byte_length() / 2;
             v8::Float16Array::new(scope, buffer, 0, length).map(|view| {
                 // SAFETY: Float16Array inherits ArrayBufferView in V8. rusty_v8
                 // exposes construction/downcasts but omits this mechanical upcast.

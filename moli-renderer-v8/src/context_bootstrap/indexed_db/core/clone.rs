@@ -10,9 +10,6 @@ use crate::structured_clone::{
 use crate::structured_clone::{
     HOST_OBJECT_TAG_GEOMETRY, read_geometry_clone_object, write_geometry_clone_object,
 };
-use crate::structured_clone::{
-    HOST_OBJECT_TAG_IMAGE_BITMAP, read_image_bitmap_payload, write_image_bitmap_payload,
-};
 use crate::{
     context_bootstrap::{
         FileSystemHandleDurablePayload, build_file_list_object,
@@ -33,7 +30,8 @@ use crate::{
         build_web_transport_error_from_clone_payload, web_transport_error_clone_payload_from_object,
     },
     structured_clone::{
-        HOST_OBJECT_TAG_WEB_TRANSPORT_ERROR, read_web_transport_error_payload,
+        HOST_OBJECT_TAG_IMAGE_BITMAP, HOST_OBJECT_TAG_WEB_TRANSPORT_ERROR,
+        read_image_bitmap_payload, read_web_transport_error_payload, write_image_bitmap_payload,
         write_web_transport_error_payload,
     },
 };
@@ -157,6 +155,7 @@ impl v8::ValueSerializerImpl for IndexedDbStructuredCloneSerializer {
                     return Some(true);
                 }
             }
+            Some("ImageBitmap") => return write_image_bitmap_payload(scope, serializer, object),
             Some("FileList") => {
                 let Some(files) = file_list_files_from_object(scope, object) else {
                     let exception = dom_exception_value(
@@ -210,9 +209,6 @@ impl v8::ValueSerializerImpl for IndexedDbStructuredCloneSerializer {
                 if let Some(payload) = image_data_clone_payload_from_object(scope, object) {
                     return write_image_data_payload(scope, serializer, payload);
                 }
-            }
-            Some("ImageBitmap") => {
-                return write_image_bitmap_payload(scope, object, serializer);
             }
             Some("FileSystemFileHandle" | "FileSystemDirectoryHandle")
                 if file_system_handle_clone_payload_from_object(scope, object).is_some() =>
@@ -451,8 +447,8 @@ impl v8::ValueDeserializerImpl for IndexedDbStructuredCloneDeserializer<'_> {
                 build_web_transport_error_from_clone_payload(scope, &payload)
             }
             HOST_OBJECT_TAG_IMAGE_DATA => read_image_data_payload(scope, deserializer),
-            HOST_OBJECT_TAG_IMAGE_BITMAP => read_image_bitmap_payload(scope, deserializer),
             HOST_OBJECT_TAG_IMAGE_DATA_GRAPH => read_image_data_graph_payload(scope, deserializer),
+            HOST_OBJECT_TAG_IMAGE_BITMAP => read_image_bitmap_payload(scope, deserializer),
             HOST_OBJECT_TAG_CRYPTO_KEY => {
                 read_crypto_key_payload(scope, deserializer).or_else(|| {
                     let exception = dom_exception_value(

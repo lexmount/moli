@@ -10,7 +10,9 @@ use std::str::FromStr;
 
 mod pixels;
 use pixels::ImageDataArray;
-pub use pixels::{ImageDataPixelFormat, convert_pixel_bytes, new_pixel_array};
+pub use pixels::{
+    ImageDataPixelFormat, convert_pixel_bytes, new_pixel_array, pixel_array_from_buffer,
+};
 
 const IMAGE_DATA_WIDTH_SLOT: &str = "__moliImageDataWidth";
 const IMAGE_DATA_HEIGHT_SLOT: &str = "__moliImageDataHeight";
