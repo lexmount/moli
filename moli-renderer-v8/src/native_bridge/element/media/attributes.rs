@@ -260,7 +260,7 @@ pub(crate) fn queue_media_load_if_needed(
     runtime_ptr: *mut PageScriptHost,
     handle: crate::document_runtime::DomHandle,
 ) {
-    queue_media_load(scope, runtime_ptr, handle, MediaLoadTrigger::Automatic);
+    schedule_media_selection(scope, runtime_ptr, handle, false);
 }
 
 pub(crate) fn queue_media_load_for_explicit_request(
@@ -268,7 +268,59 @@ pub(crate) fn queue_media_load_for_explicit_request(
     runtime_ptr: *mut PageScriptHost,
     handle: crate::document_runtime::DomHandle,
 ) {
-    queue_media_load(scope, runtime_ptr, handle, MediaLoadTrigger::Explicit);
+    schedule_media_selection(scope, runtime_ptr, handle, true);
+}
+
+fn schedule_media_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    explicit: bool,
+) {
+    unsafe { &mut *runtime_ptr }.reset_media_after_document_move(scope, handle);
+    let runtime = unsafe { &mut *runtime_ptr };
+    let Some(element) = runtime
+        .dom_host()
+        .node(handle)
+        .and_then(crate::dom::native::Node::as_element)
+    else {
+        return;
+    };
+    if (!element.is_html_element("audio") && !element.is_html_element("video"))
+        || runtime.pending_media_load_sequence(handle).is_some()
+        || element.media_ready_state() > 0
+    {
+        return;
+    }
+    if !explicit
+        && element
+            .attribute("loading")
+            .is_some_and(|value| value.eq_ignore_ascii_case("lazy"))
+    {
+        // Candidate discovery belongs to the mutation owner. Resource selection
+        // still waits for stable state before observing the source or fetching.
+        register_lazy_media_load_candidate_if_media(runtime, handle);
+    }
+    let _ = runtime.set_media_network_state(handle, 3);
+    runtime.schedule_media_selection(scope, handle, explicit);
+}
+
+pub(crate) fn apply_media_resource_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    explicit: bool,
+) {
+    queue_media_load(
+        scope,
+        runtime_ptr,
+        handle,
+        if explicit {
+            MediaLoadTrigger::Explicit
+        } else {
+            MediaLoadTrigger::Automatic
+        },
+    );
 }
 
 fn queue_media_load(
@@ -277,6 +329,7 @@ fn queue_media_load(
     handle: crate::document_runtime::DomHandle,
     trigger: MediaLoadTrigger,
 ) {
+    unsafe { &mut *runtime_ptr }.reset_media_after_document_move(scope, handle);
     let runtime = unsafe { &mut *runtime_ptr };
     let current_owner_document = runtime
         .dom_host()
@@ -320,7 +373,10 @@ fn queue_media_load(
     }
     let selected_source = match selected_media_source(runtime, handle) {
         Ok(Some(selected_source)) => selected_source,
-        Ok(None) => return,
+        Ok(None) => {
+            let _ = runtime.set_media_network_state(handle, 0);
+            return;
+        }
         Err(()) => {
             start_media_load(scope, runtime_ptr, handle, None);
             return;
@@ -368,6 +424,7 @@ pub(crate) fn queue_media_load_if_source_or_loading_change(
             target_pointer_width = "64"
         ))]
         runtime.reset_video_playback(scope, target);
+        runtime.reset_media_playback_for_load(scope, target);
         reset_media_load_state(runtime, target);
     }
     queue_media_load_if_needed(scope, runtime_ptr, target);
@@ -717,6 +774,11 @@ pub(crate) fn dispatch_media_load_event_phase(
             .cancel_pending_media_load_sequence_if_matches(handle, sequence);
         return false;
     }
+    let play_failure = if phase == MediaLoadEventPhase::Error {
+        unsafe { &mut *runtime_ptr }.capture_media_play_failure(handle)
+    } else {
+        None
+    };
     match phase {
         MediaLoadEventPhase::LoadStart | MediaLoadEventPhase::CanPlayThrough => {}
         MediaLoadEventPhase::LoadedMetadata => {
@@ -728,6 +790,14 @@ pub(crate) fn dispatch_media_load_event_phase(
         MediaLoadEventPhase::CanPlay => {
             let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 4);
             let _ = unsafe { &mut *runtime_ptr }.set_media_network_state(handle, 1);
+            if unsafe { &*runtime_ptr }
+                .dom_host()
+                .node(handle)
+                .and_then(crate::dom::native::Node::as_element)
+                .is_some_and(|element| !element.media_paused())
+            {
+                unsafe { &mut *runtime_ptr }.notify_media_playing(scope, handle);
+            }
         }
         MediaLoadEventPhase::Error => {
             #[cfg(all(
@@ -749,6 +819,9 @@ pub(crate) fn dispatch_media_load_event_phase(
     } else {
         false
     };
+    if let Some(failure) = play_failure {
+        failure.dispatch(scope, runtime_ptr);
+    }
     if matches!(
         phase,
         MediaLoadEventPhase::LoadedData | MediaLoadEventPhase::Error
@@ -767,15 +840,6 @@ pub(crate) fn dispatch_media_load_event_phase(
         queue_media_load_terminal_followup_if_ready(scope, runtime_ptr, handle, sequence, followup);
         return dispatched;
     }
-    if phase == MediaLoadEventPhase::CanPlay {
-        dispatch_media_autoplay_if_needed(scope, runtime_ptr, handle);
-        #[cfg(all(
-            feature = "media-ext",
-            any(target_os = "linux", target_os = "macos"),
-            target_pointer_width = "64"
-        ))]
-        crate::native_bridge::start_video_if_playing(scope, runtime_ptr, handle);
-    }
     if phase == MediaLoadEventPhase::LoadedData
         && unsafe { &mut *runtime_ptr }
             .defer_pending_media_canplay_for_text_tracks(handle, sequence)
@@ -790,6 +854,9 @@ pub(crate) fn dispatch_media_load_event_phase(
     if !queue_media_load_event_phase(scope, runtime_ptr, handle, sequence, next) {
         let _ = unsafe { &mut *runtime_ptr }
             .cancel_pending_media_load_sequence_if_matches(handle, sequence);
+    }
+    if phase == MediaLoadEventPhase::CanPlay {
+        unsafe { &mut *runtime_ptr }.start_media_autoplay(scope, handle);
     }
     dispatched
 }
@@ -843,41 +910,6 @@ fn queue_media_load_terminal_followup_if_ready(
     if !queue_media_load_event_phase(scope, runtime_ptr, handle, sequence, phase) {
         let _ = unsafe { &mut *runtime_ptr }
             .cancel_pending_media_load_sequence_if_matches(handle, sequence);
-    }
-}
-
-fn dispatch_media_autoplay_if_needed(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-) {
-    let should_autoplay = {
-        let runtime = unsafe { &mut *runtime_ptr };
-        let should_autoplay = runtime
-            .dom_host()
-            .node(handle)
-            .and_then(crate::dom::native::Node::as_element)
-            .is_some_and(|element| {
-                element.attribute("autoplay").is_some() && element.media_paused()
-            });
-        should_autoplay && runtime.set_media_paused(handle, false)
-    };
-    if !should_autoplay {
-        return;
-    }
-    if let Some(event) = construct_simple_event(scope, "play", false, false, false) {
-        let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
-    }
-    #[cfg(all(
-        feature = "media-ext",
-        any(target_os = "linux", target_os = "macos"),
-        target_pointer_width = "64"
-    ))]
-    if unsafe { &*runtime_ptr }.manages_video(handle) {
-        return;
-    }
-    if let Some(event) = construct_simple_event(scope, "playing", false, false, false) {
-        let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
     }
 }
 
