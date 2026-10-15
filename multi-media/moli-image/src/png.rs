@@ -128,6 +128,7 @@ pub(crate) fn decode_png_colors(
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info()?;
     let (width, height) = (reader.info().width, reader.info().height);
+    let orientation = crate::orientation::from_exif(reader.info().exif_metadata.as_deref());
     checked_rgba_len(width, height)?;
     let cicp = cicp_profile(reader.info());
     let expand_gray = cicp.is_some();
@@ -190,7 +191,7 @@ pub(crate) fn decode_png_colors(
         profile,
         cmyk: false,
     }
-    .finish(convert_profile)?)
+    .finish(convert_profile, orientation)?)
 }
 
 pub(crate) fn png_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, PngDecodeError> {
@@ -202,6 +203,7 @@ pub(crate) fn png_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, P
     );
     let reader = decoder.read_info()?;
     let info = reader.info();
+    let exif = info.exif_metadata.as_deref();
     checked_rgba_len(info.width, info.height)?;
     let high_precision = info.bit_depth == png::BitDepth::Sixteen
         || info.icc_profile.is_some()
@@ -210,7 +212,8 @@ pub(crate) fn png_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, P
     Ok(crate::RasterImageMetadata::from_codec(
         crate::RasterImageFormat::Png,
         (info.width, info.height),
-        info.exif_metadata.as_deref(),
+        exif,
+        crate::orientation::from_exif(exif),
         if high_precision {
             crate::RasterColorPrecision::Float32
         } else {
