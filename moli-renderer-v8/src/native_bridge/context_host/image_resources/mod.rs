@@ -30,6 +30,7 @@ use crate::{
     types::ImageRequestKey,
 };
 
+pub(crate) use crate::resource::DecodedImageContent;
 pub(crate) use css::{
     CssImagePaintSnapshot, CssImageResourceAdmission, CssImageResourceRequestIdentity,
 };
@@ -42,18 +43,6 @@ pub(super) enum ImageDecodeTarget {
         super::ImageLoadEventId,
         std::sync::Arc<crate::resource::raster_cache::RasterSource>,
     ),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum CanvasImageSize {
-    Draw {
-        default_size: (u32, u32),
-    },
-    NaturalPixels,
-    Bitmap {
-        resize_width: Option<u32>,
-        resize_height: Option<u32>,
-    },
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -411,11 +400,10 @@ impl super::PageScriptHost {
         self.image_resources.ready_for_layout(element)
     }
 
-    pub(crate) fn canvas_image_pixels(
+    pub(crate) fn image_content_for_canvas(
         &self,
         element: DomHandle,
-        size: CanvasImageSize,
-    ) -> Result<Option<(decode::RasterImagePixels, (f64, f64))>, state::CanvasImageReadError> {
+    ) -> Result<Option<(DecodedImageContent, (f64, f64))>, state::CanvasImageReadError> {
         let selected = crate::native_bridge::element::image_selected_request_key(self, element);
         if self
             .image_resources
@@ -425,7 +413,7 @@ impl super::PageScriptHost {
             // The source attributes changed and their update is still queued.
             return Ok(None);
         }
-        self.image_resources.canvas_image_pixels(element, size)
+        self.image_resources.content_for_canvas(element)
     }
 
     pub(crate) fn css_image_paint_snapshot(&self) -> CssImagePaintSnapshot {

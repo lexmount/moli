@@ -97,8 +97,9 @@ pub(crate) use backing_store::{
 pub(crate) use context2d::{
     canvas_context_arc_callback, canvas_context_arc_to_callback,
     canvas_context_begin_path_callback, canvas_context_bezier_curve_to_callback,
-    canvas_context_close_path_callback, canvas_context_ellipse_callback,
-    canvas_context_fill_callback, canvas_context_fill_text_callback,
+    canvas_context_clear_rect_callback, canvas_context_close_path_callback,
+    canvas_context_ellipse_callback, canvas_context_fill_callback,
+    canvas_context_fill_rect_callback, canvas_context_fill_text_callback,
     canvas_context_font_getter_callback, canvas_context_font_setter_callback,
     canvas_context_get_line_dash_callback, canvas_context_global_alpha_getter_callback,
     canvas_context_global_alpha_setter_callback,
@@ -119,11 +120,9 @@ pub(crate) use context2d::{
     canvas_context_reset_transform_callback, canvas_context_rotate_callback,
     canvas_context_scale_callback, canvas_context_set_line_dash_callback,
     canvas_context_set_transform_callback, canvas_context_stroke_callback,
-    canvas_context_stroke_rect_callback,
-     canvas_context_stroke_text_callback,
+    canvas_context_stroke_rect_callback, canvas_context_stroke_text_callback,
     canvas_context_transform_callback, canvas_context_translate_callback,
     install_canvas_draw_image_bindings, install_canvas_pixel_bindings,
-    canvas_context_clear_rect_callback, canvas_context_fill_rect_callback,
 };
 pub(crate) use drawing_state::install_canvas_drawing_state_bindings;
 pub(crate) use image_bitmap::{
@@ -243,4 +242,5 @@ pub(super) fn install_canvas_template_bindings<'s>(
 }
 
 mod image_source;
+mod svg_source;
 pub(in crate::context_bootstrap) use image_source::image_source_pixels;

@@ -92,7 +92,16 @@ impl RasterImagePixels {
     }
 }
 
-/// A shareable response version. Request URL, permissions, source density and
+#[derive(Clone)]
+pub(crate) enum DecodedImageContent {
+    Raster(RasterImagePixels),
+    Svg {
+         document: Arc<moli_svg_dom::SvgImageDocument>,
+         base_url: Option<Arc<url::Url>>,
+     },
+ }
+
+ /// A shareable response version. Request URL, permissions, source density and
 /// load events always stay with the consumer. Neither kind borrows a Document.
 pub(crate) enum ImageSource {
     Raster(Arc<RasterSource>),

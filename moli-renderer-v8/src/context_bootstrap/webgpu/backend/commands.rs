@@ -228,11 +228,7 @@ fn external_pixels<'s>(
     } else {
         // Reuse CanvasImageSource snapshots, including origin-clean and
         // detached image checks, before crossing the device timeline.
-        crate::context_bootstrap::canvas::image_source_pixels(
-            scope,
-            obj,
-            crate::native_bridge::CanvasImageSize::NaturalPixels,
-        )?
+        crate::context_bootstrap::canvas::image_source_pixels(scope, obj)?
     };
     let [x, y] = origin(scope, source)?;
     if size.depth_or_array_layers > 1

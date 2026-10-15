@@ -14,7 +14,7 @@ pub(crate) use context_host::{
     BoundaryOrigin, BoundaryTransition, HoverSample, MouseReleaseFollowUp, PublishedFrameGeometry,
 };
 pub(crate) use context_host::{
-    CanvasImageSize, ChildDocumentFetch, CssImagePaintSnapshot, DocumentDomainState,
+    ChildDocumentFetch, CssImagePaintSnapshot, DecodedImageContent, DocumentDomainState,
     LayoutPublicationRequest, PageScriptHost, PageScriptHostTaskCapabilities,
     PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase,
     ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry, WindowAccessOrigin,
