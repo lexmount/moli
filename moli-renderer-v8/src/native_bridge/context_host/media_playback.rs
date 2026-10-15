@@ -130,6 +130,7 @@ enum PlaybackOperation {
     Playing,
     Resolve,
     Pause,
+    Seeked,
     Reject(MediaPlayError),
 }
 
@@ -189,6 +190,14 @@ impl PageScriptHost {
         let node = self.dom_host().node(media)?;
         if node.as_element()?.media_ready_state() < 1 {
             return None;
+        }
+        #[cfg(all(
+            feature = "media-ext",
+            any(target_os = "linux", target_os = "macos"),
+            target_pointer_width = "64"
+        ))]
+        if let Some(duration) = self.video_duration(media) {
+            return Some(duration);
         }
         let state = self.media_playback.elements.get(&media)?;
         if Some(state.document) != node.owner_document() {
@@ -270,6 +279,7 @@ impl PageScriptHost {
     ) {
         self.stop_media_clock(media);
         self.cancel_media_video_resource(media);
+        let _ = self.dom_host_mut().advance_media_seek_token(media);
         let promises = self
             .media_playback
             .elements
@@ -524,6 +534,14 @@ impl PageScriptHost {
         self.queue_playback(scope, media, PlaybackOperation::Emptied, Vec::new());
     }
 
+    pub(crate) fn queue_media_seeked(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media: DomHandle,
+    ) {
+        self.queue_playback(scope, media, PlaybackOperation::Seeked, Vec::new());
+    }
+
     pub(crate) fn queue_media_volume_change<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -750,6 +768,10 @@ impl MediaPlaybackTask {
                 None
             }
             PlaybackOperation::Resolve => None,
+            PlaybackOperation::Seeked => {
+                fire(scope, host, self.media, "seeked");
+                None
+            }
             PlaybackOperation::Pause => {
                 fire(scope, host, self.media, "timeupdate");
                 if !unsafe { &*host }.playback_is_current(self.media, self.document, self.epoch) {
