@@ -79,6 +79,44 @@ async fn media_cue_state_and_list_updates_ignore_author_getters() {
     );
 }
 
+#[test]
+fn media_cue_updates_use_the_receiver_across_frame_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-cue-realms.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const child = document.querySelector('iframe').contentWindow;
+    for (const owner of [window, child]) for (const callee of [window, child]) {
+        const media = owner.document.createElement('video');
+        const track = callee.HTMLMediaElement.prototype.addTextTrack.call(media, 'metadata');
+        track.mode = 'hidden';
+        const first = new owner.VTTCue(0, 1, 'first');
+        const second = new owner.VTTCue(2, 3, 'second');
+        const {addCue, removeCue} = callee.TextTrack.prototype;
+        addCue.call(track, first);
+        addCue.call(track, second);
+        const start = Object.getOwnPropertyDescriptor(callee.TextTrackCue.prototype, 'startTime');
+        const list = track.cues;
+        Object.defineProperty(second, 'startTime', {get() { throw Error('author getter'); }});
+        start.set.call(second, -0.5);
+        if (start.get.call(second) !== -0.5 || list[0] !== second || list[1] !== first)
+            return false;
+        removeCue.call(track, second);
+        if (track.cues !== list || list.length !== 1 || list[0] !== first)
+            return false;
+    }
+    return true;
+})()
+"#,
+        )
+        .expect("native cue operations should work with a borrowed method");
+    assert_eq!(result, "true");
+}
+
 #[tokio::test]
 async fn media_load_honors_media_src_csp() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
