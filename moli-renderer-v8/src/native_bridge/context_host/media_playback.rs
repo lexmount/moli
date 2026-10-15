@@ -75,6 +75,7 @@ struct PlaybackElementState {
     pending: Vec<Rc<PlayPromise>>,
     outstanding: Vec<Weak<PlayPromise>>,
     selection: Option<u64>,
+    duration: Option<f64>,
     clock: Option<MediaPlaybackClock>,
     video: Option<video::VideoElementResource>,
 }
@@ -90,6 +91,7 @@ impl PlaybackElementState {
             pending: Vec::new(),
             outstanding: Vec::new(),
             selection: None,
+            duration: None,
             clock: None,
             video: None,
         }
@@ -140,6 +142,61 @@ pub(crate) struct MediaPlaybackTask {
 }
 
 impl PageScriptHost {
+    pub(crate) fn begin_media_resource(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media: DomHandle,
+        sequence: super::MediaLoadSequenceId,
+        response: &mut crate::protocol_types::NavigationResponse,
+        origin_clean: bool,
+        network_id: Option<u64>,
+    ) -> Result<bool, String> {
+        #[cfg(all(
+            feature = "media-ext",
+            any(target_os = "linux", target_os = "macos"),
+            target_pointer_width = "64"
+        ))]
+        if self.pending_media_load_sequence_is_current(media, sequence)
+            && self.manages_video(media)
+        {
+            if crate::network_host::is_mp4_video_response(response) {
+                return self.start_buffered_video(
+                    scope,
+                    media,
+                    sequence,
+                    network_id,
+                    response.body_bytes().len(),
+                    || bytes::Bytes::from(response.take_body_bytes()),
+                ).then_some(true).ok_or(moli_media::VideoError::Cancelled.to_string());
+            }
+            self.reset_video_playback(scope, media);
+        }
+        let bytes = response.body_bytes();
+        if self
+            .begin_media_video_resource(scope, media, sequence, bytes, origin_clean, network_id)
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(true);
+        }
+        let duration = moli_media::ogg_vorbis_duration(bytes).map_err(|error| error.to_string())?;
+        self.media_playback_state_for(media)
+            .ok_or_else(|| "media resource owner is unavailable".to_owned())?
+            .duration = duration;
+        Ok(false)
+    }
+
+    pub(crate) fn media_duration(&self, media: DomHandle) -> Option<f64> {
+        let node = self.dom_host().node(media)?;
+        if node.as_element()?.media_ready_state() < 1 {
+            return None;
+        }
+        let state = self.media_playback.elements.get(&media)?;
+        if Some(state.document) != node.owner_document() {
+            return None;
+        }
+        Some(state.duration.unwrap_or(f64::INFINITY))
+    }
+
     fn media_playback_state_for(&mut self, media: DomHandle) -> Option<&mut PlaybackElementState> {
         let document = self.dom_host().node(media)?.owner_document()?;
         if self
@@ -230,6 +287,7 @@ impl PageScriptHost {
         };
         state.pending.clear();
         state.selection = None;
+        state.duration = None;
         state.video = None;
         state.can_autoplay = true;
         state.epoch = state.epoch.checked_add(1).expect("media epoch overflow");
