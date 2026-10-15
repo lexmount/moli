@@ -212,5 +212,6 @@ pub(super) fn install_canvas_template_bindings<'s>(
 }
 
 mod image_source;
+mod media_frame;
 mod svg_source;
 pub(in crate::context_bootstrap) use image_source::image_source_pixels;

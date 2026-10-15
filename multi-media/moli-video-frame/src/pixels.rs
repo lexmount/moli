@@ -47,7 +47,7 @@ impl FrameInfo {
         destination: RgbColorSpace,
         max_bytes: usize,
     ) -> Result<Vec<u8>, PixelError> {
-        self.convert(data, rect, format, destination, max_bytes, 0, false)
+        self.convert(data, rect, format, destination, max_bytes, (0, false), None)
     }
 
     /// Convert and orient in a single pass. Display scaling is left to the canvas.
@@ -62,8 +62,8 @@ impl FrameInfo {
             PixelFormat::Rgba,
             RgbColorSpace::Srgb,
             max_bytes,
-            self.rotation,
-            self.flip,
+            (self.rotation, self.flip),
+            None,
         )?;
         let (width, height) = if self.rotation.is_multiple_of(180) {
             (self.visible.width, self.visible.height)
@@ -73,6 +73,25 @@ impl FrameInfo {
         Ok((pixels, width, height))
     }
 
+    /// Convert a decoded frame to unscaled sRGB using the source profile when
+    /// its primaries are outside the WebCodecs enumeration.
+    pub fn visible_rgba(
+        &self,
+        data: &[u8],
+        max_bytes: usize,
+        rgb_to_xyz: Option<[[f64; 3]; 3]>,
+    ) -> Result<Vec<u8>, PixelError> {
+        self.convert(
+            data,
+            self.visible,
+            PixelFormat::Rgba,
+            RgbColorSpace::Srgb,
+            max_bytes,
+            (0, false),
+            rgb_to_xyz,
+        )
+    }
+
     fn convert(
         &self,
         data: &[u8],
@@ -80,8 +99,8 @@ impl FrameInfo {
         format: PixelFormat,
         destination: RgbColorSpace,
         max_bytes: usize,
-        rotation: u32,
-        flip: bool,
+        (rotation, flip): (u32, bool),
+        rgb_to_xyz: Option<[[f64; 3]; 3]>,
     ) -> Result<Vec<u8>, PixelError> {
         if matches!(
             self.color_space.transfer,
@@ -117,7 +136,8 @@ impl FrameInfo {
             && specs.len() >= 3
             && specs[1].width == 1
             && specs[1].height == 1;
-        let identity_color = (self.format.rgb() || planar_rgb)
+        let identity_color = rgb_to_xyz.is_none()
+            && (self.format.rgb() || planar_rgb)
             && matches!(destination, RgbColorSpace::Srgb)
             && self.color_space.has_srgb_encoding();
         for y in 0..rect.height {
@@ -196,7 +216,13 @@ impl FrameInfo {
                 };
 
                 if !identity_color {
-                    rgb = convert_color(rgb, self.color_space, self.format.rgb(), destination);
+                    rgb = convert_color(
+                        rgb,
+                        self.color_space,
+                        self.format.rgb(),
+                        destination,
+                        rgb_to_xyz,
+                    );
                 }
                 let mut p = rgb.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
                 if matches!(format, PixelFormat::Bgra | PixelFormat::Bgrx) {
@@ -226,6 +252,7 @@ fn convert_color(
     color_space: ColorSpace,
     packed_rgb: bool,
     destination: RgbColorSpace,
+    rgb_to_xyz: Option<[[f64; 3]; 3]>,
 ) -> [f64; 3] {
     let transfer = color_space.transfer.unwrap_or(if packed_rgb {
         Transfer::Iec61966_2_1
@@ -250,7 +277,7 @@ fn convert_color(
         }
     });
     // D65 matrices from CSS Color's linear-light RGB conversion.
-    let to_xyz = match color_space.primaries.unwrap_or(Primaries::Bt709) {
+    let to_xyz = rgb_to_xyz.unwrap_or(match color_space.primaries.unwrap_or(Primaries::Bt709) {
         Primaries::Bt2020 => [
             [0.636958, 0.144617, 0.168881],
             [0.262700, 0.677998, 0.059302],
@@ -276,7 +303,7 @@ fn convert_color(
             [0.212639, 0.715169, 0.072192],
             [0.019331, 0.119195, 0.950532],
         ],
-    };
+    });
     let xyz = multiply(to_xyz, linear);
     let from_xyz = match destination {
         RgbColorSpace::Srgb => [

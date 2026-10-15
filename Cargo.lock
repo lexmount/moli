@@ -6034,6 +6034,7 @@ dependencies = [
  "moli-v8-test-util",
  "moli-v8-util",
  "moli-video",
+ "moli-video-frame",
  "moli-web-errors",
  "moli-web-mime",
  "moli-web-storage",
