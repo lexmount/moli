@@ -151,6 +151,7 @@ mod video_playback;
 ))]
 pub(crate) use video_playback::start_video_if_playing;
 mod animation_frames;
+mod media_playback;
 mod misc_platform_api_tasks;
 #[cfg(feature = "molio")]
 mod pinch_zoom;
@@ -1198,6 +1199,7 @@ pub(crate) struct PageScriptHost {
     scroll_observable_effect_batch: interaction_batch::ScrollObservableEffectBatchState,
     view_transition_updates: view_transition_updates::ViewTransitionUpdateState,
     media_element_events: media_element_events::MediaElementEventState,
+    media_playback: media_playback::MediaPlaybackState,
     webrtc_tasks: webrtc_tasks::WebRtcTaskState,
     element_toggle_events: element_toggle_events::ElementToggleEventState,
     form_navigations: form_navigations::FormNavigationState,
