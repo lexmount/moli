@@ -313,39 +313,55 @@ async fn media_source_object_url_uses_the_executing_window_during_child_resource
         .await
         .unwrap();
 
-    vm.with_default_context_scope(|scope, host_ptr| {
-        let host = unsafe { &mut *host_ptr };
-        let child = host.dom_host().element_handle_by_id("child").unwrap();
-        assert_eq!(
-            host.storage_context_for_child_browsing_context(child)
-                .unwrap()
-                .storage_key()
-                .origin(),
-            "null"
-        );
-        // The selected resource task can still attribute work to the child
-        // while a callback executes in the main Window.
-        let previous = crate::native_bridge::enter_active_child_window_scope(scope, Some(child));
-        let source = crate::util::v8str(
-            scope,
-            r#"
+    let eval_in_main_during_child_task =
+        |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness, script: &'static str| {
+            vm.with_default_context_scope(|scope, host_ptr| {
+                let host = unsafe { &mut *host_ptr };
+                let child = host.dom_host().element_handle_by_id("child").unwrap();
+                assert_eq!(
+                    host.storage_context_for_child_browsing_context(child)
+                        .unwrap()
+                        .storage_key()
+                        .origin(),
+                    "null"
+                );
+                // A selected child resource task can invoke a main Window callback.
+                let previous =
+                    crate::native_bridge::enter_active_child_window_scope(scope, Some(child));
+                let source = crate::util::v8str(scope, script);
+                let result = v8::Script::compile(scope, source, None).and_then(|script| {
+                    crate::script_execution::execute_compiled_script(scope, script)
+                });
+                crate::native_bridge::restore_active_child_window_scope(scope, previous);
+                assert!(
+                    result.is_some(),
+                    "script should evaluate in the main Window"
+                );
+                Ok(())
+            })
+            .unwrap();
+        };
+
+    eval_in_main_during_child_task(
+        &mut vm,
+        r#"
             globalThis.mediaUrl = URL.createObjectURL(mediaSource);
+            globalThis.sourceOpened = false;
+            mediaSource.onsourceopen = () => { sourceOpened = true; };
             media.src = mediaUrl;
-            URL.revokeObjectURL(mediaUrl);
-            "#,
-        );
-        let result = v8::Script::compile(scope, source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script));
-        crate::native_bridge::restore_active_child_window_scope(scope, previous);
-        assert!(result.is_some(), "creating and attaching the object URL");
-        Ok(())
-    })
-    .unwrap();
+        "#,
+    );
 
     assert_eq!(
         vm.eval("new URL(mediaUrl).origin").unwrap(),
         "https://media-source-realm.test"
     );
+    // Allow source selection to reach stable state before revoking its URL.
+    for phase in ["MediaSource loadstart", "MediaSource sourceopen"] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, phase).await;
+    }
+    assert_eq!(vm.eval("sourceOpened").unwrap(), "true");
+    eval_in_main_during_child_task(&mut vm, "URL.revokeObjectURL(mediaUrl)");
     assert_eq!(vm.eval("mediaSource.readyState").unwrap(), "open");
 }
 
@@ -705,6 +721,12 @@ async fn media_invalid_request_url_fails_before_load() {
     run_next_page_media_element_event_for_test(
         &mut vm,
         &loader,
+        "reloaded invalid-URL media emptied turn",
+    )
+    .await;
+    run_next_page_media_element_event_for_test(
+        &mut vm,
+        &loader,
         "reloaded invalid-URL media loadstart turn",
     )
     .await;
@@ -881,22 +903,41 @@ async fn media_dangling_markup_still_dispatches_report_only_csp() {
     );
 }
 
-#[test]
-fn media_play_returns_a_fulfilled_promise() {
-    let mut vm = new_storage_test_vm("https://media-play-promise.test/");
-
+#[tokio::test]
+async fn media_play_returns_a_fulfilled_promise() {
+    use base64::Engine as _;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-play-promise.test/",
+        &loader,
+    );
+    let source = format!(
+        "data:video/webm;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(include_bytes!(
+            "../../../../tests/fixtures/media/movie_5.webm"
+        ),)
+    );
+    vm.eval(&format!("globalThis.video = document.createElement('video'); document.body.append(video); video.src = {source:?};"))
+        .expect("media source should load through its owned tasks");
+    for phase in [
+        "loadstart",
+        "loadedmetadata",
+        "loadeddata",
+        "canplay",
+        "canplaythrough",
+    ] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, phase).await;
+    }
     vm.exec(
         r#"
 (() => {
-  const video = document.createElement("video");
-  const events = [];
+  const events = globalThis.__mediaPlayEvents = [];
   video.addEventListener("play", () => events.push("play"));
   video.addEventListener("playing", () => events.push("playing"));
   const promise = video.play();
   globalThis.__mediaPlayPromiseProbe = {
     promiseTag: Object.prototype.toString.call(promise),
     paused: video.paused,
-    events: events.join(","),
     outcome: "pending"
   };
   promise.then(value => {
@@ -910,13 +951,26 @@ fn media_play_returns_a_fulfilled_promise() {
     )
     .expect("media play promise probe should execute");
 
-    let result = vm
-        .eval("JSON.stringify(globalThis.__mediaPlayPromiseProbe)")
-        .expect("media play promise probe should evaluate");
-
     assert_eq!(
-        result,
-        r#"{"promiseTag":"[object Promise]","paused":false,"events":"play,playing","outcome":"fulfilled:undefined"}"#
+        vm.eval(
+            "JSON.stringify({...__mediaPlayPromiseProbe, events: __mediaPlayEvents.join(',')})"
+        )
+        .expect("play must not fulfill synchronously"),
+        r#"{"promiseTag":"[object Promise]","paused":false,"outcome":"pending","events":""}"#
+    );
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "play event turn").await;
+    assert_eq!(
+        vm.eval("__mediaPlayEvents.join(',') + ':' + __mediaPlayPromiseProbe.outcome")
+            .unwrap(),
+        "play:pending"
+    );
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "playing event turn").await;
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify({...__mediaPlayPromiseProbe, events: __mediaPlayEvents.join(',')})"
+        )
+        .expect("play promise must fulfill after playing"),
+        r#"{"promiseTag":"[object Promise]","paused":false,"outcome":"fulfilled:undefined","events":"play,playing"}"#
     );
 }
 
@@ -1117,6 +1171,10 @@ async fn media_pseudo_classes_update_has_ancestor_styles() {
         vm.eval("[__lmMediaPseudo.counts.volumeEvents, __lmMediaPseudo.counts.seekingEvents, __lmMediaPseudo.counts.seekedEvents].join(',')").unwrap(),
         "1,0,0",
     );
+    for event in ["play", "waiting"] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, event).await;
+        assert_eq!(vm.eval("[__lmMediaPseudo.counts.seekingEvents, __lmMediaPseudo.counts.seekedEvents].join(',')").unwrap(), "0,0");
+    }
 
     run_next_page_media_element_event_for_test(&mut vm, &loader, "media seeking event turn").await;
 
@@ -1197,7 +1255,7 @@ async fn media_current_time_before_metadata_is_a_default_start_position() {
 }
 
 #[tokio::test]
-async fn media_simulated_play_preserves_the_latest_start_position_until_metadata() {
+async fn media_play_preserves_the_latest_start_position_until_metadata() {
     for (before_play, play_time) in [("media.currentTime = 1;", 1), ("", 0)] {
         let (media_url, request_rx, release_tx, server) =
             spawn_gated_media_resource_server(200).await;
@@ -1213,7 +1271,7 @@ async fn media_simulated_play_preserves_the_latest_start_position_until_metadata
             r#"
         const media = document.createElement('audio');
         const playbackEvents = [];
-        for (const type of ['play', 'playing', 'loadedmetadata']) {{
+        for (const type of ['play', 'waiting', 'playing', 'loadedmetadata']) {{
             media.addEventListener(type, () => playbackEvents.push([type, media.currentTime]));
         }}
         media.src = {media_url:?};
@@ -1238,9 +1296,17 @@ async fn media_simulated_play_preserves_the_latest_start_position_until_metadata
         "#
             ))
             .expect("set the start position while the response is pending"),
-            format!(r#"[[4,{play_time}],2,false,[["play",{play_time}],["playing",{play_time}]]]"#)
+            format!(r#"[[0,{play_time}],2,false,[]]"#)
         );
 
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "JSON.stringify(playbackEvents)",
+            r#"[["play",2],["waiting",2]]"#,
+            "play waits for the pending response without synthesizing readiness",
+        )
+        .await;
         release_tx.send(()).expect("release media response");
         advance_page_task_executor_until_eval_equals(
             &mut vm,
@@ -1324,15 +1390,15 @@ async fn media_play_preserves_the_default_start_position_for_deferred_loads() {
         media.src = 'data:audio/mp4;base64,{audio}';
         let startAtMetadata;
         media.addEventListener('loadedmetadata', () => startAtMetadata = media.currentTime);
-        const deferred = [media.readyState, media.networkState];
+        const beforeSelection = [media.readyState, media.networkState];
         media.currentTime = 1;
         media.play();
         {after_play}
-        JSON.stringify([deferred, media.currentTime, media.seeking])
+        JSON.stringify([beforeSelection, media.currentTime, media.seeking])
         "#
             ))
             .expect("start playback of a deferred media resource"),
-            "[[0,1],1,false]",
+            "[[0,3],1,false]",
             "{attribute}={value}"
         );
         advance_page_task_executor_until_eval_equals(
@@ -1347,10 +1413,10 @@ async fn media_play_preserves_the_default_start_position_for_deferred_loads() {
 }
 
 #[tokio::test]
-async fn media_simulated_play_without_a_source_applies_the_default_start_position() {
+async fn media_play_without_a_source_preserves_the_default_start_position() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
-        "https://media-simulated-start.test/",
+        "https://media-pending-start.test/",
         &loader,
     );
     assert_eq!(
@@ -1358,7 +1424,7 @@ async fn media_simulated_play_without_a_source_applies_the_default_start_positio
             r#"
         const media = document.createElement('audio');
         const playbackEvents = [];
-        for (const type of ['play', 'playing', 'seeking', 'seeked']) {
+        for (const type of ['play', 'waiting', 'playing', 'seeking', 'seeked']) {
             media.addEventListener(type, () => playbackEvents.push([type, media.currentTime]));
         }
         media.currentTime = 1;
@@ -1368,16 +1434,17 @@ async fn media_simulated_play_without_a_source_applies_the_default_start_positio
         JSON.stringify([afterPlay, media.currentTime, media.seeking, playbackEvents])
         "#,
         )
-        .expect("start and seek simulated playback without a media source"),
-        r#"[[1,false],2,true,[["play",1],["playing",1]]]"#
+        .expect("update the pending start position without a media source"),
+        r#"[[1,false],2,false,[]]"#
     );
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media seeking event").await;
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media seeked event").await;
-    assert_eq!(
-        vm.eval("JSON.stringify([media.currentTime, media.seeking, playbackEvents])")
-            .expect("read the completed simulated seek"),
-        r#"[2,false,[["play",1],["playing",1],["seeking",2],["seeked",2]]]"#
-    );
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "JSON.stringify([media.readyState, media.currentTime, media.seeking, playbackEvents])",
+        r#"[0,2,false,[["play",2],["waiting",2]]]"#,
+        "play queues waiting without starting a seek before metadata",
+    )
+    .await;
 }
 
 #[tokio::test]
