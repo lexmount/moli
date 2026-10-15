@@ -1,5 +1,5 @@
 use super::*;
-use crate::{native_bridge::CanvasImageSize, web_api_interfaces, webidl};
+use crate::{web_api_interfaces, webidl};
 use moli_webgl::{INVALID_VALUE, MAX_TRANSFER, Method, Source};
 use webidl::AllowSharedBufferSource as Buffer;
 
@@ -223,11 +223,7 @@ pub(super) fn convert<'s>(
                         crate::context_bootstrap::image_data::image_data_pixel_snapshot(scope, obj)?
                             .into_rgba8()?
                     } else {
-                        super::super::image_source::image_source_pixels(
-                            scope,
-                            obj,
-                            CanvasImageSize::NaturalPixels,
-                        )?
+                        super::super::image_source::image_source_pixels(scope, obj)?
                     };
                     if data.len() > MAX_TRANSFER {
                         return invalid(INVALID_VALUE);

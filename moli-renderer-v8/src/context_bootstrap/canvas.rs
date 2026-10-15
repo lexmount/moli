@@ -119,8 +119,7 @@ pub(crate) use context2d::{
     canvas_context_reset_transform_callback, canvas_context_rotate_callback,
     canvas_context_scale_callback, canvas_context_set_line_dash_callback,
     canvas_context_set_transform_callback, canvas_context_stroke_callback,
-    canvas_context_stroke_rect_callback,
-     canvas_context_stroke_text_callback,
+    canvas_context_stroke_rect_callback, canvas_context_stroke_text_callback,
     canvas_context_transform_callback, canvas_context_translate_callback,
     install_canvas_draw_image_bindings, install_canvas_pixel_bindings,
     install_canvas_rect_bindings,
@@ -213,4 +212,5 @@ pub(super) fn install_canvas_template_bindings<'s>(
 }
 
 mod image_source;
+mod svg_source;
 pub(in crate::context_bootstrap) use image_source::image_source_pixels;

@@ -678,11 +678,10 @@ impl ImageResourceStore {
         Some(layout_image(image.source.as_deref()?, image.size.concrete))
     }
 
-    pub(super) fn canvas_image_pixels(
+    pub(super) fn content_for_canvas(
         &self,
         element: DomHandle,
-        size: super::CanvasImageSize,
-    ) -> Result<Option<(RasterImagePixels, (f64, f64))>, CanvasImageReadError> {
+    ) -> Result<Option<(DecodedImageContent, (f64, f64))>, CanvasImageReadError> {
         let Some(slot) = self.slots.get(&element) else {
             return Ok(None);
         };
@@ -692,16 +691,40 @@ impl ImageResourceStore {
         let Some((resource, density)) = slot.current_ready() else {
             return Ok(None);
         };
+        // A zero-sized SVG is a loaded image with no drawable content. It must
+        // not enter a vector parser that requires a positive viewport.
+        if resource.descriptor.width == 0 || resource.descriptor.height == 0 {
+            return Ok(None);
+        }
         let density = if density > 0.0 { density } else { 1.0 };
-        CanvasImageSource {
-            source: match &resource.source {
-                ReadySource::CanvasOnly(source) | ReadySource::Renderable(source) => source.clone(),
-                ReadySource::MetadataOnly => return Ok(None),
-            },
-            metadata: resource.descriptor.decode_metadata,
-            density,
-            readable: resource.descriptor.origin_clean,
-        }.pixels(size).map(|p| p.map(|(pixels, size, _)| (pixels, size))).map_err(|_| CanvasImageReadError)
+        let (width, height) = match resource.descriptor.decode_metadata {
+            super::ImageDecodeMetadata::Raster(metadata) => metadata.presentation_dimensions(),
+            super::ImageDecodeMetadata::Svg(_) => {
+                (resource.descriptor.width, resource.descriptor.height)
+            }
+        };
+        let presentation_size = (f64::from(width) / density, f64::from(height) / density);
+        let source = match &resource.source {
+             ReadySource::CanvasOnly(source) | ReadySource::Renderable(source) => source,
+             ReadySource::MetadataOnly => return Ok(None),
+         };
+         let content = match source.as_ref() {
+             ImageSource::Raster(source) => {
+                 let Some(srgb) = moli_layout::PaintImageSource::pixels(source.as_ref())
+                     .map_err(|_| CanvasImageReadError)? else {
+                     return Ok(None);
+                 };
+                 DecodedImageContent::Raster(crate::resource::RasterImagePixels {
+                     srgb,
+                     color_managed: None,
+                 })
+             }
+             ImageSource::Svg { document, base_url, .. } => DecodedImageContent::Svg {
+                 document: document.clone(), base_url: base_url.clone(),
+             },
+         };
+         Ok(Some((content, presentation_size)))
+
     }
 
     pub(super) fn ready_request(
@@ -1122,6 +1145,52 @@ mod tests {
         types::ImageRequestCorsMode,
     };
 
+    #[test]
+    fn svg_canvas_demand_decodes_once_and_releases_the_owner_budget_on_retirement() {
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="lime"/></svg>"#;
+        let metadata = moli_image::probe_svg_image(bytes).unwrap();
+        let retained = metadata.retained_byte_estimate(bytes.len()).unwrap();
+        let mut store = ImageResourceStore::default();
+        let budget = store.decode.budget_for_test();
+        let identity = image_identity(90, 1, "https://images.test/vector.svg");
+        let manager = moli_parkable_image::ParkableImageManager::new(
+            None,
+            moli_parkable_image::ParkableImagePolicy::default(),
+        );
+        store.begin(identity.clone(), false);
+        assert!(
+            store.complete_metadata(
+                &identity,
+                super::super::ImageResponseDescriptor::svg(metadata)
+                    .unwrap()
+                    .with_origin_clean(false),
+                manager.from_frozen_bytes(bytes.to_vec())
+            )
+        );
+        let blocked = budget
+            .reserve_decoded(super::super::budget::MAX_RETAINED_IMAGE_DECODED_BYTES - retained + 1)
+            .unwrap();
+        assert!(store.content_for_canvas(identity.element).is_err());
+        drop(blocked);
+        let Some(DecodedImageContent::Svg {
+            document: first, ..
+        }) = store.content_for_canvas(identity.element).unwrap()
+        else {
+            panic!("expected SVG content");
+        };
+        let Some(DecodedImageContent::Svg {
+            document: again, ..
+        }) = store.content_for_canvas(identity.element).unwrap()
+        else {
+            panic!("expected cached SVG content");
+        };
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(store.origin_clean(identity.element), Some(false));
+        assert_eq!(budget.counters(), (0, 0, retained));
+        assert!(store.retire_element(identity.element));
+        assert_eq!(budget.counters(), (0, 0, 0));
+    }
+
     /// `owner` numbers the Document's frame lane, window and Document ids.
     fn identity(
         element: usize,
@@ -1425,27 +1494,6 @@ mod tests {
         assert_eq!(store.retire_document(parent_image.document_handle), 2);
         assert!(!store.has_ready_request(parent_image.document_handle, &parent_image.request_key));
         assert!(store.has_ready_request(frame_image.document_handle, &frame_image.request_key));
-    }
-
-    #[test]
-    fn svg_bitmap_resize_distinguishes_zero_from_missing_natural_dimensions() {
-        use super::super::CanvasImageSize;
-
-        let resize = CanvasImageSize::Bitmap {
-            resize_width: Some(20),
-            resize_height: Some(30),
-        };
-        let sizes = |width, height| {
-            let metadata = moli_image::svg_image_metadata_from_root_attributes(
-                width,
-                height,
-                Some("0 0 16 16"),
-            );
-            svg_canvas_sizes(metadata, resize)
-        };
-        assert_eq!(sizes(None, None), Some(((20.0, 30.0), (20.0, 30.0))));
-        assert_eq!(sizes(Some("0"), None), None);
-        assert_eq!(sizes(None, Some("0")), None);
     }
 
     #[test]

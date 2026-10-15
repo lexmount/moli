@@ -1,11 +1,10 @@
 use super::{CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, canvas_context_relevant_context, context_bool_slot};
 use crate::context_bootstrap::canvas::{
-    backing_store::{canvas_like_dimensions, canvas_owner_from_context},
+    backing_store::canvas_owner_from_context,
     image_paint::CanvasImagePaint,
-    image_source::{CanvasImageSource, image_source_image_with_presentation_size as source_pixels},
+    image_source::{CanvasImageSource, SourceSnapshot, image_source_snapshot},
 };
 use crate::context_bootstrap::image_data::ImageDataPixelFormat;
-use crate::native_bridge::CanvasImageSize;
 use crate::{context_bootstrap::throw_dom_exception_value, web_api_interfaces, webidl};
 use moli_canvas::ScaleFilter;
 use moli_webapi_declare::{WebApiFunctionTemplate, web_api_object_target};
@@ -169,17 +168,13 @@ fn canvas_context_draw_image_callback<'s>(
         return;
     };
     let realm = canvas_context_relevant_context(scope, context);
-    let Some(default_size) = canvas_like_dimensions(scope, canvas) else {
-        return;
-    };
-    let Some((image, presentation_size)) =
-        source_pixels(scope, source, realm, CanvasImageSize::Draw { default_size })
+    let Some(snapshot) =
+        image_source_snapshot(scope, source, moli_image::ColorProfileConversion::Apply, realm)
     else {
         return;
     };
-    let width = image.pixels.width();
-    let height = image.pixels.height();
-    if width == 0 || height == 0 {
+    if matches!(&snapshot, SourceSnapshot::Pixels(image, _) if image.pixels.width() == 0 || image.pixels.height() == 0)
+    {
         throw_dom_exception_value(
             scope,
             "The source canvas has no pixels.",
@@ -190,16 +185,52 @@ fn canvas_context_draw_image_callback<'s>(
     if coordinates.has_zero_source_size() {
         return;
     }
-    if !image.origin_clean {
+    if !snapshot.origin_clean() {
         super::super::backing_store::set_canvas_origin_clean(scope, canvas, false);
     }
-    let (presentation_width, presentation_height) = presentation_size;
-    let (source_rectangle, destination_rectangle) =
-        coordinates.rectangles(presentation_width, presentation_height);
-    let scale_x = f64::from(width) / presentation_width;
-    let scale_y = f64::from(height) / presentation_height;
-    let [x, y, w, h] = source_rectangle;
-    let source_rectangle = [x * scale_x, y * scale_y, w * scale_x, h * scale_y];
+    let transform = crate::context_bootstrap::canvas::state::canvas_path_state(scope, context)
+        .borrow()
+        .transform();
+    let (image, source_size, source_rectangle, destination_rectangle) = match snapshot {
+        SourceSnapshot::Pixels(image, (width, height)) => {
+            let size = [
+                f64::from(image.pixels.width()),
+                f64::from(image.pixels.height()),
+            ];
+            let ([x, y, w, h], destination) = coordinates.rectangles(width, height);
+            let scale_x = size[0] / width;
+            let scale_y = size[1] / height;
+            let source = [x * scale_x, y * scale_y, w * scale_x, h * scale_y];
+            (image, size, source, destination)
+        }
+        SourceSnapshot::Svg(image) => {
+            let Some((width, height)) =
+                super::super::backing_store::canvas_like_dimensions(scope, canvas)
+            else {
+                return;
+            };
+            if width == 0 || height == 0 {
+                return;
+            }
+            let image = match image.with_default_size(width as f32, height as f32) {
+                Ok(image) => image,
+                Err(error) => {
+                    crate::util::throw_range_error(scope, &error);
+                    return;
+                }
+            };
+            let (width, height) = image.dimensions();
+            let (source, destination) = coordinates.rectangles(width, height);
+            match image.render_for_draw(source, destination, transform) {
+                Ok(Some(image)) => (image, [width, height], source, destination),
+                Ok(None) => return,
+                Err(error) => {
+                    crate::util::throw_range_error(scope, &error);
+                    return;
+                }
+            }
+        }
+    };
     let filter = if context_bool_slot(scope, context, CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT)
         .unwrap_or(true)
     {
@@ -221,11 +252,9 @@ fn canvas_context_draw_image_callback<'s>(
         crate::util::throw_range_error(scope, "Unable to allocate drawImage color conversion.");
         return;
     };
-    let transform = crate::context_bootstrap::canvas::state::canvas_path_state(scope, context)
-        .borrow()
-        .transform();
     let Some(paint) = CanvasImagePaint::new(
         &image.pixels,
+        source_size,
         source_rectangle,
         destination_rectangle,
         transform,
