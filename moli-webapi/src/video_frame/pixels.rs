@@ -3,10 +3,7 @@
 use super::{VideoFrameInfo, webidl};
 use moli_video_frame::PixelError;
 
-pub(super) fn result<T>(
-    scope: &mut v8::PinScope<'_, '_>,
-    result: Result<T, PixelError>,
-) -> Option<T> {
+pub fn result<T>(scope: &mut v8::PinScope<'_, '_>, result: Result<T, PixelError>) -> Option<T> {
     let (name, message) = match result {
         Ok(value) => return Some(value),
         Err(PixelError::UnsupportedHdr) => {

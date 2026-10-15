@@ -2,6 +2,7 @@
 //! A Document owns its request descriptor, canvas permissions and events.
 
 pub(crate) mod image_budget;
+pub(crate) mod decode_budget;
 pub(crate) mod raster_cache;
 use self::raster_cache::RasterSource;
 

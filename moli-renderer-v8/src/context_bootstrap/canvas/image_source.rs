@@ -69,7 +69,10 @@ pub(super) fn image_source_snapshot<'s>(
     realm: Option<v8::Local<'s, v8::Context>>,
 ) -> Option<SourceSnapshot> {
     let with_pixel_size = |image: CanvasImage| {
-        let size = (f64::from(image.pixels.width()), f64::from(image.pixels.height()));
+        let size = (
+            f64::from(image.pixels.width()),
+            f64::from(image.pixels.height()),
+        );
         SourceSnapshot::Pixels(image, size)
     };
     if web_api_interfaces::VideoFrame::is_instance(scope, source) {
@@ -82,6 +85,16 @@ pub(super) fn image_source_snapshot<'s>(
             throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
         }
         return pixels.map(with_pixel_size);
+    }
+    if web_api_interfaces::HTMLVideoElement::is_instance(scope, source) {
+        let (host, handle) =
+            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
+                .ok()?;
+        let (frame, origin_clean) = unsafe { &*host }.media_video_frame_for_canvas(handle)?;
+        let (bytes, width, height) =
+            super::media_frame::render_decoded_media_frame(scope, &frame, conversion)?;
+        return CanvasImage::rgba8(width, height, bytes)
+            .map(|image| SourceSnapshot::Pixels(image.with_origin_clean(origin_clean), 1.0));
     }
     if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
         || web_api_interfaces::SVGImageElement::is_instance(scope, source)
@@ -146,7 +159,6 @@ pub(super) fn image_source_snapshot<'s>(
         }
         canvas_image_snapshot(scope, source).map(with_pixel_size)
     } else {
-        // Video elements still need a decoded-frame producer.
         None
     }
 }

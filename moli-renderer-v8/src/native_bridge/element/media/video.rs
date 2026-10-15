@@ -63,17 +63,19 @@ pub(in crate::native_bridge) fn media_poster_setter_function<'s>(
 }
 
 fn media_video_dimensions(
-    _host: &crate::native_bridge::PageScriptHost,
-    _handle: crate::document_runtime::DomHandle,
+    host: &crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
 ) -> (u32, u32) {
-    let dimensions = (0, 0);
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    let dimensions = _host.video_dimensions(_handle).unwrap_or(dimensions);
-    dimensions
+    if let Some(dimensions) = host.video_dimensions(handle) {
+        return dimensions;
+    }
+    host.media_video_metadata(handle)
+        .map_or((0, 0), |metadata| (metadata.width, metadata.height))
 }
 
 pub(in crate::native_bridge) fn media_video_width_getter_function<'s>(

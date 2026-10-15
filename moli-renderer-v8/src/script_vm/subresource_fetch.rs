@@ -242,55 +242,57 @@ fn detached_window_fetch_csp_redirect_failure_message(
     )
 }
 
+enum MediaSubresourceTerminal<'a> {
+    Response {
+        response: &'a mut crate::protocol_types::NavigationResponse,
+        origin_clean: bool,
+    },
+    Failure,
+}
+
 fn apply_media_subresource_terminal(
     scope: &mut v8::PinScope<'_, '_>,
     context_host: &Rc<RefCell<PageScriptHost>>,
     media_handle: crate::document_runtime::DomHandle,
     sequence: crate::native_bridge::MediaLoadSequenceId,
     internal_id: u64,
-    successful: bool,
-    _response: Option<&mut crate::protocol_types::NavigationResponse>,
+    terminal: MediaSubresourceTerminal<'_>,
 ) {
-    #[cfg(all(
-        feature = "media-ext",
-        any(target_os = "linux", target_os = "macos"),
-        target_pointer_width = "64"
-    ))]
-    let successful = {
+    let followup = {
         let mut host = context_host.borrow_mut();
-        if successful
-            && host.pending_media_load_sequence_is_current(media_handle, sequence)
-            && host.manages_video(media_handle)
-            && let Some(response) = _response
-        {
-            if crate::network_host::is_mp4_video_response(response) {
-                if host.start_buffered_video(
-                    scope,
-                    media_handle,
-                    sequence,
-                    Some(internal_id),
-                    response.body_bytes().len(),
-                    || bytes::Bytes::from(response.take_body_bytes()),
-                ) {
-                    return;
+        let successful = match terminal {
+            MediaSubresourceTerminal::Failure => false,
+            MediaSubresourceTerminal::Response {
+                response,
+                origin_clean,
+            } => {
+                if !crate::network_host::media_response_status_is_successful(response.status)
+                    || response.body_bytes().is_empty()
+                {
+                    false
+                } else {
+                    match host.begin_media_video_response(
+                        scope,
+                        media_handle,
+                        sequence,
+                        response,
+                        origin_clean,
+                        Some(internal_id),
+                    ) {
+                        Ok(true) => return,
+                        Ok(false) => true,
+                        Err(_) => false,
+                    }
                 }
-                false
-            } else {
-                host.reset_video_playback(scope, media_handle);
-                true
             }
-        } else {
-            successful
-        }
-    };
-    let followup = context_host
-        .borrow_mut()
-        .complete_pending_media_load_network_request_if_matches(
+        };
+        host.complete_pending_media_load_network_request_if_matches(
             media_handle,
             sequence,
             internal_id,
             successful,
-        );
+        )
+    };
     let host_ptr: *mut PageScriptHost = context_host.as_ref().as_ptr();
     crate::native_bridge::element::queue_media_load_network_terminal_followup(
         scope,
