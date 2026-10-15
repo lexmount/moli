@@ -1,13 +1,9 @@
 use super::pixels::CanvasImage;
-use crate::native_bridge::CanvasImageSize;
 use super::*;
 use crate::context_bootstrap::image_data::{ImageDataColorSpace, ImageDataPixelFormat};
 use crate::context_bootstrap::new_dom_exception_value;
-use crate::util::{
-    context_host_ptr_from_global_bridge,
-    get_private_value, set_private_value,
-};
-use crate::web_api_interfaces;
+use crate::util::{context_host_ptr_from_global_bridge, get_private_value, set_private_value};
+use crate::{web_api_interfaces, webidl};
 
 mod options;
 use options::{BitmapOptions, BitmapParameters};
@@ -28,8 +24,9 @@ pub(crate) enum BitmapRejection {
 }
 
 pub(crate) use moli_webapi::image_bitmap::{
-    IMAGE_BITMAP_WIDTH_SLOT, IMAGE_BITMAP_HEIGHT_SLOT, IMAGE_BITMAP_PIXELS_SLOT,
-    IMAGE_BITMAP_PREMULTIPLIED_SLOT, IMAGE_BITMAP_ORIGIN_CLEAN_SLOT, IMAGE_BITMAP_COLOR_SPACE_SLOT, IMAGE_BITMAP_PIXEL_FORMAT_SLOT, build_image_bitmap_object, detach_image_bitmap,
+    IMAGE_BITMAP_COLOR_SPACE_SLOT, IMAGE_BITMAP_HEIGHT_SLOT, IMAGE_BITMAP_ORIGIN_CLEAN_SLOT,
+    IMAGE_BITMAP_PIXEL_FORMAT_SLOT, IMAGE_BITMAP_PIXELS_SLOT, IMAGE_BITMAP_PREMULTIPLIED_SLOT,
+    IMAGE_BITMAP_WIDTH_SLOT, build_image_bitmap_object, detach_image_bitmap,
     install_image_bitmap_template_bindings,
 };
 
@@ -98,7 +95,7 @@ pub(crate) fn create_image_bitmap_callback<'s>(
     // detach the source. No V8 handles or live DOM state cross the task boundary.
     let (input, exception) = {
         v8::tc_scope!(let tc, scope);
-        let input = snapshot_bitmap_source(tc, source, &parameters);
+        let input = snapshot_bitmap_source(tc, source, parameters.options.color_conversion());
         let exception = tc.exception();
         if exception.is_some() {
             tc.reset();
@@ -124,6 +121,9 @@ pub(crate) fn create_image_bitmap_callback<'s>(
     match input {
         BitmapInput::Pixels(image) => {
             producer.send(parameters.apply(image));
+        }
+        BitmapInput::Svg(image) => {
+            producer.send(parameters.apply_svg(image));
         }
         BitmapInput::Blob(data) => {
             data.read_all(Box::new(move |bytes| {
@@ -230,12 +230,13 @@ struct BitmapCropArgs<'s> {
 enum BitmapInput {
     Blob(moli_file_api::BlobData),
     Pixels(CanvasImage),
+    Svg(super::svg_source::SvgSource),
 }
 
 fn snapshot_bitmap_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
-    parameters: &BitmapParameters,
+    conversion: moli_image::ColorProfileConversion,
 ) -> Option<BitmapInput> {
     let source = moli_webapi_declare::web_api_object_target(scope, source)?;
     if web_api_interfaces::Blob::is_instance(scope, source) {
@@ -244,17 +245,13 @@ fn snapshot_bitmap_source<'s>(
     let image = if web_api_interfaces::ImageData::is_instance(scope, source) {
         crate::context_bootstrap::image_data::image_data_pixel_snapshot(scope, source)?
     } else {
-        let size = if parameters.crop.is_some() {
-            CanvasImageSize::NaturalPixels
-        } else {
-            CanvasImageSize::Bitmap {
-                resize_width: parameters.options.resize_width,
-                resize_height: parameters.options.resize_height,
+        let realm = scope.get_current_context();
+        match super::image_source::image_source_snapshot(scope, source, conversion, Some(realm))? {
+            super::image_source::SourceSnapshot::Pixels(image, _) => image,
+            super::image_source::SourceSnapshot::Svg(image) => {
+                return Some(BitmapInput::Svg(image));
             }
-        };
-        super::image_source::image_source_image_with_conversion(
-            scope, source, parameters.options.color_conversion(), size,
-        )?
+        }
     };
     if image.pixels.width() == 0 || image.pixels.height() == 0 {
         return None;

@@ -246,9 +246,7 @@ fn create<'s>(
     let source = web_api_object_target(scope, a.image).expect("validated CanvasImageSource");
     // All argument conversions precede usability checks. Repetition conversion
     // can close a bitmap, resize a canvas or replace an image's current request.
-    let Some(image) =
-        image_source_image(scope, source, crate::native_bridge::CanvasImageSize::NaturalPixels)
-    else {
+    let Some(image) = image_source_image(scope, source) else {
         rv.set_null();
         return;
     };
