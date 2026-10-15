@@ -915,10 +915,13 @@ impl ScriptVm {
                             media_handle,
                             sequence,
                             pending.info.internal_id,
-                            crate::network_host::media_response_status_is_successful(
-                                response_status,
-                            ),
-                            Some(&mut observable_response),
+                            MediaSubresourceTerminal::Response {
+                                origin_clean: crate::network_host::image_response_origin_clean(
+                                    &observable_response, &pending.request_origin, pending.request_mode,
+                                    pending.credentials_mode, response_filter.as_ref(),
+                                ),
+                                response: &mut observable_response,
+                            },
                         ),
                         PendingSubresourceContinuation::TextTrack {
                             track_handle,
@@ -1099,8 +1102,7 @@ impl ScriptVm {
                             media_handle,
                             sequence,
                             pending.info.internal_id,
-                            false,
-                            None,
+                            MediaSubresourceTerminal::Failure,
                         ),
                         PendingSubresourceContinuation::TextTrack {
                             track_handle,
