@@ -31,6 +31,7 @@ pub(in crate::native_bridge) use methods::{
 };
 pub(crate) use state::{
     dispatch_media_seek_completion, dispatch_media_seeking_event, dispatch_media_state_change,
+    seek_media_to,
 };
 pub(in crate::native_bridge) use state::{
     media_current_time_getter_function, media_current_time_setter_function,
