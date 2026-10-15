@@ -119,7 +119,7 @@ fn play<'s>(
         }
     }
     let _ = unsafe { &mut *runtime_ptr }.bind_media_playback_global(scope, handle, receiver);
-    unsafe { &mut *runtime_ptr }.request_media_play(scope, handle, resolver);
+    PageScriptHost::request_media_play(scope, runtime_ptr, handle, resolver);
     apply_default_text_track_modes_for_media(scope, runtime_ptr, handle);
     refresh_media_active_text_track_cues(scope, runtime_ptr, handle);
 }
