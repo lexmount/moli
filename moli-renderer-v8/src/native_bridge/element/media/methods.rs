@@ -5,8 +5,7 @@ use crate::webidl;
 use moli_web_mime::media_mime_support;
 
 use super::super::{
-    apply_default_text_track_modes_for_media, construct_simple_event, dispatch_public_event,
-    dispatch_text_control_event, html_media_element_method_receiver,
+    apply_default_text_track_modes_for_media, html_media_element_method_receiver,
     refresh_media_active_text_track_cues,
 };
 use super::attributes::{queue_media_load_for_explicit_request, reset_media_load_state};
@@ -58,8 +57,10 @@ impl MediaCommand {
             return;
         };
         match (self, media.media_paused()) {
-            (Self::Play | Self::PlayPause, true) => play(scope, runtime_ptr, handle, None),
-            (Self::Pause | Self::PlayPause, false) => pause(scope, runtime_ptr, handle),
+            (Self::Play | Self::PlayPause, true) => {
+                play(scope, runtime_ptr, handle, receiver, None)
+            }
+            (Self::Pause | Self::PlayPause, false) => pause(scope, runtime_ptr, handle, receiver),
             (Self::ToggleMuted, _) => {
                 let muted = !media.media_muted();
                 super::state::set_muted(scope, unsafe { &mut *runtime_ptr }, handle, muted);
@@ -80,11 +81,15 @@ pub(in crate::native_bridge) fn media_play_callback<'s>(
         rv.set_undefined();
         return;
     };
+    let Some(realm) = args.this().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
     rv.set(resolver.get_promise(scope).into());
-    play(scope, runtime_ptr, handle, Some(resolver));
+    play(scope, runtime_ptr, handle, args.this(), Some(resolver));
 }
 
 // Declarative playback does not expose a play promise.
@@ -92,6 +97,7 @@ fn play<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    receiver: v8::Local<'s, v8::Object>,
     resolver: Option<v8::Local<'s, v8::PromiseResolver>>,
 ) {
     queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
@@ -106,27 +112,10 @@ fn play<'s>(
             return;
         }
     }
-    let runtime = unsafe { &mut *runtime_ptr };
-    let changed = runtime.set_media_paused(handle, false);
-    let _ = runtime.set_media_ready_state(handle, 4);
-    let _ = runtime.set_media_network_state(handle, 1);
-    if !runtime.pending_media_load_awaits_metadata(handle)
-        && let Some(start) = runtime
-            .dom_host_mut()
-            .take_media_default_start_position(handle)
-    {
-        let _ = runtime.set_media_current_time(handle, start.max(0.0));
-    }
+    let _ = unsafe { &mut *runtime_ptr }.bind_media_playback_global(scope, handle, receiver);
+    unsafe { &mut *runtime_ptr }.request_media_play(scope, handle, resolver);
     apply_default_text_track_modes_for_media(scope, runtime_ptr, handle);
     refresh_media_active_text_track_cues(scope, runtime_ptr, handle);
-    if changed {
-        dispatch_text_control_event(scope, runtime_ptr, handle, "play");
-        dispatch_text_control_event(scope, runtime_ptr, handle, "playing");
-    }
-    if let Some(resolver) = resolver {
-        let undefined = v8::undefined(scope);
-        let _ = moli_v8_util::js::pending::resolve(scope, resolver, undefined.into());
-    }
 }
 
 pub(in crate::native_bridge) fn media_pause_callback<'s>(
@@ -140,22 +129,32 @@ pub(in crate::native_bridge) fn media_pause_callback<'s>(
         rv.set_undefined();
         return;
     };
-    pause(scope, runtime_ptr, handle);
+    pause(scope, runtime_ptr, handle, args.this());
     rv.set_undefined();
 }
 
-fn pause(scope: &mut v8::PinScope<'_, '_>, runtime_ptr: *mut PageScriptHost, handle: DomHandle) {
-    let runtime = unsafe { &mut *runtime_ptr };
-    let changed = runtime.set_media_paused(handle, true);
+fn pause<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    receiver: v8::Local<'s, v8::Object>,
+) {
+    let _ = unsafe { &mut *runtime_ptr }.bind_media_playback_global(scope, handle, receiver);
+    let empty = unsafe { &*runtime_ptr }
+        .dom_host()
+        .node(handle)
+        .and_then(crate::dom::native::Node::as_element)
+        .is_some_and(|element| element.media_network_state() == 0);
+    if empty {
+        queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
+    }
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    runtime.stop_video_clock(scope, handle);
-    if changed {
-        dispatch_text_control_event(scope, runtime_ptr, handle, "pause");
-    }
+    unsafe { &mut *runtime_ptr }.stop_video_clock(scope, handle);
+    unsafe { &mut *runtime_ptr }.pause_media_playback(scope, handle);
 }
 
 pub(in crate::native_bridge) fn media_load_callback<'s>(
@@ -176,10 +175,10 @@ pub(in crate::native_bridge) fn media_load_callback<'s>(
         target_pointer_width = "64"
     ))]
     runtime.reset_video_playback(scope, handle);
-    if reset_media_load_state(scope, runtime, handle)
-        && let Some(event) = construct_simple_event(scope, "emptied", false, false, false)
-    {
-        let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
+    let _ = runtime.bind_media_playback_global(scope, handle, args.this());
+    runtime.reset_media_playback_for_load(scope, handle);
+    if reset_media_load_state(scope, runtime, handle) {
+        runtime.queue_media_emptied(scope, handle);
     }
     queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
     rv.set_undefined();
