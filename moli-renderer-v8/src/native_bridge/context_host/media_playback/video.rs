@@ -249,41 +249,7 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn begin_media_video_response(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        media: DomHandle,
-        sequence: crate::native_bridge::MediaLoadSequenceId,
-        response: &mut crate::protocol_types::NavigationResponse,
-        origin_clean: bool,
-        network_id: Option<u64>,
-    ) -> Result<bool, moli_media::VideoError> {
-        #[cfg(all(
-            feature = "media-ext",
-            any(target_os = "linux", target_os = "macos"),
-            target_pointer_width = "64"
-        ))]
-        if self.pending_media_load_sequence_is_current(media, sequence)
-            && self.manages_video(media)
-        {
-            if crate::network_host::is_mp4_video_response(response) {
-                return self.start_buffered_video(
-                    scope,
-                    media,
-                    sequence,
-                    network_id,
-                    response.body_bytes().len(),
-                    || bytes::Bytes::from(response.take_body_bytes()),
-                ).then_some(true).ok_or(moli_media::VideoError::Cancelled);
-            }
-            self.reset_video_playback(scope, media);
-        }
-        self.begin_media_video_resource(
-            scope, media, sequence, response.body_bytes(), origin_clean, network_id,
-        )
-    }
-
-    pub(crate) fn begin_media_video_resource(
+    pub(super) fn begin_media_video_resource(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
@@ -556,15 +522,16 @@ impl MediaVideoDecodeTask {
         };
         let (load, successful) = {
             let runtime = unsafe { &mut *host };
-            let video = runtime
+            let state = runtime
                 .media_playback
                 .elements
                 .get_mut(&self.media)
-                .and_then(|state| state.video.as_mut())
                 .expect("current decode");
+            let video = state.video.as_mut().expect("current video");
             video.pending = None;
             match result {
                 Ok(snapshot) => {
+                    state.duration = snapshot.metadata.duration;
                     video.cached = Some(snapshot);
                     video.decoded_position = Some(self.position);
                 }
