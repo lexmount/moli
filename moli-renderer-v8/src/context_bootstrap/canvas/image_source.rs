@@ -1,8 +1,24 @@
 //! Shared CanvasImageSource identity and native pixel snapshots.
+use super::svg_source::SvgSource;
 use super::{
     backing_store::canvas_image_snapshot, image_bitmap::image_bitmap_snapshot, pixels::CanvasImage,
 };
+use crate::native_bridge::DecodedImageContent;
 use crate::{context_bootstrap::throw_dom_exception_value, web_api_interfaces};
+
+pub(super) enum SourceSnapshot {
+    Pixels(CanvasImage, (f64, f64)),
+    Svg(SvgSource),
+}
+
+impl SourceSnapshot {
+    pub(super) fn origin_clean(&self) -> bool {
+        match self {
+            Self::Pixels(image, _) => image.origin_clean,
+            Self::Svg(image) => image.origin_clean,
+        }
+    }
+}
 
 pub(in crate::context_bootstrap) struct CanvasImageSource;
 
@@ -56,26 +72,27 @@ pub(super) fn image_source_image_with_conversion<'s>(
     conversion: moli_image::ColorProfileConversion,
 ) -> Option<CanvasImage> {
     let realm = scope.get_current_context();
-    snapshot_image_with_presentation_size(scope, source, conversion, Some(realm)).map(|(image, _)| image)
+    match image_source_snapshot(scope, source, conversion, Some(realm))? {
+        SourceSnapshot::Pixels(image, _) => Some(image),
+        SourceSnapshot::Svg(image) => match image.rasterize(300.0, 150.0) {
+            Ok(image) => Some(image),
+            Err(error) => {
+                crate::util::throw_range_error(scope, &error);
+                None
+            }
+        },
+    }
 }
 
-pub(super) fn image_source_image_with_presentation_size<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
-    realm: Option<v8::Local<'s, v8::Context>>,
-) -> Option<(CanvasImage, (f64, f64))> {
-    snapshot_image_with_presentation_size(scope, source, moli_image::ColorProfileConversion::Apply, realm)
-}
-
-fn snapshot_image_with_presentation_size<'s>(
+pub(super) fn image_source_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
     conversion: moli_image::ColorProfileConversion,
     realm: Option<v8::Local<'s, v8::Context>>,
-) -> Option<(CanvasImage, (f64, f64))> {
+) -> Option<SourceSnapshot> {
     let with_pixel_size = |image: CanvasImage| {
         let size = (f64::from(image.pixels.width()), f64::from(image.pixels.height()));
-        (image, size)
+        SourceSnapshot::Pixels(image, size)
     };
     if web_api_interfaces::VideoFrame::is_instance(scope, source) {
         let (bytes, width, height) = super::super::video_frame::rendered_pixels(scope, source)?;
@@ -103,8 +120,8 @@ fn snapshot_image_with_presentation_size<'s>(
             return None;
         }
         let host = unsafe { &*host };
-        match host.raster_image_for_canvas(handle) {
-            Ok(Some((pixels, presentation_size))) => {
+        match host.image_content_for_canvas(handle) {
+            Ok(Some((DecodedImageContent::Raster(pixels), presentation_size))) => {
                 let image = if let Some(managed) = pixels.color_managed {
                     CanvasImage::from_color_managed(&managed, conversion)
                 } else {
@@ -114,8 +131,15 @@ fn snapshot_image_with_presentation_size<'s>(
                         pixels.srgb.rgba.clone(),
                     )
                 }?;
-                Some((image.with_origin_clean(host.image_resource_origin_clean(handle)?), presentation_size))
+                Some(SourceSnapshot::Pixels(
+                    image.with_origin_clean(host.image_resource_origin_clean(handle)?),
+                    presentation_size,
+                ))
             }
+            Ok(Some((DecodedImageContent::Svg(image), _))) => Some(SourceSnapshot::Svg(SvgSource {
+                image,
+                origin_clean: host.image_resource_origin_clean(handle)?,
+            })),
             Ok(None) => None,
             Err(_) => {
                 throw_dom_exception_value(

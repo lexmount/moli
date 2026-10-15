@@ -17,7 +17,9 @@ mod tests;
 #[cfg(feature = "molio")]
 use crate::geometry::to_backend_rect;
 use crate::geometry::{device_transform, to_backend_path, to_backend_shape};
-use crate::scene::{paint_fragment, sanitize_unit, to_backend_blend_mode, to_backend_color};
+use crate::scene::{
+    paint_fragment, draw_svg, sanitize_unit, to_backend_blend_mode, to_backend_color,
+};
 use crate::validation::validate_fragment_stream;
 use crate::{PaintError, RasterImage};
 use anyrender::ImageRenderer;
@@ -102,7 +104,7 @@ pub fn raster_canvas_clip_mask(
             actual: rgba.len(),
         });
     }
-    unpremultiply_rgba(&mut rgba);
+    unpremultiply::<false>(&mut rgba);
     Ok(RasterImage {
         width,
         height,
@@ -351,6 +353,64 @@ fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pix
         },
         pixels,
     );
+}
+
+/// Rasterize an immutable SVG directly at the consumer's pixel resolution.
+/// The affine maps SVG viewport coordinates into output pixels. Unlike page
+/// image projection, this boundary does not snap geometry to CSS pixel edges.
+pub fn raster_svg_image(
+    image: &moli_image::SvgImage,
+    width: u32,
+    height: u32,
+    transform: [f64; 6],
+) -> Result<RasterImage, PaintError> {
+    if !transform.iter().all(|value| value.is_finite()) {
+        return Err(PaintError::InvalidSvgImageTransform { transform });
+    }
+    let dimensions = validate_dimensions(PaintCaptureSurface {
+        css_width: width as f32,
+        css_height: height as f32,
+        device_scale: 1.0,
+    })?;
+    validate_resource_budget(dimensions, 0)?;
+    let mut renderer = VelloCpuImageRenderer::new(width, height);
+    let mut rgba = Vec::new();
+    renderer.render_to_vec(
+        |scene| {
+            let transform = Affine::new(transform);
+            let size = image.tree().size();
+            let bounds = image.tree().root().abs_stroke_bounding_box();
+            let clip = bounds.left() < 0.0
+                || bounds.top() < 0.0
+                || bounds.right() > size.width()
+                || bounds.bottom() > size.height();
+            // An identical fractional clip would multiply the image edge's
+            // antialias coverage twice. Clip only content escaping its viewport.
+            if clip {
+                scene.push_clip_layer(
+                    transform,
+                    &Rect::new(0.0, 0.0, f64::from(size.width()), f64::from(size.height())),
+                );
+            }
+            draw_svg(scene, image, transform);
+            if clip {
+                scene.pop_layer();
+            }
+        },
+        &mut rgba,
+    );
+    if rgba.len() != dimensions.byte_len {
+        return Err(PaintError::UnexpectedBufferLength {
+            expected: dimensions.byte_len,
+            actual: rgba.len(),
+        });
+    }
+    unpremultiply::<false>(&mut rgba);
+    Ok(RasterImage {
+        width,
+        height,
+        rgba,
+    })
 }
 
 // Vello's Pixmap stores premultiplied channels; RasterImage and our software

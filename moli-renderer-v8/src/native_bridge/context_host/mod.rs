@@ -110,7 +110,7 @@ mod image_loads;
 mod image_resources;
 mod script_preparation_errors;
 pub(crate) use image_resources::{
-    CssImagePaintSnapshot, CssImageResourceAdmission, CssImageResourceRequestIdentity,
+    CssImagePaintSnapshot, CssImageResourceAdmission, CssImageResourceRequestIdentity, DecodedImageContent,
     ImageResponseDescriptor, ScannedImagePreloadAdmission,
 };
 mod indexed_db_tasks;

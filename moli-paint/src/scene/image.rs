@@ -100,7 +100,7 @@ pub(super) fn paint_svg_image(
     );
 }
 
-pub(super) fn draw_svg(
+pub(crate) fn draw_svg(
     scene: &mut impl PaintScene,
     image: &moli_image::SvgImage,
     transform: Affine,
