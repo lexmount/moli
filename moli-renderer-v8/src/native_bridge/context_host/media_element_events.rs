@@ -10,9 +10,6 @@ use crate::{
 };
 
 pub(super) enum PendingMediaElementEventPayload {
-    VolumeChange {
-        media_handle: DomHandle,
-    },
     RateChange {
         media_handle: DomHandle,
     },
@@ -138,25 +135,6 @@ impl MediaElementEventState {
 }
 
 impl PageScriptHost {
-    pub(crate) fn queue_media_volume_change(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        media_handle: DomHandle,
-    ) -> bool {
-        #[cfg(all(
-            feature = "media-ext",
-            any(target_os = "linux", target_os = "macos"),
-            target_pointer_width = "64"
-        ))]
-        self.update_video_audio_gain(media_handle);
-        self.queue_media_element_event_for_node(
-            scope,
-            media_handle,
-            RendererPageMediaElementEventTaskKind::VolumeChange,
-            PendingMediaElementEventPayload::VolumeChange { media_handle },
-        )
-    }
-
     pub(crate) fn queue_media_rate_change(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -394,14 +372,6 @@ impl PageScriptHost {
         let dispatch_scope = target.dispatch_scope();
         let previous_scope = dispatch_scope.enter(scope);
         let dispatched = match payload {
-            PendingMediaElementEventPayload::VolumeChange { media_handle } => {
-                crate::native_bridge::element::dispatch_media_state_change(
-                    scope,
-                    host_ptr,
-                    media_handle,
-                    "volumechange",
-                )
-            }
             PendingMediaElementEventPayload::RateChange { media_handle } => {
                 crate::native_bridge::element::dispatch_media_state_change(
                     scope,
@@ -520,7 +490,6 @@ impl PageScriptHost {
                 let _ = self.cancel_pending_media_load_sequence_if_matches(media_handle, sequence);
             }
             PendingMediaElementEventPayload::RateChange { .. }
-            | PendingMediaElementEventPayload::VolumeChange { .. }
             | PendingMediaElementEventPayload::Seeking { .. }
             | PendingMediaElementEventPayload::Playback(_)
             | PendingMediaElementEventPayload::RemotePlaybackAvailability(_)
