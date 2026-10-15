@@ -339,6 +339,7 @@ impl PageScriptHost {
             target_pointer_width = "64"
         ))]
         self.discard_video_playbacks_for_document(document_handle);
+        self.retire_media_playback_for_document(document_handle);
         let handles = self
             .pending_media_load_sequences
             .iter()
