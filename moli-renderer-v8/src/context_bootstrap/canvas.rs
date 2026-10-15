@@ -124,7 +124,8 @@ pub(crate) use image_bitmap::{
     window_create_image_bitmap_callback,
 };
 pub(crate) use offscreen::{
-    offscreen_canvas_convert_to_blob_callback, offscreen_canvas_get_context_callback,
+    OffscreenCanvasTransferPayload, offscreen_canvas_convert_to_blob_callback,
+    offscreen_canvas_get_context_callback, transfer_offscreen_canvas,
 };
 pub(crate) use webgl::{build_webgl_context_object, build_webgl2_context_object};
 
