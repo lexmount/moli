@@ -63,7 +63,13 @@ impl MediaCommand {
             (Self::Pause | Self::PlayPause, false) => pause(scope, runtime_ptr, handle, receiver),
             (Self::ToggleMuted, _) => {
                 let muted = !media.media_muted();
-                super::state::set_muted(scope, unsafe { &mut *runtime_ptr }, handle, muted);
+                super::state::set_muted(
+                    scope,
+                    unsafe { &mut *runtime_ptr },
+                    handle,
+                    receiver,
+                    muted,
+                );
             }
             (Self::Play, false) | (Self::Pause, true) => {}
         }

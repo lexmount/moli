@@ -8,9 +8,8 @@ const MEDIA_ERROR_OBJECT_SLOT: &str = "__moliMediaElementErrorObject";
 const MEDIA_ERROR_OBJECT_CODE_SLOT: &str = "__moliMediaElementErrorObjectCode";
 
 use super::super::{
-    construct_simple_event, dispatch_public_event, dispatch_text_control_event,
-    html_media_element_getter_receiver, html_media_element_setter_receiver,
-    refresh_media_active_text_track_cues,
+    construct_simple_event, dispatch_public_event, html_media_element_getter_receiver,
+    html_media_element_setter_receiver, refresh_media_active_text_track_cues,
 };
 
 pub(in crate::native_bridge) fn media_paused_getter_function<'s>(
@@ -139,7 +138,7 @@ pub(in crate::native_bridge) fn media_volume_setter_function<'s>(
     }
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.set_media_volume(handle, number) {
-        runtime.queue_media_volume_change(scope, handle);
+        runtime.queue_media_volume_change(scope, handle, args.this());
     }
     rv.set_undefined();
 }
@@ -209,18 +208,19 @@ pub(in crate::native_bridge) fn media_muted_setter_function<'s>(
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let muted = args.get(0).boolean_value(scope);
-    set_muted(scope, runtime, handle, muted);
+    set_muted(scope, runtime, handle, args.this(), muted);
     rv.set_undefined();
 }
 
-pub(super) fn set_muted(
-    scope: &mut v8::PinScope<'_, '_>,
+pub(super) fn set_muted<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     runtime: &mut crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
+    handle: DomHandle,
+    receiver: v8::Local<'s, v8::Object>,
     muted: bool,
 ) {
     if runtime.set_media_muted(handle, muted) {
-        runtime.queue_media_volume_change(scope, handle);
+        runtime.queue_media_volume_change(scope, handle, receiver);
     }
 }
 
