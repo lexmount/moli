@@ -3,6 +3,8 @@ use super::*;
 use crate::layout_renderer::NativeLayoutWorkingSetMetrics;
 use moli_page_types::LayoutPolicy;
 
+mod structure;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Retention {
     Cold,
