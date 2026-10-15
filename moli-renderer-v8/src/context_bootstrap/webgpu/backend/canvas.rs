@@ -6,7 +6,6 @@ use webidl::WebIdlDictionarySerialize;
 const CONTEXT: &str = "moli.webgpu.context";
 const CURRENT: &str = "moli.webgpu.current";
 const CONFIG: &str = "moli.webgpu.configuration";
-pub(crate) const DETACHED: &str = "moli.webgpu.detached";
 
 mod surface;
 pub(crate) use surface::{Surface, queue_bitmap};
@@ -284,64 +283,4 @@ pub(in crate::context_bootstrap::webgpu) fn call<'s>(
 pub(crate) fn is_placeholder<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> bool {
     crate::web_api_interfaces::HTMLCanvasElement::is_instance(scope, canvas)
         && lookup(scope, canvas).is_some_and(|obj| matches!(obj.state, State::Placeholder(_)))
-}
-
-/// Context-free OffscreenCanvas transfers carry dimensions and optional
-/// presentation endpoint. The receiving isolate creates its own wrapper.
-#[derive(Clone, Debug)]
-pub(crate) struct Transfer {
-    width: u32,
-    height: u32,
-    surface: Option<Surface>,
-}
-
-impl Transfer {
-    pub(crate) fn take<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<Self> {
-        use crate::context_bootstrap::canvas::{
-            OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT, canvas_like_has_context,
-        };
-        if get_private_value(scope, canvas, DETACHED).is_some() {
-            moli_webapi::dom_exception::throw_dom_exception_value(
-                scope,
-                "OffscreenCanvas was already transferred",
-                "DataCloneError",
-            );
-            return None;
-        }
-        if canvas_like_has_context(scope, canvas) {
-            moli_webapi::dom_exception::throw_dom_exception_value(
-                scope,
-                "OffscreenCanvas has a rendering context",
-                "InvalidStateError",
-            );
-            return None;
-        }
-        let (width, height) = canvas_like_dimensions(scope, canvas)?;
-        let surface = surface(scope, canvas);
-        attr(
-            scope,
-            canvas,
-            DETACHED,
-            v8::Boolean::new(scope, true).into(),
-        );
-        for slot in [OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT] {
-            attr_num(scope, canvas, slot, 0.);
-        }
-        Some(Self {
-            width,
-            height,
-            surface,
-        })
-    }
-    pub(crate) fn receive<'s>(&self, scope: &mut Scope<'s, '_>) -> Option<Obj<'s>> {
-        let canvas = crate::context_bootstrap::canvas::build_offscreen_canvas_object(
-            scope,
-            self.width,
-            self.height,
-        )?;
-        if let Some(surface) = &self.surface {
-            attach_placeholder(scope, canvas, surface.clone());
-        }
-        Some(canvas)
-    }
 }

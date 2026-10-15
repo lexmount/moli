@@ -17,7 +17,7 @@ use crate::{
     context_bootstrap::{
         CryptoKeyAlgorithmClonePayload, CryptoKeyClonePayload, FileSystemFileSnapshotClonePayload,
         FileSystemHandleClonePayload, GeometryClonePayload, ImageBitmapClonePayload, ImageDataClonePayload,
-        ReadableStreamClonePayload, RuntimeMessageSourceSecurity, SharedMemoryAgentCluster,
+        OffscreenCanvasTransferPayload, ReadableStreamClonePayload, RuntimeMessageSourceSecurity, SharedMemoryAgentCluster,
         TransferredMessagePort, TransformStreamClonePayload, WritableStreamClonePayload,
         attach_file_system_file_snapshot_clone_payload, build_dom_exception_object,
         build_file_list_object,
@@ -38,6 +38,7 @@ use crate::{
         new_dom_exception_value, prepare_readable_stream_transfer,
         prepare_transform_stream_transfer, prepare_writable_stream_transfer,
         quota_exceeded_error_clone_fields, require_internal_stream_value,
+        transfer_offscreen_canvas,
     },
     types::MessagePortId,
 };
@@ -56,8 +57,6 @@ pub(crate) const HOST_OBJECT_TAG_FILE_SYSTEM_HANDLE: u32 = 7;
 pub(crate) const HOST_OBJECT_TAG_QUOTA_EXCEEDED_ERROR: u32 = 8;
 const HOST_OBJECT_TAG_WRITABLE_STREAM: u32 = 9;
 const HOST_OBJECT_TAG_TRANSFORM_STREAM: u32 = 10;
-#[cfg(feature = "webgpu")]
-const HOST_OBJECT_TAG_OFFSCREEN_CANVAS: u32 = 26;
 const HOST_OBJECT_TAG_AUDIO_DATA: u32 = 24;
 const HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK: u32 = 25;
 pub(crate) const HOST_OBJECT_TAG_WEB_TRANSPORT_ERROR: u32 = 14;
@@ -72,6 +71,7 @@ pub(crate) const HOST_OBJECT_TAG_IMAGE_DATA_GRAPH: u32 = 19;
 pub(crate) const HOST_OBJECT_TAG_IMAGE_BITMAP: u32 = 20;
 const HOST_OBJECT_TAG_TRANSFERRED_IMAGE_BITMAP: u32 = 21;
 const HOST_OBJECT_TAG_TRANSFERRED_MESSAGE_PORT: u32 = 22;
+const HOST_OBJECT_TAG_TRANSFERRED_OFFSCREEN_CANVAS: u32 = 23;
 
 const GEOMETRY_KIND_DOM_POINT_READONLY: u32 = 0;
 const GEOMETRY_KIND_DOM_POINT: u32 = 1;
@@ -88,8 +88,6 @@ pub(crate) struct V8StructuredClonePayload {
     pub(crate) base: StructuredCloneWireBytes<TransferredMessagePort>,
     shared_array_buffers: Option<ClonedSharedArrayBuffers>,
     wasm_modules: Vec<ClonedWasmModule>,
-    #[cfg(feature = "webgpu")]
-    canvases: Vec<crate::context_bootstrap::webgpu::canvas::Transfer>,
     readable_streams: Vec<ClonedReadableStream>,
     writable_streams: Vec<ClonedWritableStream>,
     transform_streams: Vec<ClonedTransformStream>,
@@ -97,6 +95,7 @@ pub(crate) struct V8StructuredClonePayload {
     file_system_handles: Vec<ClonedFileSystemHandle>,
     rtc_certificates: Vec<ClonedCertificate>,
     image_bitmaps: Vec<ImageBitmapClonePayload>,
+    offscreen_canvases: Vec<OffscreenCanvasTransferPayload>,
     pub(crate) metadata: StructuredCloneMetadata,
 }
 
@@ -503,12 +502,11 @@ pub(crate) struct StructuredCloneMetadata {
 
 struct WireSerializer {
     transferred_message_ports: Vec<v8::Global<v8::Object>>,
-    #[cfg(feature = "webgpu")]
-    allowed_canvases: Vec<v8::Global<v8::Object>>,
     allowed_readable_streams: Vec<v8::Global<v8::Object>>,
     allowed_writable_streams: Vec<v8::Global<v8::Object>>,
     allowed_transform_streams: Vec<v8::Global<v8::Object>>,
     transferred_image_bitmaps: Vec<v8::Global<v8::Object>>,
+    transferred_offscreen_canvases: Vec<v8::Global<v8::Object>>,
     policy: StructuredClonePolicy,
     shared_memory_source: SharedMemorySource,
     shared_array_buffers: Rc<RefCell<Option<ClonedSharedArrayBuffers>>>,
@@ -653,6 +651,23 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 }
                 return write_image_bitmap_payload(scope, serializer, target);
             }
+            Some("OffscreenCanvas") => {
+                let target = moli_webapi_declare::web_api_object_target(scope, object)?;
+                let Some(index) = self
+                    .transferred_offscreen_canvases
+                    .iter()
+                    .position(|canvas| v8::Local::new(scope, canvas).strict_equals(target.into()))
+                else {
+                    throw_data_clone_exception(
+                        scope,
+                        "OffscreenCanvas must be listed in the transfer list.",
+                    );
+                    return None;
+                };
+                serializer.write_uint32(HOST_OBJECT_TAG_TRANSFERRED_OFFSCREEN_CANVAS);
+                serializer.write_uint32(index as u32);
+                return Some(true);
+            }
             Some("VideoFrame") => {
                 if self.policy == StructuredClonePolicy::Storage {
                     throw_data_clone_exception(scope, "VideoFrame cannot be stored.");
@@ -737,20 +752,6 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 if write_crypto_key_payload(scope, object, serializer).is_some() {
                     return Some(true);
                 }
-            }
-            #[cfg(feature = "webgpu")]
-            Some("OffscreenCanvas") => {
-                let Some(index) = self
-                    .allowed_canvases
-                    .iter()
-                    .position(|canvas| v8::Local::new(scope, canvas).strict_equals(object.into()))
-                else {
-                    throw_data_clone_exception(scope, "OffscreenCanvas requires transfer.");
-                    return None;
-                };
-                serializer.write_uint32(HOST_OBJECT_TAG_OFFSCREEN_CANVAS);
-                serializer.write_uint32(u32::try_from(index).ok()?);
-                return Some(true);
             }
             Some("ReadableStream") => {
                 let Some(index) = self.allowed_readable_streams.iter().position(|allowed| {
@@ -977,8 +978,6 @@ struct WireDeserializer {
     closed_message_ports: Option<ClosedMessagePortObjects>,
     shared_array_buffers: Vec<SharedArrayBufferBackingStore>,
     wasm_modules: HashMap<u32, ClonedWasmModule>,
-    #[cfg(feature = "webgpu")]
-    canvases: Vec<crate::context_bootstrap::webgpu::canvas::Transfer>,
     readable_streams: HashMap<u32, ReadableStreamClonePayload>,
     writable_streams: HashMap<u32, WritableStreamClonePayload>,
     transform_streams: HashMap<u32, TransformStreamClonePayload>,
@@ -988,6 +987,7 @@ struct WireDeserializer {
     file_system_handles: HashMap<u32, FileSystemHandleClonePayload>,
     rtc_certificates: HashMap<u32, crate::context_bootstrap::rtc_certificate::CertificatePayload>,
     image_bitmaps: Vec<ImageBitmapClonePayload>,
+    offscreen_canvases: Vec<OffscreenCanvasTransferPayload>,
 }
 
 impl WireDeserializer {
@@ -1071,6 +1071,16 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                         None
                     })
             }
+            HOST_OBJECT_TAG_TRANSFERRED_OFFSCREEN_CANVAS => read_u32(deserializer)
+                .and_then(|index| self.offscreen_canvases.get(index as usize))
+                .and_then(|payload| payload.receive(scope))
+                .or_else(|| {
+                    throw_data_clone_exception(
+                        scope,
+                        "Failed to deserialize transferred OffscreenCanvas.",
+                    );
+                    None
+                }),
             HOST_OBJECT_TAG_VIDEO_FRAME => {
                 let object =
                     if crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(
@@ -1176,11 +1186,6 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                     None
                 })
             }
-            #[cfg(feature = "webgpu")]
-            HOST_OBJECT_TAG_OFFSCREEN_CANVAS => self
-                .canvases
-                .get(read_u32(deserializer)? as usize)?
-                .receive(scope),
             HOST_OBJECT_TAG_READABLE_STREAM => {
                 let clone_id = read_u32(deserializer)?;
                 let Some(payload) = self.readable_streams.get(&clone_id).cloned() else {
@@ -1961,14 +1966,13 @@ fn copy_array_buffer_bytes(buffer: v8::Local<'_, v8::ArrayBuffer>) -> Vec<u8> {
 pub(crate) enum WireTransfer<'s> {
     ArrayBuffer(v8::Local<'s, v8::ArrayBuffer>),
     MessagePort(v8::Local<'s, v8::Object>),
-    #[cfg(feature = "webgpu")]
-    OffscreenCanvas(v8::Local<'s, v8::Object>),
     ReadableStream(v8::Local<'s, v8::Object>),
     WritableStream(v8::Local<'s, v8::Object>),
     TransformStream(v8::Local<'s, v8::Object>),
     VideoFrame(v8::Local<'s, v8::Object>),
     AudioData(v8::Local<'s, v8::Object>),
     ImageBitmap(v8::Local<'s, v8::Object>),
+    OffscreenCanvas(v8::Local<'s, v8::Object>),
 }
 
 #[derive(Default)]
@@ -2055,12 +2059,6 @@ impl<'s> PreparedStructuredClone<'s> {
                 WireTransfer::MessagePort(_)
                 | WireTransfer::VideoFrame(_)
                 | WireTransfer::AudioData(_) => {}
-                #[cfg(feature = "webgpu")]
-                WireTransfer::OffscreenCanvas(canvas) => {
-                    self.payload.canvases.push(
-                        crate::context_bootstrap::webgpu::canvas::Transfer::take(scope, canvas)?,
-                    );
-                }
                 WireTransfer::ImageBitmap(bitmap) => {
                     let Some(payload) = image_bitmap_clone_payload_from_object(scope, bitmap)
                     else {
@@ -2072,6 +2070,11 @@ impl<'s> PreparedStructuredClone<'s> {
                     };
                     self.payload.image_bitmaps.push(payload);
                     detach_image_bitmap(scope, bitmap);
+                }
+                WireTransfer::OffscreenCanvas(canvas) => {
+                    self.payload
+                        .offscreen_canvases
+                        .push(transfer_offscreen_canvas(scope, canvas)?);
                 }
                 WireTransfer::ReadableStream(stream) => {
                     let prepared = prepare_readable_stream_transfer(scope, stream)?;
@@ -2185,26 +2188,24 @@ fn prepare_for_wire_with_policy<'s>(
 ) -> Option<PreparedStructuredClone<'s>> {
     let mut array_buffer_transfers = Vec::new();
     let mut message_port_transfers = Vec::new();
-    #[cfg(feature = "webgpu")]
-    let mut canvas_transfers = Vec::new();
     let mut readable_stream_transfers = Vec::new();
     let mut writable_stream_transfers = Vec::new();
     let mut transform_stream_transfers = Vec::new();
     let mut video_frame_transfers = Vec::new();
     let mut audio_data_transfers = Vec::new();
     let mut image_bitmap_transfers = Vec::new();
+    let mut offscreen_canvas_transfers = Vec::new();
     for transfer in transfers.entries {
         match *transfer {
             WireTransfer::ArrayBuffer(buffer) => array_buffer_transfers.push(buffer),
             WireTransfer::MessagePort(port) => message_port_transfers.push(port),
-            #[cfg(feature = "webgpu")]
-            WireTransfer::OffscreenCanvas(canvas) => canvas_transfers.push(canvas),
             WireTransfer::ReadableStream(stream) => readable_stream_transfers.push(stream),
             WireTransfer::WritableStream(stream) => writable_stream_transfers.push(stream),
             WireTransfer::TransformStream(stream) => transform_stream_transfers.push(stream),
             WireTransfer::VideoFrame(frame) => video_frame_transfers.push(frame),
             WireTransfer::AudioData(data) => audio_data_transfers.push(data),
             WireTransfer::ImageBitmap(bitmap) => image_bitmap_transfers.push(bitmap),
+            WireTransfer::OffscreenCanvas(canvas) => offscreen_canvas_transfers.push(canvas),
         }
     }
     for frame in &video_frame_transfers {
@@ -2232,11 +2233,6 @@ fn prepare_for_wire_with_policy<'s>(
                 .iter()
                 .map(|port| v8::Global::new(scope, *port))
                 .collect(),
-            #[cfg(feature = "webgpu")]
-            allowed_canvases: canvas_transfers
-                .iter()
-                .map(|canvas| v8::Global::new(scope, *canvas))
-                .collect(),
             allowed_readable_streams: readable_stream_transfers
                 .iter()
                 .map(|stream| v8::Global::new(scope, *stream))
@@ -2252,6 +2248,10 @@ fn prepare_for_wire_with_policy<'s>(
             transferred_image_bitmaps: image_bitmap_transfers
                 .iter()
                 .map(|bitmap| v8::Global::new(scope, *bitmap))
+                .collect(),
+            transferred_offscreen_canvases: offscreen_canvas_transfers
+                .iter()
+                .map(|canvas| v8::Global::new(scope, *canvas))
                 .collect(),
             policy,
             shared_memory_source,
@@ -2310,8 +2310,6 @@ fn prepare_for_wire_with_policy<'s>(
             },
             shared_array_buffers: shared_array_buffers.borrow_mut().take(),
             wasm_modules,
-            #[cfg(feature = "webgpu")]
-            canvases: Vec::with_capacity(canvas_transfers.len()),
             readable_streams: Vec::with_capacity(readable_stream_transfers.len()),
             writable_streams: Vec::with_capacity(writable_stream_transfers.len()),
             transform_streams: Vec::with_capacity(transform_stream_transfers.len()),
@@ -2319,6 +2317,7 @@ fn prepare_for_wire_with_policy<'s>(
             file_system_handles,
             rtc_certificates,
             image_bitmaps: Vec::with_capacity(image_bitmap_transfers.len()),
+            offscreen_canvases: Vec::with_capacity(offscreen_canvas_transfers.len()),
             metadata,
         },
         message_ports: message_port_transfers,
@@ -2479,8 +2478,6 @@ fn deserialize_from_wire_impl<'s>(
             closed_message_ports,
             shared_array_buffers,
             wasm_modules,
-            #[cfg(feature = "webgpu")]
-            canvases: payload.canvases.clone(),
             readable_streams,
             writable_streams,
             transform_streams,
@@ -2490,6 +2487,7 @@ fn deserialize_from_wire_impl<'s>(
             file_system_handles,
             rtc_certificates,
             image_bitmaps: payload.image_bitmaps.clone(),
+            offscreen_canvases: payload.offscreen_canvases.clone(),
         }),
         &payload.base.wire_bytes,
     );
