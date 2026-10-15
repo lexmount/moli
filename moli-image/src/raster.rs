@@ -67,11 +67,14 @@ impl RasterImageMetadata {
         format: RasterImageFormat,
         (width, height): (u32, u32),
         exif: Option<&[u8]>,
+        orientation: image::metadata::Orientation,
         color_precision: RasterColorPrecision,
     ) -> Self {
         let preferred_density_corrected_dimensions = exif.and_then(|exif| {
             crate::exif::preferred_density_corrected_dimensions(exif, width, height)
+                .map(|(width, height)| crate::orientation::dimensions(width, height, orientation))
         });
+        let (width, height) = crate::orientation::dimensions(width, height, orientation);
         Self {
             format,
             width,
@@ -156,6 +159,7 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
             reader.limits(decode_limits());
             let mut decoder = reader.into_decoder().map_err(RasterDecodeError::Metadata)?;
             let dimensions = decoder.dimensions();
+            let orientation = decoder.orientation().map_err(RasterDecodeError::Metadata)?;
             let color_precision = if decoder
                 .icc_profile()
                 .map_err(RasterDecodeError::Metadata)?
@@ -166,14 +170,14 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
                 RasterColorPrecision::Unorm8
             };
             let exif = decoder.exif_metadata().map_err(RasterDecodeError::Metadata)?;
-            RasterImageMetadata::from_codec(admitted, dimensions, exif.as_deref(), color_precision)
+            RasterImageMetadata::from_codec(admitted, dimensions, exif.as_deref(), orientation, color_precision)
         }
     };
     crate::rgba::checked_rgba_len(metadata.width, metadata.height)?;
     if metadata.decoded_byte_len() > crate::budget::MAX_DECODED_COLOR_BYTES {
         return Err(RgbaImageError::BufferBudgetExceeded {
-            width,
-            height,
+            width: metadata.width,
+            height: metadata.height,
             required: metadata.decoded_byte_len(),
             max: crate::budget::MAX_DECODED_COLOR_BYTES,
         }
@@ -241,6 +245,9 @@ fn decode_raster(
                 .icc_profile()
                 .map_err(|source| RasterDecodeError::Image { format, source })?
                 .and_then(|bytes| moxcms::ColorProfile::new_from_slice(&bytes).ok());
+            let orientation = decoder
+                .orientation()
+                .map_err(|source| RasterDecodeError::Image { format, source })?;
             let decoded = DynamicImage::from_decoder(decoder)
                 .map_err(|source| RasterDecodeError::Image { format, source })?;
             let rgba = decoded.into_rgba8();
@@ -252,7 +259,7 @@ fn decode_raster(
                 profile,
                 cmyk: false,
             }
-            .finish(convert_profile)?
+            .finish(convert_profile, orientation)?
         }
     };
     if (image.width, image.height) != (metadata.width, metadata.height) {
