@@ -43,6 +43,7 @@ macro_rules! video_enum {
 pub mod color_space;
 mod pixels;
 use color_space::VideoColorSpaceInit;
+pub use pixels::result as pixel_result;
 video_enum!(VideoPixelFormat, PixelFormat);
 video_enum!(RgbColorSpace, moli_video_frame::RgbColorSpace);
 

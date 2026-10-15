@@ -1,13 +1,13 @@
 //! Content that follows a specific response from the renderer memory cache to its consumers.
 //! A Document owns its request descriptor, canvas permissions and events.
 
-pub(crate) mod image_budget;
+pub(crate) mod decode_budget;
 
 use std::sync::{Arc, Weak};
 
 use moli_parkable_image::ParkableImage;
 
-use self::image_budget::{ImageDecodedBytesPermit, SharedImageResourceBudget};
+use self::decode_budget::{DecodedBytesPermit, SharedDecodeBudget};
 
 /// A response and the derived content specific to this version. Individual
 /// consumers still go through Fetch, including on a memory-cache hit.
@@ -71,11 +71,11 @@ pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<DecodedImage>>>)
 
 pub(crate) struct DecodedImage {
     pub(crate) content: DecodedImageContent,
-    permit: ImageDecodedBytesPermit,
+    permit: DecodedBytesPermit,
 }
 
 impl DecodedImage {
-    pub(crate) fn new(content: DecodedImageContent, permit: ImageDecodedBytesPermit) -> Self {
+    pub(crate) fn new(content: DecodedImageContent, permit: DecodedBytesPermit) -> Self {
         Self { content, permit }
     }
 
@@ -93,7 +93,7 @@ impl DecodedImage {
 impl Drop for DecodedImage {
     fn drop(&mut self) {
         match &self.content {
-            DecodedImageContent::Raster(pixels) => self.permit.retire_with(pixels),
+            DecodedImageContent::Raster(pixels) => self.permit.retire_with(&pixels.srgb),
             DecodedImageContent::Svg { document, .. } => self.permit.retire_with(document),
         }
     }
@@ -132,7 +132,7 @@ impl SharedImageDecode {
     /// take a decoder permit or hold the renderer cache lock.
     pub(crate) async fn get_or_decode(
         &self,
-        budget: &SharedImageResourceBudget,
+        budget: &SharedDecodeBudget,
         metadata: ImageDecodeMetadata,
         svg_base_url: Option<&url::Url>,
         decode: impl Future<Output = Result<Arc<DecodedImage>, String>>,

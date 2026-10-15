@@ -81,9 +81,8 @@ pub(crate) fn start_media_element_resource_fetch(
         let response: crate::protocol_types::NavigationResponse = response.into();
         // A completed local response cannot provide media when it has no
         // bytes, even if the URL resolved successfully with a 2xx status.
-        let successful = media_response_status_is_successful(response.status)
+        let mut successful = media_response_status_is_successful(response.status)
             && !response.body_bytes().is_empty();
-        #[allow(unused_mut)]
         let mut result = Ok(response);
         host.record_get_subresource_network_result_with_initiator(
             environment.frame_id,
@@ -93,32 +92,32 @@ pub(crate) fn start_media_element_resource_fetch(
             SubresourceRequestInitiatorType::Other,
             &result,
         );
-        #[cfg(all(
-            feature = "media-ext",
-            any(target_os = "linux", target_os = "macos"),
-            target_pointer_width = "64"
-        ))]
-        if successful
-            && host.manages_video(media_handle)
-            && let Ok(response) = &mut result
-        {
-            if is_mp4_video_response(response) {
-                ensure!(
-                    host.start_buffered_video(
-                        scope,
-                        media_handle,
-                        sequence,
-                        None,
-                        response.body_bytes().len(),
-                        || bytes::Bytes::from(response.take_body_bytes()),
-                    ),
-                    "video resource owner changed before decoding"
-                );
-                return Ok(MediaElementResourceFetchStart::Pending);
+        let mut decoding = false;
+        if successful && let Ok(response) = &mut result {
+            let origin_clean = super::image_response_origin_clean(
+                response,
+                &environment.request_origin,
+                request_mode,
+                credentials_mode,
+                None,
+            );
+            match host.begin_media_video_response(
+                scope,
+                media_handle,
+                sequence,
+                response,
+                origin_clean,
+                None,
+            ) {
+                Ok(pending) => decoding = pending,
+                Err(_) => successful = false,
             }
-            host.reset_video_playback(scope, media_handle);
         }
-        return Ok(MediaElementResourceFetchStart::Local { successful });
+        return Ok(if decoding {
+            MediaElementResourceFetchStart::Pending
+        } else {
+            MediaElementResourceFetchStart::Local { successful }
+        });
     }
 
     if !resource_loader

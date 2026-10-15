@@ -965,7 +965,11 @@ mod tests {
             )
         );
         let blocked = budget
-            .reserve_decoded(super::super::budget::MAX_RETAINED_IMAGE_DECODED_BYTES - retained + 1)
+            .reserve_decoded(
+                crate::native_bridge::context_host::decode_budget::MAX_RETAINED_DECODED_BYTES
+                    - retained
+                    + 1,
+            )
             .unwrap();
         assert!(store.content_for_canvas(identity.element).is_err());
         drop(blocked);
@@ -985,6 +989,8 @@ mod tests {
         assert_eq!(store.origin_clean(identity.element), Some(false));
         assert_eq!(budget.counters(), (0, 0, retained));
         assert!(store.retire_element(identity.element));
+        assert_eq!(budget.counters(), (0, 0, retained));
+        drop((first, again));
         assert_eq!(budget.counters(), (0, 0, 0));
     }
 
@@ -1020,12 +1026,12 @@ mod tests {
     #[test]
     fn replacement_keeps_the_displayed_decode_charged_until_it_is_discarded() {
         use super::super::decode::DecodeBudgetRequest;
-        use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+        use crate::resource::decode_budget::MAX_RETAINED_DECODED_BYTES;
 
         let mut store = ImageResourceStore::default();
         let budget = store.decode.budget().clone();
         let occupied = budget
-            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+            .reserve_decoded(MAX_RETAINED_DECODED_BYTES - 4)
             .unwrap();
         let mut first = identity(11, 1, 10, 0, "https://example.test/first.png");
         first.request_key = ImageRequestKey::with_density(
@@ -1054,7 +1060,7 @@ mod tests {
         let check_display = |store: &ImageResourceStore| {
             assert!(weak.upgrade().is_some());
             assert_eq!(store.intrinsic_dimensions(first.element), Some((0.5, 0.5)));
-            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+            assert_eq!(budget.counters().2, MAX_RETAINED_DECODED_BYTES);
         };
         store.accept_layout(
             first.document_handle,
@@ -1242,7 +1248,11 @@ mod tests {
             manager.from_frozen_bytes(bytes.to_vec())
         ));
         let blocked = budget
-            .reserve_decoded(super::super::budget::MAX_RETAINED_IMAGE_DECODED_BYTES - retained + 1)
+            .reserve_decoded(
+                crate::native_bridge::context_host::decode_budget::MAX_RETAINED_DECODED_BYTES
+                    - retained
+                    + 1,
+            )
             .unwrap();
         assert!(store.raster_for_canvas(identity.element).is_err());
         drop(blocked);
@@ -1323,7 +1333,9 @@ mod tests {
         ));
         let budget = store.decode.budget_for_test();
         let held = budget
-            .reserve_decoded(super::super::budget::MAX_RETAINED_IMAGE_DECODED_BYTES)
+            .reserve_decoded(
+                crate::native_bridge::context_host::decode_budget::MAX_RETAINED_DECODED_BYTES,
+            )
             .unwrap();
         assert!(store.raster_for_canvas(first.element).is_err());
         drop(held);

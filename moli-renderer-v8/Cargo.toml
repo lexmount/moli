@@ -22,6 +22,7 @@ wpt-extensions = []
 
 [target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
 moli-video = { path = "../multi-media/moli-video", optional = true }
+moli-video-frame = { path = "../multi-media/moli-video-frame" }
 
 [dependencies]
 moli-command-types = { path = "../moli-types/moli-command-types", default-features = false }

@@ -1,10 +1,10 @@
+use super::super::decode_budget::*;
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
 };
 
 use parking_lot::Mutex;
-use tokio::sync::OwnedSemaphorePermit;
 
 use super::{
     ImageDecodeMetadata, ImageResourceRequestIdentity, ImageResponseDescriptor,
@@ -17,13 +17,7 @@ use crate::{
         RendererPageImageLoadEventKind, RendererPageImageLoadEventSender,
         RendererPageImageLoadEventTaskId,
     },
-    resource::{
-        DecodedImage, DecodedImageContent, EncodedImage, SharedImageDecode,
-        image_budget::{
-            IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageEncodedBytesPermit,
-            ImageResourceBudgetError, SharedImageResourceBudget,
-        },
-    },
+    resource::{DecodedImage, DecodedImageContent, EncodedImage, SharedImageDecode},
 };
 
 const IMAGE_DECODE_CONCURRENCY: usize = 4;
@@ -34,7 +28,7 @@ pub(super) struct ImageDecodeCoordinator {
 }
 
 struct ImageDecodeCoordinatorInner {
-    budget: SharedImageResourceBudget,
+    budget: SharedDecodeBudget,
     concurrency: Arc<tokio::sync::Semaphore>,
     inputs: Mutex<VecDeque<DecodeInput>>,
 }
@@ -57,7 +51,7 @@ pub(super) enum DecodeMessage {
     Reserve(DecodeBudgetRequest),
     Complete {
         result: ImageDecodeResult,
-        _permit: OwnedSemaphorePermit,
+        _permit: DecodeJobPermit,
     },
 }
 
@@ -79,12 +73,11 @@ impl DecodeMessage {
 
 pub(super) struct DecodeBudgetRequest {
     pub(super) bytes: usize,
-    pub(super) reply:
-        tokio::sync::oneshot::Sender<Result<ImageDecodedBytesPermit, ImageResourceBudgetError>>,
+    pub(super) reply: tokio::sync::oneshot::Sender<Result<DecodedBytesPermit, DecodeBudgetError>>,
 }
 
 impl DecodeBudgetRequest {
-    pub(super) fn fulfill(self, budget: &SharedImageResourceBudget, reclaim: impl FnOnce()) {
+    pub(super) fn fulfill(self, budget: &SharedDecodeBudget, reclaim: impl FnOnce()) {
         if self.reply.is_closed() {
             return;
         }
@@ -118,15 +111,12 @@ impl DecodeRoute {
         }
     }
 
-    async fn request(
-        &self,
-        bytes: usize,
-    ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
+    async fn request(&self, bytes: usize) -> Result<DecodedBytesPermit, DecodeBudgetError> {
         let (reply, result) = tokio::sync::oneshot::channel();
         self.post(DecodeMessage::Reserve(DecodeBudgetRequest { bytes, reply }));
         result
             .await
-            .unwrap_or(Err(ImageResourceBudgetError::DecodedByteLimit))
+            .unwrap_or(Err(DecodeBudgetError::DecodedByteLimit))
     }
 }
 
@@ -134,7 +124,7 @@ impl Default for ImageDecodeCoordinator {
     fn default() -> Self {
         Self {
             inner: Arc::new(ImageDecodeCoordinatorInner {
-                budget: SharedImageResourceBudget::default(),
+                budget: SharedDecodeBudget::default(),
                 concurrency: Arc::new(tokio::sync::Semaphore::new(IMAGE_DECODE_CONCURRENCY)),
                 inputs: Mutex::default(),
             }),
@@ -144,8 +134,7 @@ impl Default for ImageDecodeCoordinator {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ImageDecodeQueueError {
-    MissingTaskRunner,
-    EncodedByteLimit,
+    JobLimit,
 }
 
 pub(crate) use crate::resource::RasterImagePixels;
@@ -156,7 +145,7 @@ pub(super) enum ImageDecodeResult {
 }
 
 impl ImageDecodeCoordinator {
-    pub(super) fn budget(&self) -> &SharedImageResourceBudget {
+    pub(super) fn budget(&self) -> &SharedDecodeBudget {
         &self.inner.budget
     }
 
@@ -173,7 +162,7 @@ impl ImageDecodeCoordinator {
         }) {
             return input.shared.clone();
         }
-        if inputs.len() == IMAGE_DECODE_SLOTS {
+        if inputs.len() == MAX_QUEUED_DECODE_JOBS {
             // Each active input occupies an admitted job. Evict only idle
             // weak result slots, never an in-flight decode.
             if let Some(index) = inputs.iter().position(|input| !input.shared.in_use()) {
@@ -193,7 +182,7 @@ impl ImageDecodeCoordinator {
     }
 
     #[cfg(test)]
-    pub(super) fn budget_for_test(&self) -> SharedImageResourceBudget {
+    pub(super) fn budget_for_test(&self) -> SharedDecodeBudget {
         self.inner.budget.clone()
     }
 
@@ -302,28 +291,18 @@ impl ImageDecodeCoordinator {
         descriptor: ImageResponseDescriptor,
         encoded: EncodedImage,
         route: Option<DecodeRoute>,
-        complete: impl FnOnce(ImageDecodeResult, OwnedSemaphorePermit) + Send + 'static,
+        complete: impl FnOnce(ImageDecodeResult, DecodeJobPermit) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
-        let waiting_bytes = encoded
-            .payload
-            .len()
-            .saturating_add(size_of::<DecodeMessage>());
-        let job = self
-            .budget()
-            .admit_job(waiting_bytes)
-            .map_err(|_| ImageDecodeQueueError::EncodedByteLimit)?;
+        // A shared hit still occupies a completion slot. Only the consumer
+        // selected by get_or_decode may reserve or restore encoded bytes.
+        let job_permit = self
+            .inner
+            .budget
+            .admit_job(0)
+            .map_err(|_| ImageDecodeQueueError::JobLimit)?;
         let coordinator = self.clone();
         runner.spawn(async move {
-            // Wait before locking a shared decode or taking a worker. A stale
-            // HTML request has no inbox left to receive the result.
-            let (slot, reservation) = job.start().await;
-            if route
-                .as_ref()
-                .is_some_and(|route| route.inbox.strong_count() == 0)
-            {
-                return;
-            }
-            let decode = coordinator.decode(&descriptor, encoded.payload, route, reservation);
+            let decode = coordinator.decode(&descriptor, encoded.payload, route);
             let result = match encoded.image_decode {
                 Some(shared) => {
                     shared
@@ -341,7 +320,7 @@ impl ImageDecodeCoordinator {
                 Ok(ready) => ImageDecodeResult::Ready(ready),
                 Err(error) => ImageDecodeResult::Failed(error),
             };
-            complete(result, slot);
+            complete(result, job_permit);
         });
         Ok(())
     }
@@ -351,19 +330,11 @@ impl ImageDecodeCoordinator {
         descriptor: &ImageResponseDescriptor,
         encoded: moli_parkable_image::ParkableImage,
         route: Option<DecodeRoute>,
-        reservation: Option<ImageEncodedBytesPermit>,
     ) -> Result<Arc<DecodedImage>, String> {
-        // A queued input has already paid for its bytes. On the immediate
-        // path only the producer of a cache miss reaches this point.
-        let encoded_permit = match reservation {
-            Some(permit) => permit,
-            None => self
-                .budget()
-                .reserve_encoded(encoded.len())
-                .map_err(|error| {
-                    format!("encoded image budget rejected the resource: {error:?}")
-                })?,
-        };
+        let encoded_permit = self
+            .budget()
+            .reserve_encoded_bytes(encoded.len())
+            .map_err(|error| format!("encoded image budget rejected the resource: {error:?}"))?;
         let (snapshot, digest) = self
             .run_blocking(move || {
                 let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
@@ -416,7 +387,7 @@ impl ImageDecodeCoordinator {
         let route = route.as_ref();
         let reserve = |bytes| async move {
             let result = match (self.budget().reserve_decoded(bytes), route) {
-                (Err(ImageResourceBudgetError::DecodedByteLimit), Some(route)) => {
+                (Err(DecodeBudgetError::DecodedByteLimit), Some(route)) => {
                     route.request(bytes).await
                 }
                 (result, _) => result,
@@ -455,7 +426,7 @@ fn decode_snapshot(
     snapshot: moli_parkable_image::ParkableImageSnapshot,
     metadata: ImageDecodeMetadata,
     base_url: Option<Arc<url::Url>>,
-    mut permit: ImageDecodedBytesPermit,
+    mut permit: DecodedBytesPermit,
 ) -> Result<DecodeAttempt, String> {
     let content = match metadata {
         ImageDecodeMetadata::Raster(metadata) => {
@@ -486,13 +457,13 @@ fn decode_snapshot(
 
 #[cfg(test)]
 impl crate::native_bridge::PageScriptHost {
-    pub(crate) fn image_decode_budget_for_test(&self) -> SharedImageResourceBudget {
+    pub(crate) fn image_decode_budget_for_test(&self) -> SharedDecodeBudget {
         self.image_resources.decode.inner.budget.clone()
     }
 }
 
 fn decode_image(
-    budget: &SharedImageResourceBudget,
+    budget: &SharedDecodeBudget,
     metadata: ImageDecodeMetadata,
     snapshot: &[u8],
     base_url: Option<Arc<url::Url>>,
@@ -516,7 +487,7 @@ fn decode_image(
             let decoded = moli_svg_dom::SvgImageDocument::parse(snapshot, base)
                 .map_err(|error| error.to_string())?;
             permit
-                .grow_to(decoded.retained_byte_estimate(snapshot.len()))
+                .resize(retained_bytes.max(decoded.retained_byte_estimate(snapshot.len())))
                 .map_err(|error| {
                     format!("decoded SVG image budget rejected the resource: {error:?}")
                 })?;
@@ -526,7 +497,7 @@ fn decode_image(
             }
         }
     };
-    Ok(Arc::new(DecodedImage { content, permit }))
+    Ok(Arc::new(DecodedImage::new(content, permit)))
 }
 
 #[cfg(test)]
@@ -560,58 +531,9 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn image_decode_waits_for_a_slot_during_a_burst() {
-        use crate::resource::image_budget::MAX_QUEUED_IMAGE_ENCODED_BYTES;
-
-        let coordinator = ImageDecodeCoordinator::default();
-        let budget = coordinator.budget();
-        let mut occupied: Vec<_> = (0..IMAGE_DECODE_SLOTS)
-            .map(|_| budget.admit_job(1).unwrap())
-            .collect();
-        let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
-        let bytes = moli_image::encode_png(&pixels).unwrap().bytes;
-        let descriptor =
-            ImageResponseDescriptor::raster(moli_image::probe_raster_image(&bytes).unwrap());
-        let encoded =
-            EncodedImage::uncached(ParkableImageManager::default().from_frozen_bytes(bytes));
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        coordinator
-            .submit_preload(
-                RendererResourceTaskRunner::from_current_tokio().unwrap(),
-                descriptor,
-                encoded,
-                move |result| {
-                    let _ = tx.send(result);
-                },
-            )
-            .expect("a full decode queue should still accept within the byte budget");
-        tokio::task::yield_now().await;
-        assert!(matches!(
-            rx.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-        ));
-        let (active, queued, decoded) = budget.counters();
-        assert_eq!((active, decoded), (IMAGE_DECODE_SLOTS, 0));
-        assert!(queued > 0);
-
-        // Leave no room for a second reservation of the same encoded input.
-        let rest = budget
-            .reserve_encoded(MAX_QUEUED_IMAGE_ENCODED_BYTES - queued)
-            .unwrap();
-        drop(occupied.pop());
-        let result = tokio::time::timeout(Duration::from_secs(5), rx)
-            .await
-            .expect("one free slot should let the queued request finish")
-            .unwrap();
-        assert!(matches!(result, ImageDecodeResult::Ready(_)));
-        drop((occupied, rest, result));
-        assert_eq!(budget.counters(), (0, 0, 0));
-    }
-
     #[tokio::test]
     async fn identical_independent_responses_share_only_the_decode_and_charge_surviving_pixels() {
-        use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+        use crate::resource::decode_budget::MAX_RETAINED_DECODED_BYTES;
         let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
         let bytes = moli_image::encode_png(&pixels).unwrap().bytes;
         let descriptor =
@@ -631,15 +553,9 @@ mod tests {
         drop((a, b));
         let budget = coordinator.budget();
         assert_eq!(budget.counters().2, 4);
-        assert!(
-            budget
-                .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES)
-                .is_err()
-        );
+        assert!(budget.reserve_decoded(MAX_RETAINED_DECODED_BYTES).is_err());
         drop(projection);
-        let full = budget
-            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES)
-            .unwrap();
+        let full = budget.reserve_decoded(MAX_RETAINED_DECODED_BYTES).unwrap();
         drop(full);
         assert_eq!(budget.counters().2, 0);
     }
@@ -663,7 +579,7 @@ mod tests {
         let full = coordinator
             .inner
             .budget
-            .reserve_encoded(crate::resource::image_budget::MAX_QUEUED_IMAGE_ENCODED_BYTES)
+            .reserve_encoded_bytes(crate::resource::decode_budget::MAX_QUEUED_ENCODED_BYTES)
             .unwrap();
         let reused = decoded(&coordinator, descriptor.clone(), encoded.clone()).await;
         assert!(Arc::ptr_eq(&a, &reused));

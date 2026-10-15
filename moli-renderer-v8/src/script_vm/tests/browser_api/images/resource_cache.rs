@@ -76,7 +76,7 @@ async fn check_replacement_at_limit(
     embedded: bool,
     keep_capture: bool,
 ) {
-    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    use crate::resource::decode_budget::MAX_RETAINED_DECODED_BYTES;
 
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
@@ -86,7 +86,7 @@ async fn check_replacement_at_limit(
     vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
     let budget = vm._context_host.borrow().image_decode_budget_for_test();
     let occupied = budget
-        .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+        .reserve_decoded(MAX_RETAINED_DECODED_BYTES - 4)
         .unwrap();
     if embedded {
         vm.eval(FOREIGN_OBJECT_IMAGE).unwrap();
@@ -128,11 +128,11 @@ async fn check_replacement_at_limit(
         run_next_image_event_task(&mut vm, &loader, name).await;
         if let Some(snapshot) = capture.take() {
             assert_eq!(vm.eval("events.join()").unwrap(), "error", "{policy:?}");
-            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+            assert_eq!(budget.counters().2, MAX_RETAINED_DECODED_BYTES);
             let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
             assert!(painted.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
             drop(snapshot);
-            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES - 4);
+            assert_eq!(budget.counters().2, MAX_RETAINED_DECODED_BYTES - 4);
             break;
         }
         assert_eq!(
@@ -141,7 +141,7 @@ async fn check_replacement_at_limit(
             "{policy:?}, embedded={embedded}, {name}"
         );
         vm.eval("events.length = 0").unwrap();
-        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        assert_eq!(budget.counters().2, MAX_RETAINED_DECODED_BYTES);
         let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
         let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
         assert!(
@@ -162,7 +162,7 @@ async fn check_replacement_at_limit(
 
 #[tokio::test]
 async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_successors_display() {
-    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    use crate::resource::decode_budget::MAX_RETAINED_DECODED_BYTES;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
     for policy in [
@@ -177,7 +177,7 @@ async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_su
         vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
         let budget = vm._context_host.borrow().image_decode_budget_for_test();
         let occupied = budget
-            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+            .reserve_decoded(MAX_RETAINED_DECODED_BYTES - 4)
             .unwrap();
         vm.eval(
             "globalThis.image = new Image(); document.body.append(image);
@@ -227,7 +227,7 @@ async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_su
             [255, 0, 0, 255]
         );
         assert_eq!(vm.eval("image.width").unwrap(), "1");
-        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        assert_eq!(budget.counters().2, MAX_RETAINED_DECODED_BYTES);
         drop(occupied);
         vm.fulfill_pending_subresource_fetch(
             pending[0].internal_id,
@@ -244,7 +244,7 @@ async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_su
 
 #[tokio::test]
 async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
-    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    use crate::resource::decode_budget::MAX_RETAINED_DECODED_BYTES;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
     let mut vm =
@@ -283,7 +283,7 @@ async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
     .retained_byte_estimate(svg.len());
     assert!(estimate < measured && measured <= before + estimate);
     let occupied = budget
-        .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - before - estimate)
+        .reserve_decoded(MAX_RETAINED_DECODED_BYTES - before - estimate)
         .unwrap();
     vm.eval("image.src='new.svg'").unwrap();
     let pending = vm.take_pending_subresource_fetch_infos();
@@ -314,7 +314,7 @@ async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
 
 #[tokio::test]
 async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
-    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    use crate::resource::decode_budget::MAX_RETAINED_DECODED_BYTES;
 
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
@@ -327,7 +327,7 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
         vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
         let budget = vm._context_host.borrow().image_decode_budget_for_test();
         let occupied = budget
-            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - width * 4)
+            .reserve_decoded(MAX_RETAINED_DECODED_BYTES - width * 4)
             .unwrap();
         vm.eval(
             "globalThis.a = new Image(); globalThis.b = new Image();
@@ -358,7 +358,7 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
             vm.eval("a.naturalWidth + b.naturalWidth").unwrap(),
             (width * 2).to_string()
         );
-        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        assert_eq!(budget.counters().2, MAX_RETAINED_DECODED_BYTES);
         // A transient capture at a different viewport cannot establish a
         // displayed image. Publish the actual screen layout before swapping.
         vm.publish_layout_for_test().unwrap();
@@ -370,7 +370,7 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
         .unwrap();
         let pending = vm.take_pending_subresource_fetch_infos();
         assert_eq!(pending.len(), 2);
-        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        assert_eq!(budget.counters().2, MAX_RETAINED_DECODED_BYTES);
         assert_eq!(
             vm.eval("a.width + b.width").unwrap(),
             (width * 2).to_string()
