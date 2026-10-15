@@ -32,6 +32,7 @@ impl PngIcon<'_> {
             RasterImageFormat::Ico,
             (metadata.width, metadata.height),
             None,
+            image::metadata::Orientation::NoTransforms,
             metadata.color_precision,
         ))
     }

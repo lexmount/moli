@@ -72,11 +72,14 @@ impl RasterImageMetadata {
         format: RasterImageFormat,
         (width, height): (u32, u32),
         exif: Option<&[u8]>,
+        orientation: image::metadata::Orientation,
         color_precision: RasterColorPrecision,
     ) -> Self {
         let preferred_density_corrected_dimensions = exif.and_then(|exif| {
             crate::exif::preferred_density_corrected_dimensions(exif, width, height)
+                .map(|(width, height)| crate::orientation::dimensions(width, height, orientation))
         });
+        let (width, height) = crate::orientation::dimensions(width, height, orientation);
         Self {
             format,
             width,
@@ -166,7 +169,7 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
         }
         RasterImageFormat::Gif | RasterImageFormat::Bmp | RasterImageFormat::Ico => {
             let decoder = image_decoder(bytes, admitted).map_err(RasterDecodeError::Metadata)?;
-            RasterImageMetadata::from_codec(admitted, decoder.dimensions(), None, RasterColorPrecision::Unorm8)
+            RasterImageMetadata::from_codec(admitted, decoder.dimensions(), None, image::metadata::Orientation::NoTransforms, RasterColorPrecision::Unorm8)
         }
     };
     crate::rgba::checked_rgba_len(metadata.width, metadata.height)?;
@@ -233,6 +236,7 @@ fn decode_raster(
         }
         RasterImageFormat::Ico if let Some(icon) = crate::ico::png_icon(bytes)? => icon.decode(convert_profile)?,
         format @ (RasterImageFormat::Gif | RasterImageFormat::Bmp | RasterImageFormat::Ico) => {
+            let orientation = image::metadata::Orientation::NoTransforms;
             let profile = None;
             let decoded = decode_with_image(bytes, format)
                 .map_err(|source| RasterDecodeError::Image { format, source })?;
@@ -245,7 +249,7 @@ fn decode_raster(
                 profile,
                 cmyk: false,
             }
-            .finish(convert_profile)?
+            .finish(convert_profile, orientation)?
         }
     };
     if (image.width, image.height) != (metadata.width, metadata.height) {
