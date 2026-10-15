@@ -87,7 +87,7 @@ impl ImageResourceSlot {
             return None;
         };
         Some(LayoutImage {
-            decoded: resource.decoded.clone(),
+            decoded: resource.decoded_source().cloned(),
             intrinsic_size: intrinsic_dimensions(resource, self.identity.request_key.density()),
         })
     }
@@ -102,7 +102,7 @@ pub(super) struct ReadyImageResource {
 impl ReadyImageResource {
     pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
         Some(layout_image(
-            self.decoded.as_deref()?,
+            self.decoded_source()?,
             intrinsic_dimensions(self, density),
         ))
     }
@@ -136,17 +136,31 @@ pub(super) struct CanvasImageSource {
 pub(crate) struct CanvasImageReadError;
 
 impl ReadyImageResource {
+    pub(super) fn svg_source(&self) -> Option<Arc<moli_svg_dom::SvgImageDocument>> {
+        match self.content_source()? {
+            DecodedImageContent::Svg {
+                document: image, ..
+            } => Some(image),
+            DecodedImageContent::Raster(_) => None,
+        }
+    }
+    fn decoded_source(&self) -> Option<&Arc<DecodedImage>> {
+        self.decoded
+            .as_ref()
+            .or_else(|| self.canvas_source.as_ref()?.decoded.get())
+    }
+
+    fn content_source(&self) -> Option<DecodedImageContent> {
+        self.decoded_source().map(|ready| ready.content.clone())
+    }
+
     pub(super) fn raster_pixels(&self) -> Option<Arc<moli_image::RgbaImage>> {
         self.raster_source().map(|source| source.srgb)
     }
 
     fn raster_source(&self) -> Option<RasterImagePixels> {
-        let ready = self
-            .decoded
-            .as_ref()
-            .or_else(|| self.canvas_source.as_ref()?.decoded.get())?;
-        match &ready.content {
-            DecodedImageContent::Raster(pixels) => Some(pixels.clone()),
+        match self.content_source()? {
+            DecodedImageContent::Raster(pixels) => Some(pixels),
             DecodedImageContent::Svg { .. } => None,
         }
     }
@@ -201,8 +215,9 @@ impl ReadyImageResourceSnapshot {
         document: DomHandle,
         request: &ImageRequestKey,
     ) -> Option<Arc<ReadyImageResource>> {
-        self.get(document, request)
-            .filter(|resource| resource.decoded.is_some())
+        self.get(document, request).filter(|resource| {
+            resource.raster_pixels().is_some() || resource.svg_source().is_some()
+        })
     }
 }
 
@@ -442,11 +457,7 @@ impl ImageResourceStore {
         descriptor: ImageResponseDescriptor,
         encoded: ParkableImage,
     ) -> bool {
-        let canvas_source = matches!(
-            descriptor.decode_metadata,
-            super::ImageDecodeMetadata::Raster(_)
-        )
-        .then_some(CanvasImageSource {
+        let canvas_source = Some(CanvasImageSource {
             encoded,
             decoded: OnceLock::new(),
         });
@@ -589,11 +600,10 @@ impl ImageResourceStore {
         ))
     }
 
-    pub(super) fn canvas_image_pixels(
+    pub(super) fn content_for_canvas(
         &self,
         element: DomHandle,
-        size: super::CanvasImageSize,
-    ) -> Result<Option<(RasterImagePixels, (f64, f64))>, CanvasImageReadError> {
+    ) -> Result<Option<(DecodedImageContent, (f64, f64))>, CanvasImageReadError> {
         let Some(slot) = self.slots.get(&element) else {
             return Ok(None);
         };
@@ -603,48 +613,21 @@ impl ImageResourceStore {
         let Some((resource, density)) = slot.current_ready() else {
             return Ok(None);
         };
-        let density = if density > 0.0 { density } else { 1.0 };
-        match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(metadata) => {
-                let (width, height) = metadata.presentation_dimensions();
-                let presentation = (f64::from(width) / density, f64::from(height) / density);
-                Ok(self
-                    .decode_raster_for_canvas(resource)?
-                    .map(|pixels| (pixels, presentation)))
-            }
-            super::ImageDecodeMetadata::Svg(metadata) => Ok((|| {
-                let DecodedImageContent::Svg { document, .. } = &resource.decoded.as_ref()?.content
-                else {
-                    return None;
-                };
-                let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
-                let raster =
-                    moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
-                        .ok()?;
-                let scene =
-                    document.layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))?;
-                let image =
-                    moli_paint::raster_svg_scene(&scene, raster.width, raster.height).ok()?;
-                let pixels = Arc::new(
-                    moli_image::RgbaImage::try_new(image.width, image.height, image.rgba).ok()?,
-                );
-                Some((
-                    RasterImagePixels {
-                        srgb: pixels,
-                        color_managed: None,
-                    },
-                    (f64::from(bitmap.0), f64::from(bitmap.1)),
-                ))
-            })()),
+        // A zero-sized SVG is a loaded image with no drawable content. It must
+        // not enter a vector parser that requires a positive viewport.
+        if resource.descriptor.width == 0 || resource.descriptor.height == 0 {
+            return Ok(None);
         }
-    }
-
-    fn decode_raster_for_canvas(
-        &self,
-        resource: &ReadyImageResource,
-    ) -> Result<Option<RasterImagePixels>, CanvasImageReadError> {
-        if let Some(pixels) = resource.raster_source() {
-            return Ok(Some(pixels));
+        let density = if density > 0.0 { density } else { 1.0 };
+        let (width, height) = match resource.descriptor.decode_metadata {
+            super::ImageDecodeMetadata::Raster(metadata) => metadata.presentation_dimensions(),
+            super::ImageDecodeMetadata::Svg(_) => {
+                (resource.descriptor.width, resource.descriptor.height)
+            }
+        };
+        let presentation_size = (f64::from(width) / density, f64::from(height) / density);
+        if let Some(content) = resource.content_source() {
+            return Ok(Some((content, presentation_size)));
         }
         let Some(source) = resource.canvas_source.as_ref() else {
             return Ok(None);
@@ -658,7 +641,9 @@ impl ImageResourceStore {
             })?;
         let _ = source.decoded.set(decoded);
         self.visual_generation.bump();
-        Ok(resource.raster_source())
+        Ok(resource
+            .content_source()
+            .map(|content| (content, presentation_size)))
     }
 
     #[cfg(test)]
@@ -666,16 +651,12 @@ impl ImageResourceStore {
         &self,
         element: DomHandle,
     ) -> Result<Option<RasterImagePixels>, CanvasImageReadError> {
-        let Some(slot) = self.slots.get(&element) else {
-            return Ok(None);
-        };
-        if matches!(slot.state, ImageResourceState::Failed) {
-            return Err(CanvasImageReadError);
-        }
-        match slot.current_ready() {
-            Some((resource, _)) => self.decode_raster_for_canvas(resource),
-            None => Ok(None),
-        }
+        Ok(self
+            .content_for_canvas(element)?
+            .and_then(|(content, _)| match content {
+                DecodedImageContent::Raster(pixels) => Some(pixels),
+                DecodedImageContent::Svg { .. } => None,
+            }))
     }
 
     pub(super) fn ready(&self, element: DomHandle) -> Option<&ReadyImageResource> {
@@ -929,48 +910,6 @@ impl ImageResourceStore {
     }
 }
 
-fn svg_canvas_sizes(
-    metadata: moli_image::SvgImageMetadata,
-    size: super::CanvasImageSize,
-) -> Option<((f32, f32), (f32, f32))> {
-    let concrete = (metadata.concrete_width, metadata.concrete_height);
-    match size {
-        super::CanvasImageSize::Draw { default_size } => {
-            let size = metadata.concrete_size_for((default_size.0 as f32, default_size.1 as f32));
-            Some((size, size))
-        }
-        super::CanvasImageSize::NaturalPixels => Some((concrete, concrete)),
-        super::CanvasImageSize::Bitmap {
-            resize_width,
-            resize_height,
-        } => {
-            if metadata.intrinsic_width == Some(0.0) || metadata.intrinsic_height == Some(0.0) {
-                return None;
-            }
-            let width = resize_width.map(|width| width as f32);
-            let height = resize_height.map(|height| height as f32);
-            if let Some((natural_width, natural_height)) =
-                metadata.intrinsic_width.zip(metadata.intrinsic_height)
-            {
-                let size = match (width, height) {
-                    (Some(width), Some(height)) => (width, height),
-                    (Some(width), None) => (width, (width * natural_height / natural_width).ceil()),
-                    (None, Some(height)) => {
-                        ((height * natural_width / natural_height).ceil(), height)
-                    }
-                    (None, None) => concrete,
-                };
-                Some((concrete, size))
-            } else {
-                // Without both natural axes, the resize dimensions supply
-                // the SVG viewport as well as the bitmap size.
-                let size = width.zip(height)?;
-                Some((size, size))
-            }
-        }
-    }
-}
-
 pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) -> (f32, f32) {
     let density = if density > 0.0 { density as f32 } else { 1.0 };
     // `ImageResponseDescriptor::{width,height}` deliberately stores integer
@@ -1002,6 +941,52 @@ mod tests {
         native_bridge::ImageLoadEventId,
         types::ImageRequestCorsMode,
     };
+
+    #[test]
+    fn svg_canvas_demand_decodes_once_and_releases_the_owner_budget_on_retirement() {
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="lime"/></svg>"#;
+        let metadata = moli_image::probe_svg_image(bytes).unwrap();
+        let retained = metadata.retained_byte_estimate(bytes.len()).unwrap();
+        let mut store = ImageResourceStore::default();
+        let budget = store.decode.budget_for_test();
+        let identity = image_identity(90, 1, "https://images.test/vector.svg");
+        let manager = moli_parkable_image::ParkableImageManager::new(
+            None,
+            moli_parkable_image::ParkableImagePolicy::default(),
+        );
+        store.begin(identity.clone(), false);
+        assert!(
+            store.complete_metadata(
+                &identity,
+                super::super::ImageResponseDescriptor::svg(metadata)
+                    .unwrap()
+                    .with_origin_clean(false),
+                manager.from_frozen_bytes(bytes.to_vec())
+            )
+        );
+        let blocked = budget
+            .reserve_decoded(super::super::budget::MAX_RETAINED_IMAGE_DECODED_BYTES - retained + 1)
+            .unwrap();
+        assert!(store.content_for_canvas(identity.element).is_err());
+        drop(blocked);
+        let Some(DecodedImageContent::Svg {
+            document: first, ..
+        }) = store.content_for_canvas(identity.element).unwrap()
+        else {
+            panic!("expected SVG content");
+        };
+        let Some(DecodedImageContent::Svg {
+            document: again, ..
+        }) = store.content_for_canvas(identity.element).unwrap()
+        else {
+            panic!("expected cached SVG content");
+        };
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(store.origin_clean(identity.element), Some(false));
+        assert_eq!(budget.counters(), (0, 0, retained));
+        assert!(store.retire_element(identity.element));
+        assert_eq!(budget.counters(), (0, 0, 0));
+    }
 
     /// `owner` numbers the Document's frame lane, window and Document ids.
     fn identity(
@@ -1381,27 +1366,6 @@ mod tests {
         assert!(store.fail(&replacement));
         assert!(store.raster_for_canvas(first.element).is_err());
         assert_eq!(budget.counters(), (0, 0, 0));
-    }
-
-    #[test]
-    fn svg_bitmap_resize_distinguishes_zero_from_missing_natural_dimensions() {
-        use super::super::CanvasImageSize;
-
-        let resize = CanvasImageSize::Bitmap {
-            resize_width: Some(20),
-            resize_height: Some(30),
-        };
-        let sizes = |width, height| {
-            let metadata = moli_image::svg_image_metadata_from_root_attributes(
-                width,
-                height,
-                Some("0 0 16 16"),
-            );
-            svg_canvas_sizes(metadata, resize)
-        };
-        assert_eq!(sizes(None, None), Some(((20.0, 30.0), (20.0, 30.0))));
-        assert_eq!(sizes(Some("0"), None), None);
-        assert_eq!(sizes(None, Some("0")), None);
     }
 
     #[test]

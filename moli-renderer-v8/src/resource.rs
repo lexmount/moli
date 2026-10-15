@@ -114,6 +114,7 @@ impl From<moli_image::DecodedRasterImage> for RasterImagePixels {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum DecodedImageContent {
     Raster(RasterImagePixels),
     Svg {
