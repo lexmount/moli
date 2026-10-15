@@ -1309,6 +1309,7 @@ mod tests {
                 source.set_media_paused(media, false);
                 source.set_media_current_time(media, 7.0);
                 source.set_media_current_src(media, "https://example.test/selected.mp4");
+                source.set_media_default_start_position(media, 3.0);
                 source.set_media_playback_rate(media, 2.0);
                 source.set_media_ready_state(media, 4);
                 source.set_media_network_state(media, 1);
@@ -1332,6 +1333,7 @@ mod tests {
                     assert!(element.media_paused());
                     assert_eq!(element.media_current_time(), 0.0);
                     assert_eq!(element.media_current_src(), "");
+                    assert_eq!(element.media_default_start_position(), None);
                     assert_eq!(element.media_playback_rate(), 1.0);
                     assert_eq!(element.media_ready_state(), 0);
                     assert_eq!(element.media_network_state(), 0);
@@ -1346,6 +1348,7 @@ mod tests {
                     original.media_current_src(),
                     "https://example.test/selected.mp4"
                 );
+                assert_eq!(original.media_default_start_position(), Some(3.0));
             }
         }
     }
