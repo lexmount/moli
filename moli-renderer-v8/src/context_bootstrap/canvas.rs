@@ -66,6 +66,7 @@ pub(crate) use gradient::install_canvas_gradient_bindings;
 mod pattern;
 pub(crate) use pattern::install_canvas_pattern_bindings;
 mod context2d;
+mod drawing;
 mod drawing_state;
 mod helpers;
 mod image_bitmap;

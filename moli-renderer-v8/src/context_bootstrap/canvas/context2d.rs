@@ -550,7 +550,7 @@ fn context_bool_slot<'s>(
     get_private_value(scope, object, slot).map(|value| value.boolean_value(scope))
 }
 
-fn context_number_slot<'s>(
+pub(super) fn context_number_slot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     slot: &'static str,
@@ -1078,7 +1078,7 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
         current.transform()
     };
     let fragment = with_path_state(&path_state, |state| {
-        if state.is_empty() {
+        if !state.has_stroke_segments() {
             return None;
         }
         Some(PaintFragment::Stroke(context_stroke(
@@ -1129,7 +1129,7 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
     else {
         return;
     };
-    if ![x, y, width, height].into_iter().all(f64::is_finite) {
+    if ![x, y, width, height].into_iter().all(f64::is_finite) || (width == 0.0 && height == 0.0) {
         return;
     }
     let context = moli_webapi_declare::web_api_object_target(scope, args.this())
@@ -1149,17 +1149,10 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
         return;
     };
     let stroke = context_stroke(scope, context, path, transform);
-    let Some(color) = context_style_paint(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT)
-    else {
+    let Some(color) = context_style_paint(scope, context, CANVAS_CONTEXT_STROKE_STYLE_SLOT) else {
         return;
     };
-    rasterize_canvas_fragment(
-        scope,
-        context,
-        canvas,
-        PaintFragment::Stroke(stroke),
-        color,
-    );
+    rasterize_canvas_fragment(scope, context, canvas, PaintFragment::Stroke(stroke), color);
 }
 
 pub(crate) fn canvas_context_line_width_getter_callback<'s>(
@@ -1391,6 +1384,20 @@ fn context_global_alpha<'s>(
         .unwrap_or(DEFAULT_GLOBAL_ALPHA)
 }
 
+pub(super) fn context_composite_operation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> moli_canvas::CompositeOperation {
+    context_string_slot(
+        scope,
+        context,
+        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
+    )
+    .as_deref()
+    .and_then(moli_canvas::CompositeOperation::parse)
+    .unwrap_or_default()
+}
+
 fn context_style_paint<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
@@ -1493,6 +1500,7 @@ fn rasterize_canvas_fragment<'s>(
     fragment: PaintFragment,
     paint: super::style_state::CanvasPaint,
 ) {
+    let drawing = super::drawing::CanvasDrawingState::for_context(scope, context);
     super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
         let width = image.pixels.width();
         let height = image.pixels.height();
@@ -1503,19 +1511,22 @@ fn rasterize_canvas_fragment<'s>(
             PaintViewport::new(width, height, 1.0),
             PaintColor::new(0.0, 0.0, 0.0, 0.0),
         );
-        snapshot.push_fragment(fragment);
+        snapshot.push_fragment(fragment.clone());
         if let Ok(raster) = moli_paint::raster_snapshot(&snapshot)
             && raster.width == width
             && raster.height == height
         {
+            drawing.composite_shadow(
+                &mut image.pixels,
+                clip,
+                super::drawing::ShadowSource::Geometry {
+                    fragment: &fragment,
+                    paint: &paint,
+                },
+            )?;
             image
                 .pixels
-                .composite_source(
-                    &raster.rgba,
-                    clip,
-                    moli_canvas::CompositeOperation::SourceOver,
-                    &paint,
-                )
+                .composite_source(&raster.rgba, clip, drawing.operation, &paint)
                 .expect("validated raster and clipping dimensions");
         }
         Ok(())
@@ -1547,6 +1558,7 @@ pub(crate) fn canvas_context_fill_text_callback<'s>(
         &parsed.text,
         parsed.x,
         parsed.y,
+        parsed.max_width,
         CANVAS_CONTEXT_FILL_STYLE_SLOT,
     );
 }
@@ -1572,6 +1584,7 @@ pub(crate) fn canvas_context_stroke_text_callback<'s>(
         &parsed.text,
         parsed.x,
         parsed.y,
+        parsed.max_width,
         CANVAS_CONTEXT_STROKE_STYLE_SLOT,
     );
 }
@@ -1583,8 +1596,24 @@ fn draw_canvas_context_text<'s>(
     text: &str,
     x: f64,
     y: f64,
+    max_width: Option<f64>,
     slot: &'static str,
 ) {
+    // Even an empty run must composite its transparent source for operators like copy.
+    if !text_position_is_valid(x, y, max_width)
+        || !super::backing_store::canvas_like_dimensions(scope, canvas)
+            .is_some_and(|(width, height)| width > 0 && height > 0)
+    {
+        return;
+    }
+    let transform = {
+        let path = canvas_path_state(scope, context);
+        let state = path.borrow();
+        if state.inverse_transform().is_none() {
+            return;
+        }
+        state.transform()
+    };
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let Some(color) = context_style_paint(scope, context, slot) else {
@@ -1594,6 +1623,25 @@ fn draw_canvas_context_text<'s>(
         .as_deref()
         .and_then(TextBaseline::parse)
         .unwrap_or_default();
+    if transform != PaintTransform2D::IDENTITY
+        || matches!(color, super::style_state::CanvasPaint::Pattern(_))
+    {
+        // Transform glyph coverage with the context. The pattern transform
+        // belongs only to the paint sampler.
+        let mut glyphs = super::path::Canvas2dPathState::default();
+        moli_canvas::visit_text_rects(text, x, y, &font, baseline, |x, y, w, h| {
+            glyphs.rect(x, y, w, h);
+        });
+        let fragment = PaintFragment::Fill {
+            fill_rule: moli_layout::PaintFillRule::NonZero,
+            shape: PaintShape::Path(glyphs.paint_path()),
+            brush: PaintBrush::Solid(PaintColor::WHITE),
+            transform,
+        };
+        rasterize_canvas_fragment(scope, context, canvas, fragment, color);
+        return;
+    }
+    let drawing = super::drawing::CanvasDrawingState::for_context(scope, context);
     super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
         let width = image.pixels.width();
         let height = image.pixels.height();
@@ -1612,14 +1660,21 @@ fn draw_canvas_context_text<'s>(
             baseline,
             [1.0; 4],
         );
+        drawing.composite_shadow(
+            &mut image.pixels,
+            clip,
+            super::drawing::ShadowSource::Text {
+                text,
+                font: &font,
+                baseline,
+                x,
+                y,
+                paint: &color,
+            },
+        )?;
         image
             .pixels
-            .composite_source(
-                &coverage,
-                clip,
-                moli_canvas::CompositeOperation::SourceOver,
-                &color,
-            )
+            .composite_source(&coverage, clip, drawing.operation, &color)
             .expect("validated text and clipping dimensions");
         Ok(())
     });
