@@ -404,20 +404,21 @@ pub(in crate::native_bridge) fn media_duration_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((_host, _handle)) = html_media_element_getter_receiver(scope, args.this(), "duration")
+    let Some((runtime_ptr, handle)) =
+        html_media_element_getter_receiver(scope, args.this(), "duration")
     else {
         rv.set(v8::Number::new(scope, f64::NAN).into());
         return;
     };
-    let duration = f64::NAN;
+    let duration = unsafe { &*runtime_ptr }
+        .media_duration(handle)
+        .unwrap_or(f64::NAN);
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    let duration = unsafe { &*_host }
-        .video_duration(_handle)
-        .unwrap_or(duration);
+    let duration = unsafe { &*runtime_ptr }.video_duration(handle).unwrap_or(duration);
     rv.set(v8::Number::new(scope, duration).into());
 }
 
