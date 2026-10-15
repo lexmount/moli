@@ -10,11 +10,11 @@ mod current_input;
 #[cfg(feature = "devtools")]
 pub use context_host::RendererScreencastPaintSession;
 pub(crate) use context_host::{
-    ChildDocumentFetch, CssImagePaintSnapshot, DocumentDomainState, LayoutPublicationRequest,
-    PageScriptHost, PageScriptHostTaskCapabilities, PendingScrollObservableEffects,
-    PostParseAutofocusAdmission, ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext,
-    SharedResourceTimingBufferRegistry, WindowAccessOrigin, WindowOriginKey,
-    caller_can_access_window, inspector_window_context_id,
+    ChildDocumentFetch, CssImagePaintSnapshot, DecodedImageContent, DocumentDomainState,
+    LayoutPublicationRequest, PageScriptHost, PageScriptHostTaskCapabilities,
+    PendingScrollObservableEffects, PostParseAutofocusAdmission, ServiceWorkerWindowOwner,
+    ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry, WindowAccessOrigin,
+    WindowOriginKey, caller_can_access_window, inspector_window_context_id,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::{
