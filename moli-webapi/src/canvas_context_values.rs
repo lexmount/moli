@@ -39,6 +39,7 @@ impl CanvasImageSource {
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
+pub const OFFSCREEN_CANVAS_DETACHED_SLOT: &str = "__moliOffscreenCanvasDetached";
 pub const CANVAS_CONTEXT_FILL_STYLE_SLOT: &str = "__moliCanvasContextFillStyle";
 pub const CANVAS_CONTEXT_FONT_KERNING_SLOT: &str = "__moliCanvasContextFontKerning";
 pub const CANVAS_CONTEXT_FONT_STRETCH_SLOT: &str = "__moliCanvasContextFontStretch";
@@ -109,7 +110,10 @@ impl CanvasStyleColor {
     }
 
     pub fn new(serialization: String, channels: [f32; 4]) -> Self {
-        Self { serialization, channels }
+        Self {
+            serialization,
+            channels,
+        }
     }
 }
 
@@ -172,6 +176,8 @@ struct OffscreenCanvasObjectDeclaration {
     width: f64,
     #[webapi(slot = OFFSCREEN_CANVAS_HEIGHT_SLOT)]
     height: f64,
+    #[webapi(slot = OFFSCREEN_CANVAS_DETACHED_SLOT, constructor_default = false)]
+    detached: bool,
 }
 
 pub fn init_canvas_like_context_object<'s>(

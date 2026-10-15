@@ -66,9 +66,9 @@ pub(crate) mod media_key_status_map;
 mod media_recorder;
 mod media_streams;
 pub(crate) use media_streams::constraints::MediaTrackConstraintsTask;
-pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 #[cfg(test)]
 pub(crate) use media_streams::inert_track_for_test;
+pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 mod payment_request;
 pub(crate) mod remote_playback;
 mod video_playback_quality;
@@ -375,14 +375,15 @@ pub(crate) use self::broadcast_channel::{
 pub(crate) use self::canvas::{
     BitmapRejection, BitmapTaskResult, Canvas2dSettings, CanvasBlobCompletion, CanvasBlobEncodeJob,
     CanvasBlobFile, CanvasBlobPromise, CanvasBlobTask, CanvasBlobTaskEffect, CanvasContextKind,
-    ImageBitmapClonePayload, TransferredImageBitmap, attach_canvas_like_context_object, build_bitmap_renderer_context,
+    ImageBitmapClonePayload, OffscreenCanvasTransferPayload, TransferredImageBitmap,
+    attach_canvas_like_context_object, build_bitmap_renderer_context,
     build_canvas_rendering_context_2d_object, build_image_bitmap_from_clone_payload,
     build_offscreen_canvas_object, build_webgl_context_object, build_webgl2_context_object,
     canvas_like_to_data_url, create_image_bitmap_callback, detach_image_bitmap,
     image_bitmap_clone_payload_from_object, parse_canvas_2d_settings,
     reset_html_canvas_backing_store_for_dimension_assignment, settle_bitmap_task_result,
+    transfer_offscreen_canvas,
 };
-use self::constructors::illegal_constructor_callback;
 pub(crate) use self::constructors::{
     WebTransportErrorClonePayload, WebTransportErrorSource, build_dom_exception_object,
     build_quota_exceeded_error_object, build_rtc_sdp_error,
