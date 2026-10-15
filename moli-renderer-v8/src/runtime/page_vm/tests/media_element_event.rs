@@ -788,3 +788,61 @@ if (coldVolumeConversions !== 1 || coldMedia.volume !== 0.7) throw Error('reentr
     .await
     .expect("cold writes and reentrant conversion use current native volume");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn media_volume_controls_preserve_tasks_realms_defaults_and_brands() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://media-volume-control.test/")?,
+        );
+        page.vm_mut()
+            .set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+        page.vm_mut()
+            .eval("document.body.innerHTML = '<iframe></iframe>'")?;
+        page.vm_mut().eval(include_str!(
+            "../../../../tests/fixtures/media-volume-control.js"
+        ))?;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while page.vm_mut().eval("typeof __uiEventResults")? == "undefined" {
+            let _ = page
+                .run_next_child_frame_task_source_for_semantic_test()
+                .await;
+            let _ = page
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::MediaElementEvent,
+                    &loader,
+                )
+                .await?;
+            // Timers belong only to explicit quiet-period checks and watchdogs
+            // in the shared fixture; notifications use the media task source.
+            let _ = page
+                .run_one_due_timer_selected_task_for_test(&loader)
+                .await?;
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "volume fixture did not finish: {}",
+                page.vm_mut().eval("__mediaVolumeProgress.stage")?
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let result: serde_json::Value =
+            serde_json::from_str(&page.vm_mut().eval("JSON.stringify(__uiEventResults)")?)?;
+        let failures: Vec<_> = result["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|check| check["passed"] != true)
+            .collect();
+        assert!(failures.is_empty(), "{failures:#?}");
+        assert_eq!(
+            result["total"], 208,
+            "all media/realm/windowless combinations must run"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("native media volume state and task semantics");
+}
