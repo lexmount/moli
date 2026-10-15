@@ -1,6 +1,34 @@
 use super::service_worker_drain::drain_service_worker_test_turn;
 use super::*;
 
+async fn load_video_metadata_for_seek_test(
+    vm: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+) {
+    use base64::Engine;
+    let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
+        "../../../../tests/fixtures/media/sound_5.oga"
+    ));
+    vm.eval(&format!("globalThis.__seekReadyMedia=document.createElement('video');__seekReadyMedia.src='data:audio/ogg;base64,{audio}';"))
+        .expect("load a real media resource before testing seek state");
+    for phase in [
+        "loadstart",
+        "durationchange",
+        "resize",
+        "loadedmetadata",
+        "loadeddata",
+        "canplay",
+        "canplaythrough",
+    ] {
+        run_next_page_media_element_event_for_test(vm, loader, phase).await;
+    }
+    assert_eq!(
+        vm.eval("__seekReadyMedia.readyState === 4 && Number.isFinite(__seekReadyMedia.duration)")
+            .unwrap(),
+        "true"
+    );
+}
+
 #[test]
 fn readding_an_existing_cue_repositions_it_among_equal_time_peers() {
     let mut vm = new_parsed_test_vm(
@@ -309,34 +337,6 @@ fn media_cue_updates_use_the_receiver_across_frame_realms() {
         )
         .expect("native cue operations should work with a borrowed method");
     assert_eq!(result, "true");
-}
-
-async fn load_video_metadata_for_seek_test(
-    vm: &mut crate::runtime::PageVmTaskExecutorTestHarness,
-    loader: &ResourceRequestClient,
-) {
-    use base64::Engine;
-    let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../tests/fixtures/media/sound_5.oga"
-    ));
-    vm.eval(&format!("globalThis.__seekReadyMedia=document.createElement('video');__seekReadyMedia.src='data:audio/ogg;base64,{audio}';"))
-        .expect("load a real media resource before testing seek state");
-    for phase in [
-        "loadstart",
-        "durationchange",
-        "resize",
-        "loadedmetadata",
-        "loadeddata",
-        "canplay",
-        "canplaythrough",
-    ] {
-        run_next_page_media_element_event_for_test(vm, loader, phase).await;
-    }
-    assert_eq!(
-        vm.eval("__seekReadyMedia.readyState === 4 && Number.isFinite(__seekReadyMedia.duration)")
-            .unwrap(),
-        "true"
-    );
 }
 
 #[tokio::test]
