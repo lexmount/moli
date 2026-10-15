@@ -611,7 +611,7 @@ impl CanvasPixels {
             pixels.premultiply();
             pixels.force_opaque();
         }
-        CanvasImage { pixels, color_space: self.color_space, origin_clean: true }
+        CanvasImage { pixels, color_space: self.color_space, origin_clean: false }
             .into_rgba8()
             .map(|(bytes, _, _)| bytes)
     }
