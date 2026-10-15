@@ -48,7 +48,7 @@ fn compositing_operators_agree_across_drawing_apis_and_realms() {
     check_canvas_operations(
         include_str!("canvas_compositing.js"),
         &format!(", {vectors}"),
-        4792,
+        5248,
     );
 }
 
