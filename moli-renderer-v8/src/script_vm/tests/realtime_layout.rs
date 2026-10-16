@@ -1748,3 +1748,52 @@ fn select_value_refreshes_selected_peer_and_has_styles_in_every_layout_policy() 
         }
     }
 }
+
+#[test]
+fn realtime_retained_layout_retires_sources_after_repeated_tail_edits() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0}#items div{height:16px}</style>",
+        "<section id=items><div id=stable>Stable text</div></section>",
+    ));
+    assert_eq!(vm.eval("String(items.offsetHeight)").unwrap(), "16");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let viewport = host.borrow().layout_viewport_for_document(document);
+    let stable = vm.document_runtime.get_element_by_id("stable").unwrap();
+
+    for cycle in 0..3 {
+        vm.eval(&format!(
+            "items.insertAdjacentHTML('beforeend',' <div id=tail>Tail {cycle}</div>')"
+        ))
+        .unwrap();
+        let tail = vm.document_runtime.get_element_by_id("tail").unwrap();
+        for shown in [true, false] {
+            if !shown {
+                vm.eval("tail.remove()").unwrap();
+            }
+            let height = vm.eval("String(items.offsetHeight)").unwrap();
+            assert_eq!(height, if shown { "32" } else { "16" });
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert!(metrics.retained_box_count > 0, "{cycle}: {metrics:?}");
+            let host = host.borrow();
+            let fresh = host
+                .build_layout_pass_for_document(
+                    document,
+                    moli_layout::LayoutPassRequest::new(
+                        viewport,
+                        moli_layout::LayoutFlushReason::Test,
+                    ),
+                )
+                .unwrap()
+                .unwrap();
+            for node in [stable, tail] {
+                let retained = host
+                    .with_latest_layout_tree_for_document(document, |tree| {
+                        tree.client_rects_for_source(node)
+                    })
+                    .unwrap();
+                assert_eq!(retained, fresh.client_rects_for_source(node));
+            }
+        }
+    }
+}
