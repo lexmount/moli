@@ -1,8 +1,9 @@
-use crate::webvtt::{ParsedCue, ParsedCueLine, parse_vtt_cues};
+use crate::webvtt::parse_vtt_cues;
 
 use crate::context_bootstrap::{
-    dispatch_simple_event_target_event, initialize_simple_event_target, set_text_track_cue_track,
-    simple_object_event_set_handler, text_track_cue_id, text_track_cue_times, text_track_cue_track,
+    dispatch_simple_event_target_event, initialize_simple_event_target, new_vtt_cue_for_parsed,
+    set_text_track_cue_track, simple_object_event_set_handler, text_track_cue_id,
+    text_track_cue_times, text_track_cue_track,
 };
 use crate::document_runtime::DomHandle;
 use crate::dom::native::Node;
@@ -1592,7 +1593,7 @@ fn apply_track_terminal(
     };
     let event_type = if let Some(cues) = cues {
         for cue in cues {
-            if let Some(cue_object) = build_vtt_cue(scope, &cue) {
+            if let Some(cue_object) = new_vtt_cue_for_parsed(scope, &cue) {
                 add_cue_to_track(scope, track, cue_object);
                 set_text_track_cue_track(scope, cue_object, track.into());
             }
@@ -1781,70 +1782,4 @@ pub(in crate::native_bridge) fn track_ready_state_for_handle(
     node_wrapper_from_handle(scope, handle)
         .map(|wrapper| track_ready_state(scope, wrapper))
         .unwrap_or(TRACK_READY_STATE_NONE)
-}
-
-fn build_vtt_cue<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parsed: &ParsedCue,
-) -> Option<v8::Local<'s, v8::Object>> {
-    use moli_webapi::media_cue_values::{
-        TEXT_TRACK_CUE_ALIGN_SLOT, TEXT_TRACK_CUE_ID_SLOT, TEXT_TRACK_CUE_LINE_SLOT,
-        TEXT_TRACK_CUE_POSITION_SLOT, TEXT_TRACK_CUE_SIZE_SLOT, TEXT_TRACK_CUE_SNAP_TO_LINES_SLOT,
-        TEXT_TRACK_CUE_VERTICAL_SLOT,
-    };
-
-    let ctor =
-        crate::context_bootstrap::exposed_interfaces::ensure_intrinsic_interface_constructor(
-            scope, "VTTCue",
-        )
-        .ok()?;
-    let text = v8_string(scope, &parsed.text)?;
-    let cue = ctor.new_instance(
-        scope,
-        &[
-            v8::Number::new(scope, parsed.start).into(),
-            v8::Number::new(scope, parsed.end).into(),
-            text.into(),
-        ],
-    )?;
-    // Loading a native track must not invoke script-defined property setters.
-    if !parsed.id.is_empty() {
-        set_private_value(
-            scope,
-            cue,
-            TEXT_TRACK_CUE_ID_SLOT,
-            v8_string(scope, &parsed.id)?.into(),
-        );
-    }
-    let line = match parsed.line {
-        ParsedCueLine::Auto => None,
-        ParsedCueLine::Number(value) => Some(value),
-        ParsedCueLine::Percent(value) => {
-            set_private_value(
-                scope,
-                cue,
-                TEXT_TRACK_CUE_SNAP_TO_LINES_SLOT,
-                v8::Boolean::new(scope, false).into(),
-            );
-            Some(value)
-        }
-    };
-    for (slot, value) in [
-        (TEXT_TRACK_CUE_LINE_SLOT, line),
-        (TEXT_TRACK_CUE_POSITION_SLOT, parsed.position),
-        (TEXT_TRACK_CUE_SIZE_SLOT, parsed.size),
-    ] {
-        if let Some(value) = value {
-            set_private_value(scope, cue, slot, v8::Number::new(scope, value).into());
-        }
-    }
-    for (slot, value) in [
-        (TEXT_TRACK_CUE_ALIGN_SLOT, parsed.align),
-        (TEXT_TRACK_CUE_VERTICAL_SLOT, parsed.vertical),
-    ] {
-        if let Some(value) = value {
-            set_private_value(scope, cue, slot, v8_string(scope, value)?.into());
-        }
-    }
-    Some(cue)
 }

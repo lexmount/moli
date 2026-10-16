@@ -1,10 +1,12 @@
 pub(super) use moli_webapi::media_cue_values::vtt_cue_constructor_callback;
 pub(crate) use moli_webapi::media_cue_values::{
     TEXT_TRACK_CUE_ALIGN_SLOT, TEXT_TRACK_CUE_END_TIME_SLOT, TEXT_TRACK_CUE_ID_SLOT,
-    TEXT_TRACK_CUE_LINE_SLOT, TEXT_TRACK_CUE_ONENTER_SLOT, TEXT_TRACK_CUE_ONEXIT_SLOT,
-    TEXT_TRACK_CUE_PAUSE_ON_EXIT_SLOT, TEXT_TRACK_CUE_POSITION_SLOT, TEXT_TRACK_CUE_SIZE_SLOT,
-    TEXT_TRACK_CUE_SNAP_TO_LINES_SLOT, TEXT_TRACK_CUE_START_TIME_SLOT, TEXT_TRACK_CUE_TEXT_SLOT,
-    TEXT_TRACK_CUE_TRACK_SLOT, TEXT_TRACK_CUE_VERTICAL_SLOT,
+    TEXT_TRACK_CUE_LINE_ALIGN_SLOT, TEXT_TRACK_CUE_LINE_SLOT, TEXT_TRACK_CUE_ONENTER_SLOT,
+    TEXT_TRACK_CUE_ONEXIT_SLOT, TEXT_TRACK_CUE_PAUSE_ON_EXIT_SLOT,
+    TEXT_TRACK_CUE_POSITION_ALIGN_SLOT, TEXT_TRACK_CUE_POSITION_SLOT, TEXT_TRACK_CUE_REGION_SLOT,
+    TEXT_TRACK_CUE_SIZE_SLOT, TEXT_TRACK_CUE_SNAP_TO_LINES_SLOT, TEXT_TRACK_CUE_START_TIME_SLOT,
+    TEXT_TRACK_CUE_TEXT_SLOT, TEXT_TRACK_CUE_TRACK_SLOT, TEXT_TRACK_CUE_VERTICAL_SLOT,
+    initialize_vtt_cue_state, validate_cue_end_time,
 };
 pub(crate) use moli_webapi::media_error::{
     media_error_constructor_callback, new_media_error_value,
@@ -19,11 +21,14 @@ use crate::native_bridge::throw_dom_exception;
 use crate::util::{get_private_value, set_private_value, v8str};
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi::media_cue_values::TEXT_TRACK_CUE_REGION_SLOT;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 mod region;
+mod values;
 pub(super) use region::vtt_region_constructor_callback;
+use values::{
+    AlignSetting, DirectionSetting, LineAlignSetting, LineAndPositionSetting, PositionAlignSetting,
+};
 
 pub(crate) fn text_track_cue_times<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -61,6 +66,20 @@ pub(crate) fn text_track_cue_id<'s>(
     )
     .ok()
     .map(|value| value.0)
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "TextTrackCue.endTime")]
+struct EndTimeSetterArgs {
+    #[webidl(required, converter = "unrestricted_double")]
+    end_time: f64,
+}
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::VTTCue)]
+struct VttCueObjectDeclaration<'s> {
+    #[webapi(prototype)]
+    prototype: v8::Local<'s, v8::Object>,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -139,12 +158,18 @@ struct VttCueTemplateDeclaration {
     )]
     line: (),
 
+    #[webapi(accessor_property = "lineAlign", resolved_getter = text_track_cue_slot_getter, resolved_setter = text_track_cue_line_align_setter, data = v8str(scope, TEXT_TRACK_CUE_LINE_ALIGN_SLOT))]
+    line_align: (),
+
     #[webapi(
         accessor_property,
         resolved_getter = text_track_cue_position_getter,
         resolved_setter = text_track_cue_position_setter
     )]
     position: (),
+
+    #[webapi(accessor_property = "positionAlign", resolved_getter = text_track_cue_slot_getter, resolved_setter = text_track_cue_position_align_setter, data = v8str(scope, TEXT_TRACK_CUE_POSITION_ALIGN_SLOT))]
+    position_align: (),
 
     #[webapi(
         accessor_property,
@@ -187,11 +212,131 @@ pub(super) fn text_track_cue_constructor_callback<'s>(
     );
 }
 
+/// Parser-created cues use native prototypes and slots without calling author
+/// constructors, getters, or setters.
+pub(crate) fn new_vtt_cue_for_parsed<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    parsed: &crate::webvtt::ParsedCue,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let prototype = super::ensure_intrinsic_interface_prototype(scope, "VTTCue").ok()?;
+    let cue = VttCueObjectDeclaration::new(prototype).bind(scope).ok()?;
+    let text = v8_string(scope, &parsed.text)?;
+    initialize_vtt_cue_state(scope, cue, parsed.start, parsed.end, text);
+    set_private_value(
+        scope,
+        cue,
+        TEXT_TRACK_CUE_ID_SLOT,
+        v8_string(scope, &parsed.id)?.into(),
+    );
+    match parsed.line {
+        crate::webvtt::ParsedCueLine::Auto => {}
+        crate::webvtt::ParsedCueLine::Number(value) => {
+            set_private_number(scope, cue, TEXT_TRACK_CUE_LINE_SLOT, value);
+        }
+        crate::webvtt::ParsedCueLine::Percent(value) => {
+            set_private_number(scope, cue, TEXT_TRACK_CUE_LINE_SLOT, value);
+            set_private_bool(scope, cue, TEXT_TRACK_CUE_SNAP_TO_LINES_SLOT, false);
+        }
+    }
+    for (slot, value) in [
+        (TEXT_TRACK_CUE_POSITION_SLOT, parsed.position),
+        (TEXT_TRACK_CUE_SIZE_SLOT, parsed.size),
+    ] {
+        if let Some(value) = value {
+            set_private_number(scope, cue, slot, value);
+        }
+    }
+    for (slot, value) in [
+        (TEXT_TRACK_CUE_ALIGN_SLOT, parsed.align),
+        (TEXT_TRACK_CUE_VERTICAL_SLOT, parsed.vertical),
+        (TEXT_TRACK_CUE_LINE_ALIGN_SLOT, Some(parsed.line_align)),
+        (
+            TEXT_TRACK_CUE_POSITION_ALIGN_SLOT,
+            Some(parsed.position_align),
+        ),
+    ] {
+        if let Some(value) = value {
+            set_private_string(scope, cue, slot, value);
+        }
+    }
+    Some(cue)
+}
+
+fn text_track_cue_slot_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let receiver = instance.target();
+    let slot = v8::Local::<v8::String>::try_from(args.data())
+        .expect("cue attribute native callback data")
+        .to_rust_string_lossy(scope);
+    rv.set(get_private_value(scope, receiver, &slot).expect("cue initialized attribute"));
+}
+
+fn set_enum_attribute<'s, E: webidl::WebIdlEnum>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    value: v8::Local<'s, v8::Value>,
+    member: &'static str,
+    slot: &'static str,
+) {
+    let value = match webidl::convert::<webidl::DomString>(
+        scope,
+        value,
+        webidl::Context::member("VTTCue", member),
+    ) {
+        Ok(value) => value.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    if E::parse_token(&value).is_some() {
+        set_private_string(scope, receiver, slot, &value);
+    }
+}
+
+fn text_track_cue_line_align_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let receiver = instance.target();
+    set_enum_attribute::<LineAlignSetting>(
+        scope,
+        receiver,
+        args.get(0),
+        "lineAlign",
+        TEXT_TRACK_CUE_LINE_ALIGN_SLOT,
+    );
+}
+
+fn text_track_cue_position_align_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let receiver = instance.target();
+    set_enum_attribute::<PositionAlignSetting>(
+        scope,
+        receiver,
+        args.get(0),
+        "positionAlign",
+        TEXT_TRACK_CUE_POSITION_ALIGN_SLOT,
+    );
+}
+
 pub(crate) fn set_text_track_cue_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     cue: v8::Local<'s, v8::Object>,
     track: v8::Local<'s, v8::Value>,
 ) {
+    let cue =
+        moli_webapi_declare::web_api_object_target(scope, cue).expect("native cue track state");
     set_private_value(scope, cue, TEXT_TRACK_CUE_TRACK_SLOT, track);
 }
 
@@ -252,10 +397,18 @@ fn text_track_cue_end_time_setter<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = instance.target();
-    let Some(value) = finite_double_property(scope, args.get(0), "TextTrackCue", "endTime") else {
+    let Some(parsed) = webidl::parse_args::<EndTimeSetterArgs>(scope, &args) else {
         return;
     };
-    set_private_number(scope, receiver, TEXT_TRACK_CUE_END_TIME_SLOT, value);
+    if !validate_cue_end_time(scope, parsed.end_time) {
+        return;
+    }
+    set_private_number(
+        scope,
+        receiver,
+        TEXT_TRACK_CUE_END_TIME_SLOT,
+        parsed.end_time,
+    );
     crate::native_bridge::element::resort_text_track_cues_for_cue(scope, receiver);
 }
 
@@ -266,11 +419,9 @@ fn text_track_cue_text_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = instance.target();
-    let value = private_string(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT);
     rv.set(
-        v8_string(scope, &value)
-            .unwrap_or_else(|| v8str(scope, ""))
-            .into(),
+        get_private_value(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT)
+            .expect("cue initialized string"),
     );
 }
 
@@ -281,7 +432,7 @@ fn text_track_cue_text_setter<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = instance.target();
-    let value = match webidl::convert::<webidl::DomString>(
+    let value = match webidl::convert::<webidl::DomString16>(
         scope,
         args.get(0),
         webidl::Context::member("VTTCue", "text"),
@@ -292,7 +443,9 @@ fn text_track_cue_text_setter<'s>(
             return;
         }
     };
-    set_private_string(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT, &value);
+    if let Some(value) = v8::String::new_from_two_byte(scope, &value, v8::NewStringType::Normal) {
+        set_private_value(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT, value.into());
+    }
 }
 
 fn text_track_cue_get_cue_as_html_callback<'s>(
@@ -302,8 +455,11 @@ fn text_track_cue_get_cue_as_html_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = instance.target();
-    let text = receiver
-        .get(scope, v8str(scope, "text").into())
+    let Some(context) = receiver.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let text = get_private_value(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
         .unwrap_or_default();
@@ -311,7 +467,12 @@ fn text_track_cue_get_cue_as_html_callback<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let fragment = runtime.create_document_fragment();
+    let document = crate::native_bridge::WindowEnvironmentSettings::for_current_realm(scope)
+        .map(|settings| settings.document_handle())
+        .unwrap_or_else(|| runtime.document_handle());
+    let fragment = runtime
+        .dom_host_mut()
+        .create_document_fragment_for_document(document);
     append_vtt_cue_fragment(scope, runtime_ptr, runtime, fragment, &text);
     if let Some(fragment) =
         runtime
@@ -653,50 +814,6 @@ fn text_track_cue_vertical_getter<'s>(
     );
 }
 
-#[derive(webidl::WebIdlEnum)]
-#[webidl(name = "DirectionSetting")]
-enum DirectionSetting {
-    #[webidl(token = "")]
-    Horizontal,
-    #[webidl(token = "rl")]
-    RightToLeft,
-    #[webidl(token = "lr")]
-    LeftToRight,
-}
-
-#[derive(webidl::WebIdlEnum)]
-#[webidl(name = "AlignSetting", rename_all = "lowercase")]
-enum AlignSetting {
-    Start,
-    Center,
-    End,
-    Left,
-    Right,
-}
-
-fn set_enum_attribute<'s, E: webidl::WebIdlEnum>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-    member: &'static str,
-    slot: &'static str,
-) {
-    let value = match webidl::convert::<webidl::DomString>(
-        scope,
-        value,
-        webidl::Context::member("VTTCue", member),
-    ) {
-        Ok(value) => value.0,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return;
-        }
-    };
-    if E::parse_token(&value).is_some() {
-        set_private_string(scope, receiver, slot, &value);
-    }
-}
-
 fn text_track_cue_vertical_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
@@ -755,48 +872,6 @@ fn text_track_cue_line_getter<'s>(
     let value = get_private_value(scope, receiver, TEXT_TRACK_CUE_LINE_SLOT)
         .unwrap_or_else(|| v8str(scope, "auto").into());
     rv.set(value);
-}
-
-#[derive(webidl::WebIdlEnum)]
-#[webidl(name = "AutoKeyword", rename_all = "lowercase")]
-enum AutoKeyword {
-    Auto,
-}
-
-#[derive(Clone, Copy)]
-enum LineAndPositionSetting {
-    Auto,
-    Number(f64),
-}
-
-impl<'s> webidl::WebIdlConverter<'s> for LineAndPositionSetting {
-    type Options = ();
-
-    fn convert(
-        scope: &mut v8::PinScope<'s, '_>,
-        value: v8::Local<'s, v8::Value>,
-        context: webidl::Context,
-        _: &(),
-    ) -> Result<Self, webidl::WebIdlError> {
-        // A (double or enum) union selects the numeric member only for a
-        // Number. Other values use the string member, including objects.
-        if value.is_number() {
-            webidl::convert::<webidl::Double>(scope, value, context)
-                .map(|value| Self::Number(value.0))
-        } else {
-            webidl::convert::<webidl::EnumValue<AutoKeyword>>(scope, value, context)
-                .map(|_| Self::Auto)
-        }
-    }
-}
-
-impl<'s> moli_webapi_declare::WebApiValue<'s> for LineAndPositionSetting {
-    fn to_v8_value(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
-        Some(match self {
-            Self::Auto => crate::util::v8str(scope, "auto").into(),
-            Self::Number(value) => v8::Number::new(scope, *value).into(),
-        })
-    }
 }
 
 fn text_track_cue_line_setter<'s>(
@@ -1096,8 +1171,8 @@ pub(super) fn install_media_cue_template_bindings<'s>(
         "TextTrackCue" => {
             TextTrackCueTemplateDeclaration::initialize_prototype_template(scope, prototype)
         }
-        "VTTRegion" => region::install(scope, prototype),
         "VTTCue" => VttCueTemplateDeclaration::initialize_prototype_template(scope, prototype),
+        "VTTRegion" => region::install(scope, prototype),
         _ => {}
     }
 }
