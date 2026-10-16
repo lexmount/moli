@@ -40,7 +40,13 @@ fn media_ranges_getter<'s>(
     let Some(context) = receiver.get_creation_context(scope) else {
         return;
     };
+    // Snapshots use the receiver's realm; receiver errors above use the accessor's realm.
     let scope = &mut v8::ContextScope::new(scope, context);
+    if member == "played" {
+        let ranges = unsafe { &*runtime_ptr }.media_played_ranges(handle);
+        rv.set(crate::context_bootstrap::new_time_ranges_value(scope, &ranges).into());
+        return;
+    }
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
@@ -61,7 +67,6 @@ fn media_ranges_getter<'s>(
         rv.set(crate::context_bootstrap::new_time_ranges_value(scope, &[(0.0, duration)]).into());
         return;
     }
-    // Played intervals and buffering require their own resource state;
-    // currentTime alone does not establish either range.
+    // Buffering requires its own resource availability state.
     rv.set(crate::context_bootstrap::new_time_ranges_value(scope, &[]).into());
 }
