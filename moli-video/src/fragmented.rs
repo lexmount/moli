@@ -207,12 +207,8 @@ impl FragmentedMp4 {
     }
 }
 
-pub(super) fn add_range(
-    ranges: &mut Vec<(f64, f64)>,
-    mut start: f64,
-    mut end: f64,
-    tolerance: f64,
-) {
+/// Insert a time range into an ordered, normalized list.
+pub fn add_range(ranges: &mut Vec<(f64, f64)>, mut start: f64, mut end: f64, tolerance: f64) {
     if end <= start {
         return;
     }
