@@ -16,7 +16,9 @@ use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, LocalFilePolicy, NetworkFetchResult, RawResponse,
     Request, RequestMode, Response, StreamingRawResponse, validate_cors_response_chain,
 };
-use moli_http_cache::{merge_not_modified_headers, validation_headers_from_headers};
+use moli_http_cache::{
+    HttpCacheRequestPolicy, merge_not_modified_headers, validation_headers_from_headers,
+};
 use moli_parkable_image::ParkableImageManager;
 use moli_url_policy::LocalFileNavigationAccess;
 
@@ -1246,6 +1248,8 @@ impl ResourceRequestClient {
             .resource_runtime
             .client()
             .cache_request_headers(&request);
+        let cache_only =
+            HttpCacheRequestPolicy::from_headers(&cache_request_headers).only_if_cached;
         let cache_key =
             raw_subresource_memory_cache_key(&request, &cache_request_headers).map(|key| {
                 key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
@@ -1259,7 +1263,7 @@ impl ResourceRequestClient {
         };
         let mut network_request = request.clone();
         let cached = match lookup {
-            Some(RawSubresourceCacheLookup::Fresh(mut cached)) => {
+            Some(RawSubresourceCacheLookup::Local(mut cached)) => {
                 cached
                     .payload
                     .final_url
@@ -1299,6 +1303,14 @@ impl ResourceRequestClient {
         };
         let (response, observation_journal) = observed.into_parts_with_observation_journal();
         let mut response = response.with_lifetime_lease(self.resource_runtime.clone());
+        if cache_only && response.status == 504 {
+            // The transport checked its disk cache before producing this
+            // local miss. It must not evict any retained memory variant.
+            return Ok(NetworkFetchResult::with_observation_journal(
+                Resource::uncached(response),
+                observation_journal,
+            ));
+        }
         if response.status == 304
             && (!response.redirected || !request.follow_redirects)
             && response.final_url == request.url
