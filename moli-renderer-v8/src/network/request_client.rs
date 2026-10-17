@@ -16,6 +16,7 @@ use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, LocalFilePolicy, NetworkFetchResult, RawResponse,
     Request, RequestMode, Response, StreamingRawResponse, validate_cors_response_chain,
 };
+use moli_http_cache::{merge_not_modified_headers, validation_headers_from_headers};
 use moli_parkable_image::ParkableImageManager;
 use moli_url_policy::LocalFileNavigationAccess;
 
@@ -30,8 +31,9 @@ use super::backend::BrowserResourceRuntimeOwner;
 use super::{
     backend::{
         BrowserResourceRuntime, BrowserResourceRuntimeDiagnostics, BrowserResourceRuntimeOwnerRoot,
-        RawSubresourceCacheWrite, ScriptResponseStartCallback, ScriptTextCacheKey,
-        ScriptTextCacheLookup, SharedMemoryResourceCacheDiagnostics, SharedScriptTextLoad,
+        RawSubresourceCacheWrite, RawSubresourceCacheLookup,
+        ScriptResponseStartCallback, ScriptTextCacheKey, ScriptTextCacheLookup,
+        SharedMemoryResourceCacheDiagnostics, SharedScriptTextLoad,
         raw_subresource_memory_cache_expiry, raw_subresource_memory_cache_key,
         script_text_cache_key, script_text_request_is_memory_cacheable,
     },
@@ -352,7 +354,7 @@ impl ResourceRequestClient {
             &request.method,
             &request.request_headers.to_byte_strings(),
         )
-            .map(|result| result.map_err(anyhow::Error::msg))
+        .map(|result| result.map_err(anyhow::Error::msg))
     }
 
     async fn fetch_file_stream(
@@ -810,7 +812,13 @@ impl ResourceRequestClient {
         F: FnOnce(Result<Response>) + Send + 'static,
     {
         let execution = ScriptTextLoadExecution::Context(resource_load.task_runner());
-        self.fetch_cacheable_script_text_callback_inner(request, resource_load, None, execution, callback)
+        self.fetch_cacheable_script_text_callback_inner(
+            request,
+            resource_load,
+            None,
+            execution,
+            callback,
+        )
     }
 
     fn fetch_cacheable_script_text_callback_inner<F>(
@@ -1195,71 +1203,31 @@ impl ResourceRequestClient {
             .fetch_with_cancel_callback(request, cancel_handle, callback)
     }
 
-    fn lookup_cached_raw_subresource(
-        &self,
-        request: &Request,
-    ) -> (
-        Option<Resource<RawResponse>>,
-        Option<RawSubresourceCacheWrite>,
-    ) {
-        let Some(key) = raw_subresource_memory_cache_key(request) else {
-            return (None, None);
-        };
-        let key =
-            key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id());
-        let mut cache = self.resource_runtime.memory_cache().lock();
-        if request.effective_cache_mode().allows_memory_cache_lookup()
-            && let Some(mut cached) = cache.lookup_raw_subresource(&key)
-        {
-            // Cache admission requires a direct response whose final URL equals
-            // the original request URL. Project this consumer's fragment onto the hit.
-            cached
-                .payload
-                .final_url
-                .set_fragment(request.url.fragment());
-            return (Some(cached), None);
-        }
-        // Capture the generation under the lookup lock, before awaiting headers.
-        (None, Some(cache.prepare_raw_write(key)))
-    }
-
     async fn fetch_raw_stream_with_cancel_after_policy(
         &self,
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<StreamingRawResponse> {
-        if request.url.scheme() == "file" {
-            return self.fetch_file_stream(request, cancel_handle).await;
-        }
-        if let Some(response) = self.local_text_response(&request) {
-            return Ok(streaming_raw_response_from_local_response(response?));
-        }
-
-        let (cached, cache_write) = self.lookup_cached_raw_subresource(&request);
-        if let Some(cached) = cached {
-            return Ok(streaming_raw_response_from_cached_subresource(
-                cached.payload,
-            ));
-        }
-
-        let response = self
-            .resource_runtime
-            .client()
-            .fetch_raw_stream_with_cancel(request.clone(), cancel_handle)
-            .await?
-            .with_lifetime_lease(self.resource_runtime.clone());
-        Ok(if let Some(cache_write) = cache_write {
-            self.tee_raw_subresource_response_for_memory_cache(request, cache_write, response)
-                .payload
-        } else {
-            response
-        })
+        self.fetch_raw_stream_after_policy(request, cancel_handle, false)
+            .await
+            .map(NetworkFetchResult::into_response)
+            .map(Resource::into_inner)
     }
 
     async fn fetch_raw_stream_with_cancel_after_policy_and_network_metadata(
         &self,
         request: Request,
         cancel_handle: FetchCancelHandle,
+    ) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>> {
+        self.fetch_raw_stream_after_policy(request, cancel_handle, true)
+            .await
+    }
+
+    async fn fetch_raw_stream_after_policy(
+        &self,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+        observe_network: bool,
     ) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>> {
         if request.url.scheme() == "file" {
             return self
@@ -1274,20 +1242,106 @@ impl ResourceRequestClient {
             ));
         }
 
-        let (cached, cache_write) = self.lookup_cached_raw_subresource(&request);
-        if let Some(cached) = cached {
-            return Ok(NetworkFetchResult::without_request_observation(
-                cached.map(streaming_raw_response_from_cached_subresource),
+        let cache_key = raw_subresource_memory_cache_key(&request).map(|key| {
+            key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
+        });
+        let (lookup, cache_write) = if let Some(cache_key) = cache_key {
+            let mut cache = self.resource_runtime.memory_cache().lock();
+            let lookup = cache.lookup_raw_subresource(&cache_key, &request);
+            (lookup, Some(cache.prepare_raw_write(cache_key)))
+        } else {
+            (None, None)
+        };
+        let mut network_request = request.clone();
+        let cached = match lookup {
+            Some(RawSubresourceCacheLookup::Fresh(mut cached)) => {
+                cached
+                    .payload
+                    .final_url
+                    .set_fragment(request.url.fragment());
+                return Ok(NetworkFetchResult::without_request_observation(
+                    cached.map(streaming_raw_response_from_cached_subresource),
+                ));
+            }
+            Some(RawSubresourceCacheLookup::Revalidate(cached)) => {
+                let validators = validation_headers_from_headers(&cached.payload.headers);
+                if validators.is_empty() {
+                    None
+                } else {
+                    // This runs after browser policy and CORS preflight. These
+                    // are cache-owned fields, not author request headers.
+                    network_request = network_request.with_cache_validation_headers(
+                        moli_fetch::RequestHeaders::from_bytes(validators),
+                    );
+                    Some(cached)
+                }
+            }
+            None => None,
+        };
+
+        let observed = if observe_network {
+            self.resource_runtime
+                .client()
+                .fetch_raw_stream_with_cancel_and_network_metadata(network_request, cancel_handle)
+                .await?
+        } else {
+            NetworkFetchResult::without_request_observation(
+                self.resource_runtime
+                    .client()
+                    .fetch_raw_stream_with_cancel(network_request, cancel_handle)
+                    .await?,
+            )
+        };
+        let (response, observation_journal) = observed.into_parts_with_observation_journal();
+        let mut response = response.with_lifetime_lease(self.resource_runtime.clone());
+        if response.status == 304
+            && (!response.redirected || !request.follow_redirects)
+            && response.final_url == request.url
+            && let Some(cached) = cached
+        {
+            // Complete the real 304 transfer before exposing the retained
+            // body. Its timing and observation journal remain the wire facts;
+            // only the consumer's representation status and body are reused.
+            response.finish().await?;
+            let mut head = cached.payload.head();
+            head.final_url.set_fragment(request.url.fragment());
+            head.headers = merge_not_modified_headers(&cached.payload.headers, &response.headers);
+            head.from_cache = true;
+            head.cache_state = moli_fetch::ResponseCacheState::Validated;
+            head.request_cookie_report = response.request_cookie_report.clone();
+            head.cookie_set_reports = response.cookie_set_reports.clone();
+            head.negotiated_http_version = response.negotiated_http_version;
+            let merged =
+                RawResponse::from_head_and_body(head.clone(), cached.payload.clone_body_bytes());
+            if let Some(cache_write) = cache_write
+                && let Some(expires_at) =
+                    raw_subresource_memory_cache_expiry(&request, &merged.head())
+            {
+                let mut cache = self.resource_runtime.memory_cache().lock();
+                if let Some(cache_key) = cache.raw_write_key(cache_write) {
+                    cache.insert_raw_subresource(
+                        cache_key,
+                        Resource {
+                            payload: merged,
+                            image_decode: cached.image_decode.clone(),
+                        },
+                        expires_at,
+                    );
+                }
+            }
+            let completed =
+                StreamingRawResponse::from_materialized(head, cached.payload.clone_body_bytes())
+                    .with_network_request_extra_info(
+                        response.network_request_extra_info().cloned(),
+                    );
+            return Ok(NetworkFetchResult::with_observation_journal(
+                Resource {
+                    payload: completed,
+                    image_decode: cached.image_decode,
+                },
+                observation_journal,
             ));
         }
-
-        let observed = self
-            .resource_runtime
-            .client()
-            .fetch_raw_stream_with_cancel_and_network_metadata(request.clone(), cancel_handle)
-            .await?;
-        let (response, observation_journal) = observed.into_parts_with_observation_journal();
-        let response = response.with_lifetime_lease(self.resource_runtime.clone());
         let response = if let Some(cache_write) = cache_write {
             self.tee_raw_subresource_response_for_memory_cache(request, cache_write, response)
         } else {
@@ -1327,10 +1381,7 @@ impl ResourceRequestClient {
         response: StreamingRawResponse,
     ) -> Resource<StreamingRawResponse> {
         self.tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
-            request,
-            cache_write,
-            response,
-            None,
+            request, cache_write, response, None,
         )
     }
 
@@ -1393,17 +1444,31 @@ impl ResourceRequestClient {
 
             if completion.as_ref().is_some_and(Result::is_ok)
                 && let Some(bytes) = body
-                && let Some(expires_at) = expires_at
-                && expires_at > moli_http_cache::unix_now_ms()
             {
-                let materialized = Resource {
-                    payload: RawResponse::from_head_and_body(response.head(), bytes),
-                    image_decode: cached_decode,
-                };
-                resource_runtime
-                    .memory_cache()
-                    .lock()
-                    .insert_raw_subresource(cache_write, materialized, expires_at);
+                let mut materialized = RawResponse::from_head_and_body(response.head(), bytes);
+                if !request.follow_redirects {
+                    // The outer CORS loop owns the logical redirect history.
+                    // Retain only this hop's representation, then let each
+                    // consumer attach its own already-validated URL list.
+                    materialized.redirected = false;
+                    materialized.redirect_chain.clear();
+                }
+                let expires_at =
+                    raw_subresource_memory_cache_expiry(&request, &materialized.head());
+                let mut cache = resource_runtime.memory_cache().lock();
+                if let Some(cache_key) = cache.raw_write_key(cache_write) {
+                    cache.remove_raw_subresource(&cache_key);
+                    if let Some(expires_at) = expires_at {
+                        cache.insert_raw_subresource(
+                            cache_key,
+                            Resource {
+                                payload: materialized,
+                                image_decode: cached_decode,
+                            },
+                            expires_at,
+                        );
+                    }
+                }
             }
 
             // The outward terminal is also the exact cleanup barrier. Release

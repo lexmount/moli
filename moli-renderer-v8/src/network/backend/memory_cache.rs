@@ -10,7 +10,11 @@ use std::sync::{Arc, Weak};
 
 use indexmap::IndexMap;
 use moli_fetch::{BrowserRequestMetadata, RawResponse, Request, RequestResourceType, Response};
-use moli_http_cache::{cacheable_response_parts_policy, unix_now_ms};
+use moli_http_cache::{
+    cacheable_response_parts_policy, cached_response_is_fresh_immutable,
+    request_cache_control_forbids_storage, request_header_requires_validation,
+    response_vary_header_names, unix_now_ms, validation_headers_from_headers,
+};
 use parking_lot::Mutex;
 use url::Url;
 
@@ -74,7 +78,14 @@ pub(in crate::network) struct RawSubresourceCacheKey {
     referrer: Option<String>,
     network_partition_key: Option<String>,
     cookie_context: String,
-    accept_header_values: Vec<Vec<u8>>,
+    request_headers: Vec<(String, Vec<u8>)>,
+    serialized_origin: String,
+    has_cross_origin_url: bool,
+}
+
+pub(in crate::network) enum RawSubresourceCacheLookup {
+    Fresh(Box<Resource<RawResponse>>),
+    Revalidate(Box<Resource<RawResponse>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -136,9 +147,9 @@ impl MemoryCacheEntry {
             } => {
                 load.is_closed() || expires_at_unix_ms.is_some_and(|expires| expires <= now_unix_ms)
             }
-            Self::RawSubresource {
-                expires_at_unix_ms, ..
-            } => *expires_at_unix_ms <= now_unix_ms,
+            // Stale raw representations retain validators for the next
+            // request. They remain subject to the same byte budget and LRU.
+            Self::RawSubresource { .. } => false,
         }
     }
 }
@@ -662,7 +673,11 @@ impl SharedMemoryResourceCache {
     pub(in crate::network) fn lookup_raw_subresource(
         &mut self,
         key: &RawSubresourceCacheKey,
-    ) -> Option<Resource<RawResponse>> {
+        request: &Request,
+    ) -> Option<RawSubresourceCacheLookup> {
+        if !request.effective_cache_mode().allows_http_cache_lookup() {
+            return None;
+        }
         let cache_key = MemoryCacheKey::RawSubresource(key.clone());
         let entry = self.remove_entry(&cache_key)?;
         let MemoryCacheEntry::RawSubresource {
@@ -673,10 +688,25 @@ impl SharedMemoryResourceCache {
         else {
             unreachable!("raw cache key must map to a raw cache entry");
         };
-        if expires_at_unix_ms <= unix_now_ms() {
-            return None;
+        let force_validate = request
+            .effective_cache_mode()
+            .requires_http_cache_validation()
+            || (request
+                .request_headers
+                .to_byte_strings()
+                .iter()
+                .any(|(name, value)| request_header_requires_validation(name, value))
+                && !cached_response_is_fresh_immutable(
+                    &response.payload.headers,
+                    Some(expires_at_unix_ms),
+                ));
+        if force_validate || expires_at_unix_ms <= unix_now_ms() {
+            // Retire the old entry before fetching its replacement. Failure,
+            // cancellation or a non-storable response must not resurrect it
+            // as a fresh hit for a later consumer.
+            return Some(RawSubresourceCacheLookup::Revalidate(response));
         }
-        let hit = response.as_ref().clone();
+        let hit = response.clone();
         self.insert_entry(
             cache_key,
             MemoryCacheEntry::RawSubresource {
@@ -685,7 +715,11 @@ impl SharedMemoryResourceCache {
                 retained_bytes,
             },
         );
-        Some(hit)
+        Some(RawSubresourceCacheLookup::Fresh(hit))
+    }
+
+    pub(in crate::network) fn remove_raw_subresource(&mut self, key: &RawSubresourceCacheKey) {
+        self.remove_entry(&MemoryCacheKey::RawSubresource(key.clone()));
     }
 
     pub(in crate::network) fn prepare_raw_write(
@@ -701,18 +735,23 @@ impl SharedMemoryResourceCache {
         }
     }
 
+    pub(in crate::network) fn raw_write_key(
+        &self,
+        write: RawSubresourceCacheWrite,
+    ) -> Option<RawSubresourceCacheKey> {
+        (write.generation == self.generation).then_some(write.key)
+    }
+
     pub(in crate::network) fn insert_raw_subresource(
         &mut self,
-        write: RawSubresourceCacheWrite,
+        key: RawSubresourceCacheKey,
         mut response: Resource<RawResponse>,
         expires_at_unix_ms: u64,
     ) {
-        if write.generation != self.generation
-            || response.payload.body_bytes().len() > write.body_bytes_limit
-        {
+        self.remove_raw_subresource(&key);
+        if response.payload.body_bytes().len() > self.resource_body_bytes_limit {
             return;
         }
-        let key = write.key;
         let retained_bytes = raw_subresource_retained_bytes(&key, &response.payload)
             .saturating_add(response.derived_storage_bytes());
         if retained_bytes > self.retained_bytes_limit {
@@ -724,7 +763,6 @@ impl SharedMemoryResourceCache {
             hop.network_metadata.connection = None;
         }
         let cache_key = MemoryCacheKey::RawSubresource(key);
-        self.remove_entry(&cache_key);
         self.insert_entry(
             cache_key,
             MemoryCacheEntry::RawSubresource {
@@ -885,7 +923,7 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
 ) -> Option<RawSubresourceCacheKey> {
     let resource_type = raw_subresource_cache_type(request)?;
     if !request.effective_cache_mode().allows_memory_cache_store()
-        || !request.redirect_chain().is_empty()
+        || (!request.redirect_chain().is_empty() && request.follow_redirects)
         || !request.method.eq_ignore_ascii_case("GET")
         || request.body.is_some()
         || request.auth().is_some()
@@ -896,6 +934,13 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
     }
     let mut target = request.url.clone();
     target.set_fragment(None);
+    let mut request_headers: Vec<_> = request
+        .request_headers
+        .iter()
+        .filter(|(name, _)| browser_cache_representation_request_header(name))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
+        .collect();
+    request_headers.sort_by(|(left, _), (right, _)| left.cmp(right));
     Some(RawSubresourceCacheKey {
         page_cache_partition_id: 0,
         url: target.into(),
@@ -914,12 +959,9 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
         referrer: request.referrer_header_value(&request.url),
         network_partition_key: request.network_partition_key().map(str::to_owned),
         cookie_context: format!("{:?}", request.cookie_context),
-        accept_header_values: request
-            .request_headers
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("accept"))
-            .map(|(_, value)| value.clone())
-            .collect(),
+        request_headers,
+        serialized_origin: request.serialized_origin(),
+        has_cross_origin_url: request.has_cross_origin_url(&request.url),
     })
 }
 
@@ -944,27 +986,76 @@ fn raw_subresource_cache_type(request: &Request) -> Option<&'static str> {
 }
 
 fn raw_subresource_memory_cacheable_headers(request: &Request) -> bool {
-    request.request_headers.iter().all(|(name, _)| {
-        name.eq_ignore_ascii_case("accept")
-            || (request.resource_type == RequestResourceType::Raw
-                && matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "accept-language" | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site"
-                ))
-    })
+    request
+        .request_headers
+        .iter()
+        .all(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        || (request.resource_type == RequestResourceType::Raw || request.browser_request_metadata().is_some_and(|metadata| {
+            matches!(
+                metadata,
+                BrowserRequestMetadata::Fetch
+                    | BrowserRequestMetadata::JsonModule
+                    | BrowserRequestMetadata::TextModule
+                    | BrowserRequestMetadata::Manifest
+                    | BrowserRequestMetadata::StyleModule
+                    | BrowserRequestMetadata::Xhr
+            ) })) && request
+                .request_headers
+                .to_byte_strings()
+                .iter()
+                .all(|(name, value)| {
+                    (browser_cache_representation_request_header(name)
+                        || request_header_requires_validation(name, value))
+                        && !(name.eq_ignore_ascii_case("cache-control")
+                            && request_cache_control_forbids_storage(value))
+                })
+}
+
+fn browser_cache_representation_request_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "accept" | "accept-language" | "sec-fetch-dest" | "sec-fetch-mode" | "sec-fetch-site"
+    )
 }
 
 pub(in crate::network) fn raw_subresource_memory_cache_expiry(
     request: &Request,
     response: &moli_fetch::ResponseHead,
 ) -> Option<u64> {
-    memory_cache_expiry(
-        request,
+    // All admitted representation request headers are part of the key. Do
+    // not cache variants selected by implicit cookies or untracked fields.
+    if !response_vary_header_names(&response.headers)?
+        .iter()
+        .all(|name| {
+            browser_cache_representation_request_header(name)
+                || matches!(name.as_str(), "origin" | "referer")
+        })
+    {
+        return None;
+    }
+    let policy = cacheable_response_parts_policy(
+        &request.url,
         &response.final_url,
         response.status,
         &response.headers,
         response.redirected,
-    )
+    )?;
+    // Accept is the only representation header keyed for images. Leave
+    // other variants to the HTTP cache, which can match the wire headers.
+    if request.resource_type == RequestResourceType::Image
+        && response
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("vary"))
+        && moli_http_cache::response_vary_header_names(&response.headers)?
+            .iter()
+            .any(|name| name != "accept")
+    {
+        return None;
+    }
+    let expires_at = policy.expires_at_unix_ms.unwrap_or(0);
+    (expires_at > unix_now_ms() || !validation_headers_from_headers(&response.headers).is_empty())
+        .then_some(expires_at)
 }
 
 fn script_text_memory_cache_expiry(request: &Request, response: &Response) -> Option<u64> {
@@ -1065,6 +1156,14 @@ fn raw_subresource_key_retained_bytes(key: &RawSubresourceCacheKey) -> usize {
         .saturating_add(key.referrer.as_deref().map_or(0, str::len))
         .saturating_add(key.network_partition_key.as_deref().map_or(0, str::len))
         .saturating_add(key.cookie_context.len())
+        .saturating_add(key.serialized_origin.len())
+        .saturating_add(
+            key.request_headers
+                .iter()
+                .fold(0usize, |bytes, (name, value)| {
+                    bytes.saturating_add(name.len()).saturating_add(value.len())
+                }),
+        )
 }
 
 #[cfg(test)]
@@ -1355,10 +1454,10 @@ mod tests {
         let mut cache = SharedMemoryResourceCache::with_limits(usize::MAX, usize::MAX);
         cache.insert_raw_subresource(
             key.clone(),
-            raw_response(per_hop.url.as_str(), b"cached"),
+            Resource::uncached(raw_response(per_hop.url.as_str(), b"cached")),
             u64::MAX,
         );
-        assert!(cache.lookup_raw_subresource(&key).is_some());
+        assert!(cache.lookup_raw_subresource(&key, &per_hop).is_some());
         for isolated in [
             automatic,
             per_hop
@@ -1367,7 +1466,9 @@ mod tests {
         ] {
             let isolated_key = raw_subresource_memory_cache_key(&isolated).unwrap();
             assert!(
-                cache.lookup_raw_subresource(&isolated_key).is_none(),
+                cache
+                    .lookup_raw_subresource(&isolated_key, &isolated)
+                    .is_none(),
                 "a cached hop cannot replace an automatic redirect or another client's response"
             );
         }
@@ -1790,11 +1891,7 @@ mod tests {
         let key = raw_subresource_memory_cache_key(&image).unwrap();
         let mut raw = raw_response(image.url.as_str(), b"image");
         raw.network_metadata.connection = Some(connection.clone());
-        cache.insert_raw_subresource(
-            cache.prepare_raw_write(key.clone()),
-            Resource::uncached(raw),
-            u64::MAX,
-        );
+        cache.insert_raw_subresource(key.clone(), Resource::uncached(raw), u64::MAX);
         assert!(cache.contains_raw_subresource(&key));
         assert_eq!(Arc::strong_count(&connection), 1);
     }
@@ -1817,11 +1914,7 @@ mod tests {
             SharedMemoryResourceCache::with_limits(script_weight.max(raw_weight), usize::MAX);
 
         insert_script(&mut cache, &script_request, script_response);
-        cache.insert_raw_subresource(
-            cache.prepare_raw_write(raw_key.clone()),
-            Resource::uncached(raw_response),
-            u64::MAX,
-        );
+        cache.insert_raw_subresource(raw_key.clone(), Resource::uncached(raw_response), u64::MAX);
 
         assert!(!cache.contains_script_text(&script_key));
         assert!(cache.contains_raw_subresource(&raw_key));
@@ -1840,23 +1933,14 @@ mod tests {
         };
         let raw_bytes = raw_subresource_retained_bytes(&key, &image.payload);
         let mut cache = SharedMemoryResourceCache::with_limits(raw_bytes, usize::MAX);
-        cache.insert_raw_subresource(
-            cache.prepare_raw_write(key.clone()),
-            image.clone(),
-            u64::MAX,
-        );
-        assert!(cache.lookup_raw_subresource(&key).is_none());
+        cache.insert_raw_subresource(key.clone(), image.clone(), u64::MAX);
+        assert!(cache.lookup_raw_subresource(&key, &request).is_none());
 
         let total = raw_bytes + image.derived_storage_bytes();
         let mut cache = SharedMemoryResourceCache::with_limits(total, usize::MAX);
-        cache.insert_raw_subresource(cache.prepare_raw_write(key.clone()), image, u64::MAX);
-        assert!(
-            cache
-                .lookup_raw_subresource(&key)
-                .unwrap()
-                .image_decode
-                .is_some()
-        );
+        cache.insert_raw_subresource(key.clone(), image, u64::MAX);
+        assert!(matches!(cache.lookup_raw_subresource(&key, &request),
+            Some(RawSubresourceCacheLookup::Fresh(hit)) if hit.image_decode.is_some()));
         assert_eq!(cache.diagnostics().retained_bytes, total);
     }
 
@@ -1907,11 +1991,7 @@ mod tests {
         let mut cache = SharedMemoryResourceCache::with_limits(1024 * 1024, 4096);
 
         insert_script(&mut cache, &script_request, script_response);
-        cache.insert_raw_subresource(
-            cache.prepare_raw_write(raw_key),
-            Resource::uncached(raw_response),
-            u64::MAX,
-        );
+        cache.insert_raw_subresource(raw_key, Resource::uncached(raw_response), u64::MAX);
 
         let diagnostics = cache.diagnostics();
         assert_eq!(diagnostics.entry_count, 2);

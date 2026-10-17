@@ -1,4 +1,5 @@
 mod module_destination_cache;
+mod raw_cache_revalidation;
 mod websocket;
 mod worker_script_cache;
 
@@ -371,8 +372,8 @@ async fn memory_cache_tee_drop_after_body_eof_cancels_pending_completion_and_rel
     let client = ResourceRequestClient::from_browser_resource_runtime(old_runtime.clone());
     let request = browser_navigation_request("https://cache.test/last-chunk.css")?
         .with_resource_type(RequestResourceType::CssStyleSheet);
-    let (_, cache_write) = client.lookup_cached_raw_subresource(&request);
-    let cache_write = cache_write.expect("stylesheet uses the raw subresource memory cache");
+    let cache_key = raw_subresource_memory_cache_key(&request)
+        .expect("stylesheet request should use the raw subresource memory cache");
 
     let (body_tx, body_rx) = tokio::sync::mpsc::channel(1);
     body_tx
@@ -405,7 +406,7 @@ async fn memory_cache_tee_drop_after_body_eof_cancels_pending_completion_and_rel
     let mut outward = client
         .tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
             request,
-            cache_write,
+            old_runtime.memory_cache().lock().prepare_raw_write(cache_key),
             inner,
             Some(body_eof_tx),
         )
