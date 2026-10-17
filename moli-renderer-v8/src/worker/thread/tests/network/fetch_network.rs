@@ -2386,6 +2386,89 @@ async fn worker_fetch_resource_timing_is_published_in_the_worker_performance_tim
 }
 
 #[tokio::test]
+async fn worker_fetch_abort_before_headers_records_failed_resource_timing() {
+    ensure_v8();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (observed, request_seen) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut observed = Some(observed);
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let Ok(request) = read_http_request_head(&mut stream).await else {
+                continue;
+            };
+            // Immediate cancellation can close a socket before it sends its
+            // request line. Neither endpoint writes a response head.
+            if request.is_empty() {
+                continue;
+            }
+            let held = request.starts_with("GET /held HTTP/1.1");
+            if held {
+                observed.take().unwrap().send(()).unwrap();
+            } else {
+                assert!(request.starts_with("GET /immediate HTTP/1.1"));
+            }
+            let mut byte = [0];
+            let eof = tokio::io::AsyncReadExt::read(&mut stream, &mut byte);
+            match timeout(TIMEOUT, eof)
+                .await
+                .expect("aborted transport must close")
+            {
+                Ok(0) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ) => {}
+                other => panic!("expected aborted request transport, got {other:?}"),
+            }
+            if held {
+                break;
+            }
+        }
+    });
+    let mut config = FetchConfig::default();
+    config.set_http_no_proxy(Some("*".to_owned()));
+    let mut worker = spawn_worker_with_request_client(
+        r#"
+(async () => {
+    const results = [];
+    const mayAbort = new Promise(resolve => self.onmessage = resolve);
+    for (const phase of ['immediate', 'held']) {
+        const url = new URL('./' + phase, location.href).href;
+        const controller = new AbortController();
+        const promise = fetch(url, {signal: controller.signal});
+        if (phase === 'held') await mayAbort;
+        controller.abort();
+        try { await promise; } catch {}
+        await new Promise(resolve => setTimeout(resolve, 0));
+        results.push(performance.getEntriesByName(url, 'resource').map(entry => ({
+            status: entry.responseStatus, headerTime: entry.responseStart,
+            transfer: entry.transferSize, decoded: entry.decodedBodySize,
+        })));
+    }
+    postMessage(results);
+    close();
+})().catch(error => { postMessage(String(error)); close(); });
+"#
+        .into(),
+        format!("{base}/worker.js"),
+        ResourceRequestClient::new(&config).unwrap(),
+    );
+    timeout(TIMEOUT, request_seen)
+        .await
+        .expect("the Worker must submit its held request before aborting")
+        .unwrap();
+    worker.post_message(serialize_test_string("abort"));
+    let observed: serde_json::Value =
+        serde_json::from_str(&recv_post_json(&mut worker).await).unwrap();
+    let expected = serde_json::json!([{"status":0,"headerTime":0,"transfer":0,"decoded":0}]);
+    assert_eq!(observed, serde_json::json!([expected, expected]));
+    timeout(TIMEOUT, server).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn worker_fetch_resource_timing_overflow_can_clear_and_refill_its_own_buffer() {
     ensure_v8();
     let (base, server) = spawn_path_response_http_server(vec![
