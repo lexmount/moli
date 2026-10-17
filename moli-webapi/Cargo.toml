@@ -16,7 +16,7 @@ moli-audio = { path = "../multi-media/moli-audio" }
 moli-video-frame = { path = "../multi-media/moli-video-frame" }
 moli-streams = { path = "../moli-streams" }
 moli-file-api = { path = "../moli-file-api" }
-encoding_rs = "0.8"
+encoding_rs = "0.8.42"
 parking_lot = "0.13.0"
 moli-websocket-types = { path = "../moli-types/moli-websocket-types" }
 moli-indexeddb-types = { path = "../moli-types/moli-indexeddb-types" }
