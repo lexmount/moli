@@ -107,6 +107,7 @@ pub use response::{
     NetworkResponseMetadata, NetworkResponseTiming, PreloadResponseFilter, RawResponse,
     RedirectInfo, RedirectSource, Response, ResponseBody, ResponseCacheState, ResponseHead,
     ResponsePreloadState,
+    resource_timing_content_encoding,
 };
 pub use response_effects::InterceptedResponseKind;
 pub use runtime::PendingStreamingRawResponse;
