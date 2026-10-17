@@ -1242,12 +1242,17 @@ impl ResourceRequestClient {
             ));
         }
 
-        let cache_key = raw_subresource_memory_cache_key(&request).map(|key| {
-            key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
-        });
+        let cache_request_headers = self
+            .resource_runtime
+            .client()
+            .cache_request_headers(&request);
+        let cache_key =
+            raw_subresource_memory_cache_key(&request, &cache_request_headers).map(|key| {
+                key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
+            });
         let (lookup, cache_write) = if let Some(cache_key) = cache_key {
             let mut cache = self.resource_runtime.memory_cache().lock();
-            let lookup = cache.lookup_raw_subresource(&cache_key, &request);
+            let lookup = cache.lookup_raw_subresource(&cache_key, &request, &cache_request_headers);
             (lookup, Some(cache.prepare_raw_write(cache_key)))
         } else {
             (None, None)
@@ -1326,6 +1331,7 @@ impl ResourceRequestClient {
                             image_decode: cached.image_decode.clone(),
                         },
                         expires_at,
+                        &cache_request_headers,
                     );
                 }
             }
@@ -1398,6 +1404,10 @@ impl ResourceRequestClient {
             && request.resource_type == moli_fetch::RequestResourceType::Image)
             .then(SharedImageDecode::default);
         let cached_decode = image_decode.clone();
+        let cache_request_headers = self
+            .resource_runtime
+            .client()
+            .cache_request_headers(&request);
         let (body_tx, body_rx) = tokio::sync::mpsc::channel(8);
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         let resource_runtime = self.resource_runtime.clone();
@@ -1457,7 +1467,6 @@ impl ResourceRequestClient {
                     raw_subresource_memory_cache_expiry(&request, &materialized.head());
                 let mut cache = resource_runtime.memory_cache().lock();
                 if let Some(cache_key) = cache.raw_write_key(cache_write) {
-                    cache.remove_raw_subresource(&cache_key);
                     if let Some(expires_at) = expires_at {
                         cache.insert_raw_subresource(
                             cache_key,
@@ -1466,7 +1475,10 @@ impl ResourceRequestClient {
                                 image_decode: cached_decode,
                             },
                             expires_at,
+                            &cache_request_headers,
                         );
+                    } else {
+                        cache.remove_raw_subresource(&cache_key, &cache_request_headers);
                     }
                 }
             }
