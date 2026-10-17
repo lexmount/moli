@@ -33,6 +33,7 @@ pub(crate) struct ControlledFetchStream {
     pub(super) body_source_id: Option<NetworkBodySourceId>,
     response: Option<Box<StreamedFetchResponse>>,
     delivered: usize,
+    timing: crate::worker::WorkerResourceTiming,
 }
 
 struct StreamedFetchResponse {
@@ -66,6 +67,7 @@ impl ControlledFetchStream {
         request_url: Arc<url::Url>,
         load: crate::network::loads::ResourceLoadLease,
         resource_timing: FetchResourceTiming,
+        timing: crate::worker::WorkerResourceTiming,
     ) -> Self {
         Self {
             completion,
@@ -81,6 +83,7 @@ impl ControlledFetchStream {
             body_source_id: None,
             response: None,
             delivered: 0,
+            timing,
         }
     }
 
@@ -91,6 +94,7 @@ impl ControlledFetchStream {
         network_request_headers: Option<Vec<(String, String)>>,
         body: ResourceInterceptionBody,
     ) -> Result<(), String> {
+        self.timing.observe_head(&head);
         super::super::validate_fetch_response_headers(
             &self.request_origin,
             &head,
@@ -162,6 +166,7 @@ impl ControlledFetchStream {
     pub(super) fn chunk(&mut self, bytes: Vec<u8>) -> Result<(), String> {
         let response = self.response.as_ref().expect("response precedes body");
         self.delivered += bytes.len();
+        self.timing.observe_chunk(bytes.len());
         self.interception
             .publish_network(ScriptNetworkOutputItem::SubresourceDataReceived(
                 SubresourceDataReceived::new(response.handle, bytes.len(), bytes.len()),
@@ -173,6 +178,7 @@ impl ControlledFetchStream {
     }
 
     pub(super) fn finish(&mut self, result: Result<(), String>) {
+        self.timing.complete();
         let response = *self
             .response
             .take()
@@ -224,6 +230,7 @@ impl super::ControlledResourceLoad {
         fetch_id: u32,
         resource_timing: FetchResourceTiming,
         integrity: String,
+        timing: crate::worker::WorkerResourceTiming,
     ) {
         // Network/CDP correlation follows redirects; Resource Timing names
         // the original request, including when interception rewrites its URL.
@@ -246,6 +253,7 @@ impl super::ControlledResourceLoad {
             Arc::clone(&request_url),
             self.load.clone(),
             resource_timing.clone(),
+            timing.clone(),
         ));
         let bundle_font_body =
             self.info.resource_type == crate::types::SubresourceResourceType::Font;
@@ -261,6 +269,7 @@ impl super::ControlledResourceLoad {
             stream.finish(result.map(|_| ()));
             self.load.finish();
             self.publish_completed();
+            let _ = completion.send(WorkerFetchEvent::ResourceTiming { fetch_id, timing });
             return;
         }
         let (mut result, headers) = match result {
@@ -309,6 +318,17 @@ impl super::ControlledResourceLoad {
                 result = Err(error);
             }
         }
+        if let Ok(delivered) = &result {
+            let head = delivered.response.head();
+            timing.observe_head(&head);
+            timing.observe_chunk(delivered.response.body_bytes().len());
+            if let Some(filter) = self.response_source.filter().cloned() {
+                timing.select_response(&head, filter, delivered.response.body_bytes().len(), true);
+            }
+        } else {
+            timing.discard_response();
+        }
+        timing.complete();
         let mut record = super::result::ResourceLoadResult::new(self.info.clone(), result, headers);
         if let Err(error) = &record.result {
             record.network_record = failure_record(&self.info, network_error(error));
@@ -372,6 +392,7 @@ impl super::ControlledResourceLoad {
         let _ = completion.send(WorkerFetchEvent::Completion(Box::new(
             crate::worker::WorkerFetchCompletion { fetch_id, result },
         )));
+        let _ = completion.send(WorkerFetchEvent::ResourceTiming { fetch_id, timing });
     }
 }
 
