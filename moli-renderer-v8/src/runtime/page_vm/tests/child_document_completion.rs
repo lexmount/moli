@@ -943,6 +943,7 @@ pub(super) fn stale_loaded_completion(
                     network_response_extra_info: None,
                     negotiated_http_version: None,
                     preload_state: Default::default(),
+                    resource_timing_body_visible: false,
                 }),
             },
         ))),
