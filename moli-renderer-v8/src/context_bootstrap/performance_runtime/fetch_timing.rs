@@ -8,6 +8,7 @@ use url::Url;
 /// be active when the body finishes. This must not retain any V8 objects.
 #[derive(Clone)]
 pub(crate) struct FetchResourceTiming {
+    initiator_type: &'static str,
     start_monotonic_millis: f64,
     initiator_type: &'static str,
     response_start_monotonic_millis: std::cell::Cell<Option<f64>>,
@@ -25,6 +26,7 @@ impl FetchResourceTiming {
         initiator_type: &'static str,
     ) -> Self {
         Self {
+            initiator_type,
             start_monotonic_millis: moli_time::monotonic_epoch_millis(),
             initiator_type,
             response_start_monotonic_millis: std::cell::Cell::new(None),
@@ -116,6 +118,7 @@ mod tests {
     #[test]
     fn completed_uses_the_response_snapshot_and_keeps_delivery_separate() {
         let timing = FetchResourceTiming {
+            initiator_type: "fetch",
             response_start_monotonic_millis: std::cell::Cell::new(None),
             start_monotonic_millis: 42.0,
             initiator_type: "fetch",
