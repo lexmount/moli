@@ -106,6 +106,7 @@ pub(crate) fn start_buffered_xhr(
     cancel: FetchCancelHandle,
     preflight_headers: Vec<(String, String)>,
     control: Option<super::ControlledXhrContext>,
+    on_completed: impl FnOnce(&ResourceLoadResult) + Send + 'static,
 ) -> crossbeam_channel::Receiver<Result<ResourceLoadResult, String>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     load.task_runner().spawn(async move {
@@ -147,6 +148,7 @@ pub(crate) fn start_buffered_xhr(
                 )
             }
         };
+        on_completed(&completed);
         let _ = tx.send(Ok(completed));
     });
     rx
@@ -215,6 +217,7 @@ mod tests {
                     from_cache: false,
                     cache_state: Default::default(),
                     negotiated_http_version: None,
+                    preload_state: Default::default(),
                 },
                 body: ResourceInterceptionBody::from_complete(captured),
             };
