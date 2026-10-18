@@ -60,11 +60,10 @@ impl ResourceRequestClient {
         resource_type: SubresourceResourceType,
         request_initiator_type: SubresourceRequestInitiatorType,
         resource_load: ResourceLoadLease,
-        service_worker: Option<ResourceServiceWorkerContext>,
         callback: F,
     ) -> Result<()>
     where
-        F: FnOnce(ResourceLoadOutcome) + Send + 'static,
+        F: FnOnce(Result<Response>) + Send + 'static,
     {
         if resource_load.network_request_handle().is_none()
             && let Some(authority) = self.document_resource_loader()?
@@ -79,15 +78,14 @@ impl ResourceRequestClient {
         let client = self.clone();
         resource_load.task_runner().spawn(async move {
             let outcome = client
-                .fetch_resource_text_with_service_worker(
+                .fetch_resource_text(
                     request,
                     resource_type,
                     request_initiator_type,
                     Some(resource_load),
-                    service_worker,
                 )
                 .await;
-            callback(outcome);
+            callback(outcome.response);
         });
         Ok(())
     }
