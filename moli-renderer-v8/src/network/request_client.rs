@@ -1264,6 +1264,9 @@ impl ResourceRequestClient {
         let mut network_request = request.clone();
         let cached = match lookup {
             Some(RawSubresourceCacheLookup::Local(cached)) => {
+                if let Some(sizes) = cached.payload.body_sizes() {
+                    cancel_handle.set_response_body_sizes(sizes);
+                }
                 return Ok(NetworkFetchResult::without_request_observation(
                     cached.map(streaming_raw_response_from_cached_subresource),
                 ));
@@ -1287,13 +1290,16 @@ impl ResourceRequestClient {
         let observed = if observe_network {
             self.resource_runtime
                 .client()
-                .fetch_raw_stream_with_cancel_and_network_metadata(network_request, cancel_handle)
+                .fetch_raw_stream_with_cancel_and_network_metadata(
+                    network_request,
+                    cancel_handle.clone(),
+                )
                 .await?
         } else {
             NetworkFetchResult::without_request_observation(
                 self.resource_runtime
                     .client()
-                    .fetch_raw_stream_with_cancel(network_request, cancel_handle)
+                    .fetch_raw_stream_with_cancel(network_request, cancel_handle.clone())
                     .await?,
             )
         };
@@ -1323,8 +1329,12 @@ impl ResourceRequestClient {
             head.request_cookie_report = response.request_cookie_report.clone();
             head.cookie_set_reports = response.cookie_set_reports.clone();
             head.negotiated_http_version = response.negotiated_http_version;
+            if let Some(sizes) = cached.payload.body_sizes() {
+                cancel_handle.set_response_body_sizes(sizes);
+            }
             let merged =
-                RawResponse::from_head_and_body(head.clone(), cached.payload.clone_body_bytes());
+                RawResponse::from_head_and_body(head.clone(), cached.payload.clone_body_bytes())
+                    .with_body_sizes(cached.payload.body_sizes());
             if let Some(cache_write) = cache_write
                 && let Some(expires_at) =
                     raw_subresource_memory_cache_expiry(&request, &merged.head())
@@ -1344,6 +1354,7 @@ impl ResourceRequestClient {
             }
             let completed =
                 StreamingRawResponse::from_materialized(head, cached.payload.clone_body_bytes())
+                    .with_body_sizes(cached.payload.body_sizes())
                     .with_network_request_extra_info(
                         response.network_request_extra_info().cloned(),
                     );
@@ -1419,6 +1430,8 @@ impl ResourceRequestClient {
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         let resource_runtime = self.resource_runtime.clone();
         let backing = response.body_backing().cloned();
+        let outward_cancel = FetchCancelHandle::new();
+        response.share_response_progress(&outward_cancel);
         tokio::spawn(async move {
             let limit = cache_write.body_bytes_limit;
             let mut body = expires_at.map(|_| Vec::new());
@@ -1462,7 +1475,8 @@ impl ResourceRequestClient {
             if completion.as_ref().is_some_and(Result::is_ok)
                 && let Some(bytes) = body
             {
-                let mut materialized = RawResponse::from_head_and_body(response.head(), bytes);
+                let mut materialized = RawResponse::from_head_and_body(response.head(), bytes)
+                    .with_body_sizes(response.response_timing().body_sizes());
                 if !request.follow_redirects {
                     // The outer CORS loop owns the logical redirect history.
                     // Retain only this hop's representation, then let each
@@ -1506,7 +1520,7 @@ impl ResourceRequestClient {
             payload: StreamingRawResponse::new_with_head(
                 head,
                 body_rx,
-                FetchCancelHandle::new(),
+                outward_cancel,
                 completion_rx,
             )
             .with_body_backing(backing),
@@ -1919,6 +1933,7 @@ async fn collect_streaming_raw_response_as_text(
 }
 
 fn streaming_raw_response_from_cached_subresource(response: RawResponse) -> StreamingRawResponse {
+    let body_sizes = response.body_sizes();
     let (mut head, body) = response.into_parts();
     head.from_cache = true;
     head.network_metadata.connection = None;
@@ -1928,7 +1943,7 @@ fn streaming_raw_response_from_cached_subresource(response: RawResponse) -> Stre
     let bytes = body
         .try_into_materialized_bytes()
         .expect("cached RawResponse body should remain materialized");
-    StreamingRawResponse::from_materialized(head, bytes)
+    StreamingRawResponse::from_materialized(head, bytes).with_body_sizes(body_sizes)
 }
 
 pub(crate) fn streaming_raw_response_from_local_response(
@@ -1936,6 +1951,7 @@ pub(crate) fn streaming_raw_response_from_local_response(
 ) -> StreamingRawResponse {
     let raw_response = response.into_materialized_raw_response();
     StreamingRawResponse::from_materialized(raw_response.head(), raw_response.clone_body_bytes())
+        .with_body_sizes(raw_response.body_sizes())
 }
 
 fn response_with_memory_cache_hit(mut response: Response) -> Response {
