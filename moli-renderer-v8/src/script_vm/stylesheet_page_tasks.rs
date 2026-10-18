@@ -23,9 +23,15 @@ impl ScriptVm {
         &mut self,
         owner: Option<crate::frame_owner_model::FrameDocumentTaskOwner>,
     ) {
-        let Some(publication) = self.document_runtime.take_ready_stylesheet_publication() else {
+        let Some(mut publication) = self.document_runtime.take_ready_stylesheet_publication() else {
             return;
         };
+        if self.current_main_world().is_none()
+            && publication
+                .publish_preload_results_before_main_world(&mut self._context_host.borrow_mut(), owner)
+        {
+            return;
+        }
         if let Err(error) =
             self.with_main_world_document_scope(|scope, host_ptr, document_runtime| {
                 document_runtime.publish_stylesheet_results_in_current_scope(

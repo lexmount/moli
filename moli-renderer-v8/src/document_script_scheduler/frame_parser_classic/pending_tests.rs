@@ -824,6 +824,7 @@ fn child_pending_external_load_completion_carries_owner_and_record() {
         handle: child_handle,
         script_handle,
         result: Ok("globalThis.__complete = true".to_owned()),
+        resource_timing: None,
     };
 
     completion.owner = FrameDocumentTaskOwner::new(
