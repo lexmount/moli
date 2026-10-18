@@ -15,7 +15,10 @@ use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
 use super::super::styles::ComputedStyleRead;
-use super::super::{construct_simple_event, dispatch_public_event, resolve_url_like_attribute};
+use super::super::{
+    canonical_referrer_policy_value, construct_simple_event, dispatch_public_event,
+    resolve_url_like_attribute,
+};
 use super::lazy::{
     image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
     lazy_image_is_revealed, revealed_lazy_image_handles,
@@ -228,7 +231,9 @@ fn queue_image_load_event(
             let followup = if request_allowed {
                 runtime.complete_pending_image_load_reused_resource_if_matches(handle, pending.id())
             } else {
-                runtime.complete_pending_image_load_local_result_if_matches(handle, pending.id(), None).followup()
+                runtime
+                    .complete_pending_image_load_local_result_if_matches(handle, pending.id(), None)
+                    .followup()
             };
             queue_image_load_terminal_followup_if_ready(
                 runtime_ptr,
@@ -301,7 +306,11 @@ fn queue_image_update_microtask(
     let _ = data.set_index(
         scope,
         IMAGE_UPDATE_TRIGGER_INDEX,
-        v8::Integer::new_from_unsigned(scope, u32::from(trigger == ImageLoadQueueTrigger::LazyReveal)).into(),
+        v8::Integer::new_from_unsigned(
+            scope,
+            u32::from(trigger == ImageLoadQueueTrigger::LazyReveal),
+        )
+        .into(),
     );
     let Some(callback) = v8::Function::builder(queued_image_update_microtask_callback)
         .data(data.into())
@@ -359,7 +368,8 @@ fn run_image_update(
     let Some(request_key) = image_selected_request_key(runtime, handle) else {
         if connected_empty_src_without_srcset(runtime, handle) {
             let followup = runtime
-                .complete_pending_image_load_local_result_if_matches(handle, sequence, None).followup();
+                .complete_pending_image_load_local_result_if_matches(handle, sequence, None)
+                .followup();
             queue_image_load_terminal_followup_if_ready(runtime_ptr, handle, sequence, followup);
         } else {
             let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
@@ -482,12 +492,8 @@ fn image_update_target_from_callback_data(
         .get_index(scope, IMAGE_UPDATE_TRIGGER_INDEX)?
         .uint32_value(scope)
         .and_then(|value| match value {
-            0 => {
-                Some(ImageLoadQueueTrigger::SourceOrInsertion)
-            }
-            1 => {
-                Some(ImageLoadQueueTrigger::LazyReveal)
-            }
+            0 => Some(ImageLoadQueueTrigger::SourceOrInsertion),
+            1 => Some(ImageLoadQueueTrigger::LazyReveal),
             _ => None,
         })?;
     (handle_lossless && sequence_lossless).then(|| {
@@ -836,7 +842,10 @@ pub(crate) fn plan_image_attribute_ns_mutation(
     if element.is_svg_element("image") {
         let changes_href = local_name == "href" && (namespace.is_empty() || namespace == XLINK_NS);
         return ImageAttributeMutationPlan::Reload(
-            (changes_href || changes_cross_origin).then_some(handle).into_iter().collect(),
+            (changes_href || changes_cross_origin)
+                .then_some(handle)
+                .into_iter()
+                .collect(),
         );
     }
     if !namespace.is_empty() {
@@ -849,8 +858,15 @@ pub(crate) fn plan_image_attribute_ns_mutation(
         {
             return ImageAttributeMutationPlan::LoadingBecameEager(handle);
         }
-        let reloads_image =
-            matches!(local_name, "src" | "srcset" | "sizes") || (changes_cross_origin && runtime.image_source_selection_started(handle));
+        let changes_referrer_policy = local_name == "referrerpolicy"
+            && canonical_referrer_policy_value(
+                element
+                    .attribute_ns("", "referrerpolicy")
+                    .unwrap_or_default(),
+            ) != canonical_referrer_policy_value(next_value.unwrap_or_default());
+        let reloads_image = matches!(local_name, "src" | "srcset" | "sizes")
+            || ((changes_cross_origin || changes_referrer_policy)
+                && runtime.image_source_selection_started(handle));
         return ImageAttributeMutationPlan::Reload(
             reloads_image.then_some(handle).into_iter().collect(),
         );
