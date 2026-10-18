@@ -468,6 +468,204 @@ async fn available_image_cannot_bypass_a_new_csp_for_load_or_decode() {
 }
 
 #[tokio::test]
+async fn same_value_image_attributes_deliver_load_through_shared_dom_setters() {
+    let assignments = [
+        (
+            "property",
+            "__repeatImage[__repeatAttribute] = __repeatImage.getAttribute(__repeatAttribute)",
+        ),
+        (
+            "setAttribute",
+            "__repeatImage.setAttribute(__repeatAttribute, __repeatImage.getAttribute(__repeatAttribute))",
+        ),
+        (
+            "setAttributeNS",
+            "__repeatImage.setAttributeNS(null, __repeatAttribute, __repeatImage.getAttribute(__repeatAttribute))",
+        ),
+        (
+            "Attr.value",
+            "__repeatImage.getAttributeNode(__repeatAttribute).value = __repeatImage.getAttribute(__repeatAttribute)",
+        ),
+        (
+            "Attr.nodeValue",
+            "__repeatImage.getAttributeNode(__repeatAttribute).nodeValue = __repeatImage.getAttribute(__repeatAttribute)",
+        ),
+        (
+            "Attr.textContent",
+            "__repeatImage.getAttributeNode(__repeatAttribute).textContent = __repeatImage.getAttribute(__repeatAttribute)",
+        ),
+        (
+            "setAttributeNode",
+            "{ const attr = document.createAttribute(__repeatAttribute); attr.value = __repeatImage.getAttribute(__repeatAttribute); __repeatImage.setAttributeNode(attr); }",
+        ),
+        (
+            "NamedNodeMap.setNamedItem",
+            "{ const attr = document.createAttribute(__repeatAttribute); attr.value = __repeatImage.getAttribute(__repeatAttribute); __repeatImage.attributes.setNamedItem(attr); }",
+        ),
+    ];
+    for attribute in ["src", "srcset", "sizes"] {
+        for (method, assignment) in assignments {
+            let label = format!("{attribute}/{method}");
+            let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+            loader.set_image_fetch_enabled(true);
+            let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+                "https://repeat-image-attribute.test/page.html",
+                &loader,
+            );
+            vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+            vm.set_fetch_subresource_interception(
+                crate::types::SubresourceInterceptionClasses::for_resource_type(
+                    crate::types::SubresourceResourceType::Image,
+                ),
+            );
+            vm.eval(&format!(
+                r#"
+                globalThis.__repeatAttribute = {attribute:?};
+                globalThis.__repeatImage = new Image();
+                globalThis.__repeatEvents = [];
+                __repeatImage.onload = () => __repeatEvents.push('load');
+                __repeatImage.onerror = () => __repeatEvents.push('error');
+                __repeatImage.src = '/shared.gif';
+                if (__repeatAttribute !== 'src') __repeatImage.srcset = '/shared.gif 1x';
+                if (__repeatAttribute === 'sizes') __repeatImage.sizes = '100vw';
+                "#
+            ))
+            .unwrap();
+            let first = vm.take_pending_subresource_fetch_infos();
+            assert_eq!(first.len(), 1, "{label}: initial request");
+            vm.fulfill_pending_subresource_fetch(
+                first[0].internal_id,
+                200,
+                vec![("Content-Type".into(), b"image/gif".to_vec())],
+                one_by_one_gif_response_body(),
+            )
+            .unwrap();
+            run_next_image_event_task(&mut vm, &loader, &label).await;
+            assert_eq!(
+                vm.eval("__repeatEvents.join('|')").unwrap(),
+                "load",
+                "{label}"
+            );
+            assert_eq!(
+                vm.eval(&format!(
+                    r#"
+                    __repeatEvents.length = 0;
+                    globalThis.__repeatDecodes = [];
+                    __repeatImage.decode().then(() => __repeatDecodes.push('before'),
+                      error => __repeatDecodes.push(error.name));
+                    {assignment};
+                    __repeatImage.decode().then(() => __repeatDecodes.push('after'),
+                      error => __repeatDecodes.push(error.name));
+                    __repeatEvents.length
+                    "#
+                ))
+                .unwrap(),
+                "0",
+                "{label}: load must be delivered as a task"
+            );
+            assert!(
+                vm.take_pending_subresource_fetch_infos().is_empty(),
+                "{label}: reuse the available image"
+            );
+            run_next_image_event_task(&mut vm, &loader, &label).await;
+            assert_eq!(
+                vm.eval("__repeatEvents.join('|')").unwrap(),
+                "load",
+                "{label}"
+            );
+            assert_eq!(
+                vm.eval("__repeatDecodes.sort().join('|')").unwrap(),
+                "after|before",
+                "{label}"
+            );
+            assert_eq!(vm.eval("[__repeatImage.complete, __repeatImage.naturalWidth, __repeatImage.naturalHeight].join(':')").unwrap(), "true:1:1", "{label}");
+            assert!(
+                vm.take_pending_subresource_fetch_infos().is_empty(),
+                "{label}: no duplicate fetch after load"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn image_attribute_updates_ignore_unrelated_attributes_and_unchanged_cors_modes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://irrelevant-image-attribute.test/page.html",
+        &loader,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Image,
+        ),
+    );
+    vm.eval(
+        r#"
+        globalThis.__unchangedImage = new Image();
+        globalThis.__unchangedEvents = [];
+        __unchangedImage.onload = () => __unchangedEvents.push('load');
+        __unchangedImage.onerror = () => __unchangedEvents.push('error');
+        __unchangedImage.crossOrigin = 'anonymous';
+        __unchangedImage.src = '/unchanged.gif';
+        "#,
+    )
+    .unwrap();
+    let pending = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(pending.len(), 1);
+    vm.fulfill_pending_subresource_fetch(
+        pending[0].internal_id,
+        200,
+        vec![("Content-Type".into(), b"image/gif".to_vec())],
+        one_by_one_gif_response_body(),
+    )
+    .unwrap();
+    run_next_image_event_task(
+        &mut vm,
+        &loader,
+        "control image before irrelevant assignments",
+    )
+    .await;
+    for assignment in [
+        "__unchangedImage.crossOrigin = 'anonymous'",
+        "__unchangedImage.crossOrigin = 'invalid-but-still-anonymous'",
+        "__unchangedImage.setAttributeNS('urn:image-control', 'p:src', '/foreign.gif')",
+        "__unchangedImage.setAttributeNS('urn:image-control', 'p:src', '/foreign.gif')",
+        "__unchangedImage.alt = 'description'",
+        "__unchangedImage.alt = 'description'",
+        "__unchangedImage.removeAttribute('sizes')",
+    ] {
+        vm.eval(&format!("__unchangedEvents.length = 0; {assignment};"))
+            .unwrap();
+        assert!(
+            vm.take_pending_subresource_fetch_infos().is_empty(),
+            "{assignment}"
+        );
+        assert!(
+            !vm.run_one_dom_manipulation_task_executor_turn(
+                PageDomManipulationTestFamily::ImageLoadEvent,
+                &loader
+            )
+            .await
+            .unwrap(),
+            "{assignment}: irrelevant assignment must not queue load"
+        );
+        assert_eq!(
+            vm.eval("__unchangedEvents.length").unwrap(),
+            "0",
+            "{assignment}"
+        );
+        assert_eq!(
+            vm.eval("[__unchangedImage.complete, __unchangedImage.naturalWidth].join(':')")
+                .unwrap(),
+            "true:1",
+            "{assignment}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn render_image_decode_requires_both_real_layout_and_image_fetch() {
     let cases = [
         (moli_page_types::LayoutPolicy::Lazy, true, true),
