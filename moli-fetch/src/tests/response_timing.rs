@@ -2,17 +2,31 @@ use super::*;
 use std::io::Write;
 
 #[tokio::test]
-async fn native_response_timing_excludes_bodyless_encoding_metadata() -> Result<()> {
-    for (method, encoding_headers, wire_body) in [
+async fn native_response_timing_finishes_bodyless_and_failed_decoding_responses() -> Result<()> {
+    for (method, encoding_headers, wire_body, decoding_fails) in [
         (
             "GET",
             "Content-Encoding: unrecognizedname\r\nTransfer-Encoding: chunked\r\n",
             b"0\r\nX-Trailer: present\r\n\r\n".as_slice(),
+            false,
         ),
         (
             "HEAD",
             "Content-Encoding: gzip\r\nContent-Length: 3\r\n",
             b"".as_slice(),
+            false,
+        ),
+        (
+            "GET",
+            "Content-Encoding: gzip\r\nContent-Length: 3\r\n",
+            b"abc".as_slice(),
+            true,
+        ),
+        (
+            "GET",
+            "Content-Encoding: unrecognizedname\r\nTransfer-Encoding: chunked\r\n",
+            b"3\r\nabc\r\n0\r\n\r\n".as_slice(),
+            true,
         ),
     ] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -53,12 +67,19 @@ async fn native_response_timing_excludes_bodyless_encoding_metadata() -> Result<
         while let Some(chunk) = response.next_chunk().await {
             assert!(chunk.is_empty(), "{method} has no decoded payload");
         }
-        response.finish().await?;
-        let timing = cancel.response_timing();
-        assert!(
-            !timing.body_bytes_received(),
-            "{method} has no encoded payload"
+        let result = response.finish().await;
+        assert_eq!(
+            result.is_err(),
+            decoding_fails,
+            "{method}: {encoding_headers}"
         );
+        let timing = cancel.response_timing();
+        if !decoding_fails {
+            assert!(
+                !timing.body_bytes_received(),
+                "{method} has no encoded payload"
+            );
+        }
         assert!(timing.response_end_at().is_some(), "{method} is complete");
         server.join().expect("encoded response server")?;
     }
