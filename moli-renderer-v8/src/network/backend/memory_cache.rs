@@ -13,8 +13,8 @@ use moli_fetch::{
     BrowserRequestMetadata, RawResponse, Request, RequestHeaders, RequestResourceType, Response,
 };
 use moli_http_cache::{
-    HttpCacheRequestPolicy, cacheable_response_parts_policy, response_date,
-    response_vary_header_names, unix_now_ms, validation_headers_from_headers,
+    HttpCacheRequestPolicy, cacheable_response_parts_policy, response_date, unix_now_ms,
+    validation_headers_from_headers,
 };
 use parking_lot::Mutex;
 use url::Url;
@@ -84,7 +84,10 @@ pub(in crate::network) struct RawSubresourceCacheKey {
 }
 
 pub(in crate::network) enum RawSubresourceCacheLookup {
-    Local(Box<Resource<RawResponse>>),
+    Local {
+        response: Box<Resource<RawResponse>>,
+        expires_at_unix_ms: u64,
+    },
     Revalidate(Box<Resource<RawResponse>>),
 }
 
@@ -771,9 +774,13 @@ impl SharedMemoryResourceCache {
             return Some(RawSubresourceCacheLookup::Revalidate(variant.response));
         }
         let mut hit = variants[index].response.clone();
+        let expires_at_unix_ms = variants[index].expires_at_unix_ms;
         hit.payload.final_url.set_fragment(request.url.fragment());
         self.insert_raw_subresource_variants(key.clone(), variants);
-        Some(RawSubresourceCacheLookup::Local(hit))
+        Some(RawSubresourceCacheLookup::Local {
+            response: hit,
+            expires_at_unix_ms,
+        })
     }
 
     pub(in crate::network) fn remove_raw_subresource(
@@ -817,7 +824,9 @@ impl SharedMemoryResourceCache {
         if response.payload.body_bytes().len() > self.resource_body_bytes_limit {
             return;
         }
-        let Some(vary_names) = response_vary_header_names(&response.payload.headers) else {
+        let Some(vary_names) =
+            moli_fetch::cache_vary_header_names(&response.payload.final_url, &response.payload.headers)
+        else {
             return;
         };
         response.payload.network_metadata.connection = None;
@@ -1135,7 +1144,7 @@ pub(in crate::network) fn raw_subresource_memory_cache_expiry(
     // Match ordinary fields against the same encoded builder as the native
     // request. Mutable transport-only fields need exact sent-value tracking
     // before a renderer representation can safely vary on them.
-    if !response_vary_header_names(&response.headers)?
+    if !moli_fetch::cache_vary_header_names(&response.final_url, &response.headers)?
         .iter()
         .all(|name| {
             name.bytes()
@@ -2082,7 +2091,7 @@ mod tests {
         cache.insert_raw_subresource(key.clone(), image, u64::MAX, &request.request_headers);
         assert!(
             matches!(cache.lookup_raw_subresource(&key, &request, &request.request_headers),
-            Some(RawSubresourceCacheLookup::Local(hit)) if hit.image_decode.is_some())
+            Some(RawSubresourceCacheLookup::Local { response: hit, .. }) if hit.image_decode.is_some())
         );
         assert_eq!(cache.diagnostics().retained_bytes, total);
     }
