@@ -3290,6 +3290,7 @@ document.body.appendChild(replacementFrame);
                                 result: Ok(
                                     "parent.__oldNamespaceChildClassicRan = true".to_owned(),
                                 ),
+                                resource_timing: None,
                             },
                         ),
                     );

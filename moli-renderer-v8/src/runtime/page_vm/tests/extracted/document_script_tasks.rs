@@ -18,6 +18,7 @@ async fn retired_announced_child_classic_completion_does_not_replay_network() {
                 handle: NodeId::new(401),
                 script_handle: NodeId::new(402),
                 result: Ok("globalThis.__retiredScriptRan = true".to_owned()),
+                resource_timing: None,
             },
         ));
         let activity_before = page_vm.vm().subresource_activity_epoch();
@@ -66,6 +67,7 @@ async fn stale_child_classic_completion_has_no_network_or_document_activity() {
                 handle: child_handle,
                 script_handle: crate::dom::native::NativeNodeId::new(402),
                 result: Ok("globalThis.__staleChildClassicRan = true".to_owned()),
+                resource_timing: None,
             },
         ));
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
@@ -126,6 +128,7 @@ async fn child_classic_completion_queue_runs_exactly_one_terminal_per_owner_turn
             handle: child_handle,
             script_handle: crate::dom::native::NativeNodeId::new(script_handle),
             result: Ok(format!("globalThis.__staleChildClassic{load_id} = true")),
+            resource_timing: None,
         };
         let mut queue = RendererPageNetworkingSource::new_for_test();
         queue.enqueue_local_for_test(RendererPageResourceCompletion::child_classic_script(

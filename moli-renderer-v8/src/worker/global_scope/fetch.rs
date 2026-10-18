@@ -647,6 +647,7 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
             integrity: request.integrity,
             keepalive: request.keepalive,
             use_cors_preflight: false,
+            link_preload: false,
         },
         signal: request
             .signal
