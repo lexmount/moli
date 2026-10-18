@@ -8,6 +8,7 @@ use crate::{
     context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
     document_runtime::{ConnectedLoadNetworkResult, ConnectedStyleImportRoot},
     live_stylesheet::LiveStylesheetImportResponse,
+    native_bridge::OwnerDispatchScope,
     stylesheet_blocking::DocumentBlockingStylesheetSignature,
     types::SubresourceResourceType,
 };
@@ -17,6 +18,49 @@ pub(crate) struct ReadyStylesheetPublication {
     network_results: Vec<ConnectedLoadNetworkResult>,
     client_terminals: Vec<StylesheetLinkClientTerminal>,
     blocking_import_graphs: Vec<ReadyBlockingStyleImportGraph>,
+}
+
+impl ReadyStylesheetPublication {
+    fn is_empty(&self) -> bool {
+        self.network_results.is_empty()
+            && self.client_terminals.is_empty()
+            && self.blocking_import_graphs.is_empty()
+    }
+
+    pub(crate) fn publish_preload_results_before_main_world(
+        &mut self,
+        host: &mut PageScriptHost,
+    ) -> bool {
+        if let Some(owner) = host.current_main_document_task_owner()
+            && let Some(target) = host
+                .current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
+        {
+            // These results have no stylesheet to install. The Window can
+            // publish their Resource Timing entries after its first script.
+            for result in self.network_results.extract_if(.., |result| {
+                result.document_owner == Some(owner)
+                    && result.resource_type != SubresourceResourceType::Stylesheet
+            }) {
+                if let Some(entry) = result.resource_performance_entry() {
+                    host.queue_document_resource_timing(target, entry);
+                }
+            }
+        }
+        self.is_empty()
+    }
+}
+
+impl ConnectedLoadNetworkResult {
+    fn resource_performance_entry(&self) -> Option<ResourcePerformanceEntry> {
+        (!self.consumed_preload_error).then(|| {
+            ResourcePerformanceEntry::from_network_result(
+                self.request_url.as_str(),
+                self.resource_timing_initiator_type,
+                self.start_unix_millis,
+                &self.result,
+            )
+        })
+    }
 }
 
 impl DocumentRuntime {
@@ -41,17 +85,12 @@ impl DocumentRuntime {
         let network_results = self.take_ready_stylesheet_network_results();
         let client_terminals = self.take_ready_stylesheet_link_client_terminals();
         let blocking_import_graphs = self.take_ready_blocking_style_import_graphs();
-        if network_results.is_empty()
-            && client_terminals.is_empty()
-            && blocking_import_graphs.is_empty()
-        {
-            return None;
-        }
-        Some(ReadyStylesheetPublication {
+        let publication = ReadyStylesheetPublication {
             network_results,
             client_terminals,
             blocking_import_graphs,
-        })
+        };
+        (!publication.is_empty()).then_some(publication)
     }
 
     pub(crate) fn publish_ready_stylesheet_results_in_current_scope(
@@ -100,22 +139,20 @@ impl DocumentRuntime {
         let mut parsed_responses = Vec::new();
         let host = unsafe { &mut *host_ptr };
         for network_result in results {
+            if let Some(entry) = network_result.resource_performance_entry() {
+                performance_entries.push((network_result.document_owner, entry));
+            }
             let ConnectedLoadNetworkResult {
-                resource_timing_initiator_type,
                 import_options,
-                consumed_preload_error,
-                document_owner,
                 stylesheet_fetch,
-                blocking_operation: _,
-                source_operation: _,
                 import_roots,
                 parsed_stylesheet,
                 request_url,
                 source_owners,
                 resource_type,
-                start_unix_millis,
                 origin_clean,
                 result,
+                ..
             } = network_result;
             parsed_responses.extend(parsed_stylesheet.iter().cloned());
             let is_import_graph_result = !import_roots.is_empty();
@@ -131,17 +168,6 @@ impl DocumentRuntime {
             } else {
                 !source_owners.is_empty()
             };
-            if !consumed_preload_error {
-                performance_entries.push((
-                    document_owner,
-                    ResourcePerformanceEntry::from_network_result(
-                        request_url.as_str(),
-                        resource_timing_initiator_type,
-                        start_unix_millis,
-                        &result,
-                    ),
-                ));
-            }
             if resource_type == SubresourceResourceType::Stylesheet && stylesheet_fetch.is_none() {
                 let validated_response = result
                     .as_ref()
@@ -304,9 +330,10 @@ impl DocumentRuntime {
             let host = unsafe { &*host_ptr };
             let context = match owner {
                 Some(owner) => host.connected_style_resource_timing_context(scope, owner),
-                None => host
-                    .page_default_context(scope)
-                    .or_else(|| Some(scope.get_current_context())),
+                None => Some(
+                    host.page_default_context(scope)
+                        .unwrap_or_else(|| scope.get_current_context()),
+                ),
             };
             if let Some(context) = context {
                 let scope = &mut v8::ContextScope::new(scope, context);
