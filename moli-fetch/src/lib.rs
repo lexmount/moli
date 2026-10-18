@@ -53,6 +53,7 @@ pub use blocking::{
 pub use cancellation::{FetchCancelHandle, FetchResponseBodySizes, FetchResponseTiming};
 pub use client::{FetchClient, FetchClientHandle};
 pub use config::FetchConfig;
+pub use content_coding::resource_timing_content_encoding;
 pub use cors::{validate_cors_response_chain, validate_cors_response_for_origin};
 pub use cross_origin_resource_policy::CrossOriginResourcePolicy;
 pub use error::{
@@ -107,7 +108,6 @@ pub use response::{
     NetworkResponseMetadata, NetworkResponseTiming, PreloadResponseFilter, RawResponse,
     RedirectInfo, RedirectSource, Response, ResponseBody, ResponseCacheState, ResponseHead,
     ResponsePreloadState,
-    resource_timing_content_encoding,
 };
 pub use response_effects::InterceptedResponseKind;
 pub use runtime::PendingStreamingRawResponse;
