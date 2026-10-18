@@ -19,13 +19,10 @@ pub(in crate::native_bridge) fn update_iframe_snapshot_navigation(
     let previous_attribute_url = runtime.child_frame_attribute_bootstrap_url(handle);
     set_reflected_attribute(scope, runtime_ptr, handle, "src", value);
     let runtime = unsafe { &mut *runtime_ptr };
-    if !runtime.dom_host().is_html_element_named(handle, "iframe")
+    if !runtime.child_browsing_context_is_live(handle)
+        || !runtime.dom_host().is_html_element_named(handle, "iframe")
         || runtime.child_frame_src_attribute_navigation_is_handled(handle)
     {
-        return;
-    }
-
-    if !runtime.child_browsing_context_is_live(handle) {
         return;
     }
 

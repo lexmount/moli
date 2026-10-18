@@ -845,7 +845,7 @@ fn iframe_insertion_observers_do_not_create_later_siblings() {
         .eval(&format!("JSON.stringify({script})"))
         .expect("iframe insertion observations should evaluate");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["cases"], 26, "{result}");
+    assert_eq!(result["cases"], 28, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
 

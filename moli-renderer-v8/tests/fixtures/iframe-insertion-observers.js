@@ -33,6 +33,10 @@
       frame.id = 'pendingFrameId';
       return frame.contentWindow === null;
     }, true],
+    ['src-mutation', (_owner, frame) => {
+      frame.src = 'about:blank';
+      return frame.contentWindow === null;
+    }, true],
   ];
   for (const realm of ['main', 'child']) {
     const parent = realm === 'child' ? document.createElement('iframe') : null;
