@@ -836,7 +836,10 @@ pub(crate) fn plan_image_attribute_ns_mutation(
         );
     }
     if !element.is_html_element("source")
-        || !matches!(local_name, "srcset" | "sizes" | "media" | "type")
+        || !matches!(
+            local_name,
+            "srcset" | "sizes" | "media" | "type" | "width" | "height"
+        )
     {
         return ImageAttributeMutationPlan::default();
     }
@@ -851,6 +854,8 @@ pub(crate) fn plan_image_attribute_ns_mutation(
         runtime
             .dom_host()
             .child_handles(picture)
+            .skip_while(|child| *child != handle)
+            .skip(1)
             .filter(|child| runtime.dom_host().is_html_element_named(*child, "img"))
             .collect(),
     )
@@ -866,29 +871,40 @@ pub(crate) fn apply_image_attribute_mutation_plan(
         ImageAttributeMutationPlan::Reload(targets) => targets,
         ImageAttributeMutationPlan::LoadingBecameEager(handle) => {
             queue_image_load_event_if_needed_with_initiator(
-                scope,
-                runtime_ptr,
-                handle,
-                SubresourceRequestInitiatorType::Script,
+                scope, runtime_ptr, handle, SubresourceRequestInitiatorType::Script,
             );
             return;
         }
     };
+    apply_image_relevant_mutations(
+        scope,
+        runtime_ptr,
+        &targets,
+        SubresourceRequestInitiatorType::Script,
+    );
+}
+
+pub(crate) fn apply_image_relevant_mutations(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    targets: &[DomHandle],
+    request_initiator_type: SubresourceRequestInitiatorType,
+) {
     {
         let runtime = unsafe { &mut *runtime_ptr };
-        for &target in &targets {
+        for &target in targets {
             let keeps_pending_request = runtime.pending_image_request_matches_selection(target);
             if !keeps_pending_request {
                 reset_image_load_dispatch(runtime, target);
             }
         }
     }
-    for target in targets {
+    for &target in targets {
         queue_image_load_event_if_needed_with_initiator(
             scope,
             runtime_ptr,
             target,
-            SubresourceRequestInitiatorType::Script,
+            request_initiator_type,
         );
     }
 }
