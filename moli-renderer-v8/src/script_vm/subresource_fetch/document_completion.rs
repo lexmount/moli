@@ -227,6 +227,28 @@ impl ScriptVm {
         }
         FrameDocumentModuleTerminalQueueFollowup::none()
     }
+    pub(crate) fn record_child_modulepreload_performance_entry(
+        &mut self,
+        target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
+        entry: crate::context_bootstrap::ResourcePerformanceEntry,
+    ) {
+        if let Err(error) = self.with_default_context_scope(|scope, host_ptr| {
+            unsafe { &mut *host_ptr }.record_document_resource_timing(
+                scope,
+                crate::native_bridge::WindowDocumentTaskTarget::new(
+                    crate::native_bridge::WindowDocumentOwner::Frame(target.task_owner()),
+                    crate::native_bridge::OwnerDispatchScope::Child(target.child_handle()),
+                ),
+                entry,
+            );
+            Ok(())
+        }) {
+            self.record_runtime_warning(format_args!(
+                "failed to record child module resource timing: {error}"
+            ));
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn complete_popup_document_load(
         &mut self,
