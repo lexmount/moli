@@ -197,11 +197,13 @@ pub struct StreamingRawResponse {
 impl StreamingRawResponse {
     pub fn from_materialized_raw_response(response: RawResponse) -> Result<Self> {
         let network_request_extra_info = response.network_request_extra_info().cloned();
+        let body_sizes = response.body_sizes();
         let (head, body) = response.into_body();
         let body = body
             .try_into_materialized_bytes()
             .map_err(|_| anyhow::anyhow!("navigation response body must be materialized"))?;
         Ok(Self::from_materialized(head, body)
+            .with_body_sizes(body_sizes)
             .with_network_request_extra_info(network_request_extra_info))
     }
 
@@ -217,6 +219,23 @@ impl StreamingRawResponse {
         let (completion_tx, completion_rx) = oneshot::channel();
         let _ = completion_tx.send(Ok(()));
         Self::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
+    }
+
+    pub fn with_body_sizes(self, sizes: Option<crate::FetchResponseBodySizes>) -> Self {
+        if let Some(sizes) = sizes {
+            self.cancel_handle.set_response_body_sizes(sizes);
+        }
+        self
+    }
+
+    pub fn response_timing(&self) -> crate::FetchResponseTiming {
+        self.cancel_handle.response_timing()
+    }
+
+    /// Shares observations with a tee's separate cancellation owner. This
+    /// does not give that owner authority to cancel the source transfer.
+    pub fn share_response_progress(&self, owner: &FetchCancelHandle) {
+        owner.adopt_response_progress(&self.cancel_handle);
     }
 
     pub fn new(
@@ -407,11 +426,16 @@ impl StreamingRawResponse {
     /// Prefer chunked consumption for large bodies. This helper exists for
     /// compatibility surfaces that still need a complete [`RawResponse`].
     pub async fn into_materialized_raw_response(self) -> Result<RawResponse> {
+        let progress = self.cancel_handle.clone();
         let network_request_extra_info = self.network_request_extra_info.clone();
         let (head, body) = self.into_body();
         RawResponse::from_head_and_body_source(head, body)
             .await
-            .map(|response| response.with_network_request_extra_info(network_request_extra_info))
+            .map(|response| {
+                response
+                    .with_body_sizes(progress.response_timing().body_sizes())
+                    .with_network_request_extra_info(network_request_extra_info)
+            })
     }
 
     pub async fn into_lossy_materialized_text_response(self) -> Result<Response> {
