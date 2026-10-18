@@ -755,7 +755,7 @@ return [
     assert_eq!(result, "about:blank|0|true|true");
 }
 #[test]
-fn indexed_frame_lookups_do_not_create_later_siblings() {
+fn iframe_insertion_observers_do_not_create_later_siblings() {
     let mut vm = new_storage_html_test_vm("https://iframe-insertion-observers.test/");
     let script = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -765,7 +765,7 @@ fn indexed_frame_lookups_do_not_create_later_siblings() {
         .eval(&format!("JSON.stringify({script})"))
         .expect("iframe insertion observations should evaluate");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["cases"], 10, "{result}");
+    assert_eq!(result["cases"], 28, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
 
