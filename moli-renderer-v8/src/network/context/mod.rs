@@ -8,7 +8,7 @@ mod tests;
 
 pub(crate) use document::{
     DocumentResourceAuthoritySource, DocumentResourceLoaderAuthority,
-    DocumentResourceLoaderBootstrap, DocumentResourceLoaderIdentity,
+    DocumentResourceLoaderBootstrap, DocumentResourceLoaderIdentity, DocumentResponseLinkObserver,
 };
 pub use document::{
     DocumentResourceLoader, DocumentResourceLoaderDiagnostics, DocumentResourceLoaderState,
