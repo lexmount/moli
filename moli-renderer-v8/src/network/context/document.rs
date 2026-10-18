@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -54,6 +54,92 @@ pub(crate) struct DocumentResourceLoaderAuthority {
     loads: ResourceLoadRegistry,
     preloads: crate::network::preloads::DocumentPreloads,
     owns_preloads: AtomicBool,
+    response_link_sender: Mutex<Option<Arc<dyn DocumentResponseLinkDispatcher>>>,
+}
+
+// Keep the transport authority independent of the Page queue's concrete
+// resident types, including the request clients those residents may contain.
+trait DocumentResponseLinkDispatcher: Send + Sync {
+    fn dispatch(&self, links: crate::response_links::SubresourceResponseLinks);
+}
+
+impl DocumentResponseLinkDispatcher for crate::page_task_queue::RendererResourceCompletionSender {
+    fn dispatch(&self, links: crate::response_links::SubresourceResponseLinks) {
+        let _ = self.send_async_subresource_event(
+            crate::types::AsyncSubresourceFetchEvent::ResponseLinks(Box::new(links)),
+        );
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct DocumentResponseLinkObserver(Arc<dyn DocumentResponseLinkObserverTarget>);
+
+struct WeakDocumentResponseLinkObserver(Weak<DocumentResourceLoaderAuthority>);
+
+trait DocumentResponseLinkObserverTarget: Send + Sync {
+    fn observe(
+        &self,
+        request: &crate::response_links::ResponseLinkRequestMetadata,
+        head: moli_fetch::ResponseHead,
+        body_prefix: Vec<u8>,
+        source: crate::response_links::ResponseLinkResponseSource,
+    );
+}
+
+impl DocumentResponseLinkObserver {
+    fn new(authority: &Arc<DocumentResourceLoaderAuthority>) -> Self {
+        Self(Arc::new(WeakDocumentResponseLinkObserver(Arc::downgrade(
+            authority,
+        ))))
+    }
+
+    pub(crate) fn observe(
+        &self,
+        request: &crate::response_links::ResponseLinkRequestMetadata,
+        head: moli_fetch::ResponseHead,
+        body_prefix: Vec<u8>,
+        source: crate::response_links::ResponseLinkResponseSource,
+    ) {
+        self.0.observe(request, head, body_prefix, source);
+    }
+}
+
+impl DocumentResponseLinkObserverTarget for WeakDocumentResponseLinkObserver {
+    fn observe(
+        &self,
+        request: &crate::response_links::ResponseLinkRequestMetadata,
+        head: moli_fetch::ResponseHead,
+        body_prefix: Vec<u8>,
+        source: crate::response_links::ResponseLinkResponseSource,
+    ) {
+        let Some(authority) = self.0.upgrade() else {
+            return;
+        };
+        let context = {
+            let lifecycle = authority.lifecycle.lock();
+            if lifecycle.state != DocumentResourceLoaderState::Active {
+                return;
+            }
+            lifecycle.context.clone()
+        };
+        let Some(sender) = authority.response_link_sender.lock().clone() else {
+            return;
+        };
+        let event = crate::response_links::SubresourceResponseLinks {
+            owner: context.owner(),
+            loader: DocumentResourceLoaderIdentity(authority.id),
+            request_origin: request
+                .origin
+                .clone()
+                .unwrap_or_else(|| context.request_origin()),
+            request_mode: request.mode,
+            credentials_mode: request.credentials,
+            head,
+            body_prefix,
+            source,
+        };
+        sender.dispatch(event);
+    }
 }
 
 struct DocumentResourceLoaderLifecycle {
@@ -216,13 +302,16 @@ impl DocumentResourceLoader {
         context: DocumentFetchContext,
     ) -> Self {
         let allows_local_files = request_client.commits_file_document(context.document_url());
-        Self::new_with_file_access(request_client, task_runner, context, allows_local_files)
+        Self::new_with_preloads(
+            request_client, task_runner, context, Default::default(), allows_local_files,
+        )
     }
 
-    fn new_with_file_access(
+    fn new_with_preloads(
         mut request_client: ResourceRequestClient,
         task_runner: RendererResourceTaskRunner,
         context: DocumentFetchContext,
+        preloads: crate::network::preloads::DocumentPreloads,
         allows_local_files: bool,
     ) -> Self {
         if request_client.browser_site_context().is_none() {
@@ -237,7 +326,6 @@ impl DocumentResourceLoader {
         let loads = ResourceLoadRegistry::new(task_runner);
         // The Fetch client origin is independent of a script's referrer/base
         // URL, including cross-origin dependencies and inherited/sandboxed Documents.
-        let preloads = crate::network::preloads::DocumentPreloads::default();
         let request_client = request_client
             .with_script_request_origin(moli_url::WebOrigin::from_ascii_serialization(
                 context.origin(),
@@ -258,26 +346,47 @@ impl DocumentResourceLoader {
             preloads,
             owns_preloads: AtomicBool::new(true),
             allows_local_files,
+            response_link_sender: Mutex::new(None),
         });
         Self {
-            request_client: request_client.with_document_authority(&authority),
-            authority,
+            request_client: request_client.with_document_authority(&authority)
+                .with_document_response_links(DocumentResponseLinkObserver::new(&authority)),
             creation_url,
             csp_reports: Default::default(),
+            authority,
         }
     }
 
-    fn from_navigation_seed(context: DocumentFetchContext, seed: DocumentFetchContextSeed) -> Self {
+    fn from_navigation_seed(
+        context: DocumentFetchContext,
+        seed: DocumentFetchContextSeed,
+        preloads: crate::network::preloads::DocumentPreloads,
+    ) -> Self {
         let mut request_client = ResourceRequestClient::for_committed_navigation(&seed);
+        let allows_local_files = request_client.commits_file_document(context.document_url());
         if let Some(browser_site_context) = seed.shared_browser_site_context() {
             request_client = request_client.with_shared_browser_site_context(browser_site_context);
         }
-        Self::new(request_client, seed.resource_task_runner(), context)
+        Self::new_with_preloads(
+            request_client,
+            seed.resource_task_runner(),
+            context,
+            preloads,
+            allows_local_files,
+        )
     }
 
     pub(crate) fn for_committed_document(
         context: DocumentFetchContext,
         source: DocumentResourceAuthoritySource,
+    ) -> Self {
+        Self::for_committed_document_with_preloads(context, source, None)
+    }
+
+    fn for_committed_document_with_preloads(
+        context: DocumentFetchContext,
+        source: DocumentResourceAuthoritySource,
+        preloads: Option<crate::network::preloads::DocumentPreloads>,
     ) -> Self {
         match source {
             DocumentResourceAuthoritySource::Navigation(seed) => {
@@ -286,13 +395,23 @@ impl DocumentResourceLoader {
                     context.document_url(),
                     "committed Document context must match its navigation seed final URL"
                 );
-                Self::from_navigation_seed(context, seed)
+                Self::from_navigation_seed(context, seed, preloads.unwrap_or_default())
             }
-            DocumentResourceAuthoritySource::Inherited(loader) => loader.fork_for_document(context),
+            DocumentResourceAuthoritySource::Inherited(loader) => {
+                loader.fork_for_document_with_preloads(context, preloads.unwrap_or_default())
+            }
         }
     }
 
     pub(crate) fn fork_for_document(&self, context: DocumentFetchContext) -> Self {
+        self.fork_for_document_with_preloads(context, Default::default())
+    }
+
+    fn fork_for_document_with_preloads(
+        &self,
+        context: DocumentFetchContext,
+        preloads: crate::network::preloads::DocumentPreloads,
+    ) -> Self {
         let url = context.document_url();
         // Only synthetic Documents that inherit a creator's environment,
         // including a replacement by document.open(), inherit file access.
@@ -300,10 +419,11 @@ impl DocumentResourceLoader {
             && (moli_url::is_about_blank(url)
                 || moli_url::is_about_srcdoc(url)
                 || url == self.fetch_context().document_url());
-        Self::new_with_file_access(
+        Self::new_with_preloads(
             self.request_client.clone(),
             self.task_runner(),
             context,
+            preloads,
             inherits_files,
         )
     }
@@ -313,7 +433,11 @@ impl DocumentResourceLoader {
         source: DocumentResourceAuthoritySource,
         previous: &Self,
     ) -> Self {
-        let mut replacement = Self::for_committed_document(context, source);
+        let mut replacement = Self::for_committed_document_with_preloads(
+            context,
+            source,
+            Some(previous.authority.preloads.clone()),
+        );
         // document.open() rotates Moli's load owner, but keeps the Document's
         // CSP. In-flight requests and new requests must share its report history.
         replacement.csp_reports = previous.csp_reports.clone();
@@ -324,12 +448,6 @@ impl DocumentResourceLoader {
             .authority
             .owns_preloads
             .store(false, Ordering::Release);
-        Arc::get_mut(&mut replacement.authority)
-            .expect("new Document resource authority is unshared")
-            .preloads = previous.authority.preloads.clone();
-        replacement.request_client = replacement
-            .request_client
-            .with_document_preloads(previous.authority.preloads.clone());
         replacement
     }
 
@@ -337,6 +455,13 @@ impl DocumentResourceLoader {
         &self,
     ) -> &crate::content_security_policy::ContentSecurityPolicyReports {
         &self.csp_reports
+    }
+
+    pub(crate) fn bind_response_link_sender(
+        &self,
+        sender: crate::page_task_queue::RendererResourceCompletionSender,
+    ) {
+        *self.authority.response_link_sender.lock() = Some(Arc::new(sender));
     }
 
     pub(crate) fn transfer_existing_loads_to(&self, replacement: &Self) -> usize {
@@ -368,7 +493,8 @@ impl DocumentResourceLoader {
             .with_script_request_origin(moli_url::WebOrigin::from_ascii_serialization(
                 self.authority.lifecycle.lock().context.origin(),
             ))
-            .with_document_preloads(self.authority.preloads.clone());
+            .with_document_preloads(self.authority.preloads.clone())
+            .with_document_response_links(DocumentResponseLinkObserver::new(&self.authority));
         Self {
             request_client: request_client.with_document_authority(&self.authority),
             authority: Arc::clone(&self.authority),

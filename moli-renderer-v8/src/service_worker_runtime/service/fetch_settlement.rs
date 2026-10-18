@@ -398,7 +398,7 @@ impl ServiceWorkerRuntimeService {
             }
         };
         let (finished, completion) = tokio::sync::oneshot::channel();
-        let (runner, cancel, completion_tx, event) = {
+        let (runner, cancel, completion_tx, request_client, request, streaming_started) = {
             let mut state = self.inner.state.lock();
             let Some(job) = state.pending_fetch_jobs.get_mut(&started.event_id) else {
                 return;
@@ -406,9 +406,7 @@ impl ServiceWorkerRuntimeService {
             if !job.is_bound_to_owner(&started.owner) || job.body_transfer.is_some() {
                 return;
             }
-            let event = forward.then(|| {
-                AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
-                    AsyncSubresourceStreamingStarted {
+            let streaming_started = forward.then(|| AsyncSubresourceStreamingStarted {
                         capture: Some(started.body.clone()),
                         skip_fetch_security_validation: true,
                         response_filter: service_worker_response_type_filter(
@@ -425,8 +423,6 @@ impl ServiceWorkerRuntimeService {
                             job,
                             &started.response_head,
                         ),
-                    },
-                ))
             });
             job.body_transfer = Some(super::super::state::ServiceWorkerFetchBodyTransfer {
                 source_id: started.body_source_id,
@@ -437,13 +433,17 @@ impl ServiceWorkerRuntimeService {
                 job.resource_task_runner.clone(),
                 job.cancel_handle.clone(),
                 job.completion_tx.clone(),
-                event,
+                job.request_client.clone(),
+                job.request.clone(),
+                streaming_started,
             )
         };
-        if let Some(event) = event
-            && completion_tx.send_async_subresource_event(event).is_err()
-        {
-            cancel.cancel();
+        if let Some(streaming_started) = streaming_started {
+            request_client.observe_service_worker_response_links(&request, &streaming_started.head);
+            let event = AsyncSubresourceFetchEvent::StreamingStarted(Box::new(streaming_started));
+            if completion_tx.send_async_subresource_event(event).is_err() {
+                cancel.cancel();
+            }
         }
         runner.spawn(async move {
             let result = if forward {
@@ -697,6 +697,10 @@ impl ServiceWorkerRuntimeService {
             response.body,
         )
         .with_redirect_source(moli_fetch::RedirectSource::ServiceWorker);
+        if job.streaming_body_source_id.is_none() {
+            job.request_client
+                .observe_service_worker_response_links(&job.request, &navigation_response.head());
+        }
         if let Some(completion_tx) = job.direct_completion_tx.take() {
             let _ = completion_tx.send(ServiceWorkerDirectFetchResult::Response(
                 ServiceWorkerDirectFetchResponse {
