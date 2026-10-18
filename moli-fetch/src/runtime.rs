@@ -259,20 +259,22 @@ impl PendingStreamingRawResponse {
 impl FetchRuntimeOwner {
     #[cfg(test)]
     pub(crate) fn new(config: &FetchConfig, cookie_store: SharedBrowserCookieStore) -> Self {
-        Self::try_new_with_client_hint_preferences(
+        Self::try_new_with_network_state(
             config,
             cookie_store,
             Arc::new(Mutex::new(
                 crate::client_hints::ClientHintPreferences::default(),
             )),
+            Arc::default(),
         )
         .expect("initialize test fetch runtime")
     }
 
-    pub(crate) fn try_new_with_client_hint_preferences(
+    pub(crate) fn try_new_with_network_state(
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
         client_hint_preferences: SharedClientHintPreferences,
+        dictionaries: crate::compression_dictionary::SharedDictionaryStore,
     ) -> Result<Self> {
         let runtime_id = NEXT_FETCH_RUNTIME_ID
             .fetch_add(1, Ordering::Relaxed)
@@ -331,6 +333,7 @@ impl FetchRuntimeOwner {
             config: config.clone(),
             cookie_store,
             client_hint_preferences,
+            dictionaries,
             request_rx,
             curl_http: curl_runtime.http_sender(),
             curl_runtime,
@@ -556,6 +559,7 @@ struct RuntimeOwner {
     config: FetchConfig,
     cookie_store: SharedBrowserCookieStore,
     client_hint_preferences: SharedClientHintPreferences,
+    dictionaries: crate::compression_dictionary::SharedDictionaryStore,
     request_rx: Receiver<RuntimeCommand>,
     curl_runtime: CurlMultiRuntime<FetchTransferHandler, ActiveTransferContext>,
     curl_http: CurlHttpSender<FetchTransferHandler, ActiveTransferContext>,
@@ -577,6 +581,27 @@ fn dispatch_batch<T>(receiver: &Receiver<T>, mut dispatch: impl FnMut(T)) -> boo
 }
 
 impl RuntimeOwner {
+    fn prepare_request(
+        &self,
+        restarts: &SharedNavigationClientHintRestarts,
+        request: &Request,
+        url: &Url,
+    ) -> crate::client_hints::PreparedClientHintRequest {
+        let mut prepared = prepare_client_hint_request(
+            &self.client_hint_preferences,
+            restarts,
+            &self.config,
+            request,
+            url,
+        );
+        prepared.request = crate::compression_dictionary::DictionaryStore::prepare_owned(
+            &self.dictionaries,
+            &self.config,
+            prepared.request,
+            url,
+        );
+        prepared
+    }
     fn run(self) {
         #[cfg(test)]
         self.handle
@@ -680,10 +705,8 @@ impl RuntimeOwner {
             None
         };
         let cookie_header = cookie_header_from_report(request_cookie_report.as_ref());
-        let prepared_request = prepare_client_hint_request(
-            &self.client_hint_preferences,
+        let prepared_request = self.prepare_request(
             &job.client_hint_navigation_restarts,
-            &self.config,
             &job.request,
             &job.current_url,
         );
@@ -861,10 +884,8 @@ impl RuntimeOwner {
             None
         };
         let cookie_header = cookie_header_from_report(request_cookie_report.as_ref());
-        let prepared_request = prepare_client_hint_request(
-            &self.client_hint_preferences,
+        let prepared_request = self.prepare_request(
             &job.client_hint_navigation_restarts,
-            &self.config,
             &job.request,
             &job.current_url,
         );
@@ -1076,10 +1097,8 @@ impl RuntimeOwner {
             None
         };
         let cookie_header = cookie_header_from_report(request_cookie_report.as_ref());
-        let prepared_request = prepare_client_hint_request(
-            &self.client_hint_preferences,
+        let prepared_request = self.prepare_request(
             &job.client_hint_navigation_restarts,
-            &self.config,
             &job.request,
             &job.current_url,
         );
@@ -1252,7 +1271,24 @@ impl RuntimeOwner {
         }
     }
 
-    fn finish_active_transfer(&self, completion: RuntimeCurlCompletion) {
+    fn finish_active_transfer(&self, mut completion: RuntimeCurlCompletion) {
+        let cancelled = match &completion.context {
+            ActiveTransferContext::Buffered(context) => context.job.cancel_handle.is_cancelled(),
+            ActiveTransferContext::Streaming(context) => context.job.cancel_handle.is_cancelled(),
+            ActiveTransferContext::StreamingRaw(context) => {
+                context.job.cancel_handle.is_cancelled()
+            }
+        };
+        if let Some(easy) = completion.easy.as_mut() {
+            if let Some(error) = easy.get_mut().dictionary_error.take() {
+                completion.result = Err(anyhow!(error));
+            } else if completion.result.is_ok()
+                && !self.handle.is_closed()
+                && !cancelled
+            {
+                completion.result = easy.get_mut().finish_dictionary_response();
+            }
+        }
         match completion.context {
             ActiveTransferContext::Buffered(context) => {
                 self.handle_buffered_outcome(self.finish_buffered_transfer_inner(
@@ -2211,6 +2247,7 @@ impl RuntimeOwner {
             return Ok(());
         }
 
+        job.request.compression_dictionary_store = Some(Arc::clone(&self.dictionaries));
         complete_cached_streaming_html_job(job, cached, request_cookie_report);
         Ok(())
     }
@@ -2273,6 +2310,7 @@ impl RuntimeOwner {
             return Ok(());
         }
 
+        job.request.compression_dictionary_store = Some(Arc::clone(&self.dictionaries));
         let navigation_cache_body = self
             .config
             .http_cache_store()
@@ -2500,6 +2538,9 @@ pub(crate) struct FetchTransferHandler {
     network_observation_recorder: Option<NetworkObservationRecorder>,
     upload_observer: Option<crate::UploadObserver>,
     proxy_connect_response_recorder: ProxyConnectResponseRecorder,
+    dictionary_response: Option<crate::compression_dictionary::DictionaryResponse>,
+    dictionary_decoding: Option<crate::compression_dictionary::DictionaryDecoding>,
+    dictionary_error: Option<String>,
 }
 
 enum FetchResponseCollector {
@@ -2566,6 +2607,9 @@ impl FetchTransferHandler {
             network_observation_recorder: None,
             upload_observer: None,
             proxy_connect_response_recorder: ProxyConnectResponseRecorder::default(),
+            dictionary_response: None,
+            dictionary_decoding: None,
+            dictionary_error: None,
         }
     }
 
@@ -2624,6 +2668,31 @@ impl FetchTransferHandler {
             .begin_transfer(capture_proxy_connect_response);
     }
 
+    pub(crate) fn begin_dictionary_response(&mut self, request: &Request, url: &Url) {
+        self.dictionary_response = request.compression_dictionary_store.as_ref().map(|store| {
+            crate::compression_dictionary::DictionaryResponse::new(
+                Arc::clone(store),
+                request,
+                url.clone(),
+            )
+        });
+        self.dictionary_decoding = Some(crate::compression_dictionary::DictionaryDecoding::new(
+            request.compression_dictionary.clone(),
+        ));
+        self.dictionary_error = None;
+    }
+
+    fn finish_dictionary_response(&mut self) -> Result<()> {
+        let Some(response) = self.dictionary_response.as_mut() else {
+            return Ok(());
+        };
+        if let Some(decoding) = self.dictionary_decoding.as_mut() {
+            decoding.finish(response.headers(), response.bodyless())?;
+        }
+        response.finish();
+        Ok(())
+    }
+
     fn take_failed_proxy_connect_response(
         &mut self,
         connect_status: u32,
@@ -2673,17 +2742,101 @@ impl Handler for FetchTransferHandler {
         if !data.is_empty() {
             self.mark_response_body_received();
         }
-        if let Some(timing) = self.response_progress() {
-            timing.record_decoded_response_body_size(data.len());
+        if self.dictionary_decoding.is_none() {
+            if let Some(timing) = self.response_progress() {
+                timing.record_decoded_response_body_size(data.len());
+            }
+            let result = match &mut self.response {
+                FetchResponseCollector::Buffered(collector) => collector.write(data),
+                FetchResponseCollector::Streaming(collector) => collector.write(data),
+                FetchResponseCollector::StreamingRaw(collector) => collector.write(data),
+            };
+            if result
+                .as_ref()
+                .is_ok_and(|accepted| *accepted == data.len())
+                && let Some(policy) = self.dictionary_response.as_mut()
+            {
+                policy.decoded(data);
+            }
+            return result;
         }
-        match &mut self.response {
-            FetchResponseCollector::Buffered(collector) => collector.write(data),
-            FetchResponseCollector::Streaming(collector) => collector.write(data),
-            FetchResponseCollector::StreamingRaw(collector) => collector.write(data),
+        if self.dictionary_error.is_some() {
+            return Ok(0);
+        }
+        let timing = self.response_progress().cloned();
+        let decoding = self
+            .dictionary_decoding
+            .as_mut()
+            .expect("content decoding selected");
+        decoding.encoded_bytes = decoding.encoded_bytes.saturating_add(data.len() as u64);
+        if let Some(timing) = &timing {
+            timing.record_encoded_response_body_size(decoding.encoded_bytes);
+        }
+        if let Err(error) = decoding.initialize(
+            self.dictionary_response
+                .as_ref()
+                .map_or(&[], |response| response.headers()),
+        ) {
+            self.dictionary_error = Some(error.to_string());
+            return Ok(0);
+        }
+        let policy = &mut self.dictionary_response;
+        let response = &mut self.response;
+        let mut output = |bytes: &[u8]| -> Result<()> {
+            if let Some(timing) = &timing {
+                timing.record_decoded_response_body_size(bytes.len());
+            }
+            let accepted = match response {
+                FetchResponseCollector::Buffered(collector) => collector.write(bytes),
+                FetchResponseCollector::Streaming(collector) => collector.write(bytes),
+                FetchResponseCollector::StreamingRaw(collector) => collector.write(bytes),
+            }
+            .map_err(|_| anyhow!("response collector rejected decoded bytes"))?;
+            anyhow::ensure!(
+                accepted == bytes.len(),
+                "response collector rejected decoded bytes"
+            );
+            if let Some(policy) = policy.as_mut() {
+                policy.decoded(bytes);
+            }
+            Ok(())
+        };
+        let result = self
+            .dictionary_decoding
+            .as_mut()
+            .expect("dictionary decoding selected")
+            .push(data, &mut output);
+        match result {
+            Ok(()) => Ok(data.len()),
+            Err(error) => {
+                self.dictionary_error = Some(error.to_string());
+                Ok(0)
+            }
         }
     }
 
     fn header(&mut self, data: &[u8]) -> bool {
+        if crate::response::parse_http_response_status_line(data)
+            .is_some_and(|line| line.status >= 200)
+            && let Some(decoding) = self.dictionary_decoding.as_mut()
+        {
+            decoding.reset();
+            self.dictionary_error = None;
+        }
+        if let Some(response) = self.dictionary_response.as_mut() {
+            response.header(data);
+        }
+        if data.iter().all(|byte| matches!(byte, b'\r' | b'\n'))
+            && let Some(response) = self.dictionary_response.as_ref()
+            && response.headers_finalized()
+            && !response.bodyless()
+            && let Some(decoding) = self.dictionary_decoding.as_mut()
+            && decoding.uses_dictionary()
+            && !response.readable()
+        {
+            self.dictionary_error =
+                Some("dictionary response failed its CORS readability check".to_owned());
+        }
         if crate::response::parse_http_response_status_line(data)
             .is_some_and(|line| line.status >= 200)
             && let Some(timing) = self.response_progress()
@@ -2910,7 +3063,7 @@ fn complete_cached_streaming_html_job(
         final_url,
         status,
         headers,
-        mut body,
+        body,
         ..
     } = cached;
     let final_url = match Url::parse(&final_url) {
@@ -2929,9 +3082,29 @@ fn complete_cached_streaming_html_job(
         }
     };
 
+    let capture = job
+        .request
+        .compression_dictionary_store
+        .as_ref()
+        .and_then(|store| {
+            crate::compression_dictionary::DictionaryResponse::cached(
+                Arc::clone(store),
+                &job.request,
+                &final_url,
+                status,
+                &headers,
+                metadata.expires_at_unix_ms,
+            )
+        });
+    let mut body = crate::compression_dictionary::DictionaryCachedReader::new(
+        body,
+        capture,
+        job.cancel_handle.clone(),
+    );
     let response_timing = job
         .response_progress
         .mark_cached_response_available(body_sizes);
+
     if let Some(started_tx) = job.started_tx {
         let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
             navigation_cache_body: None,
@@ -3063,6 +3236,20 @@ fn complete_cached_streaming_raw_job(
         }
     };
 
+    let capture = job
+        .request
+        .compression_dictionary_store
+        .as_ref()
+        .and_then(|store| {
+            crate::compression_dictionary::DictionaryResponse::cached(
+                Arc::clone(store),
+                &job.request,
+                &final_url,
+                status,
+                &headers,
+                metadata.expires_at_unix_ms,
+            )
+        });
     let body = match moli_file_api::body_data::BodyData::from_file(body.into_inner()) {
         Ok(body) => body,
         Err(error) => {
@@ -3077,7 +3264,7 @@ fn complete_cached_streaming_raw_job(
     if let Some(started_tx) = job.started_tx {
         let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
             navigation_cache_body,
-            body_backing: Some(body.clone()),
+            body_backing: capture.is_none().then(|| body.clone()),
             status_text: metadata.status_text,
             final_url,
             status,
@@ -3100,7 +3287,7 @@ fn complete_cached_streaming_raw_job(
         // Keep cached raw-stream hits reader-backed past the cache boundary
         // instead of rebuilding a full RawResponse body in memory.
         moli_file_api::body_data::spawn_body_read_task(async move {
-            let completion = send_cached_raw_body_chunks(body, &body_tx, &cancel).await;
+            let completion = send_cached_raw_body_chunks(body, &body_tx, &cancel, capture).await;
             drop(body_tx);
             response_timing.finish();
             let _ = completion_tx.send(completion);
@@ -3119,6 +3306,7 @@ async fn send_cached_raw_body_chunks(
     body: moli_file_api::body_data::BodyData,
     body_tx: &mpsc::Sender<Vec<u8>>,
     cancel: &FetchCancelHandle,
+    mut capture: Option<crate::compression_dictionary::DictionaryResponse>,
 ) -> Result<()> {
     // Cache hits use the transport channel but read larger blocks. Keep
     // spare slots out of circulation for this producer's lifetime so an
@@ -3160,7 +3348,15 @@ async fn send_cached_raw_body_chunks(
                 .context("failed to read cached raw streaming response body")?,
         };
         offset += bytes.len();
+        if let Some(capture) = capture.as_mut() {
+            capture.decoded(&bytes);
+        }
         permit.send(bytes);
+    }
+    if let Some(mut capture) = capture
+        && !cancel.is_cancelled()
+    {
+        capture.finish();
     }
     Ok(())
 }
@@ -3183,6 +3379,7 @@ pub(crate) fn request_fetch_load_priority(request: &Request) -> crate::ResourceL
             Some(
                 crate::BrowserRequestMetadata::Audio
                 | crate::BrowserRequestMetadata::Beacon
+                | crate::BrowserRequestMetadata::Dictionary
                 | crate::BrowserRequestMetadata::Font
                 | crate::BrowserRequestMetadata::Image
                 | crate::BrowserRequestMetadata::Ping
@@ -4495,7 +4692,8 @@ mod tests {
             .with_resource_type(crate::RequestResourceType::LinkPrefetch);
         let dictionary = Request::new("GET", "https://example.test/dict.bin", None, Vec::new())
             .expect("test request should parse")
-            .with_resource_type(crate::RequestResourceType::Dictionary);
+            .with_resource_type(crate::RequestResourceType::Dictionary)
+            .with_browser_request_metadata(crate::BrowserRequestMetadata::Dictionary);
 
         assert_eq!(
             request_fetch_load_priority(&stylesheet),
