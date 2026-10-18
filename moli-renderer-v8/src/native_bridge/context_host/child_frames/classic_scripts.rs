@@ -113,7 +113,56 @@ impl ChildBrowsingContextEntry {
     }
 }
 
+fn child_classic_script_resource_timing(
+    timing: &crate::context_bootstrap::FetchResourceTiming,
+    script: &PreparedScript,
+    loader: &crate::network::context::DocumentResourceLoader,
+    result: Option<&crate::types::SharedNavigationResponseResult>,
+) -> Option<crate::context_bootstrap::ResourcePerformanceEntry> {
+    let origin = loader.fetch_context().request_origin();
+    let mode = crate::planning::external_script_request_mode(script.kind, &script.fetch_metadata);
+    match result?.as_ref() {
+        Ok(response) if response.preload_state.is_consumed() => None,
+        Ok(response) if mode == moli_fetch::RequestMode::NoCors => Some(
+            timing.classic_script_response(
+                &script.url,
+                &origin,
+                &response.head(),
+                response.body_bytes().len(),
+            ),
+        ),
+        Ok(response) => Some(timing.completed(
+            &script.url,
+            &origin,
+            mode,
+            &response.head(),
+            response.body_bytes().len(),
+            crate::network_host::network_response_filter(
+                &origin,
+                &response.head(),
+                mode,
+                moli_fetch::RequestRedirectMode::Follow,
+                loader.request_client().web_security_disabled(),
+            )
+            .as_ref(),
+        )),
+        Err(_) => Some(timing.failed(&script.url)),
+    }
+}
+
 impl PageScriptHost {
+    fn queue_child_classic_script_resource_timing(&mut self, completion: &ChildClassicScriptLoadCompletion) {
+        if let Some(entry) = completion.resource_timing.clone() {
+            self.queue_document_resource_timing(
+                super::super::WindowDocumentTaskTarget::new(
+                    super::super::WindowDocumentOwner::Frame(completion.owner),
+                    super::super::OwnerDispatchScope::Child(completion.handle),
+                ),
+                entry,
+            );
+        }
+    }
+
     pub(crate) fn enter_child_parser_script_nesting(
         &mut self,
         child_handle: DomHandle,
@@ -275,6 +324,10 @@ impl PageScriptHost {
             crate::native_bridge::context_host::OwnerDispatchScope::Child(handle),
         );
         let service_worker = loader.service_worker_context(browser_context_runtime, client_id);
+        let timing = crate::context_bootstrap::FetchResourceTiming::from_captured_initiator(
+            "script",
+            loader.fetch_context().document_url().as_str().to_owned(),
+        );
         loader.spawn_resource_task(async move {
             let outcome =
                 crate::planning::load_service_worker_aware_external_script_source_outcome(
@@ -287,12 +340,19 @@ impl PageScriptHost {
                     None,
                 )
                 .await;
+            let resource_timing = child_classic_script_resource_timing(
+                &timing,
+                &script_for_load,
+                &task_loader,
+                outcome.network_result.as_ref(),
+            );
             let _ = completion_tx.send_child_classic_script(ChildClassicScriptLoadCompletion {
                 owner,
                 load_id,
                 handle,
                 script_handle,
                 result: outcome.source_result,
+                resource_timing,
             });
         });
         true
@@ -340,6 +400,7 @@ impl PageScriptHost {
         let owner_current = realm_currentness
             .is_some_and(crate::frame_owner_model::FrameDocumentTaskRealmCurrentness::names_current_document_realm);
         let document_script_admission = if owner_current {
+            self.queue_child_classic_script_resource_timing(completion);
             let work = PendingChildExternalClassicDocumentScript {
                 child_handle: pending.child_handle,
                 owner: pending.owner,
@@ -662,6 +723,7 @@ impl PageScriptHost {
                     handle: child_handle,
                     script_handle,
                     result: outcome.source_result,
+                    resource_timing: None,
                 });
             if let Some(work) = application.and_then(|application| application.scheduler_work) {
                 self.child_document_script_schedulers
@@ -677,6 +739,10 @@ impl PageScriptHost {
             crate::native_bridge::context_host::OwnerDispatchScope::Child(child_handle),
         );
         let service_worker = loader.service_worker_context(browser_context_runtime, client_id);
+        let timing = crate::context_bootstrap::FetchResourceTiming::from_captured_initiator(
+            "script",
+            loader.fetch_context().document_url().as_str().to_owned(),
+        );
         loader.spawn_resource_task(async move {
             let outcome =
                 crate::planning::load_service_worker_aware_external_script_source_outcome(
@@ -689,12 +755,19 @@ impl PageScriptHost {
                     resource_load,
                 )
                 .await;
+            let resource_timing = child_classic_script_resource_timing(
+                &timing,
+                &script_for_load,
+                &task_loader,
+                outcome.network_result.as_ref(),
+            );
             let _ = completion_tx.send_child_classic_script(ChildClassicScriptLoadCompletion {
                 owner: request_target.task_owner(),
                 load_id,
                 handle: child_handle,
                 script_handle,
                 result: outcome.source_result,
+                resource_timing,
             });
         });
     }
@@ -784,6 +857,9 @@ impl PageScriptHost {
             owner_target.owner_request_id(),
         );
         let (_owner_target, source_load) = owner.into_parts();
+        if owner_current {
+            self.queue_child_classic_script_resource_timing(&completion);
+        }
         let handle = completion.handle;
         let source_result = source_load.into_source_result(completion.result);
         let notification = self
