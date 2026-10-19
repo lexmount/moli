@@ -17,6 +17,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn css_supports_font_function_names_are_ascii_case_insensitive() {
+        for function in [
+            "font-format",
+            "FONT-FORMAT",
+            "Font-Format",
+            "font-fo\\72 mat",
+        ] {
+            assert!(css_supports_condition_text(&format!(
+                "{function}(opentype)"
+            )));
+            assert!(!css_supports_condition_text(&format!(
+                "{function}(unknown)"
+            )));
+            assert!(!css_supports_condition_text(&format!(
+                "{function}('opentype')"
+            )));
+        }
+        for function in ["font-tech", "FONT-TECH", "Font-Tech", "font-te\\63 h"] {
+            assert!(css_supports_condition_text(&format!(
+                "{function}(variations)"
+            )));
+            assert!(!css_supports_condition_text(&format!(
+                "{function}(unknown)"
+            )));
+            assert!(!css_supports_condition_text(&format!(
+                "{function}(variations, palettes)"
+            )));
+        }
+        assert!(css_supports_condition_text(
+            "FONT-FORMAT(opentype) and FONT-TECH(variations)"
+        ));
+        assert!(css_supports_condition_text("not FONT-FORMAT(unknown)"));
+    }
+
+    #[test]
     fn css_supports_selector_condition_uses_selector_parser() {
         assert!(css_supports_condition_text(
             "selector(::part(mypart):hover)"
