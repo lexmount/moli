@@ -400,6 +400,7 @@ impl PageScriptHost {
                     None,
                     crate::network_host::LocalUrlAccess::Resource(Some(&key)),
                 )
+                .into_snapshot()
                 .map(|snapshot| self.apply_page_csp_bypass_to_child_snapshot(snapshot))
             }
             ChildBrowsingContextBootstrap::Request(_) => None,
