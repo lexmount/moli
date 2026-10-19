@@ -1338,7 +1338,7 @@ media.oncanplay = () => setTimeout(() => mediaEvents.push('timer'), 0);
 document.body.append(media);
 media.src = canplaythroughVideoFixture;
 "#)?;
-        run_video_load_turns(&mut page, &loader, 4).await?;
+        run_video_load_turns(&mut page, &loader, 6).await?;
         assert_eq!(page.vm_mut().eval("mediaEvents.join('|')")?,
             "loadstart:0|loadedmetadata:1|loadeddata:2|canplay:4|canplay-microtask");
         assert!(page.vm().has_ready_timeout(), "the unrelated timer must remain queued");
@@ -1372,21 +1372,33 @@ async fn media_canplaythrough_from_a_retired_document_does_not_checkpoint_the_re
         page.vm_mut().eval(
             r#"
 globalThis.retiredMediaEvents = [];
-const media = document.createElement('video');
+globalThis.retiredMediaPhases = [];
+const retiringFrame = document.createElement('iframe');
+document.body.append(retiringFrame);
+const media = retiringFrame.contentDocument.createElement('video');
+for (const type of ['loadstart','durationchange','resize','loadedmetadata','loadeddata','canplay']) {
+  media.addEventListener(type, () => retiredMediaPhases.push(type));
+}
 media.oncanplaythrough = () => retiredMediaEvents.push('stale canplaythrough');
-document.body.append(media);
+retiringFrame.contentDocument.body.append(media);
 media.src = canplaythroughVideoFixture;
 "#,
         )?;
-        run_video_load_turns(&mut page, &loader, 4).await?;
+        run_video_load_turns(&mut page, &loader, 6).await?;
+        assert_eq!(
+            page.vm_mut().eval("retiredMediaPhases.join('|')")?,
+            "loadstart|durationchange|resize|loadedmetadata|loadeddata|canplay",
+        );
         let retired = page
             .claim_exact_selected_page_task_for_test(
                 PageSelectedTaskTestSelector::MediaElementEvent,
             )
             .expect("capture the terminal task before its Document is retired");
         page.vm_mut().eval(
-            "document.open();document.write('<!doctype html><body>replacement</body>');document.close();",
+            "retiringFrame.remove();document.open();document.write('<!doctype html><body>replacement</body>');document.close();",
         )?;
+        // Removing the frame retires its real LocalWindow. document.open alone
+        // preserves ongoing media in the same Window and is not retirement.
         page.vm_mut().eval_without_microtask_checkpoint_for_test(
             r#"
 globalThis.replacementMediaEvents = [];
@@ -1454,7 +1466,7 @@ document.body.append(media);
 media.src = canplaythroughVideoFixture;
 "#,
         )?;
-        run_video_load_turns(&mut page, &loader, 4).await?;
+        run_video_load_turns(&mut page, &loader, 6).await?;
         assert_eq!(
             page.vm_mut().eval("replacedMediaEvents.join('|')")?,
             "canplay"
@@ -1479,7 +1491,7 @@ media.src = canplaythroughVideoFixture;
         page.run_claimed_selected_page_task_for_test(loadstart, &loader)
             .await?;
         assert_eq!(page.vm_mut().eval("media.readyState")?, "0");
-        run_video_load_turns(&mut page, &loader, 4).await?;
+        run_video_load_turns(&mut page, &loader, 6).await?;
         assert_eq!(
             page.vm_mut().eval("replacedMediaEvents.join('|')")?,
             "canplay|canplay|canplaythrough"
