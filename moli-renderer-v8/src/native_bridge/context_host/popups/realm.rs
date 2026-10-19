@@ -162,7 +162,7 @@ impl PageScriptHost {
             opener: (),
         }
         .initialize(scope, window)?;
-        install_simple_event_target_methods(scope, window);
+        initialize_simple_event_target(scope, window);
         install_simple_window_event_handlers(scope, window);
         LightweightPopupWindowMethodsDeclaration::default().initialize(scope, window)?;
         install_storage_aliases_for_window(scope, window)?;

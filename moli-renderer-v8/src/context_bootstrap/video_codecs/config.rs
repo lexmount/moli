@@ -4,7 +4,7 @@
 
 use crate::{blob::array_buffer_from_bytes, webidl};
 use moli_webapi::video_frame::color_space::VideoColorSpaceInit;
-use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
+use webidl::SnapshotPrototype;
 
 fn codec_is_empty(codec: &webidl::DomString16) -> bool {
     codec

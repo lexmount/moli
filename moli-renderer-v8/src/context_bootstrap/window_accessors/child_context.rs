@@ -67,9 +67,7 @@ pub(in crate::context_bootstrap) fn window_credentialless_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     let Some(handle) = window_child_context_handle(scope, receiver) else {
         rv.set_bool(false);
         return;
@@ -86,22 +84,26 @@ pub(in crate::context_bootstrap) fn window_cross_origin_isolated_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    rv.set_bool(window_cross_origin_isolated(scope, args.this()).unwrap_or_default());
+}
+
+/// Whether the realm owned by this window is cross-origin isolated.
+pub(in crate::context_bootstrap) fn window_cross_origin_isolated<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<bool> {
     // The Window can outlive its frame owner. Its clock retains the realm's
     // capability even if the same iframe later hosts a different Window.
     if let Some(clock) = moli_webapi::performance::clock::get(scope, receiver) {
-        rv.set_bool(clock.cross_origin_isolated());
-        return;
+        return Some(clock.cross_origin_isolated());
     }
     // Lightweight popups share the opener's V8 context. Their Window keeps
     // its own isolation capability across close().
     if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, receiver)
         && let Some(host_ptr) = window_host_ptr(scope, receiver)
     {
-        rv.set_bool(unsafe { &*host_ptr }.lightweight_popup_window_cross_origin_isolated(popup_id));
+        Some(unsafe { &*host_ptr }.lightweight_popup_window_cross_origin_isolated(popup_id))
     } else {
-        rv.set_bool(false);
+        None
     }
 }
