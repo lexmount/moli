@@ -1368,8 +1368,8 @@ style.textContent = Array.from({length: 256}, (_, i) =>
 document.body.innerHTML = Array.from({length: 32}, () =>
   '<div class="animated"></div><div class="skeleton"></div>'
 ).join('');
-globalThis.__animationScanEvents = 0;
-addEventListener('animationstart', () => { __animationScanEvents++; });
+globalThis.__animationScanTargets = [];
+addEventListener('animationstart', event => { __animationScanTargets.push(event.target); });
 getComputedStyle(document.querySelector('.animated')).animationName;
 "#,
     )
@@ -1384,14 +1384,16 @@ getComputedStyle(document.querySelector('.animated')).animationName;
     assert_eq!(
         vm.eval(
             r#"[
-              __animationScanEvents,
+              __animationScanTargets.length,
+              new Set(__animationScanTargets).size,
+              __animationScanTargets.every(target => target.classList.contains('animated')),
               getComputedStyle(document.querySelector('.animated')).left,
               document.querySelector('.animated').getAnimations().length,
               document.querySelector('.skeleton').getAnimations().length
             ].join('|')"#,
         )
         .expect("animation events and midpoint should remain observable"),
-        "32|10px|1|0"
+        "32|32|true|10px|1|0"
     );
     assert_eq!(
         crate::live_stylesheet::live_stylesheet_css_text_projection_count_for_test(),
