@@ -107,6 +107,7 @@ mod host_environment;
 mod host_loads;
 mod html_serialization;
 mod image_decodes;
+mod image_documents;
 mod image_loads;
 mod image_resources;
 mod script_preparation_errors;
