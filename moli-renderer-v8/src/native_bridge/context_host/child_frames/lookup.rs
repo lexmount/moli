@@ -139,7 +139,7 @@ impl PageScriptHost {
             .collect()
     }
 
-    fn window_child_browsing_context_handles_for_document(
+    pub(in crate::native_bridge::context_host) fn window_child_browsing_context_handles_for_document(
         &self,
         document: DomHandle,
     ) -> Vec<DomHandle> {
@@ -315,7 +315,7 @@ impl PageScriptHost {
                 self.child_browsing_context_direct_host_handles(parent)
             }
             OwnerDispatchScope::Top => {
-                self.top_level_child_browsing_context_handles_in_frame_tree_order()
+                self.top_level_child_browsing_context_handles_in_document_order()
             }
             OwnerDispatchScope::LightweightPopup(id) => self
                 .window_child_browsing_context_handles_for_document(

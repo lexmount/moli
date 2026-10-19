@@ -47,16 +47,3 @@ pub(in crate::context_bootstrap) fn is_same_document_fragment_navigation(
     target.fragment().is_some()
         && current.is_some_and(|current| moli_url::equal_ignoring_fragment(current, target))
 }
-
-pub(in crate::context_bootstrap) fn urls_refer_to_same_document(
-    current_href: &str,
-    target_href: &str,
-) -> bool {
-    let Ok(current) = url::Url::parse(current_href) else {
-        return false;
-    };
-    let Ok(target) = url::Url::parse(target_href) else {
-        return false;
-    };
-    moli_url::equal_ignoring_fragment(&current, &target)
-}

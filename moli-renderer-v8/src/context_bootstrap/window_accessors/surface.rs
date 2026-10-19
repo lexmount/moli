@@ -239,10 +239,9 @@ pub(in crate::context_bootstrap) fn window_scroll_x_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = args.this();
     rv.set_double(observable_window_scroll_axis(
         scope,
-        receiver,
+        args.this(),
         WINDOW_SCROLL_X_SLOT,
     ));
 }
@@ -252,10 +251,9 @@ pub(in crate::context_bootstrap) fn window_scroll_y_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = args.this();
     rv.set_double(observable_window_scroll_axis(
         scope,
-        receiver,
+        args.this(),
         WINDOW_SCROLL_Y_SLOT,
     ));
 }

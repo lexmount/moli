@@ -301,9 +301,11 @@ fn handler_setter<'s>(
     if let Some((slot, event_type)) =
         callback_data_item(scope, &args, &HANDLERS, "Navigation event handlers")
     {
+        let target = resolve_event_target(scope, args.this())
+            .map_or(args.this(), |target| target.handler_owner);
         media_queries::simple_object_event_set_handler(
             scope,
-            args.this(),
+            target,
             event_type,
             slot,
             args.get(0),

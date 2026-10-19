@@ -1,7 +1,6 @@
 use super::*;
 use crate::native_bridge::OwnerDispatchScope;
 use crate::util::get_private_value;
-use crate::webidl;
 
 pub(super) fn window_hidden_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -190,18 +189,6 @@ pub(in crate::context_bootstrap) fn observable_window_scroll_axis<'s>(
     window_hidden_value(scope, window, slot)
         .and_then(|value| value.number_value(scope))
         .unwrap_or_default()
-}
-
-pub(super) fn window_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let receiver = args.this();
-    if super::super::window_receiver::is_window_receiver(scope, receiver) {
-        return Some(receiver);
-    }
-    webidl::throw_type_error(scope, "Window getter called on incompatible receiver.");
-    None
 }
 
 pub(in crate::context_bootstrap) fn window_has_discarded_child_browsing_context<'s>(

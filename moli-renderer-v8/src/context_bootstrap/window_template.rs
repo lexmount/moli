@@ -33,7 +33,7 @@ const WINDOW_NAMED_PROPERTIES_READY_SLOT: &str = "__moliWindowNamedPropertiesRea
 const WINDOW_NAMED_PROPERTIES_REFLECT_SET_SLOT: &str = "__moliWindowNamedPropertiesReflectSet";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
+#[webapi(interface = web_api_interfaces::Window, enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowEarlyTemplateMethodsDeclaration {
     #[webapi(
         method,
@@ -72,7 +72,6 @@ struct WindowEarlyTemplateMethodsDeclaration {
     clear_interval: (),
 
     #[webapi(method, length = 1, callback = window_host::window_post_message_callback)]
-    #[webapi(receiver_access_check = false)]
     post_message: (),
 
     #[webapi(
@@ -130,15 +129,12 @@ struct WindowEarlyTemplateMethodsDeclaration {
     open: (),
 
     #[webapi(method, length = 0, callback = window_close_callback)]
-    #[webapi(receiver_access_check = false)]
     close: (),
 
     #[webapi(method, length = 0, callback = window_focus_callback)]
-    #[webapi(receiver_access_check = false)]
     focus: (),
 
     #[webapi(method, length = 0, callback = window_noop_callback)]
-    #[webapi(receiver_access_check = false)]
     blur: (),
 
     #[webapi(
@@ -152,7 +148,7 @@ struct WindowEarlyTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
+#[webapi(interface = web_api_interfaces::Window, enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowObsoleteTemplateMethodsDeclaration {
     #[webapi(
         method,
@@ -174,7 +170,7 @@ struct WindowObsoleteTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
+#[webapi(interface = web_api_interfaces::Window, enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowPostNetworkTemplateMethodsDeclaration {
     #[webapi(
         method = "createImageBitmap",
@@ -308,7 +304,7 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
+#[webapi(interface = web_api_interfaces::Window, enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowSelectionTemplateMethodsDeclaration {
     #[webapi(
         method,
@@ -321,7 +317,7 @@ struct WindowSelectionTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
+#[webapi(interface = web_api_interfaces::Window, enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowMediaTemplateMethodsDeclaration {
     #[webapi(
         method,
@@ -334,29 +330,23 @@ struct WindowMediaTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
+#[webapi(interface = web_api_interfaces::Window, enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowIdentityAccessorsDeclaration {
     #[webapi(accessor_property, getter = window_closed_getter)]
-    #[webapi(receiver_access_check = false)]
     closed: (),
     #[webapi(accessor_property, getter = window_window_getter)]
-    #[webapi(receiver_access_check = false)]
     window: (),
 
     #[webapi(accessor_property = "self", getter = window_self_getter)]
-    #[webapi(receiver_access_check = false)]
     self_: (),
 
     #[webapi(accessor_property, getter = window_top_getter)]
-    #[webapi(receiver_access_check = false)]
     top: (),
 
     #[webapi(accessor_property, getter = window_parent_getter)]
-    #[webapi(receiver_access_check = false)]
     parent: (),
 
     #[webapi(accessor_property, getter = window_frames_getter)]
-    #[webapi(receiver_access_check = false)]
     frames: (),
 
     #[webapi(
@@ -373,7 +363,6 @@ struct WindowIdentityAccessorsDeclaration {
         getter = window_location_getter,
         setter = window_location_setter
     )]
-    #[webapi(receiver_access_check = false)]
     location: (),
 
     #[webapi(accessor_property, getter = window_console_getter)]
@@ -388,17 +377,17 @@ struct WindowIdentityAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
+#[webapi(interface = web_api_interfaces::Window, enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowPostRuntimeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = window_opener_getter, setter = window_opener_setter)]
-    #[webapi(receiver_access_check = "setter")]
+    #[webapi(accessor_property, getter = window_opener_getter, setter = window_opener_setter, setter_access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     opener: (),
 
     #[webapi(
         accessor_property,
         getter = window_inner_width_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "innerWidth")
+        setter_data = window_surface_replaceable_name(scope, "innerWidth"),
+        access_policy = require_same_origin_window_receiver
     )]
     inner_width: (),
 
@@ -406,7 +395,8 @@ struct WindowPostRuntimeAccessorsDeclaration {
         accessor_property,
         getter = window_inner_height_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "innerHeight")
+        setter_data = window_surface_replaceable_name(scope, "innerHeight"),
+        access_policy = require_same_origin_window_receiver
     )]
     inner_height: (),
 
@@ -414,7 +404,8 @@ struct WindowPostRuntimeAccessorsDeclaration {
         accessor_property,
         getter = window_outer_width_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "outerWidth")
+        setter_data = window_surface_replaceable_name(scope, "outerWidth"),
+        access_policy = require_same_origin_window_receiver
     )]
     outer_width: (),
 
@@ -422,7 +413,8 @@ struct WindowPostRuntimeAccessorsDeclaration {
         accessor_property,
         getter = window_outer_height_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "outerHeight")
+        setter_data = window_surface_replaceable_name(scope, "outerHeight"),
+        access_policy = require_same_origin_window_receiver
     )]
     outer_height: (),
 
@@ -430,17 +422,17 @@ struct WindowPostRuntimeAccessorsDeclaration {
         accessor_property,
         getter = window_device_pixel_ratio_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "devicePixelRatio")
+        setter_data = window_surface_replaceable_name(scope, "devicePixelRatio"),
+        access_policy = require_same_origin_window_receiver
     )]
     device_pixel_ratio: (),
 
-    #[webapi(accessor_property, getter = window_credentialless_getter)]
+    #[webapi(accessor_property, getter = window_credentialless_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     credentialless: (),
 
     #[webapi(
         accessor_property = "crossOriginIsolated",
-        getter = window_cross_origin_isolated_getter
-    )]
+        getter = window_cross_origin_isolated_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     cross_origin_isolated: (),
 
     #[webapi(
@@ -459,28 +451,27 @@ struct WindowPostRuntimeAccessorsDeclaration {
     )]
     crash_report: (),
 
-    #[webapi(accessor_property, getter = window_navigator_getter)]
+    #[webapi(accessor_property, getter = window_navigator_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     navigator: (),
 
-    #[webapi(accessor_property, getter = window_history_getter)]
+    #[webapi(accessor_property, getter = window_history_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     history: (),
 
     #[webapi(
         accessor_property,
         getter = window_navigation_getter,
-        setter = window_navigation_setter, setter_access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+        setter = window_navigation_setter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     navigation: (),
 
-    #[webapi(accessor_property, getter = window_screen_getter)]
+    #[webapi(accessor_property, getter = window_screen_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     screen: (),
 
     #[webapi(
         accessor_property = "speechSynthesis",
-        getter = window_speech_synthesis_getter
-    )]
+        getter = window_speech_synthesis_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     speech_synthesis: (),
 
-    #[webapi(accessor_property, getter = window_performance_getter)]
+    #[webapi(accessor_property, getter = window_performance_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     performance: (),
 
     #[webapi(
@@ -493,14 +484,15 @@ struct WindowPostRuntimeAccessorsDeclaration {
     )]
     viewport: (),
 
-    #[webapi(accessor_property, getter = window_visual_viewport_getter)]
+    #[webapi(accessor_property, getter = window_visual_viewport_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     visual_viewport: (),
 
     #[webapi(
         accessor_property,
         getter = window_scroll_x_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "scrollX")
+        setter_data = window_surface_replaceable_name(scope, "scrollX"),
+        access_policy = require_same_origin_window_receiver
     )]
     scroll_x: (),
 
@@ -508,7 +500,8 @@ struct WindowPostRuntimeAccessorsDeclaration {
         accessor_property,
         getter = window_scroll_y_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "scrollY")
+        setter_data = window_surface_replaceable_name(scope, "scrollY"),
+        access_policy = require_same_origin_window_receiver
     )]
     scroll_y: (),
 
@@ -516,7 +509,8 @@ struct WindowPostRuntimeAccessorsDeclaration {
         accessor_property,
         getter = window_scroll_x_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "pageXOffset")
+        setter_data = window_surface_replaceable_name(scope, "pageXOffset"),
+        access_policy = require_same_origin_window_receiver
     )]
     page_x_offset: (),
 
@@ -524,13 +518,14 @@ struct WindowPostRuntimeAccessorsDeclaration {
         accessor_property,
         getter = window_scroll_y_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = window_surface_replaceable_name(scope, "pageYOffset")
+        setter_data = window_surface_replaceable_name(scope, "pageYOffset"),
+        access_policy = require_same_origin_window_receiver
     )]
     page_y_offset: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
+#[webapi(interface = web_api_interfaces::Window, enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowStorageAccessorsDeclaration {
     #[webapi(accessor_property, getter = window_local_storage_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     local_storage: (),
@@ -544,11 +539,10 @@ struct WindowStorageAccessorsDeclaration {
     )]
     indexed_db: (),
 
-    #[webapi(accessor_property, getter = window_custom_elements_getter)]
+    #[webapi(accessor_property, getter = window_custom_elements_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     custom_elements: (),
 
     #[webapi(accessor_property, getter = window_length_getter)]
-    #[webapi(receiver_access_check = false)]
     length: (),
 }
 

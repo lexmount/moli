@@ -1,32 +1,13 @@
 use super::super::location_runtime::document_location;
 use super::*;
-use crate::util::context_host_ptr_from_window_object;
 use crate::webidl;
-
-fn window_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    member: &'static str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let receiver = args.this();
-    if context_host_ptr_from_window_object(scope, receiver).is_some() {
-        return Some(receiver);
-    }
-    webidl::throw_type_error(
-        scope,
-        &format!("Window.{member} getter called on incompatible receiver."),
-    );
-    None
-}
 
 pub(in crate::context_bootstrap) fn window_history_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args, "history") else {
-        return;
-    };
+    let receiver = args.this();
     match window_history_for_holder(scope, receiver) {
         Some(v) => rv.set(v.into()),
         None => rv.set(v8::undefined(scope).into()),
@@ -38,9 +19,7 @@ pub(in crate::context_bootstrap) fn window_navigation_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args, "navigation") else {
-        return;
-    };
+    let receiver = args.this();
     match window_navigation_for_holder(scope, receiver) {
         Some(v) => rv.set(v.into()),
         None => rv.set(v8::undefined(scope).into()),
@@ -52,9 +31,7 @@ pub(in crate::context_bootstrap) fn window_location_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args, "location") else {
-        return;
-    };
+    let receiver = args.this();
     let Some(value) = window_location_for_holder(scope, receiver) else {
         webidl::throw_type_error(
             scope,
@@ -72,13 +49,6 @@ pub(in crate::context_bootstrap) fn document_location_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    if !crate::web_api_interfaces::Document::is_instance(scope, receiver) {
-        webidl::throw_type_error(
-            scope,
-            "Document.location getter called on incompatible receiver.",
-        );
-        return;
-    }
     let Ok((host, document)) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, receiver)
     else {
@@ -100,13 +70,6 @@ pub(in crate::context_bootstrap) fn document_location_setter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    if !crate::web_api_interfaces::Document::is_instance(scope, receiver) {
-        webidl::throw_type_error(
-            scope,
-            "Document.location setter called on incompatible receiver.",
-        );
-        return;
-    }
     let Ok((host, document)) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, receiver)
     else {

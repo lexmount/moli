@@ -968,16 +968,6 @@ fn dom_point_setter_callback<'s, const INDEX: usize>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let point = instance.target();
-    if get_private_value(scope, point, DOM_POINT_READ_ONLY_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
-        embedding::throw_dom_exception_value(
-            scope,
-            "The SVG point is read-only.",
-            "NoModificationAllowedError",
-        );
-        return;
-    }
     let context = webidl::Context::member("DOMPoint", PointCoordinate::<INDEX>::NAME);
     let value = if is_svg_point(scope, point) {
         match webidl::convert::<webidl::Double>(scope, args.get(0), context) {

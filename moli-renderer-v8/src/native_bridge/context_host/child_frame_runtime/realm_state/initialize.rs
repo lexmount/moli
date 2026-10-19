@@ -70,7 +70,7 @@ pub(in crate::native_bridge::context_host::child_frame_runtime) fn initialize_ch
         host.publish_pending_child_stylesheet_resource_timing(scope, init.handle);
     }
 
-    Ok(ChildWindowRealmProjection { top, document })
+    Ok(ChildWindowRealmProjection { document })
 }
 
 pub(in crate::native_bridge::context_host::child_frame_runtime) fn rebind_child_window_realm_document_state<

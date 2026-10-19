@@ -56,6 +56,7 @@ pub(crate) enum WebIdlCallbackExecutionOutcome<R, E> {
 
 enum CallbackExecutionEnvironment {
     Window {
+        context: v8::Global<v8::Context>,
         // Some API registrations, including observers, authorize both the
         // API object's owner and the callback's potentially different Realm.
         owner_identity: Option<WindowExecutionContextIdentity>,
@@ -81,6 +82,7 @@ impl PreparedWebIdlCallbackExecution {
         Some(Self {
             callback,
             environment: CallbackExecutionEnvironment::Window {
+                context: v8::Global::new(scope, scope.get_current_context()),
                 owner_identity,
                 callback_identity,
             },
@@ -126,6 +128,7 @@ impl PreparedWebIdlCallbackExecution {
                 let callback_identity =
                     host.window_execution_context_identity_for_v8_context(scope, context)?;
                 CallbackExecutionEnvironment::Window {
+                    context: v8::Global::new(scope, scope.get_current_context()),
                     owner_identity: None,
                     callback_identity,
                 }
@@ -158,7 +161,22 @@ impl PreparedWebIdlCallbackExecution {
     }
 
     pub(crate) fn is_current(&self, scope: &mut v8::PinScope<'_, '_>) -> bool {
-        !js::is_stopping(scope) && self.environment.can_invoke(scope, &self.binding)
+        if js::is_stopping(scope) {
+            return false;
+        }
+        // Validate the exact preparation Context independently of the caller's
+        // ambient Realm. The neutral callback layer then enters the relevant
+        // Realm, which may belong to another Window or Page owner.
+        match &self.environment {
+            CallbackExecutionEnvironment::Window { context, .. } => {
+                let context = v8::Local::new(scope, context);
+                let scope = &mut v8::ContextScope::new(scope, context);
+                self.environment.can_invoke(scope, &self.binding)
+            }
+            CallbackExecutionEnvironment::Worker { .. } => {
+                self.environment.can_invoke(scope, &self.binding)
+            }
+        }
     }
 
     /// Execute the caller's invocation and return conversion while the Web
@@ -179,7 +197,7 @@ impl PreparedWebIdlCallbackExecution {
         if js::is_stopping(scope) {
             return WebIdlCallbackExecutionOutcome::Terminated;
         }
-        if !self.environment.can_invoke(scope, &self.binding) {
+        if !self.is_current(scope) {
             return WebIdlCallbackExecutionOutcome::Unavailable;
         }
         let initiator =
@@ -318,6 +336,7 @@ impl CallbackExecutionEnvironment {
                 Self::Window {
                     owner_identity,
                     callback_identity,
+                    ..
                 },
                 Some(RuntimeExecutionContext::Window(host_ptr)),
             ) => {

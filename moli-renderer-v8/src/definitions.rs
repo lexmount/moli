@@ -1,6 +1,5 @@
 use crate::util::v8str;
 pub(crate) use crate::util::{
-    define_non_enumerable_static_bool_property as define_non_enumerable_bool_property,
     define_non_enumerable_static_property as define_non_enumerable_value_property,
     define_non_enumerable_static_string_property as define_non_enumerable_string_property,
 };
