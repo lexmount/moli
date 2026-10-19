@@ -1,7 +1,7 @@
-//! ICO directory inspection for the bounded PNG codec path.
+//! ICO directory inspection for the bounded, color-managed PNG codec path.
 //! BMP icons use the image decoder's palette and AND-mask handling.
 
-use crate::{PngDecodeError, RasterImageFormat, RasterImageMetadata};
+use crate::{PngDecodeError, RasterImageFormat, RasterImageMetadata, png::PngOrientation};
 
 #[derive(Debug, thiserror::Error)]
 pub enum IcoDecodeError {
@@ -23,18 +23,18 @@ pub(super) struct PngIcon<'a> {
 
 impl PngIcon<'_> {
     pub(super) fn metadata(&self) -> Result<RasterImageMetadata, IcoDecodeError> {
-        let metadata = crate::png::png_metadata(self.bytes)?;
+        // Exif belongs to a standalone PNG. ICO directory frames retain their
+        // encoded orientation, including when the selected frame is a PNG.
+        let metadata =
+            crate::png::png_metadata_with_orientation(self.bytes, PngOrientation::Ignore)?;
         // A zero directory byte denotes 256, including larger embedded PNGs.
         if metadata.width.min(256) != self.width || metadata.height.min(256) != self.height {
             return Err(IcoDecodeError::DimensionMismatch);
         }
-        Ok(RasterImageMetadata::from_codec(
-            RasterImageFormat::Ico,
-            (metadata.width, metadata.height),
-            None,
-            image::metadata::Orientation::NoTransforms,
-            metadata.color_precision,
-        ))
+        Ok(RasterImageMetadata {
+            format: RasterImageFormat::Ico,
+            ..metadata
+        })
     }
 
     pub(super) fn decode(
@@ -42,7 +42,11 @@ impl PngIcon<'_> {
         convert_profile: bool,
     ) -> Result<crate::color::DecodedColorPixels, IcoDecodeError> {
         self.metadata()?;
-        Ok(crate::png::decode_png_colors(self.bytes, convert_profile)?)
+        Ok(crate::png::decode_png_colors_with_orientation(
+            self.bytes,
+            convert_profile,
+            PngOrientation::Ignore,
+        )?)
     }
 }
 

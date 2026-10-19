@@ -34,8 +34,8 @@ impl RasterImageFormat {
             ImageFormat::Jpeg => Some(Self::Jpeg),
             ImageFormat::Gif => Some(Self::Gif),
             ImageFormat::WebP => Some(Self::WebP),
-            ImageFormat::Ico => Some(Self::Ico),
             ImageFormat::Bmp => Some(Self::Bmp),
+            ImageFormat::Ico => Some(Self::Ico),
             _ => None,
         }
     }
@@ -126,14 +126,14 @@ pub enum RasterDecodeError {
     UnsupportedFormat(ImageFormat),
     #[error("image metadata could not be decoded: {0}")]
     Metadata(#[source] image::ImageError),
-    #[error(transparent)]
-    Ico(#[from] crate::IcoDecodeError),
     #[error("PNG image could not be decoded: {0}")]
     Png(#[from] PngDecodeError),
     #[error("JPEG image could not be decoded: {0}")]
     Jpeg(#[from] JpegDecodeError),
     #[error("WebP image could not be decoded: {0}")]
     WebP(&'static str),
+    #[error("ICO image could not be decoded: {0}")]
+    Ico(#[from] crate::IcoDecodeError),
     #[error("{format:?} image could not be decoded: {source}")]
     Image {
         format: RasterImageFormat,
@@ -160,16 +160,36 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
     let format = image::guess_format(bytes).map_err(|_| RasterDecodeError::UnknownFormat)?;
     let admitted = RasterImageFormat::from_image_format(format)
         .ok_or(RasterDecodeError::UnsupportedFormat(format))?;
-    let metadata = match admitted {
-        RasterImageFormat::Png => png_metadata(bytes)?,
-        RasterImageFormat::Jpeg => jpeg_metadata(bytes)?,
-        RasterImageFormat::WebP => crate::webp::metadata(bytes)?,
-        RasterImageFormat::Ico if let Some(icon) = crate::ico::png_icon(bytes)? => {
-            icon.metadata()?
-        }
-        RasterImageFormat::Gif | RasterImageFormat::Bmp | RasterImageFormat::Ico => {
-            let decoder = image_decoder(bytes, admitted).map_err(RasterDecodeError::Metadata)?;
-            RasterImageMetadata::from_codec(admitted, decoder.dimensions(), None, image::metadata::Orientation::NoTransforms, RasterColorPrecision::Unorm8)
+    let png_icon = if admitted == RasterImageFormat::Ico {
+        crate::ico::png_icon(bytes)?
+    } else {
+        None
+    };
+    let metadata = match (admitted, png_icon) {
+        (RasterImageFormat::Png, _) => png_metadata(bytes)?,
+        (RasterImageFormat::Jpeg, _) => jpeg_metadata(bytes)?,
+        (RasterImageFormat::Ico, Some(icon)) => icon.metadata()?,
+        (RasterImageFormat::WebP, _) => crate::webp::metadata(bytes)?,
+        (
+            RasterImageFormat::Gif
+            | RasterImageFormat::Bmp
+            | RasterImageFormat::Ico,
+            _,
+        ) => {
+            let mut decoder = image_decoder(bytes, admitted).map_err(RasterDecodeError::Metadata)?;
+            let dimensions = decoder.dimensions();
+            let orientation = decoder.orientation().map_err(RasterDecodeError::Metadata)?;
+            let color_precision = if decoder
+                .icc_profile()
+                .map_err(RasterDecodeError::Metadata)?
+                .is_some()
+            {
+                RasterColorPrecision::Float32
+            } else {
+                RasterColorPrecision::Unorm8
+            };
+            let exif = decoder.exif_metadata().map_err(RasterDecodeError::Metadata)?;
+            RasterImageMetadata::from_codec(admitted, dimensions, exif.as_deref(), orientation, color_precision)
         }
     };
     crate::rgba::checked_rgba_len(metadata.width, metadata.height)?;
@@ -224,21 +244,35 @@ fn decode_raster(
 ) -> Result<DecodedRasterImage, RasterDecodeError> {
     check_encoded_budget(bytes)?;
     let convert_profile = matches!(conversion, ColorProfileConversion::Apply);
-    let (image, color_managed) = match metadata.format {
-        RasterImageFormat::Png => decode_png_colors(bytes, convert_profile)?,
-        RasterImageFormat::Jpeg => decode_jpeg_colors(bytes, convert_profile)?,
-        RasterImageFormat::WebP => {
-            (
-                crate::webp::decode(bytes, metadata, (metadata.width, metadata.height))?
-                    .expect("full WebP canvas needs no fallback"),
-                None,
-            )
-        }
-        RasterImageFormat::Ico if let Some(icon) = crate::ico::png_icon(bytes)? => icon.decode(convert_profile)?,
-        format @ (RasterImageFormat::Gif | RasterImageFormat::Bmp | RasterImageFormat::Ico) => {
-            let orientation = image::metadata::Orientation::NoTransforms;
-            let profile = None;
-            let decoded = decode_with_image(bytes, format)
+    let png_icon = if metadata.format == RasterImageFormat::Ico {
+        crate::ico::png_icon(bytes)?
+    } else {
+        None
+    };
+    let (image, color_managed) = match (metadata.format, png_icon) {
+        (RasterImageFormat::Png, _) => decode_png_colors(bytes, convert_profile)?,
+        (RasterImageFormat::Jpeg, _) => decode_jpeg_colors(bytes, convert_profile)?,
+        (RasterImageFormat::Ico, Some(icon)) => icon.decode(convert_profile)?,
+        (RasterImageFormat::WebP, _) => (
+             crate::webp::decode(bytes, metadata, (metadata.width, metadata.height))?
+                .expect("full WebP canvas needs no fallback"), None,
+         ),
+         (
+            format @ (RasterImageFormat::Gif
+            | RasterImageFormat::Bmp
+            | RasterImageFormat::Ico),
+            _,
+        ) => {
+            let mut decoder = limited_decoder(bytes, format)
+                .map_err(|source| RasterDecodeError::Image { format, source })?;
+            let profile = decoder
+                .icc_profile()
+                .map_err(|source| RasterDecodeError::Image { format, source })?
+                .and_then(|bytes| moxcms::ColorProfile::new_from_slice(&bytes).ok());
+            let orientation = decoder
+                .orientation()
+                .map_err(|source| RasterDecodeError::Image { format, source })?;
+            let decoded = DynamicImage::from_decoder(decoder)
                 .map_err(|source| RasterDecodeError::Image { format, source })?;
             let rgba = decoded.into_rgba8();
             crate::color::RawColorImage {
@@ -292,14 +326,14 @@ fn image_decoder(
     }
 }
 
-fn decode_with_image(bytes: &[u8], format: RasterImageFormat) -> image::ImageResult<DynamicImage> {
+fn limited_decoder(bytes: &[u8], format: RasterImageFormat) -> image::ImageResult<Box<dyn ImageDecoder + '_>> {
     let mut decoder = image_decoder(bytes, format)?;
     // Match ImageReader's combined destination and decoder allocation limit.
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODED_RGBA_BYTES as u64);
     limits.reserve(decoder.total_bytes())?;
     decoder.set_limits(limits)?;
-    DynamicImage::from_decoder(decoder)
+    Ok(decoder)
 }
 
 #[cfg(test)]
@@ -425,9 +459,9 @@ mod tests {
             probe_raster_image(b"not an image"),
             Err(RasterDecodeError::UnknownFormat)
         ));
-        // TIFF is recognized by the format probe but has no browser decoder.
+        // Recognizing a format does not enable codecs outside the admitted set.
         assert!(matches!(
-            probe_raster_image(b"II*\0\x08\0\0\0"),
+            probe_raster_image(b"II\x2a\0\0\0\0\0"),
             Err(RasterDecodeError::UnsupportedFormat(ImageFormat::Tiff))
         ));
     }
