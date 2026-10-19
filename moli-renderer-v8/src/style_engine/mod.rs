@@ -57,6 +57,7 @@ mod source_id;
 mod source_key;
 mod source_owner;
 mod source_owner_text;
+mod source_sizes;
 mod state;
 #[cfg(debug_assertions)]
 pub(crate) use state::ComputedStyleObservationInputEpochs;
