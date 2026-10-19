@@ -256,9 +256,10 @@ impl PageScriptHost {
             owner_local_window_id,
             owner_document_id,
             parser_document_url,
-            &snapshot.markup,
+            snapshot.content.parser_source(),
             is_xml_document,
             snapshot.content_type.as_deref(),
+            snapshot.content.image(),
         );
         Some(ChildDocumentInstallResult {
             initial_classic_ready_work: parser_start.initial_classic_ready_work,
