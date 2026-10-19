@@ -892,10 +892,18 @@ pub(crate) fn emit_cdp_network_automation_event(
                     response_header_value(&network_event.response_headers, "content-type");
                 let response_mime_type = network_event
                     .response_mime_type
-                    .as_deref()
-                    .or(content_type.as_deref())
+                    .clone()
+                    .or_else(|| match network_event.resource_type {
+                        Some(DevToolsNetworkResourceType::Document) => {
+                            moli_web_mime::navigation_response_mime_type_from_headers(
+                                &network_event.response_headers,
+                            )
+                        }
+                        _ => None,
+                    })
+                    .or_else(|| content_type.clone())
                     .unwrap_or_default();
-                let charset = mime_charset(content_type.as_deref().unwrap_or(response_mime_type))
+                let charset = mime_charset(content_type.as_deref().unwrap_or(&response_mime_type))
                     .unwrap_or_default();
                 let response_protocol =
                     network_event.response_protocol.clone().unwrap_or_else(|| {
