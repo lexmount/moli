@@ -81,6 +81,42 @@ pub(crate) fn clear_simple_window_event_handler_values<'s>(
     }
 }
 
+#[derive(Default, WebApiObject)]
+#[webapi(fragment, prototype = "Window", receiver = crate::context_bootstrap::is_window_receiver)]
+struct WindowGlobalEventHandlerAccessorsDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = window_onmessageerror_getter_function,
+        setter = window_onmessageerror_setter_function,
+        enumerable
+    )]
+    onmessageerror: (),
+
+    #[webapi(
+        accessor_property,
+        getter = window_onerror_getter_function,
+        setter = window_onerror_setter_function,
+        enumerable
+    )]
+    onerror: (),
+
+    #[webapi(
+        accessor_property,
+        getter = window_onunhandledrejection_getter_function,
+        setter = window_onunhandledrejection_setter_function,
+        enumerable
+    )]
+    onunhandledrejection: (),
+
+    #[webapi(
+        accessor_property,
+        getter = window_onrejectionhandled_getter_function,
+        setter = window_onrejectionhandled_setter_function,
+        enumerable
+    )]
+    onrejectionhandled: (),
+}
+
 pub(in crate::context_bootstrap) fn install_window_global_accessors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,

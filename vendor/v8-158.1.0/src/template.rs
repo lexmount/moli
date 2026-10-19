@@ -986,11 +986,21 @@ impl FunctionTemplate {
     callback: impl MapFnTo<FunctionCallback>,
     cache_property: Local<'s, Private>,
   ) -> Local<'s, FunctionTemplate> {
+    Self::new_with_cache_raw(scope, callback.map_fn_to(), cache_property)
+  }
+
+  /// Creates a cached getter template from an already mapped native callback.
+  #[inline(always)]
+  pub fn new_with_cache_raw<'s>(
+    scope: &PinScope<'s, '_, ()>,
+    callback: FunctionCallback,
+    cache_property: Local<'s, Private>,
+  ) -> Local<'s, FunctionTemplate> {
     unsafe {
       scope.cast_local(|sd| {
         v8__FunctionTemplate__NewWithCache(
           sd.get_isolate_ptr(),
-          callback.map_fn_to(),
+          callback,
           &*cache_property,
         )
       })
