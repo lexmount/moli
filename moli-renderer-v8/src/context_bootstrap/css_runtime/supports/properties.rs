@@ -5,41 +5,33 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
     property: &str,
     value: &str,
 ) -> bool {
-    let value_trimmed = value.trim();
-    if value_trimmed.is_empty()
-        || value_trimmed.contains('\n')
-        || moli_css_parse::split_important_priority(value_trimmed).1
-        || !moli_css_parse::css_declaration_value_has_valid_env_functions(value_trimmed)
+    if property.is_empty()
+        || property.contains(char::is_whitespace)
+        || property.contains(':')
+        || property.contains('\\')
+        || value.is_empty()
+        || moli_css_parse::split_important_priority(value).1
+        || !moli_css_parse::css_declaration_value_has_valid_env_functions(value)
     {
         return false;
     }
 
     if property.starts_with("--") {
-        return super::stylo_supports_property_value(property, value_trimmed);
+        return super::stylo_supports_property_value(property, value);
     }
 
-    if property.is_empty()
-        || property.contains(char::is_whitespace)
-        || property.contains(':')
-        || property.contains('\\')
-    {
-        return false;
-    }
     let canonical_property = moli_css_parse::canonical_style_property_name(property);
     if !css_style_declaration_exposes_property_name(&canonical_property) {
         return false;
     }
 
-    if super::stylo_supports_property_value(&canonical_property, value_trimmed) {
-        return true;
-    }
-
-    let value_lower = value_trimmed.to_ascii_lowercase();
-    if values::is_css_wide_keyword(&value_lower) {
-        return true;
-    }
-
-    legacy_css_supports_property_value(&property.to_ascii_lowercase(), &value_lower)
+    // Preserve whitespace and string continuations in declaration values.
+    super::stylo_supports_property_value(&canonical_property, value)
+        || crate::css_style::parse_css_style_wide_keyword(value).is_some()
+        || legacy_css_supports_property_value(
+            &property.to_ascii_lowercase(),
+            &value.trim().to_ascii_lowercase(),
+        )
 }
 
 fn legacy_css_supports_property_value(property: &str, value: &str) -> bool {
@@ -49,6 +41,58 @@ fn legacy_css_supports_property_value(property: &str, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_supports_preserves_multiline_value_tokens() {
+        for (property, value) in [
+            ("color", "rgb(\n0 128 0\n)"),
+            ("color", "var(--color,\nred)"),
+            ("content", "\"a\\\nb\""),
+            ("width", "calc(1px +\n2px)"),
+            ("font-variation-settings", "\"wght\"\n600"),
+            ("--tokens", "a\nb"),
+            ("--tokens", "\n"),
+            ("--tokens", " \t\r\n\x0c "),
+        ] {
+            assert!(
+                css_supports_property_value(property, value),
+                "{property}: {value:?}"
+            );
+            assert!(super::super::css_supports_condition_text(&format!(
+                "({property}: {value})"
+            )));
+        }
+        assert!(!css_supports_property_value("content", "\"a\nb\""));
+        assert!(!css_supports_property_value("color", "\n"));
+        assert!(!css_supports_property_value("color", "/**/"));
+        assert!(!css_supports_property_value("--tokens", ""));
+    }
+
+    #[test]
+    fn css_supports_preserves_literal_names_and_value_fragment_boundaries() {
+        for property in [" color", "color ", "co\\6cor", "color/**/", "--"] {
+            assert!(!css_supports_property_value(property, "initial"));
+        }
+        for (property, value) in [
+            ("color", "red; color: blue"),
+            ("color", "red !important"),
+            ("color", "red !impor\\74 ant"),
+            ("font-optical-sizing", "initial !important"),
+            ("timeline-trigger", "initial !important"),
+            ("--tokens", "value !important"),
+            ("--tokens", "a;b"),
+        ] {
+            assert!(!css_supports_property_value(property, value));
+        }
+        assert!(css_supports_property_value("COLOR", "red"));
+        assert!(css_supports_property_value("content", "\"!important\""));
+        assert!(super::super::css_supports_condition_text(
+            "(color: red !important)"
+        ));
+        assert!(!super::super::css_supports_condition_text(
+            "(timeline-trigger: initial !important)"
+        ));
+    }
 
     #[test]
     fn css_supports_matches_chromium_for_former_gecko_property_gates() {
