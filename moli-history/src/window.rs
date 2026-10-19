@@ -65,7 +65,8 @@ impl WindowHistory {
         self.revision
     }
 
-    fn invalidate_state_cache(&mut self) {
+    /// Invalidate a realm's state cache after refreshing a retained entry in place.
+    pub fn invalidate_state_cache(&mut self) {
         self.revision = self
             .revision
             .checked_add(1)

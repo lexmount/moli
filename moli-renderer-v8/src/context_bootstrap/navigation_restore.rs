@@ -2,7 +2,7 @@ use super::WINDOW_NAVIGATION_SLOT;
 use super::history_runtime::native;
 use super::navigation_activation::{clear_navigation_activation_cache, set_history_activation};
 use super::navigation_result::clear_active_cross_document_navigation_if_matches;
-use super::navigation_seed::build_history_entries_from_seed;
+use super::navigation_seed::{build_history_entries_from_seed, refresh_history_entries_from_seed};
 use super::navigation_window::window_history_for_holder;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::NavigationHistoryEntrySeed;
@@ -104,7 +104,7 @@ pub(crate) fn install_navigation_bootstrap_entry_for_holder<'s>(
     if super::history_runtime::state::window_has_shared_history(scope, owner) {
         return;
     }
-    install_navigation_entry_view_for_holder(scope, owner, entry_seed);
+    install_navigation_entry_projection(scope, owner, entry_seed, EntryProjection::Restore);
     commit_navigation_history_for_document(scope, owner, entry_seed);
 }
 
@@ -128,6 +128,20 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
     owner: v8::Local<'s, v8::Object>,
     entry_seed: &NavigationHistoryEntrySeed,
 ) {
+    install_navigation_entry_projection(scope, owner, entry_seed, EntryProjection::Refresh);
+}
+
+enum EntryProjection {
+    Restore,
+    Refresh,
+}
+
+fn install_navigation_entry_projection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    entry_seed: &NavigationHistoryEntrySeed,
+    projection: EntryProjection,
+) {
     if super::history_runtime::state::window_has_shared_history(scope, owner) {
         return;
     }
@@ -146,14 +160,29 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
             return;
         }
     }
-    let (entries, current_index) = build_history_entries_from_seed(scope, owner, entry_seed);
+    let previous_entry = history.borrow().current_entry().cloned();
+    let previous_state = history.borrow().state();
+    let (entries, current_index) = match projection {
+        EntryProjection::Restore => build_history_entries_from_seed(scope, owner, entry_seed),
+        EntryProjection::Refresh => refresh_history_entries_from_seed(scope, owner, entry_seed),
+    };
+    let current_state_changed = previous_entry
+        .as_ref()
+        .zip(entries.get(current_index as usize))
+        .is_some_and(|(previous, current)| {
+            std::rc::Rc::ptr_eq(previous, current)
+                && previous_state != current.borrow().history_state
+        });
     entry_wrappers::prune_for_window(scope, owner, &entries);
     {
         // Restoring native records invalidates the realm-local state caches.
         // Leave structured-clone deserialization to the first History.state read.
         let mut history = history.borrow_mut();
         history.restore_entries(entries);
-        history.set_current_index(entry_seed.current_index);
+        history.set_current_index(current_index);
+        if current_state_changed {
+            history.invalidate_state_cache();
+        }
         set_history_activation(&mut history, entry_seed.activation.as_ref());
     }
     if let Some(navigation) = crate::util::get_private_object(scope, owner, WINDOW_NAVIGATION_SLOT)
