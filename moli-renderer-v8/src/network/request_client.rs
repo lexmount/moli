@@ -1477,7 +1477,7 @@ impl ResourceRequestClient {
             ));
         }
         if response.status == 304
-            && (!response.redirected || !request.follow_redirects)
+            && (!response.redirected || !request.transport_follows_redirects())
             && response.final_url == request.url
             && let Some(cached) = cached
         {
@@ -1566,7 +1566,7 @@ impl ResourceRequestClient {
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         let resource_runtime = self.resource_runtime.clone();
         let backing = response.body_backing().cloned();
-        let outward_cancel = FetchCancelHandle::new();
+        let outward_cancel = response.cancellation_handle().child_for_subrequest();
         response.share_response_progress(&outward_cancel);
         tokio::spawn(async move {
             let limit = resource_runtime
@@ -1617,7 +1617,7 @@ impl ResourceRequestClient {
             {
                 let mut materialized = RawResponse::from_head_and_body(response.head(), bytes)
                     .with_body_sizes(response.response_timing().body_sizes());
-                if !request.follow_redirects {
+                if !request.transport_follows_redirects() {
                     // The outer CORS loop owns the logical redirect history.
                     // Retain only this hop's representation, then let each
                     // consumer attach its own already-validated URL list.
