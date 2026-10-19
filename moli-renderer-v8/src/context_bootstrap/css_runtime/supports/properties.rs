@@ -4,7 +4,12 @@ use style::moli_declaration_block::with_detached_style_context;
 
 pub(super) fn css_supports_property_value(property: &str, value: &str) -> bool {
     // A CSSOM setter treats an empty string as removal, not a declaration.
-    if value.is_empty() {
+    if property.is_empty()
+        || property.contains(char::is_whitespace)
+        || property.contains(':')
+        || property.contains('\\')
+        || value.is_empty()
+    {
         return false;
     }
 
@@ -12,13 +17,6 @@ pub(super) fn css_supports_property_value(property: &str, value: &str) -> bool {
     let name = if property.starts_with("--") {
         property
     } else {
-        if property.is_empty()
-            || property.contains(char::is_whitespace)
-            || property.contains(':')
-            || property.contains('\\')
-        {
-            return false;
-        }
         canonical = canonical_style_property_name(property);
         if !css_style_declaration_exposes_property_name(&canonical) {
             return false;
