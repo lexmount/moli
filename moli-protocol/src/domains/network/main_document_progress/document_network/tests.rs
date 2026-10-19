@@ -120,6 +120,7 @@ fn document_observations_preserve_each_hop_after_fetch_announcement() {
                 2,
                 DocumentNetworkResponse {
                     final_url: &url(2),
+                    mime_type: None,
                     status: 200,
                     headers: &headers,
                     cookie_set_reports: &[],
@@ -293,6 +294,7 @@ fn document_snapshot_uses_transport_cookie_reports_after_response_rewrite() {
         2,
         DocumentNetworkResponse {
             final_url: &url(2),
+            mime_type: None,
             status: 200,
             headers: &[],
             cookie_set_reports: &[],

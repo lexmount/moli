@@ -285,6 +285,7 @@ pub(super) fn emit_main_document_response_received(
     from_cache: bool,
     network_metadata: &moli_fetch::NetworkResponseMetadata,
     has_extra_info: bool,
+    response_mime_type: Option<&str>,
 ) {
     if from_cache {
         emit_request_served_from_cache(output, session_id, request_id);
@@ -308,7 +309,7 @@ pub(super) fn emit_main_document_response_received(
         timestamp,
         final_url,
         status,
-        None,
+        response_mime_type,
         response_headers,
         encoded_data_length,
         from_cache,
