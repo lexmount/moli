@@ -1,6 +1,7 @@
 use super::*;
 use moli_layout::LayoutImageContent;
 mod picture_types;
+mod source_sizes;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
