@@ -3161,7 +3161,11 @@ impl PageScriptHost {
                     response.status,
                     false,
                 )?;
-                let mime = navigation_response_content_type(&head.headers, response.body_bytes());
+                let mime = navigation_response_content_type(
+                    &head.final_url,
+                    &head.headers,
+                    response.body_bytes(),
+                );
                 if !moli_web_mime::is_supported_document_mime_type(&mime) {
                     return Ok(PopupDocumentLoadOutcome::IgnoredNavigation);
                 }
@@ -5018,7 +5022,7 @@ impl PageScriptHost {
         let previous_message_source = self.enter_window_message_source_scope(
             super::PendingWindowMessageEndpoint::LightweightPopup(popup_id),
         );
-        let completion = crate::script_execution::execute_compiled_script(scope, script).ok();
+        let completion = crate::script_execution::execute_compiled_script(scope, script);
         self.restore_window_message_source_scope(previous_message_source);
         restore_active_lightweight_popup_scope(scope, previous_popup);
         let Ok(completion) = completion else {
