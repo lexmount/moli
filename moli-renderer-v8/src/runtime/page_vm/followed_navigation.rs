@@ -190,7 +190,7 @@ async fn load_followed_location_navigation(
             cancel.clone(),
         )
     });
-    let resource = match &file_navigation {
+    let mut resource = match &file_navigation {
         Some(navigation) => NavigationMainResource {
             fetch_result: navigation
                 .fetch_raw_stream_with_network_metadata(request)
@@ -225,7 +225,13 @@ async fn load_followed_location_navigation(
         response.finish().await?;
         return Ok(LoadedFollowedLocationNavigation::NoDocument);
     }
-    if response_headers_indicate_download(&response.headers) {
+    let mut download = response_headers_indicate_download(&response.headers);
+    if !download {
+        let headers = response.headers.clone();
+        let mime_type = resource.fetch_result.response_mut().sniff_navigation_mime_type(&headers).await?;
+        download = !moli_web_mime::is_supported_document_mime_type(&mime_type);
+    }
+    if download {
         let response = resource.fetch_result.into_response();
         let final_url = response.final_url.as_str().to_owned();
         let status = response.status;

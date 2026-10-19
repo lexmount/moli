@@ -55,7 +55,11 @@ impl PreparedCapturedNavigationResponse {
                 &self.body_progress_source,
             ));
         }
-        if super::super::downloads::response_headers_indicate_download(&head.headers) {
+        if super::super::downloads::response_headers_indicate_download(&head.headers)
+            || !moli_web_mime::is_supported_document_mime_type(&captured_navigation_mime_type(
+                &head, &body,
+            )?)
+        {
             complete_auxiliary_download_response(&self.load_inputs, head.clone());
             let body = body
                 .process_in_worker(|body| body.materialize_bytes())
