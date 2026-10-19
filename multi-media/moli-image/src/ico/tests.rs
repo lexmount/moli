@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     RasterDecodeError, RasterImageFormat, decode_raster_image, probe_raster_image,
-    raster_image_dimensions,
+    raster_image_dimensions, supports_image_mime_essence,
 };
 
 fn icon(entries: &[(u8, u8, u16, &[u8])]) -> Vec<u8> {
@@ -40,6 +40,33 @@ fn png_icons_share_bounded_metadata_and_transparent_pixels() {
         decode_raster_image(&bytes).unwrap().image,
         crate::decode_png(&png).unwrap()
     );
+    for essence in ["image/x-icon", "image/vnd.microsoft.icon"] {
+        assert!(supports_image_mime_essence(essence), "{essence}");
+    }
+}
+
+#[test]
+fn png_icons_retain_full_precision_samples() {
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xff, 0xff])
+            .unwrap();
+        writer.finish().unwrap();
+    }
+    let plain = decode_raster_image(&png).unwrap();
+    let wrapped = decode_raster_image(&icon(&[(1, 1, 32, &png)])).unwrap();
+    assert_eq!(
+        wrapped.metadata.color_precision,
+        RasterColorPrecision::Float32
+    );
+    assert_eq!(wrapped.image, plain.image);
+    assert!(wrapped.color_managed.is_some());
+    assert_eq!(wrapped.color_managed, plain.color_managed);
 }
 
 #[test]
