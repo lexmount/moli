@@ -146,7 +146,7 @@ xml5ever = { git = "https://github.com/lexmount/html5ever", rev = "4574311c63e79
 # Share the SIMD runtime with moli-renderer-v8's XML escaper.
 v_htmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d498ffae80e836bc046501f6dfde47a" }
 curl = { git = "https://github.com/lexmount/curl-rust", rev = "9b1ce6195cda2221a37965da5ab2bba7bff6fa19" }
-curl-sys = { git = "https://github.com/lexmount/curl-rust", rev = "9b1ce6195cda2221a37965da5ab2bba7bff6fa19" }
+curl-sys = { path = "vendor/curl-sys-0.4.91" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
 v8 = { git = "https://github.com/lexmount/moli_v8", rev = "4ec01b9638e821c762708547a5a5519db0ec0762" }
 selectors = { git = "https://github.com/lexmount/stylo", rev = "3f5de44630ee29b55ff692f80d9859f3a4f58d6a" }
@@ -183,3 +183,6 @@ codegen-units = 1
 
 [profile.test]
 debug = 1
+
+[patch."https://github.com/lexmount/curl-rust"]
+curl-sys = { path = "vendor/curl-sys-0.4.91" }

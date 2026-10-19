@@ -1859,7 +1859,6 @@ dependencies = [
 [[package]]
 name = "curl-sys"
 version = "0.4.91+curl-8.23.0"
-source = "git+https://github.com/lexmount/curl-rust?rev=9b1ce6195cda2221a37965da5ab2bba7bff6fa19#9b1ce6195cda2221a37965da5ab2bba7bff6fa19"
 dependencies = [
  "brotlic-sys",
  "cc",
@@ -5392,9 +5391,9 @@ name = "moli-fetch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bytes",
  "base64 0.22.1",
  "brotlic-sys",
+ "bytes",
  "cidr",
  "crossbeam-channel",
  "curl",

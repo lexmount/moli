@@ -1044,7 +1044,7 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
 ) -> Option<RawSubresourceCacheKey> {
     let resource_type = raw_subresource_cache_type(request)?;
     if !request.effective_cache_mode().allows_memory_cache_store()
-        || (!request.redirect_chain().is_empty() && request.follow_redirects)
+        || (!request.redirect_chain().is_empty() && request.transport_follows_redirects())
         || !request.method.eq_ignore_ascii_case("GET")
         || request.body.is_some()
         || request.auth().is_some()
@@ -1576,7 +1576,7 @@ mod tests {
             .with_request_origin((&initiator).into())
             .with_initiator_url(&initiator);
         let per_hop = automatic.clone().with_single_hop();
-        let key = raw_subresource_memory_cache_key(&per_hop, per_hop.headers())
+        let key = raw_subresource_memory_cache_key(&per_hop, &per_hop.request_headers)
             .expect("cacheable first CORS hop");
         let mut cache = SharedMemoryResourceCache::with_limits(usize::MAX, usize::MAX);
         cache.insert_raw_subresource(
