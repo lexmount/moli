@@ -912,7 +912,10 @@ pub(crate) fn apply_image_attribute_mutation_plan(
         ImageAttributeMutationPlan::Reload(targets) => targets,
         ImageAttributeMutationPlan::LoadingBecameEager(handle) => {
             queue_image_load_event_if_needed_with_initiator(
-                scope, runtime_ptr, handle, SubresourceRequestInitiatorType::Script,
+                scope,
+                runtime_ptr,
+                handle,
+                SubresourceRequestInitiatorType::Script,
             );
             return;
         }
@@ -1274,10 +1277,7 @@ fn source_size_for_sizes_attribute(
     let device = viewport
         .media
         .device(viewport.size, viewport.environment, viewport.quirks_mode);
-    sizes
-        .list
-        .evaluate(&device, viewport.quirks_mode)
-        .to_f64_px()
+    sizes.evaluate(&device)
 }
 
 fn image_allows_auto_sizes(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -1636,6 +1636,42 @@ mod tests {
             );
             assert_eq!(key.density(), f64::INFINITY);
         }
+    }
+
+    #[test]
+    fn srcset_invalid_source_lengths_fall_back_to_the_next_size() {
+        for sizes in ["5, 10px", "0garbage, 10px"] {
+            assert_eq!(
+                source_size_for_sizes_attribute(Some(sizes), || None, false, &test_viewport(1.0)),
+                10.0,
+                "{sizes}"
+            );
+        }
+    }
+
+    #[test]
+    fn srcset_auto_size_requires_the_whole_leading_css_identifier() {
+        for sizes in ["autofoo, 1px", "auto 1px, 1px", "auto() 1px, 1px"] {
+            assert_eq!(
+                source_size_for_sizes_attribute(
+                    Some(sizes),
+                    || Some(100.0),
+                    true,
+                    &test_viewport(1.0),
+                ),
+                1.0,
+                "{sizes}"
+            );
+        }
+        assert_eq!(
+            source_size_for_sizes_attribute(
+                Some("/**/ AUTO /**/, 1px"),
+                || Some(100.0),
+                true,
+                &test_viewport(1.0),
+            ),
+            100.0
+        );
     }
 
     #[test]

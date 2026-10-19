@@ -181,6 +181,19 @@ mod tests {
         parse_media_query_list as parse,
     };
 
+    fn evaluate_source_size_list(
+        text: &str,
+        environment: StyloStyleEnvironment,
+        viewport: StyleViewport,
+        mode: QuirksMode,
+    ) -> f64 {
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        let media = DocumentMedia::default();
+        media
+            .source_sizes(text, mode)
+            .evaluate(&media.device(viewport, environment, mode))
+    }
+
     #[test]
     fn source_sizes_share_syntax_only_within_a_document_and_parsing_mode() {
         let media = DocumentMedia::default();
@@ -296,6 +309,149 @@ mod tests {
         assert!(media_list_matches(&query, &initial));
         engine.retire_document_style_world(document);
         assert!(!Rc::ptr_eq(&first, &engine.document_media(document)));
+    }
+
+    #[test]
+    fn source_sizes_resolve_css_math_units_comments_and_escapes() {
+        let viewport = StyleViewport::new(Some(1_000.0), Some(500.0));
+        for (text, expected) in [
+            ("calc(100vw - 20px)", 980.0),
+            ("min(100px, max(20px, 5vw)), 200px", 50.0),
+            ("clamp(20px, 5vw, 100px)", 50.0),
+            ("2em", 32.0),
+            ("1in", 96.0),
+            ("10vmin", 50.0),
+            ("/**/ 1\\70 x /**/", 1.0),
+            ("calc(1px", 1.0),
+        ] {
+            assert_eq!(
+                evaluate_source_size_list(
+                    text,
+                    StyloStyleEnvironment::default(),
+                    viewport,
+                    QuirksMode::NoQuirks
+                ),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_sizes_follow_media_conditions_and_invalid_component_boundaries() {
+        let viewport = StyleViewport::new(Some(1_000.0), Some(500.0));
+        for (text, expected) in [
+            ("(max-width: 1200px) 25vw, 80vw", 250.0),
+            ("(max-width: 800px) 25vw, 80vw", 800.0),
+            ("not (unknown-feature) 1px, 2px", 2.0),
+            ("(width: 1000px) or (unknown-feature) 1px, 2px", 1.0),
+            ("all 1px, 2px", 2.0),
+            ("(unknown-feature) 1px, 10%", 1_000.0),
+            ("1/**/px, 2px", 2.0),
+            ("((),1px", 1_000.0),
+            ("var(--size), 2px", 2.0),
+        ] {
+            assert_eq!(
+                evaluate_source_size_list(
+                    text,
+                    StyloStyleEnvironment::default(),
+                    viewport,
+                    QuirksMode::NoQuirks
+                ),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_sizes_use_the_document_viewport_and_emulated_media_features() {
+        let viewport = StyleViewport::new(Some(1_000.0), Some(500.0))
+            .with_screen_size(Some(1_920.0), Some(1_080.0));
+        let dark = crate::protocol_types::EmulatedMediaOverrides {
+            color_scheme: Some("dark".into()),
+            ..Default::default()
+        };
+        let sizes = "(prefers-color-scheme: dark) 25vw, 80vw";
+        assert_eq!(
+            evaluate_source_size_list(
+                sizes,
+                StyloStyleEnvironment::from_emulated_media(&dark),
+                viewport,
+                QuirksMode::NoQuirks
+            ),
+            250.0
+        );
+        assert_eq!(
+            evaluate_source_size_list(
+                sizes,
+                StyloStyleEnvironment::default(),
+                viewport,
+                QuirksMode::NoQuirks
+            ),
+            800.0
+        );
+        assert_eq!(
+            evaluate_source_size_list(
+                "(device-width: 1920px) 1px, 2px",
+                StyloStyleEnvironment::default(),
+                viewport,
+                QuirksMode::NoQuirks
+            ),
+            1.0
+        );
+    }
+
+    #[test]
+    fn source_sizes_validate_math_before_property_clamping() {
+        let viewport = StyleViewport::new(Some(1_000.0), Some(500.0));
+        for (text, expected) in [
+            ("calc(1px / 0), 17px", 17.0),
+            ("calc(0px / 0), 17px", 17.0),
+            ("calc(-1px / 0), 17px", 17.0),
+            ("calc(0), 23px", 23.0),
+            ("min(-100px, 1px), 17px", 0.0),
+        ] {
+            assert_eq!(
+                evaluate_source_size_list(
+                    text,
+                    StyloStyleEnvironment::default(),
+                    viewport,
+                    QuirksMode::NoQuirks
+                ),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_sizes_media_zero_math_keeps_units_and_unknown_conditions() {
+        let viewport = StyleViewport::new(Some(1_000.0), Some(500.0));
+        for (text, expected) in [
+            ("(min-width: calc(0)) 1px, 2px", 1.0),
+            ("(min-width: max(0, -1)) 1px, 2px", 1.0),
+            ("(min-width: calc(2 / 2 - 1)) 1px, 2px", 1.0),
+            ("(min-width: calc(1px - 1px)) 1px, 2px", 1.0),
+            (
+                "/*☃*/ (min-width: calc(0)) and (min-height: max(0, -1)) 1px, 2px",
+                1.0,
+            ),
+            ("(min-width: calc(1)) 1px, 2px", 2.0),
+            ("(min-width: calc(0 / 0)) 1px, 2px", 2.0),
+            ("not (unknown-feature: calc(0)) 1px, 2px", 2.0),
+        ] {
+            assert_eq!(
+                evaluate_source_size_list(
+                    text,
+                    StyloStyleEnvironment::default(),
+                    viewport,
+                    QuirksMode::NoQuirks
+                ),
+                expected,
+                "{text}"
+            );
+        }
     }
 
     #[test]

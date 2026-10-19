@@ -1,5 +1,7 @@
 //! Native Stylo media-query parsing and evaluation, shared by DOM and renderer users.
 
+mod source_sizes;
+
 use crate::device::create_device;
 use cssparser::Parser;
 use euclid::{Scale, Size2D};
@@ -9,7 +11,6 @@ use style::{
     media_queries::MediaList,
     moli_declaration_block::{author_rule_context, detached_rule_context},
     stylesheets::{CssRuleType, UrlExtraData},
-    values::specified::source_size_list::SourceSizeList,
 };
 use style_traits::ToCss;
 
@@ -40,7 +41,7 @@ pub fn media_list_matches(media: &MediaList, device: &Device) -> bool {
 /// depends on the image, and both the layout and the media can change.
 pub struct ParsedSourceSizes {
     pub leading_auto: bool,
-    pub list: SourceSizeList,
+    list: Vec<source_sizes::SourceSize>,
 }
 
 pub fn parse_source_size_list(sizes: &str, quirks_mode: QuirksMode) -> ParsedSourceSizes {
@@ -58,7 +59,7 @@ pub fn parse_source_size_list(sizes: &str, quirks_mode: QuirksMode) -> ParsedSou
         .is_ok();
     ParsedSourceSizes {
         leading_auto,
-        list: SourceSizeList::parse(&context, &mut input),
+        list: source_sizes::parse(&mut input, &context),
     }
 }
 
