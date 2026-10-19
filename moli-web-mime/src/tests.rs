@@ -183,6 +183,18 @@ fn classifies_document_resource_mime_from_headers_and_url() {
 }
 
 #[test]
+fn inline_images_are_raw_responses_but_navigable_documents() {
+    let mut headers = vec![(
+        "Content-Type".to_owned(),
+        b"image/png; charset=gbk".to_vec(),
+    )];
+    assert!(response_headers_indicate_raw_document(&headers));
+    assert!(!response_headers_indicate_navigation_download(&headers));
+    headers.push(("Content-Disposition".to_owned(), b"attachment".to_vec()));
+    assert!(response_headers_indicate_navigation_download(&headers));
+}
+
+#[test]
 fn classifies_binary_main_document_headers() {
     assert!(response_headers_indicate_raw_document(&[(
         "Content-Type".to_owned(),

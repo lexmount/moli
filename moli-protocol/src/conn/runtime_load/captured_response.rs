@@ -55,7 +55,7 @@ impl PreparedCapturedNavigationResponse {
                 &self.body_progress_source,
             ));
         }
-        if moli_web_mime::response_headers_indicate_raw_document(&head.headers) {
+        if moli_web_mime::response_headers_indicate_navigation_download(&head.headers) {
             complete_auxiliary_download_response(&self.load_inputs, head.clone());
             let body = body
                 .process_in_worker(|body| body.materialize_bytes())
@@ -241,7 +241,7 @@ impl CdpConnection {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let (head, _) = resource.fetch_result.response();
         let page_reservation =
-            (!moli_web_mime::response_headers_indicate_raw_document(&head.headers)
+            (!moli_web_mime::response_headers_indicate_navigation_download(&head.headers)
                 && !response_status_has_no_content(head.status))
             .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {

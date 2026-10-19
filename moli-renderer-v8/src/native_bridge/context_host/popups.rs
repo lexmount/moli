@@ -5018,7 +5018,7 @@ impl PageScriptHost {
         let previous_message_source = self.enter_window_message_source_scope(
             super::PendingWindowMessageEndpoint::LightweightPopup(popup_id),
         );
-        let completion = crate::script_execution::execute_compiled_script(scope, script);
+        let completion = crate::script_execution::execute_compiled_script(scope, script).ok();
         self.restore_window_message_source_scope(previous_message_source);
         restore_active_lightweight_popup_scope(scope, previous_popup);
         let Ok(completion) = completion else {
@@ -6341,7 +6341,8 @@ fn popup_document_response_should_ignore_navigation(
     status: u16,
     headers: &[(String, Vec<u8>)],
 ) -> bool {
-    matches!(status, 204 | 205) || moli_web_mime::response_headers_indicate_raw_document(headers)
+    matches!(status, 204 | 205)
+        || moli_web_mime::response_headers_indicate_navigation_download(headers)
 }
 
 fn lightweight_popup_event<'s>(

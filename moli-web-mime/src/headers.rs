@@ -99,6 +99,15 @@ pub fn response_headers_indicate_raw_document(headers: &[(String, Vec<u8>)]) -> 
         || response_headers_indicate_binary_document(headers)
 }
 
+/// A browser navigation can consume inline image bytes as an image document.
+/// Raw fetches still deliver the original bytes for these responses.
+pub fn response_headers_indicate_navigation_download(headers: &[(String, Vec<u8>)]) -> bool {
+    response_headers_indicate_attachment_download(headers)
+        || response_document_content_type(headers).is_some_and(|mime| {
+            is_binary_document_mime_type(&mime) && !crate::is_image_mime_essence(&mime)
+        })
+}
+
 pub fn response_document_content_type(headers: &[(String, Vec<u8>)]) -> Option<String> {
     extract_response_mime_essence(headers)
 }

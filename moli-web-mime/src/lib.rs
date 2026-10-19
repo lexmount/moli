@@ -31,7 +31,8 @@ pub use headers::{
     effective_response_mime_essence, effective_response_mime_type, extract_response_mime_essence,
     extract_response_mime_type, response_content_type, response_document_content_type,
     response_header_value, response_header_values, response_headers_indicate_attachment_download,
-    response_headers_indicate_binary_document, response_headers_indicate_raw_document,
+    response_headers_indicate_binary_document, response_headers_indicate_navigation_download,
+    response_headers_indicate_raw_document,
 };
 pub use media::{
     MediaMimeSupport, MediaSourceTracks, is_media_source_type_supported, media_mime_support,

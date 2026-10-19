@@ -1278,7 +1278,7 @@ impl BackgroundNavigationLoadJob {
             let response = navigation_response.resource.fetch_result.response();
             let defer_early_result_for_http_error_body =
                 response_status_may_use_http_error_page(response.status);
-            if !moli_web_mime::response_headers_indicate_raw_document(&response.headers)
+            if !moli_web_mime::response_headers_indicate_navigation_download(&response.headers)
                 && !response_status_has_no_content(response.status)
                 && !defer_early_result_for_http_error_body
                 && let Some(early_result) = early_result.take()
@@ -1553,7 +1553,7 @@ async fn load_data_url_navigation_with_engine_async(
                 requested_url,
                 response,
             } = source?;
-            if moli_web_mime::response_headers_indicate_raw_document(&response.headers)
+            if moli_web_mime::response_headers_indicate_navigation_download(&response.headers)
                 && !is_data_image_document(&requested_url, &response.headers)
             {
                 complete_auxiliary_download_response(load_inputs, response.head());
@@ -1669,7 +1669,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     .with_network_metadata(network_metadata.clone())
     .with_network_observation_journal(network_observation_journal.clone());
 
-    if moli_web_mime::response_headers_indicate_raw_document(&response_headers) {
+    if moli_web_mime::response_headers_indicate_navigation_download(&response_headers) {
         let mut head = response.head();
         head.status = response_status;
         head.headers = response_headers;

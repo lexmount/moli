@@ -139,7 +139,7 @@ async fn load_followed_location_navigation(
         if matches!(response.status, 204 | 205) {
             return Ok(LoadedFollowedLocationNavigation::NoDocument);
         }
-        if moli_web_mime::response_headers_indicate_raw_document(&response.headers) {
+        if moli_web_mime::response_headers_indicate_navigation_download(&response.headers) {
             let (head, body) = response.into_body();
             let body = body
                 .try_into_materialized_bytes()
@@ -225,7 +225,7 @@ async fn load_followed_location_navigation(
         response.finish().await?;
         return Ok(LoadedFollowedLocationNavigation::NoDocument);
     }
-    if moli_web_mime::response_headers_indicate_raw_document(&response.headers) {
+    if moli_web_mime::response_headers_indicate_navigation_download(&response.headers) {
         let response = resource.fetch_result.into_response();
         let final_url = response.final_url.as_str().to_owned();
         let status = response.status;
