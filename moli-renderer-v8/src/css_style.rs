@@ -1,4 +1,5 @@
 use crate::webidl;
+use cssparser::Parser;
 use moli_css_parse::{CssFontFace, parse_font_faces};
 
 pub(crate) use moli_css_parse::{
@@ -12,6 +13,14 @@ pub(crate) use moli_dom::native::inline_style::{
     serialize_css_style_entries, system_color_rgb, top_level_comma_separated_component_sources,
     top_level_comma_separated_component_values,
 };
+
+pub(crate) fn parse_css_style_wide_keyword(value: &str) -> Option<&'static str> {
+    let input = value;
+    let mut parser = Parser::new(input);
+    let keyword = style::properties::CSSWideKeyword::parse(&mut parser).ok()?;
+    parser.expect_exhausted().ok()?;
+    Some(keyword.to_str())
+}
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CSSStyleDeclaration.item")]
