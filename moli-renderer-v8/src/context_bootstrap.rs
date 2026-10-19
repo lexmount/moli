@@ -252,7 +252,7 @@ pub(crate) use history_mutation::update_history_for_document_open;
 #[cfg(feature = "molio")]
 pub(crate) use location_navigation::navigate_top_level_from_browser;
 pub(crate) use location_navigation::{
-    HyperlinkNavigationOptions, LocationNavigationKind, blocks_ancestor_location_navigation,
+    HyperlinkNavigationOptions, LocationNavigationKind,
     dispatch_top_level_navigation_event_with_source_element,
     history_entry_seed_for_cross_document_location, history_entry_seed_for_location_kind,
     is_native_location, navigate_borrowed_location, navigate_child_meta_refresh,
