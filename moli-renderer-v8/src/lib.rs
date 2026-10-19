@@ -92,6 +92,7 @@ mod modulepreload;
 mod mutation_coordinator;
 pub(crate) mod native_bridge;
 mod native_value_slot;
+mod navigation_document;
 pub mod network;
 mod network_host;
 mod observable;

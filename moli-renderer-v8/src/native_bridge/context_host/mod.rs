@@ -107,6 +107,7 @@ mod host_loads;
 mod html_serialization;
 mod image_decodes;
 pub(in crate::native_bridge) use image_decodes::reject_image_decode;
+mod image_documents;
 mod image_loads;
 mod image_resources;
 mod script_preparation_errors;
