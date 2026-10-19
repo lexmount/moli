@@ -172,3 +172,36 @@ fn rtc_session_description_preserves_subclasses_and_cross_realm_behavior() {
     "#).expect("RTCSessionDescription should use NewTarget prototypes and the toJSON method's realm");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn rtc_session_description_snapshot_supports_borrowed_receivers() {
+    let mut vm = new_storage_test_vm("https://session-description-native-proxy.test/");
+    vm.eval("globalThis.snapshotDescription = new RTCSessionDescription({type: 'offer', sdp: 'sdp\\ud800\\0\\udc00'})").unwrap();
+    let result = vm
+        .eval(
+            r#"
+      (() => {
+        const prototype = RTCSessionDescription.prototype;
+        const sdp = Object.getOwnPropertyDescriptor(prototype, 'sdp').get.call(snapshotDescription);
+        const json = prototype.toJSON.call(snapshotDescription);
+        if (sdp !== 'sdp\ud800\0\udc00' || json.sdp !== sdp || json.type !== 'offer' ||
+            Object.keys(json).join(',') !== 'type,sdp') return false;
+        json.sdp = 'changed';
+        let traps = 0;
+        const proxy = new Proxy(snapshotDescription, {
+          get() { traps++; throw 42; }, getPrototypeOf() { traps++; throw 42; }
+        });
+        const revoked = Proxy.revocable(snapshotDescription, {}); revoked.revoke();
+        for (const receiver of [proxy, revoked.proxy, Object.create(snapshotDescription)]) {
+          try { prototype.toJSON.call(receiver); return false; }
+          catch (error) { if (!(error instanceof TypeError)) return false; }
+        }
+        return traps === 0 && prototype.toJSON.call(snapshotDescription).sdp === sdp;
+      })()
+    "#,
+        )
+        .expect(
+            "description snapshots follow native identity and remain private from author proxies",
+        );
+    assert_eq!(result, "true");
+}
