@@ -313,7 +313,7 @@ pub use runtime::{
     RendererLifecycleTerminationStamp, RendererMainDocumentCommit, RendererMainDocumentResource,
     RendererMarkdownOptions, RendererMoliDomMemoryDiagnostics, RendererMoliMemoryDiagnostics,
     RendererMoliMemoryScopeDiagnostics, RendererMoliRuntimeMemoryDiagnostics,
-    RendererNavigationHistory, RendererNavigationHistoryRequest, RendererNavigationInitiator, RendererOutputCursor, RendererOutputFence,
+    RendererNavigationHistory, RendererNavigationHistoryRequest, RendererNavigationInitiator, RendererNavigationPolicy, RendererOutputCursor, RendererOutputFence,
     RendererOutputFenceLeaseId, RendererOutputItem, RendererOutputPublication,
     RendererOutputRecord, RendererOutputResidenceIdentity, RendererOutputStreamCloseReason,
     RendererOutputStreamControl, RendererOutputStreamEpoch, RendererOutputStreamIdentity,
