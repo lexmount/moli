@@ -16,6 +16,11 @@ impl ChildFrameDocumentNetworkSnapshot {
             .into_iter()
             .map(|value| string_charge(value))
             .sum::<usize>()
+            .saturating_add(
+                self.resource_timing_response
+                    .as_ref()
+                    .map_or(0, |timing| std::mem::size_of_val(timing.as_ref())),
+            )
             .saturating_add(headers_charge(&self.request_headers))
             .saturating_add(headers_charge(&self.response_headers))
             .saturating_add(
