@@ -2514,6 +2514,25 @@ impl DocumentRuntime {
         state.delivered.clone()
     }
 
+    pub(crate) fn initialize_inherited_meta_content_security_policies(
+        &self,
+        document_handle: DomHandle,
+        policies: &[ContentSecurityPolicy],
+    ) {
+        if self.bypass_content_security_policy {
+            return;
+        }
+        // A new Document receives the creator's delivered meta policies once,
+        // before processing its own markup. They retain meta reporting rules.
+        let mut states = self.meta_csp_processing.borrow_mut();
+        let mut delivered = states.entry(document_handle).or_default().delivered.write();
+        debug_assert!(
+            delivered.is_empty(),
+            "new Document already has delivered meta policies"
+        );
+        delivered.extend_from_slice(policies);
+    }
+
     pub(crate) fn reset_meta_content_security_policy_processing_for_document(
         &self,
         document: DomHandle,
