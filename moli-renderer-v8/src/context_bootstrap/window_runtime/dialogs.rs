@@ -298,6 +298,7 @@ pub(crate) fn window_open_callback<'s>(
         } else {
             creator_policy_container.referrer_policy.clone()
         },
+        creator_policy_container.clone(),
         host.document_resource_loader_for_dispatch_scope(host.entered_owner_dispatch_scope(scope))
             .is_some_and(|loader| loader.request_client().has_document_file_access()),
     );
