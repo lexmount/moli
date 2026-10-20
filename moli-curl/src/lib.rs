@@ -10,7 +10,7 @@ mod runtime;
 mod tls;
 pub mod websocket;
 
-pub use dns_adapter::CurlDnsResolution;
+pub use dns_adapter::{CurlDnsResolution, CurlDnsTiming};
 pub use doh::{DnsOverHttps, EchMode};
 pub use host_resolve::{HostResolveConfig, HostResolveOverrides};
 pub use http::{CurlHttpSender, CurlMultiCompletion, CurlMultiJob, CurlOriginKey, CurlSubmitError};
