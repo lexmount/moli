@@ -1272,6 +1272,16 @@ impl RuntimeOwner {
     }
 
     fn finish_active_transfer(&self, mut completion: RuntimeCurlCompletion) {
+        completion
+            .context
+            .response_progress()
+            .record_connection_timing(
+                completion.dns_timing,
+                completion
+                    .easy
+                    .as_ref()
+                    .map(crate::FetchCurlTiming::from_easy),
+            );
         if let Some(easy) = completion.easy.as_mut() {
             if let Some(error) = easy.get_mut().content_decoding_error.take() {
                 completion.result = Err(anyhow!(error));
@@ -1661,7 +1671,8 @@ impl RuntimeOwner {
         };
         network_metadata.negotiated_http_version =
             negotiated_http_version.or(network_metadata.negotiated_http_version);
-        let transfer_metrics = transfer_metrics_from_easy(&easy, &headers);
+        let transfer_metrics =
+            transfer_metrics_from_easy(&easy, &headers, easy.get_ref().curl_timing());
         log_request_completion(
             &job.request.method,
             &job.current_url,
@@ -1947,7 +1958,8 @@ impl RuntimeOwner {
         };
         network_metadata.negotiated_http_version =
             negotiated_http_version.or(network_metadata.negotiated_http_version);
-        let transfer_metrics = transfer_metrics_from_easy(&easy, &headers);
+        let transfer_metrics =
+            transfer_metrics_from_easy(&easy, &headers, easy.get_ref().curl_timing());
         log_request_completion(
             &job.request.method,
             &job.current_url,
@@ -2476,6 +2488,14 @@ enum ActiveTransferContext {
 }
 
 impl ActiveTransferContext {
+    fn response_progress(&self) -> &ResponseProgress {
+        match self {
+            Self::Buffered(context) => &context.job.response_progress,
+            Self::Streaming(context) => &context.job.response_progress,
+            Self::StreamingRaw(context) => &context.job.response_progress,
+        }
+    }
+
     fn is_cancelled(&self) -> bool {
         match self {
             Self::Buffered(context) => context.job.cancel_handle.is_cancelled(),
@@ -2568,6 +2588,11 @@ impl FetchTransferHandler {
             bytes::Bytes::new()
         };
         self.upload = Cursor::new(body);
+    }
+
+    fn curl_timing(&self) -> Option<crate::FetchCurlTiming> {
+        self.response_progress()
+            .and_then(ResponseProgress::curl_timing)
     }
 
     fn mark_response_body_received(&mut self) {
@@ -2716,6 +2741,18 @@ impl Handler for FetchTransferHandler {
         match self.upload.seek(offset) {
             Ok(_) => SeekResult::Ok,
             Err(_) => SeekResult::Fail,
+        }
+    }
+
+    fn ssl_ctx(&mut self, context: *mut std::ffi::c_void) -> Result<(), curl::Error> {
+        if let Some(timing) = self.response_progress() {
+            timing.mark_tls_context_started();
+        }
+        // Preserve curl-rust's platform certificate-store initialization.
+        match &mut self.response {
+            FetchResponseCollector::Buffered(collector) => collector.ssl_ctx(context),
+            FetchResponseCollector::Streaming(collector) => collector.ssl_ctx(context),
+            FetchResponseCollector::StreamingRaw(collector) => collector.ssl_ctx(context),
         }
     }
 
@@ -3874,7 +3911,7 @@ fn collect_buffered_response(
     let status_text = collector.status_text().map(str::to_owned);
     let headers = collector.headers().to_vec();
     let body = collector.body().to_vec();
-    let transfer_metrics = transfer_metrics_from_easy(easy, &headers);
+    let transfer_metrics = transfer_metrics_from_easy(easy, &headers, easy.get_ref().curl_timing());
 
     Ok((
         RawResponse::from_head_and_body(
@@ -4045,6 +4082,7 @@ mod tests {
         CurlMultiCompletion {
             transfer_id: CurlTransferId::from_token(1).unwrap(),
             easy: None,
+            dns_timing: None,
             context: ActiveTransferContext::Buffered(Box::new(ActiveBufferedTransferContext {
                 job,
                 request_cookie_report: None,
