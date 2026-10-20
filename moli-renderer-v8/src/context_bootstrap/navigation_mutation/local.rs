@@ -88,13 +88,18 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
         }
         LocationNavigationKind::Reload => {
             if let Some(record) = native::history(scope, history) {
+                let source_was_initial =
+                    super::super::navigation_window::navigation_source_document(scope, owner)
+                        == moli_page_types::NavigationSourceDocument::InitialEmpty;
                 let mut history = record.borrow_mut();
                 let activation =
                     history
                         .current_entry()
                         .map(|entry| moli_history::NavigationActivation {
                             entry: entry.clone(),
-                            from: Some(entry.clone()),
+                            source_was_initial,
+                            from: (!source_was_initial && entry.borrow().document_origin != "null")
+                                .then(|| entry.clone()),
                             navigation_type: Some("reload".to_owned()),
                         });
                 history.set_activation(activation);

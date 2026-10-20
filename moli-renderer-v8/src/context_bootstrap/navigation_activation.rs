@@ -60,19 +60,17 @@ pub(super) fn set_history_activation(
     seed: Option<&NavigationActivationSeed>,
 ) {
     let activation = seed.map(|seed| {
-        let origin = seed
-            .entry
-            .inherited_origin
-            .as_deref()
-            .unwrap_or(&seed.entry.url);
+        let source_was_initial =
+            seed.source_document == moli_page_types::NavigationSourceDocument::InitialEmpty;
         let from = seed.from.as_ref().filter(|from| {
-            from.url == "about:blank"
-                || moli_url::parsed_same_origin(
-                    from.inherited_origin.as_deref().unwrap_or(&from.url),
-                    origin,
-                )
+            !source_was_initial
+                && from.document_origin != "null"
+                && history
+                    .current_entry()
+                    .is_some_and(|entry| entry.borrow().document_origin == from.document_origin)
         });
         NavigationActivation {
+            source_was_initial,
             entry: activation_entry(history, &seed.entry),
             from: from.map(|snapshot| activation_entry(history, snapshot)),
             navigation_type: seed.navigation_type.clone(),
@@ -309,7 +307,13 @@ pub(super) fn navigation_activation_value<'s>(
         .and_then(|value| v8_string(scope, value))
         .map(v8::Local::<v8::Value>::from)
         .unwrap_or_else(|| v8::null(scope).into());
-    let value = new_navigation_activation(scope, entry, from, navigation_type);
+    let value = new_navigation_activation(
+        scope,
+        entry,
+        from,
+        navigation_type,
+        activation.source_was_initial,
+    );
     let revision = v8::BigInt::new_from_u64(scope, revision);
     set_private_value(scope, value, ACTIVATION_REVISION_SLOT, revision.into());
     set_private_value(scope, navigation, NAVIGATION_ACTIVATION_SLOT, value.into());

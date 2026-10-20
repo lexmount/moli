@@ -4,6 +4,7 @@ use crate::{HistoryEntryRef, ScrollRestoration, SerializedScriptValue};
 /// history prune, even if script has never observed the activation.
 #[derive(Clone, Debug)]
 pub struct NavigationActivation {
+    pub source_was_initial: bool,
     pub entry: HistoryEntryRef,
     pub from: Option<HistoryEntryRef>,
     pub navigation_type: Option<String>,
