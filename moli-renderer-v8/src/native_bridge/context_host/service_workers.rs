@@ -1474,6 +1474,14 @@ impl PageScriptHost {
         &mut self,
         handle: crate::document_runtime::DomHandle,
     ) -> Option<ServiceWorkerClientId> {
+        if self
+            .frame_owner_store
+            .current_child_document_creation_kind(handle)
+            == Some(crate::frame_owner_model::DocumentCreationKind::Error)
+        {
+            self.unregister_service_worker_child_client(handle);
+            return None;
+        }
         let document_url = self.child_browsing_context_current_url(handle)?;
         let storage_key = self
             .storage_context_for_child_browsing_context(handle)
