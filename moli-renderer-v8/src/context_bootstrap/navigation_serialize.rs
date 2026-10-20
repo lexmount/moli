@@ -24,6 +24,9 @@ pub(crate) fn capture_navigation_entry_seed_for_holder<'s>(
             serialize_entry_record(&entry.borrow(), &entries)
         };
         NavigationActivationSeed {
+            source_document: moli_page_types::NavigationSourceDocument::from_initial_empty(
+                activation.source_was_initial,
+            ),
             entry: snapshot(&activation.entry),
             from: activation.from.as_ref().map(snapshot),
             navigation_type: activation.navigation_type.clone(),
