@@ -72,13 +72,8 @@ pub(super) fn set_history_activation(
                     origin,
                 )
         });
-        let entry = if from.is_none() && seed.navigation_type.as_deref() == Some("replace") {
-            history.current_entry().cloned()
-        } else {
-            None
-        };
         NavigationActivation {
-            entry: entry.unwrap_or_else(|| activation_entry(history, &seed.entry)),
+            entry: activation_entry(history, &seed.entry),
             from: from.map(|snapshot| activation_entry(history, snapshot)),
             navigation_type: seed.navigation_type.clone(),
         }
