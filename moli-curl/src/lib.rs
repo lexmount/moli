@@ -9,7 +9,7 @@ mod runtime;
 mod tls;
 pub mod websocket;
 
-pub use dns_adapter::CurlDnsResolution;
+pub use dns_adapter::{CurlDnsResolution, CurlDnsTiming};
 pub use host_resolve::{
     HostResolveConfig, HostResolveOverrides, validate_http_host_resolve_entries,
 };
