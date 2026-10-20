@@ -187,6 +187,27 @@ fn resource_timing_content_type(headers: &[(String, Vec<u8>)]) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ResourceConnectionTiming {
+    domain_lookup_start: f64,
+    domain_lookup_end: f64,
+    connect_start: f64,
+    connect_end: f64,
+    secure_connection_start: Option<f64>,
+}
+
+impl ResourceConnectionTiming {
+    fn at(start: f64, secure: bool) -> Self {
+        Self {
+            domain_lookup_start: start,
+            domain_lookup_end: start,
+            connect_start: start,
+            connect_end: start,
+            secure_connection_start: secure.then_some(start),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ResourcePerformanceEntry {
     preload_state: moli_fetch::ResponsePreloadState,
@@ -194,6 +215,10 @@ pub(crate) struct ResourcePerformanceEntry {
     initiator_type: String,
     initiator_url: String,
     start_monotonic_millis: Option<f64>,
+    fetch_start_monotonic_millis: Option<f64>,
+    redirect_start_monotonic_millis: Option<f64>,
+    redirect_end_monotonic_millis: Option<f64>,
+    connection_timing: Option<ResourceConnectionTiming>,
     end_monotonic_millis: Option<f64>,
     response_start_monotonic_millis: Option<f64>,
     request_start_monotonic_millis: Option<f64>,
@@ -330,6 +355,10 @@ impl ResourcePerformanceEntry {
             initiator_type: initiator_type.to_owned(),
             initiator_url: String::new(),
             start_monotonic_millis,
+            fetch_start_monotonic_millis: None,
+            redirect_start_monotonic_millis: None,
+            redirect_end_monotonic_millis: None,
+            connection_timing: None,
             end_monotonic_millis: None,
             response_start_monotonic_millis: None,
             request_start_monotonic_millis: None,
@@ -420,6 +449,10 @@ impl ResourcePerformanceEntry {
             initiator_type: initiator_type.to_owned(),
             initiator_url: String::new(),
             start_monotonic_millis,
+            fetch_start_monotonic_millis: None,
+            redirect_start_monotonic_millis: None,
+            redirect_end_monotonic_millis: None,
+            connection_timing: None,
             end_monotonic_millis: None,
             response_start_monotonic_millis: None,
             request_start_monotonic_millis: None,
@@ -517,11 +550,33 @@ fn append_resource_performance_entry<'s>(
         &entry.content_encoding,
     );
     if let Some(end_time) = end_time {
+        let fetch_start = entry.fetch_start_monotonic_millis.map_or(start_time, |start| {
+            clock.relative_millis(start).clamp(start_time, end_time)
+        });
+        for (slot, value) in [
+            (
+                PERFORMANCE_RESOURCE_REDIRECT_START_SLOT,
+                entry.redirect_start_monotonic_millis,
+            ),
+            (
+                PERFORMANCE_RESOURCE_REDIRECT_END_SLOT,
+                entry.redirect_end_monotonic_millis,
+            ),
+        ] {
+            if let Some(value) = value {
+                set_performance_entry_slot_number(
+                    scope,
+                    resource,
+                    slot,
+                    clock.relative_millis(value).clamp(start_time, fetch_start),
+                );
+            }
+        }
         set_performance_entry_slot_number(
             scope,
             resource,
             PERFORMANCE_RESOURCE_FETCH_START_SLOT,
-            start_time,
+            fetch_start,
         );
         set_performance_entry_slot_number(
             scope,
@@ -530,8 +585,9 @@ fn append_resource_performance_entry<'s>(
             end_time,
         );
         if let Some(response_start) = entry.response_start_monotonic_millis {
-            let response_start = clock.relative_millis(response_start)
-                .clamp(start_time, end_time);
+            let response_start = clock
+                .relative_millis(response_start)
+                .clamp(fetch_start, end_time);
             set_performance_entry_slot_number(
                 scope,
                 resource,
@@ -540,6 +596,32 @@ fn append_resource_performance_entry<'s>(
             );
         }
         for (slot, value) in [
+            (
+                PERFORMANCE_RESOURCE_DOMAIN_LOOKUP_START_SLOT,
+                entry
+                    .connection_timing
+                    .map(|timing| timing.domain_lookup_start),
+            ),
+            (
+                PERFORMANCE_RESOURCE_DOMAIN_LOOKUP_END_SLOT,
+                entry
+                    .connection_timing
+                    .map(|timing| timing.domain_lookup_end),
+            ),
+            (
+                PERFORMANCE_RESOURCE_CONNECT_START_SLOT,
+                entry.connection_timing.map(|timing| timing.connect_start),
+            ),
+            (
+                PERFORMANCE_RESOURCE_CONNECT_END_SLOT,
+                entry.connection_timing.map(|timing| timing.connect_end),
+            ),
+            (
+                PERFORMANCE_RESOURCE_SECURE_CONNECTION_START_SLOT,
+                entry
+                    .connection_timing
+                    .and_then(|timing| timing.secure_connection_start),
+            ),
             (
                 PERFORMANCE_RESOURCE_REQUEST_START_SLOT,
                 entry.request_start_monotonic_millis,
@@ -558,8 +640,7 @@ fn append_resource_performance_entry<'s>(
                     scope,
                     resource,
                     slot,
-                    clock.relative_millis(value)
-                        .clamp(start_time, end_time),
+                    clock.relative_millis(value).clamp(fetch_start, end_time),
                 );
             }
         }

@@ -1,5 +1,6 @@
 //! Shared libcurl multi scheduler for Moli network requests.
 
+mod connection_timing;
 mod dns_adapter;
 mod doh;
 mod host_resolve;
@@ -10,6 +11,7 @@ mod runtime;
 mod tls;
 pub mod websocket;
 
+pub use connection_timing::CurlConnectionTiming;
 pub use dns_adapter::{CurlDnsResolution, CurlDnsTiming};
 pub use doh::{DnsOverHttps, EchMode};
 pub use host_resolve::{HostResolveConfig, HostResolveOverrides};
