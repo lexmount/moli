@@ -29,6 +29,7 @@ use url::Url;
 
 mod classic_scripts;
 mod discovery;
+mod local_history;
 mod lookup;
 mod module_scripts;
 mod nested_history;
@@ -83,8 +84,7 @@ pub(super) struct ChildBrowsingContextEntry {
     navigation_entry_seed: NavigationHistoryEntrySeed,
     committed_navigation_entry_seed: NavigationHistoryEntrySeed,
     cached_snapshot: Option<ChildBrowsingContextSnapshot>,
-    srcdoc_history:
-        HashMap<NavigationHistoryDocumentId, Arc<srcdoc_history::SrcdocHistoryResource>>,
+    local_history: HashMap<NavigationHistoryDocumentId, Arc<local_history::LocalHistoryResource>>,
     document_policy_container: ChildDocumentPolicyContainer,
     // Captured at Document commit; changing sandbox or document.domain must
     // not grant a descendant permission to navigate the top without activation.
@@ -624,7 +624,7 @@ impl ChildBrowsingContextEntry {
 
     pub(super) fn commit_current_navigation_entry_seed(&mut self) {
         self.committed_navigation_entry_seed = self.navigation_entry_seed.clone();
-        self.prune_srcdoc_history();
+        self.prune_local_history();
     }
 
     pub(super) fn restore_navigation_entry_seed_from_committed(&mut self) {
@@ -737,7 +737,7 @@ impl ChildBrowsingContextEntry {
         }
         if same_document_update {
             self.committed_navigation_entry_seed = entry_seed;
-            self.prune_srcdoc_history();
+            self.prune_local_history();
             if !self.pending_attribute_bootstrap_commit() {
                 self.pending_live_navigation_reflects_window_state = false;
             }
