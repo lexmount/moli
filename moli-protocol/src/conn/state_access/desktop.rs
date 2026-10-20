@@ -147,6 +147,7 @@ impl ProtocolWorkflowState<'_> {
                 security_origin: host.document.security.security_origin().to_owned(),
                 secure_context_type: host.document.security.secure_context_type().to_owned(),
                 document_referrer: None,
+                navigation_policy: None,
                 timestamp: monotonic_timestamp_seconds(),
                 session_history_position: None,
                 browsing_context_group: None,

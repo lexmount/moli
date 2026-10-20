@@ -2092,8 +2092,17 @@ impl ScriptVmPageRealmBootstrap {
             .unwrap_or_else(|| document_url.clone());
         let initial_policy = initial_environment
             .as_ref()
-            .map(|environment| &environment.policy_container)
-            .unwrap_or(document_policy);
+            .map(|environment| environment.policy_container.clone())
+            .unwrap_or_else(|| {
+                crate::document_runtime::DocumentPolicyContainer::for_navigation_response(
+                    &[],
+                    &document_url,
+                    None,
+                    main_document_commit
+                        .as_ref()
+                        .and_then(|commit| commit.navigation_policy.as_ref()),
+                )
+            });
         let initial_origin = initial_policy.sandbox.document_origin(
             &document_url,
             initial_environment
@@ -2137,17 +2146,10 @@ impl ScriptVmPageRealmBootstrap {
             main_parser_continuation_sender,
         ));
         document_runtime.set_author_styles_disabled(author_styles_disabled);
-        document_runtime
-            .set_bypass_content_security_policy(document_settings.bypass_content_security_policy);
-        if initial_environment.is_some() {
-            // Every initial Document, including a synchronously staged related
-            // Page, installs its inherited meta policies before entering JS.
-            document_runtime.initialize_inherited_meta_content_security_policies(
-                document_handle,
-                &initial_policy.inherited_meta_content_security_policies,
-            );
-        }
-        document_runtime.set_initial_document_policy_container(initial_policy);
+        document_runtime.initialize_new_document_policy(
+            initial_policy,
+            document_settings.bypass_content_security_policy,
+        );
         let (page_context_cancel_tx, page_context_cancel_rx) =
             renderer_page_context_cancel_channel();
 
