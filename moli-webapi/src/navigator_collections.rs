@@ -1,9 +1,12 @@
-//! Native PDF plugin and MIME collections.
+//! Per-Window PDF plugin objects and their Web IDL legacy collections.
+//! Native lists, not public JavaScript properties, own the object graph.
+
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_object, v8_string, v8str};
-use moli_webapi_declare::web_api_object_target;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_v8_util::{get_private_object, get_private_value, v8_string, v8str};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
 use moli_webidl as webidl;
+
+mod legacy;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "NavigatorPluginCollection.item")]
@@ -26,51 +29,37 @@ const PDF_PLUGIN_NAMES: &[&str] = &[
     "Microsoft Edge PDF Viewer",
     "WebKit built-in PDF",
 ];
-
-const PDF_MIME_TYPES: &[(&str, &str, &str)] = &[
-    ("application/pdf", "pdf", "Portable Document Format"),
-    ("text/pdf", "pdf", "Portable Document Format"),
-];
-
+const PDF_MIME_TYPES: &[&str] = &["application/pdf", "text/pdf"];
+const PDF_DESCRIPTION: &str = "Portable Document Format";
 const COLLECTION_VALUES_SLOT: &str = "__moliNavigatorCollectionValues";
 const COLLECTION_NAMES_SLOT: &str = "__moliNavigatorCollectionNames";
+const PLUGIN_NAME_SLOT: &str = "__moliPluginName";
+const MIME_TYPE_SLOT: &str = "__moliMimeType";
+const MIME_ENABLED_PLUGIN_SLOT: &str = "__moliMimeEnabledPlugin";
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::MimeType)]
-struct MimeTypeObjectDeclaration<'scope> {
-    #[webapi(data_property)]
-    r#type: v8::Local<'scope, v8::String>,
-
-    #[webapi(data_property)]
-    suffixes: v8::Local<'scope, v8::String>,
-
-    #[webapi(data_property)]
-    description: v8::Local<'scope, v8::String>,
-
-    #[webapi(data_property)]
-    enabled_plugin: v8::Local<'scope, v8::Value>,
+#[webapi(interface = web_api_interfaces::MimeType, require_prototype)]
+struct MimeTypeObjectDeclaration<'s> {
+    #[webapi(slot = MIME_TYPE_SLOT)]
+    r#type: v8::Local<'s, v8::String>,
+    #[webapi(slot = MIME_ENABLED_PLUGIN_SLOT)]
+    enabled_plugin: v8::Local<'s, v8::Object>,
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::MimeTypeArray)]
-struct MimeTypeArrayObjectDeclaration {}
+#[webapi(interface = web_api_interfaces::Plugin, require_prototype)]
+struct PluginObjectDeclaration<'s> {
+    #[webapi(slot = PLUGIN_NAME_SLOT)]
+    name: v8::Local<'s, v8::String>,
+}
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::PluginArray)]
+#[webapi(interface = web_api_interfaces::PluginArray, require_prototype)]
 struct PluginArrayObjectDeclaration {}
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::Plugin)]
-struct PluginObjectDeclaration<'scope> {
-    #[webapi(data_property)]
-    name: v8::Local<'scope, v8::String>,
-
-    #[webapi(data_property)]
-    filename: v8::Local<'scope, v8::String>,
-
-    #[webapi(data_property)]
-    description: v8::Local<'scope, v8::String>,
-}
+#[webapi(interface = web_api_interfaces::MimeTypeArray, require_prototype)]
+struct MimeTypeArrayObjectDeclaration {}
 
 #[derive(WebApiObject)]
 #[webapi(fragment)]
@@ -79,6 +68,19 @@ struct CollectionState<'s> {
     values: v8::Local<'s, v8::Array>,
     #[webapi(slot = COLLECTION_NAMES_SLOT)]
     names: v8::Local<'s, v8::Array>,
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::MimeType, enumerable)]
+struct MimeTypePrototypeDeclaration {
+    #[webapi(accessor_property, getter = stored_attribute_getter, data = v8str(scope, MIME_TYPE_SLOT))]
+    r#type: (),
+    #[webapi(accessor_property, getter = constant_attribute_getter, data = v8str(scope, "pdf"))]
+    suffixes: (),
+    #[webapi(accessor_property, getter = constant_attribute_getter, data = v8str(scope, PDF_DESCRIPTION))]
+    description: (),
+    #[webapi(accessor_property, getter = stored_attribute_getter, data = v8str(scope, MIME_ENABLED_PLUGIN_SLOT))]
+    enabled_plugin: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -125,6 +127,12 @@ struct PluginArrayPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Plugin, enumerable)]
 struct PluginPrototypeDeclaration {
+    #[webapi(accessor_property, getter = stored_attribute_getter, data = v8str(scope, PLUGIN_NAME_SLOT))]
+    name: (),
+    #[webapi(accessor_property, getter = constant_attribute_getter, data = v8str(scope, "internal-pdf-viewer"))]
+    filename: (),
+    #[webapi(accessor_property, getter = constant_attribute_getter, data = v8str(scope, PDF_DESCRIPTION))]
+    description: (),
     #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
 
@@ -155,6 +163,7 @@ pub fn install_navigator_collection_template_bindings<'s>(
             PluginArrayPrototypeDeclaration::initialize_prototype_template(scope, prototype)
         }
         "Plugin" => PluginPrototypeDeclaration::initialize_prototype_template(scope, prototype),
+        "MimeType" => MimeTypePrototypeDeclaration::initialize_prototype_template(scope, prototype),
         _ => {}
     }
 }
@@ -164,6 +173,24 @@ fn target<'s>(
     receiver: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
     web_api_object_target(scope, receiver).expect("validated native plugin receiver")
+}
+
+fn stored_attribute_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let object = target(scope, args.this());
+    let slot = args.data().to_rust_string_lossy(scope);
+    rv.set(get_private_value(scope, object, &slot).expect("plugin attribute has native state"));
+}
+
+fn constant_attribute_getter<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(args.data());
 }
 
 fn values<'s>(
@@ -253,152 +280,71 @@ fn plugin_array_refresh_callback<'s>(
 ) {
 }
 
-fn build_mime_type<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    type_name: &str,
-    suffixes: &str,
-    description: &str,
-    enabled_plugin: Option<v8::Local<'s, v8::Object>>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let enabled_plugin_value = enabled_plugin
-        .map(Into::into)
-        .unwrap_or_else(|| v8::null(scope).into());
-    MimeTypeObjectDeclaration::new(
-        v8_string(scope, type_name)?,
-        v8_string(scope, suffixes)?,
-        v8_string(scope, description)?,
-        enabled_plugin_value,
-    )
-    .bind(scope)
-    .ok()
+#[derive(WebApiObject)]
+#[webapi(fragment, data_properties, enumerable)]
+pub struct NavigatorPluginCollections<'s> {
+    pub mime_types: v8::Local<'s, v8::Object>,
+    pub plugins: v8::Local<'s, v8::Object>,
 }
 
-fn build_plugin<'s>(
+fn name_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let plugin = PluginObjectDeclaration::new(
-        v8_string(scope, name)?,
-        v8_string(scope, "internal-pdf-viewer")?,
-        v8_string(scope, "Portable Document Format")?,
-    )
-    .bind(scope)
-    .ok()?;
-
-    let mut mime_types = Vec::with_capacity(PDF_MIME_TYPES.len());
-    for (type_name, suffixes, description) in PDF_MIME_TYPES {
-        let mime_type = build_mime_type(scope, type_name, suffixes, description, Some(plugin))?;
-        mime_types.push((*type_name, mime_type));
-    }
-    define_collection_indices(scope, plugin, &mime_types)?;
-    for (type_name, mime_type) in mime_types {
-        plugin
-            .define_own_property(
-                scope,
-                v8str(scope, type_name).into(),
-                mime_type.into(),
-                v8::PropertyAttribute::DONT_ENUM,
-            )?
-            .then_some(())?;
-    }
-
-    Some(plugin)
-}
-
-fn build_mime_type_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    enabled_plugin: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let array = MimeTypeArrayObjectDeclaration::new().bind(scope).ok()?;
-    let mut mime_types = Vec::with_capacity(PDF_MIME_TYPES.len());
-    for (type_name, suffixes, description) in PDF_MIME_TYPES {
-        let mime_type = build_mime_type(
-            scope,
-            type_name,
-            suffixes,
-            description,
-            Some(enabled_plugin),
-        )?;
-        mime_types.push((*type_name, mime_type));
-    }
-    define_collection_indices(scope, array, &mime_types)?;
-    for (type_name, mime_type) in mime_types {
-        array
-            .define_own_property(
-                scope,
-                v8str(scope, type_name).into(),
-                mime_type.into(),
-                v8::PropertyAttribute::DONT_ENUM,
-            )?
-            .then_some(())?;
-    }
-    Some(array)
-}
-
-fn build_plugin_array<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
-    let array = PluginArrayObjectDeclaration::new().bind(scope).ok()?;
-    let mut plugins = Vec::with_capacity(PDF_PLUGIN_NAMES.len());
-    for name in PDF_PLUGIN_NAMES {
-        let plugin = build_plugin(scope, name)?;
-        plugins.push((*name, plugin));
-    }
-    define_collection_indices(scope, array, &plugins)?;
-    for (name, plugin) in plugins {
-        array
-            .define_own_property(
-                scope,
-                v8str(scope, name).into(),
-                plugin.into(),
-                v8::PropertyAttribute::DONT_ENUM,
-            )?
-            .then_some(())?;
-    }
-    Some(array)
-}
-
-fn define_collection_indices<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    collection: v8::Local<'s, v8::Object>,
-    items: &[(&'static str, v8::Local<'s, v8::Object>)],
-) -> Option<()> {
-    let values = items
+    names: &[&'static str],
+) -> v8::Local<'s, v8::Array> {
+    let names = names
         .iter()
-        .map(|(_, value)| (*value).into())
+        .map(|name| v8str(scope, name).into())
         .collect::<Vec<_>>();
-    let names = items
-        .iter()
-        .map(|(name, _)| v8str(scope, name).into())
-        .collect::<Vec<_>>();
-    CollectionState::new(
-        v8::Array::new_with_elements(scope, &values),
-        v8::Array::new_with_elements(scope, &names),
-    )
-    .initialize(scope, collection)
-    .ok()?;
-    for (index, &(_, item)) in items.iter().enumerate() {
-        let key = v8_string(scope, &index.to_string())?;
-        if collection.create_data_property(scope, key.into(), item.into()) != Some(true) {
-            return None;
-        }
-    }
-    Some(())
-}
-
-pub struct NavigatorPluginCollections<'scope> {
-    pub mime_types: v8::Local<'scope, v8::Object>,
-    pub plugins: v8::Local<'scope, v8::Object>,
+    v8::Array::new_with_elements(scope, &names)
 }
 
 pub fn build_navigator_plugin_collections<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<NavigatorPluginCollections<'s>> {
-    let plugins = build_plugin_array(scope)?;
-    let enabled_plugin = plugins
-        .get_index(scope, 0)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-    let mime_types = build_mime_type_array(scope, enabled_plugin)?;
+    // HTML defines five Plugin objects and two MimeType objects per Window.
+    // Construct the cycle before publishing either SameObject collection.
+    let mut plugins = Vec::with_capacity(PDF_PLUGIN_NAMES.len());
+    for name in PDF_PLUGIN_NAMES {
+        let object = legacy::new_target(scope)?;
+        PluginObjectDeclaration::new(v8str(scope, name))
+            .bind_into(scope, object)
+            .ok()?;
+        plugins.push(legacy::wrap(scope, object)?);
+    }
+    let mut mime_types = Vec::with_capacity(PDF_MIME_TYPES.len());
+    for type_name in PDF_MIME_TYPES {
+        let object = MimeTypeObjectDeclaration::new(v8str(scope, type_name), plugins[0])
+            .bind(scope)
+            .ok()?;
+        mime_types.push(object.into());
+    }
+    let mime_values = v8::Array::new_with_elements(scope, &mime_types);
+    let mime_names = name_array(scope, PDF_MIME_TYPES);
+    let mime_state = CollectionState::new(mime_values, mime_names);
+    for plugin in &plugins {
+        let object = target(scope, *plugin);
+        mime_state.initialize(scope, object).ok()?;
+    }
+    let mime_array = legacy::new_target(scope)?;
+    MimeTypeArrayObjectDeclaration::new()
+        .bind_into(scope, mime_array)
+        .ok()?;
+    mime_state.initialize(scope, mime_array).ok()?;
+    let mime_array = legacy::wrap(scope, mime_array)?;
+
+    let plugin_array = legacy::new_target(scope)?;
+    PluginArrayObjectDeclaration::new()
+        .bind_into(scope, plugin_array)
+        .ok()?;
+    let plugin_values = plugins.into_iter().map(Into::into).collect::<Vec<_>>();
+    let plugin_values = v8::Array::new_with_elements(scope, &plugin_values);
+    let plugin_names = name_array(scope, PDF_PLUGIN_NAMES);
+    CollectionState::new(plugin_values, plugin_names)
+        .initialize(scope, plugin_array)
+        .ok()?;
+    let plugin_array = legacy::wrap(scope, plugin_array)?;
     Some(NavigatorPluginCollections {
-        mime_types,
-        plugins,
+        mime_types: mime_array,
+        plugins: plugin_array,
     })
 }
