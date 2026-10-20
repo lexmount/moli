@@ -4009,11 +4009,11 @@ mod tests {
             "#,
         );
         assert!(runtime.requires_trusted_types_for_script());
-
         let document = runtime.document_handle();
         runtime.open_document();
         assert_eq!(runtime.document_handle(), document);
 
+        assert_eq!(runtime.document_handle(), document);
         assert!(
             runtime.requires_trusted_types_for_script(),
             "opening the same Document must retain its installed policies"
