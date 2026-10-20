@@ -187,7 +187,6 @@ pub(crate) fn invoke_prepared_event_callback<'s>(
         .schedule_dom_debugger_event_listener_pause_for_target(event_type, target);
     invoke_prepared_event_callback_with_receiver(
         scope,
-        host_ptr,
         event_type,
         callback_name,
         callback,
@@ -197,36 +196,21 @@ pub(crate) fn invoke_prepared_event_callback<'s>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn invoke_prepared_event_callback_with_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut PageScriptHost,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     callback_name: &str,
     callback: crate::native_bridge::PreparedEventCallback,
     receiver: v8::Local<'s, v8::Value>,
     current_event: Option<v8::Local<'s, v8::Object>>,
     arguments: &[v8::Local<'s, v8::Value>],
 ) -> Option<v8::Global<v8::Value>> {
-    let relevant_identity = callback.relevant_identity();
+    let callback_host = callback.relevant_host();
     let relevant_context = callback.relevant_context(scope);
-    let callback_host = context_host_ptr_from_context_slot(relevant_context).unwrap_or(host_ptr);
-    let invocation = CallbackInvocation::new(
-        callback.callback(scope),
-        receiver,
-        relevant_context,
-        callback.incumbent_context(scope),
-        callback.is_callable(),
-        "handleEvent",
-        arguments,
-        current_event,
-    )
-    .with_execution_context_currentness(callback_host, relevant_identity);
-    let invocation = if let Some(initiator) = callback.resource_initiator() {
-        invocation.with_resource_initiator(initiator.clone())
-    } else {
-        invocation
-    };
+    let relevant_identity = callback.relevant_identity();
+    let invocation = callback
+        .invocation(scope, receiver, arguments, current_event)
+        .with_execution_context_currentness(callback_host, relevant_identity);
     crate::script_execution::with_callback_scope(scope, |scope| {
         CallbackInvoker::invoke_event_and_then(
             scope,
@@ -240,7 +224,8 @@ fn invoke_prepared_event_callback_with_receiver<'s>(
                 CallbackInvocationOutcome::Threw(report) => {
                     report_event_callback_exception(
                         scope,
-                        host_ptr,
+                        callback_host,
+                        relevant_context,
                         event_type,
                         relevant_identity,
                         None,
@@ -260,7 +245,7 @@ pub(crate) fn invoke_prepared_before_unload_event_handler<'s>(
     host_ptr: *mut PageScriptHost,
     target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     callback_name: &str,
     callback: crate::native_bridge::PreparedEventCallback,
     event: v8::Local<'s, v8::Object>,
@@ -272,82 +257,83 @@ pub(crate) fn invoke_prepared_before_unload_event_handler<'s>(
     };
     let _dom_debugger_pause = unsafe { &*host_ptr }
         .schedule_dom_debugger_event_listener_pause_for_target(event_type, target);
+    let callback_host = callback.relevant_host();
+    let relevant_context = callback.relevant_context(scope);
     let relevant_identity = callback.relevant_identity();
     let arguments = [view.event.into()];
-    let invocation = CallbackInvocation::new(
-        callback.callback(scope),
-        view.receiver,
-        callback.relevant_context(scope),
-        callback.incumbent_context(scope),
-        callback.is_callable(),
-        "handleEvent",
-        &arguments,
-        (!invocation_target_in_shadow_tree).then_some(view.event),
-    )
-    .with_execution_context_currentness(host_ptr, relevant_identity);
-    CallbackInvoker::invoke_event_and_then(
-        scope,
-        "event listener",
-        "host event listener threw",
-        crate::exception_reporting::CallbackExceptionLogLevel::Debug,
-        callback_name,
-        invocation,
-        |scope, outcome| match outcome {
-            CallbackInvocationOutcome::Returned(value) => {
-                let value = v8::Local::new(scope, value);
-                if value.is_null_or_undefined() {
-                    return;
-                }
-                let conversion_report = {
-                    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-                    let mut conversion_scope = try_catch.init();
-                    match value.to_string(&conversion_scope) {
-                        Some(value) => {
-                            apply_before_unload_event_handler_return_value(
-                                &mut conversion_scope,
-                                event,
-                                value,
-                            );
-                            None
-                        }
-                        None if conversion_scope.has_caught() => {
-                            let exception = conversion_scope.exception();
-                            let message = conversion_scope.message();
-                            let stack_trace = conversion_scope.stack_trace();
-                            Some(build_event_handler_exception_report(
-                                &mut conversion_scope,
-                                exception,
-                                message,
-                                stack_trace,
-                            ))
-                        }
-                        None => None,
+    let invocation = callback
+        .invocation(
+            scope,
+            view.receiver,
+            &arguments,
+            (!invocation_target_in_shadow_tree).then_some(view.event),
+        )
+        .with_execution_context_currentness(callback_host, relevant_identity);
+    crate::script_execution::with_callback_scope(scope, |scope| {
+        CallbackInvoker::invoke_event_and_then(
+            scope,
+            "event listener",
+            "host event listener threw",
+            crate::exception_reporting::CallbackExceptionLogLevel::Debug,
+            callback_name,
+            invocation,
+            |scope, outcome| match outcome {
+                CallbackInvocationOutcome::Returned(value) => {
+                    let value = v8::Local::new(scope, value);
+                    if value.is_null_or_undefined() {
+                        return;
                     }
-                };
-                if let Some(report) = conversion_report {
+                    let conversion_report = {
+                        let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
+                        let mut conversion_scope = try_catch.init();
+                        match value.to_string(&conversion_scope) {
+                            Some(value) => {
+                                apply_before_unload_event_handler_return_value(
+                                    &mut conversion_scope,
+                                    event,
+                                    value,
+                                );
+                                None
+                            }
+                            None if conversion_scope.has_caught() => {
+                                let exception = conversion_scope.exception();
+                                let message = conversion_scope.message();
+                                let stack_trace = conversion_scope.stack_trace();
+                                Some(build_event_handler_exception_report(
+                                    &mut conversion_scope,
+                                    exception,
+                                    message,
+                                    stack_trace,
+                                ))
+                            }
+                            None => None,
+                        }
+                    };
+                    if let Some(report) = conversion_report {
+                        report_event_callback_exception(
+                            scope,
+                            callback_host,
+                            event_type,
+                            relevant_identity,
+                            None,
+                            &report,
+                        );
+                    }
+                }
+                CallbackInvocationOutcome::Threw(report) => {
                     report_event_callback_exception(
                         scope,
-                        host_ptr,
+                        callback_host,
                         event_type,
                         relevant_identity,
                         None,
                         &report,
                     );
                 }
-            }
-            CallbackInvocationOutcome::Threw(report) => {
-                report_event_callback_exception(
-                    scope,
-                    host_ptr,
-                    event_type,
-                    relevant_identity,
-                    None,
-                    &report,
-                );
-            }
-            CallbackInvocationOutcome::Retired => {}
-        },
-    );
+                CallbackInvocationOutcome::Retired => {}
+            },
+        )
+    });
 }
 
 // All worlds and related Pages on this isolate see the same native moves.
