@@ -39,7 +39,6 @@ impl ScriptVmDefaultWorldBootstrap {
         let bootstrap = ScriptVmPageRealmBootstrap::new_from_dom_host(
             dom_host,
             &env.document_settings,
-            &env.document_policy_container,
             page_task_tx,
             parser_boundary_tx,
             resource_completion_tx,
@@ -54,6 +53,7 @@ impl ScriptVmDefaultWorldBootstrap {
             None,
             env.top_level_storage_key.clone(),
             None,
+            env.document_policy_container.clone(),
             Some(ScriptVmInitialDocumentEnvironment {
                 security_token: None,
                 opaque_origin,

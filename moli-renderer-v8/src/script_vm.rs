@@ -2038,7 +2038,6 @@ impl ScriptVmPageRealmBootstrap {
     fn new_from_dom_host(
         mut dom_host: DomHost,
         document_settings: &moli_page_types::DocumentSettings,
-        document_policy: &crate::document_runtime::DocumentPolicyContainer,
         page_task_tx: RuntimePageTaskSender,
         page_task_parser_boundary_injection_tx: tokio::sync::mpsc::UnboundedSender<PageTask>,
         resource_completion_tx: RendererResourceCompletionSender,
@@ -2059,6 +2058,7 @@ impl ScriptVmPageRealmBootstrap {
         reserved_service_worker_client_id: Option<
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
+        initial_policy: crate::document_runtime::DocumentPolicyContainer,
         initial_environment: Option<ScriptVmInitialDocumentEnvironment>,
         web_storage: &crate::RendererWebStorageHandles,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
@@ -2093,16 +2093,7 @@ impl ScriptVmPageRealmBootstrap {
         let initial_policy = initial_environment
             .as_ref()
             .map(|environment| environment.policy_container.clone())
-            .unwrap_or_else(|| {
-                crate::document_runtime::DocumentPolicyContainer::for_navigation_response(
-                    &[],
-                    &document_url,
-                    None,
-                    main_document_commit
-                        .as_ref()
-                        .and_then(|commit| commit.navigation_policy.as_ref()),
-                )
-            });
+            .unwrap_or(initial_policy);
         let initial_origin = initial_policy.sandbox.document_origin(
             &document_url,
             initial_environment
@@ -2442,7 +2433,6 @@ impl ScriptVmDefaultWorldBootstrap {
         Self::from_dom_host_with_resource_completion_sender_browser_context_runtime_and_document_isolate(
             bootstrap_dom_host,
             &moli_page_types::DocumentSettings::default(),
-            &Default::default(),
             page_task_tx,
             page_task_parser_boundary_injection_tx,
             resource_completion_tx,
@@ -2457,6 +2447,7 @@ impl ScriptVmDefaultWorldBootstrap {
             None,
             None,
             None,
+            Default::default(),
             None,
             &crate::RendererWebStorageHandles::ephemeral(),
             None,
@@ -2466,7 +2457,6 @@ impl ScriptVmDefaultWorldBootstrap {
     pub(super) fn from_dom_host_with_resource_completion_sender_browser_context_runtime_and_document_isolate(
         bootstrap_dom_host: DomHost,
         document_settings: &moli_page_types::DocumentSettings,
-        document_policy: &crate::document_runtime::DocumentPolicyContainer,
         page_task_tx: RuntimePageTaskSender,
         page_task_parser_boundary_injection_tx: tokio::sync::mpsc::UnboundedSender<PageTask>,
         resource_completion_tx: RendererResourceCompletionSender,
@@ -2487,6 +2477,7 @@ impl ScriptVmDefaultWorldBootstrap {
         reserved_service_worker_client_id: Option<
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
+        initial_policy: crate::document_runtime::DocumentPolicyContainer,
         about_document_state: Option<crate::runtime::RendererAboutDocumentState>,
         web_storage: &crate::RendererWebStorageHandles,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
@@ -2523,7 +2514,6 @@ impl ScriptVmDefaultWorldBootstrap {
         let mut bootstrap = ScriptVmPageRealmBootstrap::new_from_dom_host(
             bootstrap_dom_host,
             document_settings,
-            document_policy,
             page_task_tx,
             page_task_parser_boundary_injection_tx,
             resource_completion_tx,
@@ -2538,6 +2528,7 @@ impl ScriptVmDefaultWorldBootstrap {
             main_document_commit,
             top_level_storage_key,
             reserved_service_worker_client_id,
+            initial_policy,
             initial_environment,
             web_storage,
             storage_bucket_store,
