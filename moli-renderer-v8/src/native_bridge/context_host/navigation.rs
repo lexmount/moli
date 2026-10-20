@@ -122,6 +122,7 @@ impl PageScriptHost {
                 context.document_url().clone(),
                 context.request_origin(),
                 None,
+                self.document_policy_container_for_inheritance(dispatch_scope)?,
                 true,
             ),
             initial_document_environment: None,
@@ -353,6 +354,12 @@ impl PageScriptHost {
         source: Option<LocationNavigationSource>,
         about_document_state: Option<crate::runtime::RendererAboutDocumentState>,
     ) {
+        let default_initiator =
+            if browser_navigation_kind == BrowserNavigationRequestKind::Navigate {
+                self.navigation_initiator_for_owner(OwnerDispatchScope::Top)
+            } else {
+                None
+            };
         self.cancel_planned_form_navigation_for_url(OwnerDispatchScope::Top, Some(&url));
         self.clear_pending_top_level_navigation();
         let handoff = self.top_level_navigation_handoff_tx.next_handoff();
@@ -364,7 +371,9 @@ impl PageScriptHost {
                 initiator,
                 initial_document_environment,
             }) => (Some(initiator), initial_document_environment),
-            _ => (None, None),
+            #[cfg(feature = "molio")]
+            Some(LocationNavigationSource::AddressBar) => (None, None),
+            None => (default_initiator, None),
         };
         self.pending_top_level_navigation = Some(PendingTopLevelNavigation::Location(Box::new(
             PendingLocationNavigation {
