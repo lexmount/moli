@@ -2074,6 +2074,7 @@ impl ScriptVmPageRealmBootstrap {
         reserved_service_worker_client_id: Option<
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
+        initial_policy: crate::document_runtime::DocumentPolicyContainer,
         initial_environment: Option<ScriptVmInitialDocumentEnvironment>,
         web_storage: &crate::RendererWebStorageHandles,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
@@ -2111,16 +2112,7 @@ impl ScriptVmPageRealmBootstrap {
         let initial_policy = initial_environment
             .as_ref()
             .map(|environment| environment.policy_container.clone())
-            .unwrap_or_else(|| {
-                crate::document_runtime::DocumentPolicyContainer::for_navigation_response(
-                    &[],
-                    &document_url,
-                    None,
-                    main_document_commit
-                        .as_ref()
-                        .and_then(|commit| commit.navigation_policy.as_ref()),
-                )
-            });
+            .unwrap_or(initial_policy);
         let mut frame_owner_store = FrameOwnerStore::default();
         frame_owner_store.ensure_main_frame(
             document_handle,
@@ -2448,6 +2440,7 @@ impl ScriptVmDefaultWorldBootstrap {
             None,
             None,
             None,
+            Default::default(),
             None,
             &crate::RendererWebStorageHandles::ephemeral(),
         )
@@ -2476,6 +2469,7 @@ impl ScriptVmDefaultWorldBootstrap {
         reserved_service_worker_client_id: Option<
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
+        initial_policy: crate::document_runtime::DocumentPolicyContainer,
         about_document_state: Option<crate::runtime::RendererAboutDocumentState>,
         web_storage: &crate::RendererWebStorageHandles,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
@@ -2525,6 +2519,7 @@ impl ScriptVmDefaultWorldBootstrap {
             main_document_commit,
             top_level_storage_key,
             reserved_service_worker_client_id,
+            initial_policy,
             initial_environment,
             web_storage,
         )?;
