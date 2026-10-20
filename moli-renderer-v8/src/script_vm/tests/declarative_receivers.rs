@@ -410,6 +410,8 @@ fn window_signatures_accept_cross_realm_factories_before_and_after_prototype_cha
         const rect = other.document.createElementNS('http://www.w3.org/2000/svg', 'rect');
         getters(realm, 'SVGAnimatedLength', rect.x, ['baseVal', 'animVal']);
         getters(realm, 'PluginArray', other.navigator.plugins, ['length']);
+        getters(realm, 'Plugin', other.navigator.plugins[0], ['name', 'length']);
+        getters(realm, 'MimeTypeArray', other.navigator.mimeTypes, ['length']);
         getters(realm, 'History', other.history, ['length']);
         const parser = new other.DOMParser();
         const parse = realm.DOMParser.prototype.parseFromString;
