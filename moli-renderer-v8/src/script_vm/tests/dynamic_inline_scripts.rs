@@ -6,6 +6,26 @@ const DYNAMIC_INLINE_ERRORS: &str = include_str!(concat!(
 ));
 
 #[test]
+fn legacy_and_nomodule_scripts_stay_consumed_after_reinsertion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://script-eligibility.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    let result = vm
+        .eval(include_str!(
+            "../../../tests/fixtures/script-preparation-eligibility.js"
+        ))
+        .expect("script preparation state matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "9");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+    );
+}
+
+#[test]
 fn current_script_remains_visible_after_adopted_node_root_lookup() {
     let mut vm = new_parsed_test_vm(
         "https://adopted-node.test/page.html",
