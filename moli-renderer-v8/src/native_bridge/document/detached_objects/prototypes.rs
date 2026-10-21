@@ -58,7 +58,7 @@ impl DetachedPrototype {
             .bind(scope)
             .ok()?;
         crate::native_bridge::document::detached_install::install_detached_node_methods(
-            scope, prototype, self,
+            scope, prototype,
         );
         set_private_value(scope, bridge, slot, prototype.into());
         Some(prototype)
