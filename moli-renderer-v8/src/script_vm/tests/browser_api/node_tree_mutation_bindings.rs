@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn attribute_node_methods_check_receivers_and_attr_arguments_across_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-extended-bindings.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!(
+            "../../../../tests/fixtures/attribute-node-arguments.js"
+        ))
+        .expect("Attr argument matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1068");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap()
+    );
+}
+
+#[test]
 fn failed_child_node_conversion_does_not_adopt_earlier_arguments() {
     let mut vm = new_parsed_test_vm(
         "https://child-node-throwing-tail.test/base.html",

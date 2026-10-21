@@ -1,0 +1,47 @@
+(() => {
+  const rows = [];
+  const check = (name, body) => {
+    traps = 0;
+    try { if (!body()) throw Error('false'); rows.push({name, passed:true}); }
+    catch(error) { rows.push({name, passed:false, error:String(error)}); }
+  };
+  const other = document.querySelector('#child').contentWindow;
+  const realms = [globalThis, other];
+  const element = doc => doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  let traps = 0;
+  const handler = {get() {traps++; throw Error('author get');}, getPrototypeOf() {traps++; throw Error('author prototype');}};
+  for (const [ci, callee] of realms.entries()) for (const [oi, owner] of realms.entries())
+  for (const flavor of ['live', 'html', 'xml']) {
+    const doc = flavor === 'live' ? owner.document : flavor === 'html' ?
+      owner.document.implementation.createHTMLDocument('attributes') : owner.document.implementation.createDocument(null, 'root');
+    const prefix = `${ci}/${oi}/${flavor}`;
+    const root = element(doc);
+    (doc.body || doc.documentElement).appendChild(root);
+    const proto = callee.Element.prototype;
+    const methods = ['getAttributeNode', 'getAttributeNodeNS', 'setAttributeNode', 'setAttributeNodeNS',
+      'removeAttributeNode'];
+    const typeError = body => {try {body(); return false;} catch(error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}};
+    const revoked = Proxy.revocable(root, handler); revoked.revoke();
+    const badReceivers = [null, undefined, {}, Object.create(proto), Object.create(root),
+      new Proxy(root, handler), revoked.proxy, doc, doc.createTextNode('text')];
+    for (const name of methods) for (const [ri, receiver] of badReceivers.entries()) {
+      check(`${prefix}/${name}/receiver/${ri}`, () => {
+        let conversions = 0;
+        const poison = {toString() {conversions++; throw Error('conversion');}};
+        const args = !name.startsWith('get') ? [poison] : [poison, poison];
+        return typeError(() => proto[name].apply(receiver, args)) && conversions === 0 && traps === 0;
+      });
+    }
+    for (const name of methods) check(`${prefix}/${name}/missing`, () => typeError(() => proto[name].call(root)));
+    const attr = doc.createAttribute('data-x');
+    const revokedAttr = Proxy.revocable(attr, handler); revokedAttr.revoke();
+    const badAttrs = [undefined, null, 0, false, '', Symbol(), {}, root, doc.createTextNode(''),
+      Object.create(callee.Attr.prototype), Object.create(attr), new Proxy(attr, handler), revokedAttr.proxy];
+    for (const name of ['setAttributeNode', 'setAttributeNodeNS', 'removeAttributeNode'])
+    for (const [ai, value] of badAttrs.entries()) check(`${prefix}/${name}/argument/${ai}`, () =>
+      typeError(() => proto[name].call(root, value)) && root.attributes.length === 0 && traps === 0);
+    root.remove();
+  }
+  globalThis.__uiEventResults = {complete:true, total:rows.length, passed:rows.filter(row => row.passed).length, rows};
+  return rows.every(row => row.passed);
+})()
