@@ -338,10 +338,6 @@ impl ChildBrowsingContextEntry {
         self.document_policy_container().clone()
     }
 
-    pub(super) fn document_policy_container(&self) -> &ChildDocumentPolicyContainer {
-        &self.document_policy_container
-    }
-
     pub(super) fn document_internal_ancestor_origins(&self) -> Vec<WindowAccessOrigin> {
         self.document_internal_ancestor_origins.clone()
     }

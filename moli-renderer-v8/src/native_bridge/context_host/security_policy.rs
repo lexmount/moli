@@ -572,6 +572,7 @@ impl PageScriptHost {
         self.owner_document_policy_snapshot(owner)?
             .policy_container
             .referrer_policy
+            .clone()
     }
 
     pub(crate) fn document_connect_policy_snapshot_for_owner(
@@ -672,7 +673,7 @@ impl PageScriptHost {
         Some(crate::blob::ObjectUrlPolicySource {
             content_security_policy: self
                 .local_worker_content_security_policy_source_for_owner(owner)?,
-            referrer_policy: snapshot.policy_container.referrer_policy,
+            referrer_policy: snapshot.policy_container.referrer_policy.clone(),
             document_meta_referrer_policy: snapshot
                 .document_handle
                 .and_then(|document| self.dom_host().node(document))

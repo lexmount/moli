@@ -1082,7 +1082,7 @@ impl PageScriptHost {
         // flags reach the popup only when it does not escape the sandbox.
         initial_policy_container.sandbox =
             DocumentSandboxPolicy::from_response_content_security_policies(
-                &initial_policy_container.document_content_security_policies,
+                &initial_policy_container.response_content_security_policies,
             );
         inherit_lightweight_popup_opener_sandbox(
             &mut initial_policy_container.sandbox,
@@ -1347,7 +1347,7 @@ impl PageScriptHost {
             DocumentSandboxPolicy::from_response_content_security_policies(
                 &navigation_state
                     .policy_container
-                    .document_content_security_policies,
+                    .response_content_security_policies,
             );
         let opener_sandbox_policy = self
             .lightweight_popup_record(popup_id)
