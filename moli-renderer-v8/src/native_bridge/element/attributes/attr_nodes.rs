@@ -26,14 +26,14 @@ struct ElementGetAttributeNodeNsArgs {
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Element.setAttributeNode")]
-struct SetAttrNodeArgs<'s> {
+struct ElementSetAttributeNodeArgs<'s> {
     #[webidl(required, interface = web_api_interfaces::Attr)]
     attr: v8::Local<'s, v8::Object>,
 }
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Element.removeAttributeNode")]
-struct RemoveAttrNodeArgs<'s> {
+struct ElementRemoveAttributeNodeArgs<'s> {
     #[webidl(required, interface = web_api_interfaces::Attr)]
     attr: v8::Local<'s, v8::Object>,
 }
@@ -128,10 +128,10 @@ pub(in crate::native_bridge) fn node_set_attribute_node_callback<'s>(
     {
         return;
     };
-    let Some(parsed) = webidl::parse_args::<SetAttrNodeArgs>(scope, &args) else {
+    let Some(parsed) = webidl::parse_args::<ElementSetAttributeNodeArgs>(scope, &args) else {
         return;
     };
-    match document::set_attribute_node(scope, args.this(), parsed.attr.into()) {
+    match document::set_attribute_node(scope, args.this(), parsed.attr) {
         Some(value) => rv.set(value),
         None => rv.set_null(),
     }
@@ -156,10 +156,10 @@ pub(in crate::native_bridge) fn node_remove_attribute_node_callback<'s>(
     ) {
         return;
     };
-    let Some(parsed) = webidl::parse_args::<RemoveAttrNodeArgs>(scope, &args) else {
+    let Some(parsed) = webidl::parse_args::<ElementRemoveAttributeNodeArgs>(scope, &args) else {
         return;
     };
-    match document::remove_attribute_node(scope, args.this(), parsed.attr.into()) {
+    match document::remove_attribute_node(scope, args.this(), parsed.attr) {
         Some(value) => rv.set(value),
         None => rv.set_null(),
     }
