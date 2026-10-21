@@ -1029,9 +1029,31 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
             );
             Some(cloned)
         }
-        3 => {
+        kind @ (3 | 8) => {
             let data = clone_character_data_value(scope, node);
-            build_detached_text_object(scope, document, data)
+            // Template contents can have a native owner Document even when
+            // the source element was reached through a detached wrapper.
+            if let Ok((runtime_ptr, owner)) =
+                crate::native_bridge::node_runtime_and_handle_from_object(scope, document)
+            {
+                let runtime = unsafe { &mut *runtime_ptr };
+                let handle = if kind == 3 {
+                    runtime.create_text_node_for_document(owner, data)
+                } else {
+                    runtime.create_comment_for_document(owner, data)
+                };
+                return runtime.bridge.wrap_handle_for_receiver(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    handle,
+                );
+            }
+            if kind == 3 {
+                build_detached_text_object(scope, document, data)
+            } else {
+                build_detached_comment_object(scope, document, data)
+            }
         }
         4 => {
             let data = clone_character_data_value(scope, node);
@@ -1041,10 +1063,6 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
             let target = clone_processing_instruction_target(scope, node);
             let data = clone_character_data_value(scope, node);
             build_detached_processing_instruction_object(scope, document, &target, data)
-        }
-        8 => {
-            let data = clone_character_data_value(scope, node);
-            build_detached_comment_object(scope, document, data)
         }
         10 => {
             let CloneDocumentTypeMetadata {

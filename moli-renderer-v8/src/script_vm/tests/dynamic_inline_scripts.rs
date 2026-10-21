@@ -15,7 +15,7 @@ fn legacy_and_nomodule_scripts_stay_consumed_after_reinsertion() {
             "../../../tests/fixtures/script-preparation-eligibility.js"
         ))
         .expect("script preparation state matrix should complete");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "9");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "30");
     assert_eq!(
         result,
         "true",
