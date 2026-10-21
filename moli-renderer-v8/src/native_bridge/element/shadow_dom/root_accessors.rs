@@ -180,6 +180,10 @@ fn get_shadow_root_adopted_style_sheets_for_receiver<'s>(
     receiver: v8::Local<'s, v8::Object>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(receiver) = node_backing_object(scope, receiver) else {
+        throw_shadow_root_style_sheets_illegal_invocation(scope, "adoptedStyleSheets");
+        return;
+    };
     let Ok((runtime_ptr, handle)) =
         node_runtime_and_handle_from_object_or_detached(scope, receiver)
     else {
@@ -258,7 +262,9 @@ pub(crate) fn clear_shadow_root_adopted_style_sheets(
     handle: crate::document_runtime::DomHandle,
 ) {
     runtime.set_shadow_root_adopted_style_sheet_installations(handle, Vec::new());
-    let Some(holder) = node_wrapper_from_handle(scope, handle) else {
+    let Some(holder) = node_wrapper_from_handle(scope, handle)
+        .and_then(|holder| node_backing_object(scope, holder))
+    else {
         return;
     };
     let owner = AdoptedStyleSheetsArrayOwner::ShadowRoot(handle);
@@ -596,6 +602,10 @@ fn set_shadow_root_adopted_style_sheets_for_receiver<'s>(
     receiver: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
 ) {
+    let Some(receiver) = node_backing_object(scope, receiver) else {
+        throw_shadow_root_style_sheets_illegal_invocation(scope, "adoptedStyleSheets");
+        return;
+    };
     let Ok((runtime_ptr, handle)) =
         node_runtime_and_handle_from_object_or_detached(scope, receiver)
     else {
