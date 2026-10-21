@@ -2237,10 +2237,13 @@ fn event_target_handle_from_receiver<'s>(
         return Some(EventTargetHandle::Window);
     }
 
-    // World projection can cache a detached handle on a live wrapper. After
-    // adoption that index belongs to the old Page. Resolve the live delegate
-    // first and keep its host and handle together.
-    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, this)
+    if let Some(handle) =
+        crate::native_bridge::document::detached_native_handle_for_runtime(scope, host_ptr, this)
+    {
+        return Some(EventTargetHandle::Node(handle));
+    }
+    if let Ok((runtime_ptr, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, this)
         && runtime_ptr == host_ptr
         && host.dom_host().node(handle).is_some()
     {
