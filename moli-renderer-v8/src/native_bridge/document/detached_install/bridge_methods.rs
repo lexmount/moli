@@ -1,9 +1,10 @@
 use super::*;
+
 mod document;
 mod node;
 
 use document::install_detached_document_methods;
-use node::{install_detached_node_methods, install_detached_parent_node_move_before};
+use node::install_detached_node_methods;
 
 pub(in crate::native_bridge) fn install_detached_bridge_methods(scope: &mut v8::PinScope<'_, '_>) {
     if global_bridge_object(scope).is_none() {
@@ -37,21 +38,7 @@ pub(in crate::native_bridge) fn install_detached_bridge_methods(scope: &mut v8::
     .into_iter()
     .flatten()
     .collect();
-    let detached_parent_node_prototypes: Vec<v8::Local<'_, v8::Object>> = [
-        bridge_prototype_object(scope, "__detachedShadowRootPrototype"),
-        Some(element_prototype),
-        Some(html_document_prototype),
-        Some(xml_document_prototype),
-        plain_document_prototype,
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-
     install_detached_node_methods(scope, &detached_node_prototypes);
-    for prototype in detached_parent_node_prototypes {
-        install_detached_parent_node_move_before(scope, prototype);
-    }
     install_detached_document_methods(
         scope,
         html_document_prototype,
