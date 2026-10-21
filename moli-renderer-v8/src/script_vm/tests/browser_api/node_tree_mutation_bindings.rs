@@ -343,7 +343,7 @@ fn borrowed_node_mutations_preserve_owner_and_reject_proxy_arguments() {
           check(methods.replaceChild.call(parent, c, a) === a && parent.lastChild === c, 'replace identity');
           check(methods.removeChild.call(parent, b) === b && parent.firstChild === c, 'remove identity');
           check(a.parentNode === null && b.parentNode === null && c.parentNode === parent, 'native parent links');
-          check([a, b, c].every(node => node.ownerDocument === doc) && b.data === expectedData, 'native owner and character data');
+          check([a, b, c].every(node => node.ownerDocument === doc) && b.data === expectedData && b.data === '\ud800b\udfff', 'native owner and UTF-16');
         }
         check(nodeTreeProxyTraps === 0, 'no author traps');
       }
