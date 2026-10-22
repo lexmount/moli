@@ -1,4 +1,5 @@
 mod callback_execution;
+mod console;
 #[cfg(feature = "devtools")]
 mod deep_serialization;
 mod error_reporting_guard;

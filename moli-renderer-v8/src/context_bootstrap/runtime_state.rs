@@ -429,6 +429,10 @@ struct WindowConsoleOverridesDeclaration {
     assert: (),
     #[webapi(method, callback = console_table_callback)]
     table: (),
+    #[webapi(method, callback = console_dir_callback)]
+    dir: (),
+    #[webapi(method, callback = console_dirxml_callback)]
+    dirxml: (),
     #[webapi(method, callback = console_noop_callback)]
     time: (),
     #[webapi(method, callback = console_noop_callback)]
@@ -1870,6 +1874,7 @@ fn install_window_runtime_state<'s>(
         console_overrides,
         WINDOW_ORIGINAL_CONSOLE_SLOT,
     )?;
+    initialize_console_namespace(scope, console)?;
     prepare_window_console_memory(scope, console)?;
     let webkit_storage_info = build_legacy_storage_info_object(scope)?;
     WindowBootstrapGlobalSlotsDeclaration::new(
