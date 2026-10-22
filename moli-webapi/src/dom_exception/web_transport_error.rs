@@ -1,6 +1,6 @@
 use super::*;
-use moli_v8_util::apply_webidl_constructor_prototype_fallback;
 use moli_webapi_declare::WebApiInstance;
+
 use webidl::WebIdlEnum;
 
 const SOURCE_SLOT: &str = "__moliWebTransportErrorSource";
@@ -92,12 +92,6 @@ pub fn web_transport_error_constructor_callback<'s>(
         return;
     };
     if declaration.initialize(scope, args.this()).is_ok() {
-        apply_webidl_constructor_prototype_fallback(
-            scope,
-            args.this(),
-            args.new_target(),
-            "WebTransportError",
-        );
         rv.set(args.this().into());
     }
 }

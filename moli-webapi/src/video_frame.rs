@@ -11,10 +11,7 @@ use moli_v8_util::{
 use moli_video_frame::{
     ColorSpace, FrameInfo as VideoFrameInfo, Layout, PixelFormat, PlaneLayout, Rect, orientation,
 };
-use moli_webapi_declare::{
-    WebApiFunctionTemplate, WebApiObject, WebApiInstance, initialize_web_api_constructor_receiver,
-    web_api_object_target,
-};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 use std::{borrow::Cow, ops::Range};
 
@@ -288,9 +285,6 @@ pub fn constructor<'s>(
     let Some(parsed) = parse_constructor_args(scope, &args) else {
         return;
     };
-    if !initialize_web_api_constructor_receiver(scope, args.this(), "VideoFrame") {
-        return;
-    }
     let Some((info, data)) = construct(scope, parsed) else {
         return;
     };
