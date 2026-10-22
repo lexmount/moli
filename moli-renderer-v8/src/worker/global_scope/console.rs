@@ -42,7 +42,9 @@ pub(super) fn install_console<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
-    crate::console_forwarding::install_console_overrides::<WorkerConsole>(scope, global)?;
+    let console =
+        crate::console_forwarding::install_console_overrides::<WorkerConsole>(scope, global)?;
+    crate::context_bootstrap::initialize_console_namespace(scope, console)?;
     Ok(())
 }
 
