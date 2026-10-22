@@ -191,6 +191,21 @@ pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {
 mod tests {
     use super::*;
     use style::moli_declaration_block::with_detached_style_context;
+    #[test]
+    fn font_shorthand_remains_usable_without_optional_size_adjust_support() {
+        assert!(!crate::stylo_enabled_style_rule_property_names().contains(&"font-size-adjust"));
+        let mut block = parse_declaration_block("font: 16px serif");
+        assert_eq!(block.property_value("font").as_deref(), Some("16px serif"));
+        assert_ne!(
+            block.set_parsed_property(parse_property("font", "12px sans-serif", false)),
+            CssSetResult::Unchanged
+        );
+        assert_eq!(
+            block.property_value("font").as_deref(),
+            Some("12px sans-serif")
+        );
+    }
+
 
     fn parse_property(name: &str, value: &str, important: bool) -> ParsedCssomProperty {
         with_detached_style_context(|context| {
