@@ -351,6 +351,15 @@ impl PageRuntimeTaskSource {
         Rc::as_ptr(&self.page_task_producer_routes) as usize
     }
 
+    pub(crate) fn defer_popup_close(
+        &self,
+        close: &std::sync::Arc<super::RendererPageDeferredPopupClose>,
+    ) {
+        if let Some(routes) = self.page_task_producer_routes.borrow().as_ref() {
+            routes.dom_manipulation_route().defer_popup_close(close);
+        }
+    }
+
     pub(crate) fn next_top_level_navigation_handoff(
         &self,
     ) -> super::RendererTopLevelNavigationHandoff {

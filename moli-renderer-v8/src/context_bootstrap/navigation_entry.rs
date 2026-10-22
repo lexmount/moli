@@ -5,9 +5,7 @@ pub(super) use super::history_runtime::state::{
 };
 use super::navigation_entry_state::navigation_entry_state_snapshot;
 use super::navigation_projection::visible_navigation_index_for_entry;
-use super::navigation_window::{
-    navigation_document_is_active, runtime_window_owner, window_location_for_holder,
-};
+use super::navigation_window::{runtime_window_document_is_fully_active, runtime_window_owner};
 use super::*;
 use crate::web_api_interfaces;
 use moli_history::{HistoryEntry, ScrollOffset, ScrollRestoration};
@@ -305,7 +303,7 @@ fn navigation_entry_is_active<'s>(
     entry: v8::Local<'s, v8::Object>,
 ) -> bool {
     let owner = runtime_window_owner(scope, entry);
-    navigation_document_is_active(scope, owner)
+    runtime_window_document_is_fully_active(scope, owner)
 }
 
 fn navigation_entry_stored_string<'s>(
@@ -332,7 +330,7 @@ fn navigation_entry_url_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let owner = runtime_window_owner(scope, args.this());
-    if !navigation_document_is_active(scope, owner) {
+    if !runtime_window_document_is_fully_active(scope, owner) {
         rv.set(v8::String::empty(scope).into());
         return;
     }
@@ -393,7 +391,7 @@ fn navigation_entry_same_document_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let owner = runtime_window_owner(scope, args.this());
-    if !navigation_document_is_active(scope, owner) {
+    if !runtime_window_document_is_fully_active(scope, owner) {
         rv.set_bool(false);
         return;
     }
@@ -416,7 +414,7 @@ pub(super) fn navigation_entry_index_value<'s>(
     entry: v8::Local<'s, v8::Object>,
 ) -> i64 {
     let owner = runtime_window_owner(scope, entry);
-    if !navigation_document_is_active(scope, owner) {
+    if !runtime_window_document_is_fully_active(scope, owner) {
         return -1;
     }
     if let Some(entries) = native::window_entries(scope, owner)

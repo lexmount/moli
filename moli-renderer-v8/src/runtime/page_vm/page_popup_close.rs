@@ -16,8 +16,7 @@ impl IntoPageTaskCompletion for PagePopupCloseTurnAction {
     }
 }
 
-/// Proof that the Page arbiter matched the PageVm namespace and a live
-/// lightweight popup whose closing flag is set.
+/// Proof that the Page arbiter matched a live closing popup.
 pub(crate) struct AuthorizedCurrentPagePopupClose(RendererPagePopupCloseTask);
 
 impl AuthorizedCurrentPagePopupClose {
@@ -35,13 +34,8 @@ impl PageVm {
         &self,
         expected: RendererPagePopupCloseOwner,
     ) -> Option<RendererPagePopupCloseOwner> {
-        if expected.root_document() != self.document_lifecycle.identity().document {
-            return None;
-        }
-        self.vm().current_popup_close_owner(
-            expected.popup_id(),
-            self.document_lifecycle.identity().document,
-        )
+        self.vm()
+            .current_popup_close_owner(expected, self.document_lifecycle.identity().document)
     }
 
     pub(in crate::runtime) fn apply_selected_page_popup_close_turn(

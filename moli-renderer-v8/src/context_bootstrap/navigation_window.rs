@@ -260,7 +260,11 @@ impl NavigationDocument {
         }
     }
 
-    pub(super) fn is_active<'s>(self, scope: &mut v8::PinScope<'s, '_>, owner: v8::Local<'s, v8::Object>) -> bool {
+    fn is_live<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: v8::Local<'s, v8::Object>,
+    ) -> bool {
         let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
             return false;
         };
@@ -293,11 +297,19 @@ impl NavigationDocument {
     }
 }
 
-pub(super) fn navigation_document_is_active<'s>(
+/// A closing Window retains its fully active Document until final retirement.
+/// Reads of that Document must not use navigation work admission below.
+pub(super) fn runtime_window_document_is_fully_active<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> bool {
-    NavigationDocument::for_owner(scope, owner).is_active(scope, owner)
+    let Some(host_ptr) = super::window_accessors::window_host_ptr(scope, owner) else {
+        return false;
+    };
+    let host = unsafe { &*host_ptr };
+    super::window_accessors::window_document_handle(scope, owner, host).is_some_and(|document| {
+        crate::native_bridge::document::document_is_fully_active(host, document)
+    })
 }
 
 pub(super) fn navigation_can_update_current_entry<'s>(
@@ -305,7 +317,7 @@ pub(super) fn navigation_can_update_current_entry<'s>(
     navigation: v8::Local<'s, v8::Object>,
 ) -> bool {
     let owner = runtime_window_owner(scope, navigation);
-    navigation_document_is_active(scope, owner) && !navigation_has_disabled_entries(scope, navigation)
+    navigation_document_is_live(scope, owner) && !navigation_has_disabled_entries(scope, navigation)
 }
 
 pub(super) fn navigation_source_document<'s>(
@@ -429,6 +441,14 @@ pub(super) fn navigation_document_base_url<'s>(
         );
     }
     Some(base)
+}
+
+/// Navigation work stops when close() is accepted, before Document retirement.
+pub(super) fn navigation_document_is_live<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> bool {
+    NavigationDocument::for_owner(scope, owner).is_live(scope, owner)
 }
 
 pub(in crate::context_bootstrap) fn dom_handle_from_marker_value(
