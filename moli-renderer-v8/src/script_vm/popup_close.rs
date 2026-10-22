@@ -35,13 +35,19 @@ impl ScriptVm {
 
     pub(crate) fn current_popup_close_owner(
         &self,
-        popup_id: u64,
+        expected: RendererPagePopupCloseOwner,
         root_document: RendererDocumentToken,
     ) -> Option<RendererPagePopupCloseOwner> {
-        self._context_host
-            .borrow()
-            .lightweight_popup_is_closing(popup_id)
-            .then(|| RendererPagePopupCloseOwner::new(root_document, popup_id))
+        let host = self._context_host.borrow();
+        let popup_id = expected.popup_id();
+        // A Page's top-level browsing context retains its identity across a
+        // Document replacement. Lightweight popups use the root namespace.
+        (host
+            .auxiliary_window()
+            .is_some_and(|window| window.id() == popup_id && window.is_closing())
+            || (expected.root_document() == root_document
+                && host.lightweight_popup_is_closing(popup_id)))
+        .then_some(expected)
     }
 
     pub(crate) fn apply_current_popup_close_body(
@@ -49,6 +55,16 @@ impl ScriptVm {
         authorization: AuthorizedCurrentPagePopupClose,
     ) -> Result<()> {
         let popup_id = authorization.into_task().owner().popup_id();
+        {
+            let mut host = self._context_host.borrow_mut();
+            if let Some(window) = host
+                .auxiliary_window()
+                .filter(|window| window.id() == popup_id)
+            {
+                host.request_auxiliary_window_close(window);
+                return Ok(());
+            }
+        }
         self.with_default_context_scope(|scope, host_ptr| {
             // A popup can outlive its opener's realm registration. Restore
             // only its scoped alias from the retained popup Window.

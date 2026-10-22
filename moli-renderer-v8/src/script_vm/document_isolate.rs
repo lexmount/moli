@@ -509,6 +509,30 @@ impl RendererPageScriptEnvironment {
             .collect()
     }
 
+    pub(crate) fn defer_popup_close_after_related_dom_tasks(
+        &self,
+        close: &std::sync::Arc<crate::page_task_queue::RendererPageDeferredPopupClose>,
+    ) {
+        let name = self.inner.window_identity.name();
+        // Related Pages in this isolate share the HTML task source but have
+        // separate Page queues. Observe only work that is already queued.
+        for page in self
+            .inner
+            .renderer_document_isolate
+            .related_pages
+            .borrow()
+            .values()
+            .filter_map(Weak::upgrade)
+        {
+            if page.page_id != self.inner.page_id
+                && !page.closed.get()
+                && page.window_identity.name().is_related_to(name)
+            {
+                page.page_runtime_task_source.defer_popup_close(close);
+            }
+        }
+    }
+
     pub(crate) fn window_identity(&self) -> &crate::runtime::RendererPageWindowIdentity {
         &self.inner.window_identity
     }

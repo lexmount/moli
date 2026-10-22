@@ -431,7 +431,8 @@ pub(crate) use self::parser_owned_module_continuation::{
 };
 pub(crate) use self::popup_close::{
     PagePopupCloseTargetEffect, PagePopupCloseTurnAction, PagePopupCloseTurnOutcome,
-    RendererPagePopupCloseOwner, RendererPagePopupCloseSender, RendererPagePopupCloseTask,
+    RendererPageDeferredPopupClose, RendererPagePopupCloseOwner, RendererPagePopupCloseSender,
+    RendererPagePopupCloseTask,
 };
 pub(crate) use self::popup_document_lifecycle::{
     PagePopupDocumentLifecycleTargetEffect, PagePopupDocumentLifecycleTurnAction,
