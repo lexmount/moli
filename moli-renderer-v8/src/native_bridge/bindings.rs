@@ -167,9 +167,7 @@ impl NodeWrapperTemplate {
             set_reflector_id(scope, wrapper, id);
         }
         if matches!(prototype_name, "Document" | "HTMLDocument" | "XMLDocument") {
-            crate::context_bootstrap::install_constructed_document_location_runtime_state(
-                scope, wrapper,
-            )?;
+            crate::context_bootstrap::install_document_location_accessor(scope, wrapper)?;
         }
         element::install_specialized_instance_properties(
             scope,
@@ -330,25 +328,9 @@ impl NativeBridgeTemplates {
                     .unwrap_or_else(|| {
                         panic!("missing native wrapper template for `{prototype_name}`")
                     });
-                let wrapper = template
+                return template
                     .instantiate(scope, Some(reflector_id))
                     .expect("native node wrapper should initialize");
-                // The first reference may come from ownerDocument, without
-                // ever reading Window.document. Detached documents keep null.
-                if matches!(prototype_name, "HTMLDocument" | "Document" | "XMLDocument")
-                    && let BridgeHandle::Node(handle) = handle
-                {
-                    let document = super::WindowEnvironmentSettings::for_current_realm(scope)
-                        .map(|settings| settings.document_handle())
-                        .unwrap_or_else(|| unsafe { &*host_ptr }.document_handle());
-                    if handle == document {
-                        let window = scope.get_current_context().global(scope);
-                        crate::context_bootstrap::sync_document_location_runtime_state_from_window(
-                            scope, wrapper, window,
-                        );
-                    }
-                }
-                return wrapper;
             }
             WrapperKind::Window => window::window_wrapper_template(scope).new_instance(scope),
             WrapperKind::ClassList => {
