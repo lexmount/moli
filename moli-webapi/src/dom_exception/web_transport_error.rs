@@ -161,7 +161,14 @@ pub fn build_web_transport_error_from_clone_payload<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: &WebTransportErrorClonePayload,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    // Cloning carries the exception data across realms. It does not create
-    // a new failure at the deserialization site.
     declaration(scope, payload)?.bind(scope).ok()
+}
+
+pub fn build_web_transport_error<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    payload: &WebTransportErrorClonePayload,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let object = build_web_transport_error_from_clone_payload(scope, payload)?;
+    capture_dom_exception_stack(scope, object);
+    Some(object)
 }

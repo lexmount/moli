@@ -70,3 +70,18 @@ pub(crate) fn build_web_transport_error_from_clone_payload<'s>(
     }
     dom_exception::build_web_transport_error_from_clone_payload(scope, payload)
 }
+
+pub(crate) fn build_web_transport_error<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    payload: &WebTransportErrorClonePayload,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if !super::exposed_interfaces::is_realm_interface_exposed(scope, "WebTransportError") {
+        throw_dom_exception_value(
+            scope,
+            "WebTransportError is not exposed in this realm.",
+            "DataCloneError",
+        );
+        return None;
+    }
+    dom_exception::build_web_transport_error(scope, payload)
+}
