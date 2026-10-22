@@ -2,10 +2,7 @@
 //! Web IDL conversion, since dictionary getters can change the document's base.
 
 use crate::interfaces;
-use moli_v8_util::{
-    apply_webidl_constructor_prototype_fallback, get_private_object, set_private_value,
-    throw_type_error, v8str,
-};
+use moli_v8_util::{get_private_object, set_private_value, throw_type_error, v8str};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl::{
     self as webidl, SnapshotKind, SnapshotPrototype, WebIdlDictionarySerialize,
@@ -144,7 +141,6 @@ pub fn construct<'s>(
     let state = init.to_js_snapshot(scope, SnapshotPrototype::Null)?;
     let object = args.this();
     Metadata::new(state).initialize(scope, object).ok()?;
-    apply_webidl_constructor_prototype_fallback(scope, object, args.new_target(), "MediaMetadata");
     Some(object)
 }
 
