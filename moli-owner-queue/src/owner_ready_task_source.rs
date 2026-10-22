@@ -89,6 +89,18 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskRoute<T, S> {
             .map(|_| ())
     }
 
+    /// Append work behind the existing ready queue without starting a new wake.
+    /// A drained or closed source has no pending work to follow.
+    pub fn enqueue_after_pending(&self, task: T) -> bool {
+        let mut state = lock_state(&self.shared.state);
+        if !state.ready {
+            drop(state);
+            return false;
+        }
+        state.incoming.push_back(task);
+        true
+    }
+
     /// Enqueue one producer batch under the same readiness boundary.
     ///
     /// The returned count is zero for an empty iterator. A nonempty batch is

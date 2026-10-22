@@ -41,7 +41,8 @@ use super::{
         RendererPageImageLoadEventTask,
     },
     popup_close::{
-        RendererPagePopupCloseOwner, RendererPagePopupCloseSender, RendererPagePopupCloseTask,
+        RendererPageDeferredPopupClose, RendererPagePopupCloseOwner, RendererPagePopupCloseSender,
+        RendererPagePopupCloseTask,
     },
     popup_document_lifecycle::{
         RendererPagePopupDocumentLifecycleOwner, RendererPagePopupDocumentLifecycleSender,
@@ -472,10 +473,24 @@ impl RendererPageDomManipulationSender {
 
 #[derive(Clone, Debug)]
 pub(crate) struct RendererPageDomManipulationRoute {
-    task_route: OwnerReadyTaskRoute<
-        ReadyPageTask<RendererPageDomManipulationTask>,
-        RendererPageTaskReadySignal,
-    >,
+    task_route: OwnerReadyTaskRoute<DomManipulationQueueEntry, RendererPageTaskReadySignal>,
+}
+
+#[derive(Debug)]
+enum DomManipulationQueueEntry {
+    Task(ReadyPageTask<RendererPageDomManipulationTask>),
+    PopupCloseMarker {
+        _close: Arc<RendererPageDeferredPopupClose>,
+    },
+}
+
+impl DomManipulationQueueEntry {
+    fn task(&self) -> Option<&ReadyPageTask<RendererPageDomManipulationTask>> {
+        match self {
+            Self::Task(task) => Some(task),
+            Self::PopupCloseMarker { .. } => None,
+        }
+    }
 }
 
 impl RendererPageDomManipulationRoute {
@@ -484,8 +499,17 @@ impl RendererPageDomManipulationRoute {
         task: RendererPageDomManipulationTask,
     ) -> Result<(), RendererPageDomManipulationRouteClosed> {
         self.task_route
-            .send_and_signal_if_newly_ready(ReadyPageTask::new(task))
+            .send_and_signal_if_newly_ready(DomManipulationQueueEntry::Task(ReadyPageTask::new(
+                task,
+            )))
             .map_err(|_| RendererPageDomManipulationRouteClosed)
+    }
+
+    pub(crate) fn defer_popup_close(&self, close: &Arc<RendererPageDeferredPopupClose>) {
+        self.task_route
+            .enqueue_after_pending(DomManipulationQueueEntry::PopupCloseMarker {
+                _close: Arc::clone(close),
+            });
     }
 
     #[cfg(test)]
@@ -508,10 +532,7 @@ pub(crate) struct RendererPageDomManipulationRouteClosed;
 /// Unique consumer for the Page's HTML DOM-manipulation task source.
 #[derive(Debug)]
 pub(crate) struct RendererPageDomManipulationSource {
-    source: OwnerReadyTaskSource<
-        ReadyPageTask<RendererPageDomManipulationTask>,
-        RendererPageTaskReadySignal,
-    >,
+    source: OwnerReadyTaskSource<DomManipulationQueueEntry, RendererPageTaskReadySignal>,
 }
 
 impl RendererPageDomManipulationSource {
@@ -519,7 +540,10 @@ impl RendererPageDomManipulationSource {
         &mut self,
         is_current: impl Fn(RendererPageDomManipulationOwner) -> bool,
     ) -> bool {
-        self.source.has_matching_task(|ready| {
+        self.source.has_matching_task(|entry| {
+            let Some(ready) = entry.task() else {
+                return false;
+            };
             matches!(
                 ready.value(),
                 RendererPageDomManipulationTask::MainDocumentLifecycle(_)
@@ -529,18 +553,18 @@ impl RendererPageDomManipulationSource {
         })
     }
 
-    /// Remove cancelled task closures before they become scheduler-visible.
+    /// Remove cancelled task closures and reached popup close markers.
     ///
     /// Element toggle coalescing cancels and reposts at the tail, matching the
     /// HTML algorithm. Cancellation is queue maintenance, not a browser task:
     /// no ready descriptor, fairness charge, output, or microtask checkpoint is
     /// produced for the cancelled closure.
-    fn discard_cancelled_fronts(&mut self) {
-        while self
-            .source
-            .front()
-            .is_some_and(|ready| ready.value().is_cancelled())
-        {
+    fn retire_completed_fronts(&mut self) {
+        while self.source.front().is_some_and(|entry| {
+            entry
+                .task()
+                .is_none_or(|ready| ready.value().is_cancelled())
+        }) {
             let _ = self.source.pop_front();
         }
     }
@@ -561,18 +585,24 @@ impl RendererPageDomManipulationSource {
     }
 
     pub(crate) fn next_ready_metadata(&mut self) -> Option<RendererPageTaskReadyMetadata> {
-        self.discard_cancelled_fronts();
-        self.source.front().map(ReadyPageTask::metadata)
+        self.retire_completed_fronts();
+        self.source
+            .front()
+            .and_then(DomManipulationQueueEntry::task)
+            .map(ReadyPageTask::metadata)
     }
 
     pub(crate) fn next_ready_owner(&mut self) -> Option<RendererPageDomManipulationOwner> {
-        self.discard_cancelled_fronts();
-        self.source.front().map(|ready| ready.value().owner())
+        self.retire_completed_fronts();
+        self.source
+            .front()
+            .and_then(DomManipulationQueueEntry::task)
+            .map(|ready| ready.value().owner())
     }
 
     /// Whether this stable source still owns any visible task payload.
     pub(crate) fn has_ready_task(&mut self) -> bool {
-        self.discard_cancelled_fronts();
+        self.retire_completed_fronts();
         self.source.front().is_some()
     }
 
@@ -582,8 +612,11 @@ impl RendererPageDomManipulationSource {
         RendererPageTaskReadyMetadata,
         RendererPageDomManipulationTask,
     )> {
-        self.discard_cancelled_fronts();
-        self.source.pop_front().map(ReadyPageTask::into_parts)
+        self.retire_completed_fronts();
+        let DomManipulationQueueEntry::Task(task) = self.source.pop_front()? else {
+            unreachable!("popup close markers are retired at the front");
+        };
+        Some(task.into_parts())
     }
 
     pub(crate) fn clear(&mut self) {
