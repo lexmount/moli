@@ -5,9 +5,7 @@ pub(super) use super::history_runtime::state::{
 };
 use super::navigation_entry_state::navigation_entry_state_snapshot;
 use super::navigation_projection::visible_navigation_index_for_entry;
-use super::navigation_window::{
-    navigation_document_is_active, runtime_window_owner, window_location_for_holder,
-};
+use super::navigation_window::{runtime_window_document_is_fully_active, runtime_window_owner};
 use super::*;
 use crate::web_api_interfaces;
 use moli_history::{HistoryEntry, ScrollRestoration};
@@ -302,7 +300,7 @@ fn navigation_entry_is_active<'s>(
     entry: v8::Local<'s, v8::Object>,
 ) -> bool {
     let owner = runtime_window_owner(scope, entry);
-    navigation_document_is_active(scope, owner)
+    runtime_window_document_is_fully_active(scope, owner)
 }
 
 fn navigation_entry_stored_string<'s>(

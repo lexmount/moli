@@ -1762,6 +1762,10 @@ impl RendererPageTaskProducerRoutes {
         RendererPageDomManipulationSender::new(self.dom_manipulation.clone(), root_document)
     }
 
+    pub(crate) fn dom_manipulation_route(&self) -> &RendererPageDomManipulationRoute {
+        &self.dom_manipulation
+    }
+
     pub(crate) fn user_interaction_sender(
         &self,
         root_document: RendererDocumentToken,
