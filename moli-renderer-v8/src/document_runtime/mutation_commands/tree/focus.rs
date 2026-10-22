@@ -9,12 +9,6 @@ pub(super) struct TreeFocusRemovalPlan {
     active_element: Option<RemovedActiveElement>,
 }
 
-impl TreeFocusRemovalPlan {
-    pub(super) fn is_empty(&self) -> bool {
-        self.document_area.is_none()
-    }
-}
-
 struct RemovedActiveElement {
     handle: DomHandle,
     document: DomHandle,

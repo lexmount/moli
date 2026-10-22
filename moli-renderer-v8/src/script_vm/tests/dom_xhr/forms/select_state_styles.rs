@@ -351,7 +351,7 @@ fn bulk_removal_preserves_explicit_option_state_and_one_observer_record() {
             "../../../../../tests/fixtures/bulk-child-removal.js"
         ))
         .expect("bulk child removal matrix should complete");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1152");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1794");
     assert_eq!(
         result,
         "true",

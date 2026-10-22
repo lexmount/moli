@@ -102,7 +102,7 @@ fn html_and_child_replacement_preserve_ranges_and_custom_element_reaction_order(
             "../../../../tests/fixtures/bulk-child-removal-boundaries.js"
         ))
         .expect("bulk child removal boundary matrix should complete");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "16");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "32");
     assert_eq!(
         result,
         "true",
@@ -152,7 +152,7 @@ fn text_content_replacement_keeps_prior_independent_observer_records() {
             "../../../../tests/fixtures/bulk-child-removal-record-history.js"
         ))
         .expect("bulk child removal record history matrix should complete");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "8");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "32");
     assert_eq!(
         result,
         "true",

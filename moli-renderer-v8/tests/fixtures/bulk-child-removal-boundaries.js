@@ -11,7 +11,7 @@
       }
     });
     for (const [calleeName, callee] of realms) {
-      for (const sink of ['innerHTML', 'replaceChildren']) {
+      for (const sink of ['innerHTML', 'textContent', 'replaceChildren', 'setHTMLUnsafe']) {
         for (const replace of [false, true]) {
           const name = `${calleeName}/${ownerName}/${sink}/${replace}`;
           const host = owner.document.body.appendChild(owner.document.createElement('div'));
@@ -33,10 +33,12 @@
           try {
             if (sink === 'innerHTML') Object.getOwnPropertyDescriptor(callee.Element.prototype, 'innerHTML').set.call(host,
               replace ? '<u>replacement</u>' : '');
-            else {
+            else if (sink === 'textContent') Object.getOwnPropertyDescriptor(callee.Node.prototype, 'textContent').set.call(host,
+              replace ? 'replacement' : '');
+            else if (sink === 'replaceChildren') {
               if (replace) callee.Element.prototype.replaceChildren.call(host, owner.document.createElement('u'));
               else callee.Element.prototype.replaceChildren.call(host);
-            }
+            } else callee.Element.prototype.setHTMLUnsafe.call(host, replace ? '<u>replacement</u>' : '');
             const added = [...host.childNodes];
             const records = observer.takeRecords();
             const failures = [];

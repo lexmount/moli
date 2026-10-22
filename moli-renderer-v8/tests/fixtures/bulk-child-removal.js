@@ -10,11 +10,11 @@
     owner.document.implementation.createHTMLDocument('bulk removal') : flavor === 'parsed' ?
     new owner.DOMParser().parseFromString('<!doctype html><body>', 'text/html') :
     owner.document.implementation.createDocument(H, 'html');
-  const modes = ['first', 'middle', 'dirty-middle', 'last', 'multiple', 'listbox'];
+  const modes = ['default', 'first', 'middle', 'dirty-middle', 'last', 'multiple', 'listbox'];
   for (const [ownerName, owner] of realms) for (const flavor of ['live', 'html', 'parsed', 'xml']) {
     const doc = documents(owner, flavor);
     for (const [calleeName, callee] of realms) for (const grouped of [false, true]) for (const mode of modes) {
-      for (const sink of ['innerHTML', 'textContent', 'replaceChildren']) for (const replacement of [false, true]) {
+      for (const sink of ['innerHTML', 'textContent', 'replaceChildren', 'setHTMLUnsafe']) for (const replacement of [false, true]) {
         const label = `${calleeName}/${ownerName}/${flavor}/${grouped}/${mode}/${sink}/${replacement}`;
         check(label, () => {
           const select = doc.createElementNS(H, 'select');
@@ -41,11 +41,12 @@
               replacement ? '<option selected="">new</option>' : '');
             else if (sink === 'textContent') Object.getOwnPropertyDescriptor(callee.Node.prototype, 'textContent').set.call(select,
               replacement ? 'new' : '');
-            else {
+            else if (sink === 'replaceChildren') {
               const method = callee.Element.prototype.replaceChildren;
               if (replacement) method.call(select, doc.createElementNS(H, 'option'));
               else method.call(select);
-            }
+            } else callee.Element.prototype.setHTMLUnsafe.call(select,
+              replacement ? '<option selected="">new</option>' : '');
             const records = observer.takeRecords();
             const removedSelectedness = options.map(option => option.selected);
             const added = [...select.childNodes];
@@ -66,6 +67,19 @@
         });
       }
     }
+  }
+  // Individual removals remain observable operations: the select chooses a
+  // new fallback after each removal. They must not inherit batch semantics.
+  for (const [ownerName, owner] of realms) {
+    check(ownerName+'/sequential removal preserves its separate fallback selections', () => {
+      const select = owner.document.createElement('select');
+      select.innerHTML = '<option>one</option><option selected>two</option><option>three</option>';
+      const options = [...select.options];
+      select.removeChild(options[0]);select.removeChild(options[1]);select.removeChild(options[2]);
+      const flags = options.map(option => option.selected);
+      options.forEach(option => select.appendChild(option));
+      return same(flags, [false, true, true]) && select.value === 'three';
+    });
   }
   globalThis.__uiEventResults = {complete: true, total: rows.length, passed: rows.filter(row => row.passed).length, rows};
   return rows.every(row => row.passed);

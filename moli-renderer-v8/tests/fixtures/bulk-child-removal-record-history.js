@@ -2,8 +2,8 @@
   const rows = [], realms = [['main', globalThis], ['child', document.querySelector('#child').contentWindow]];
   const same = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
   for (const [ownerName, owner] of realms) for (const [calleeName, callee] of realms) {
-    for (const replacement of [false, true]) {
-      const name = `${calleeName}/${ownerName}/textContent/${replacement}`;
+    for (const sink of ['innerHTML', 'textContent', 'replaceChildren', 'setHTMLUnsafe']) for (const replacement of [false, true]) {
+      const name = `${calleeName}/${ownerName}/${sink}/${replacement}`;
       const host = owner.document.body.appendChild(owner.document.createElement('div'));
       const nodes = ['i', 'b', 'u'].map(tag => host.appendChild(owner.document.createElement(tag)));
       const observer = new owner.MutationObserver(() => {});
@@ -11,8 +11,14 @@
       try {
         host.removeChild(nodes[0]);
         host.insertBefore(nodes[0], nodes[1]);
-        Object.getOwnPropertyDescriptor(callee.Node.prototype, 'textContent').set.call(host,
+        if (sink === 'innerHTML') Object.getOwnPropertyDescriptor(callee.Element.prototype, 'innerHTML').set.call(host,
+          replacement ? '<em>new</em>' : '');
+        else if (sink === 'textContent') Object.getOwnPropertyDescriptor(callee.Node.prototype, 'textContent').set.call(host,
           replacement ? 'new' : '');
+        else if (sink === 'replaceChildren') {
+          if (replacement) callee.Element.prototype.replaceChildren.call(host, owner.document.createElement('em'));
+          else callee.Element.prototype.replaceChildren.call(host);
+        } else callee.Element.prototype.setHTMLUnsafe.call(host, replacement ? '<em>new</em>' : '');
         const records = observer.takeRecords();
         const added = [...host.childNodes];
         const passed = records.length === 3 && records.every(record => record.target === host) &&
