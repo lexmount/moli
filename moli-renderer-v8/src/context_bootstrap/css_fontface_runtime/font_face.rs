@@ -1,7 +1,10 @@
 use super::*;
 use crate::web_api_interfaces;
 use crate::{
-    util::{callback_data_index_value, callback_data_item, get_private_value, set_private_value},
+    util::{
+        callback_data_index_value, callback_data_item, get_private_value, set_private_value,
+        v8_string_from_utf16_units, v8_string_to_u16_string,
+    },
     webidl,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -13,7 +16,9 @@ use descriptors::{Attribute, FONT_FACE_WRITABLE_ATTRIBUTES, parse_font_face_desc
 #[webapi(interface = web_api_interfaces::FontFace)]
 struct FontFaceObjectDeclaration<'s> {
     #[webapi(slot = FONT_FACE_FAMILY_SLOT)]
-    family: String,
+    family: webidl::DomString16,
+    #[webapi(slot = FONT_FACE_FAMILY_CSS_TEXT_SLOT)]
+    family_css_text: bool,
     #[webapi(slot = FONT_FACE_SOURCE_SLOT)]
     source: Option<String>,
     #[webapi(slot = FONT_FACE_VARIANT_SLOT)]
@@ -31,7 +36,7 @@ struct FontFaceObjectDeclaration<'s> {
 struct FontFacePrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_getter = font_face_family_getter_callback,
         resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
@@ -160,8 +165,8 @@ struct FontFacePrototypeAccessorsDeclaration {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "FontFace")]
 struct FontFaceConstructorArgs<'s> {
-    #[webidl(required)]
-    family: String,
+    #[webidl(required, converter = "raw")]
+    family: webidl::DomString16,
     #[webidl(required, with = font_face_constructor_source_arg)]
     source: FontFaceConstructorSource<'s>,
 }
@@ -177,6 +182,28 @@ pub(in crate::context_bootstrap) fn install_font_face_template_accessors<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     FontFacePrototypeAccessorsDeclaration::initialize_prototype_template(scope, prototype);
+}
+
+fn font_face_family_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let value = get_private_value(scope, instance.target(), FONT_FACE_FAMILY_SLOT)
+        .unwrap_or_else(|| v8::undefined(scope).into());
+    if get_private_value(scope, instance.target(), FONT_FACE_FAMILY_CSS_TEXT_SLOT)
+        .is_some_and(|value| value.is_true())
+        && let Ok(name) = v8::Local::<v8::String>::try_from(value)
+    {
+        let name = v8_string_to_u16_string(scope, name);
+        let serialized = moli_css_parse::serialize_font_family_name_utf16(name.as_slice());
+        if let Some(value) = v8_string_from_utf16_units(scope, &serialized) {
+            rv.set(value.into());
+        }
+        return;
+    }
+    rv.set(value);
 }
 
 fn font_face_writable_attribute_getter_callback<'s>(
@@ -276,7 +303,7 @@ fn font_face_attribute_setter_callback<'s>(
     let face = instance.target();
     match descriptor.attribute {
         Attribute::Family => {
-            let family = moli_css_parse::unquote_css_string(&value.to_rust_string_lossy(scope));
+            let family = value.to_rust_string_lossy(scope);
             set_private_value(scope, face, FONT_FACE_FAMILY_SLOT, value.into());
             super::loading::update_descriptor(scope, face, Some(family));
         }
@@ -342,9 +369,15 @@ pub(crate) fn new_stylesheet_font_face<'s>(
         let face = moli_layout::WebFontFace::new(&family).with_font_face_descriptors(&descriptors);
         super::loading::new_resource(face, crate::style_engine::native_font_sources(sources))
     });
-    let object = FontFaceObjectDeclaration::new(family, None, "normal".into(), None)
-        .bind(scope)
-        .ok()?;
+    let object = FontFaceObjectDeclaration::new(
+        webidl::DomString16(family.encode_utf16().collect()),
+        false,
+        None,
+        "normal".into(),
+        None,
+    )
+    .bind(scope)
+    .ok()?;
     let request_context = crate::network_host::capture_font_face_request_context(scope);
     let descriptors = super::state::FaceDescriptors {
         native: descriptors,
@@ -372,6 +405,8 @@ pub(in crate::context_bootstrap) fn font_face_constructor_callback<'s>(
     };
     let invalid_descriptors = variant.is_empty() || descriptors.invalid.contains(&true);
     let this = args.this();
+    let family_css_text = matches!(&parsed.source, FontFaceConstructorSource::Css(_))
+        && moli_css_parse::font_family_name_needs_quotes(&parsed.family.0);
     let (source, sources, binary) = match parsed.source {
         FontFaceConstructorSource::Css(source) => {
             let sources = moli_css_parse::parse_font_face_sources(&source).map(|sources| {
@@ -400,10 +435,9 @@ pub(in crate::context_bootstrap) fn font_face_constructor_callback<'s>(
             (String::new(), Some(Vec::new()), bytes)
         }
     };
-    let descriptor =
-        moli_layout::WebFontFace::new(moli_css_parse::unquote_css_string(&parsed.family))
-            .with_font_face_descriptors(&descriptors.native);
-    FontFaceObjectDeclaration::new(parsed.family, Some(source), variant, None)
+    let descriptor = moli_layout::WebFontFace::new(String::from_utf16_lossy(&parsed.family.0))
+        .with_font_face_descriptors(&descriptors.native);
+    FontFaceObjectDeclaration::new(parsed.family, family_css_text, Some(source), variant, None)
         .initialize(scope, this)
         .expect("FontFace declaration should initialize object");
     let valid_sources = sources.is_some();
@@ -468,4 +502,16 @@ pub(in crate::context_bootstrap) fn font_face_load_callback<'s>(
         Some(promise) => rv.set(v8::Local::<v8::Value>::from(promise)),
         None => rv.set(v8::undefined(scope).into()),
     }
+}
+
+pub(super) fn font_face_raw_family<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    face: v8::Local<'s, v8::Object>,
+) -> Option<moli_dom::native::DomStringValue> {
+    let name = get_private_value(scope, face, FONT_FACE_FAMILY_SLOT)
+        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())?;
+    let units = v8_string_to_u16_string(scope, name);
+    Some(moli_dom::native::DomStringValue::from_utf16(
+        units.as_slice(),
+    ))
 }

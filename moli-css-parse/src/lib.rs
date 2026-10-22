@@ -10,6 +10,7 @@ mod cssom_property;
 mod declaration;
 mod device;
 mod font_face;
+mod font_family;
 mod font_palette;
 mod font_selection;
 mod math;
@@ -37,6 +38,7 @@ pub use font_face::{
     CssFontFamily, CssFontSource, FontLoadQuery, absolute_font_size_px, font_family_name_key,
     parse_font_face_sources, parse_font_load_query, parse_system_font_shorthand,
 };
+pub use font_family::{font_family_name_needs_quotes, serialize_font_family_name_utf16};
 pub use font_palette::CssFontPaletteValuesProperty;
 pub use font_selection::{FontSelectionCapabilities, FontSelectionRange};
 pub use math::format_css_numeric_literal;

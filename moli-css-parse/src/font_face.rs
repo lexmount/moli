@@ -502,5 +502,40 @@ mod tests {
             authored_families(r#"12px "Standalone Family""#),
             [CssFontFamily::Named("Standalone Family".into())]
         );
+        fn named_families(query: &str) -> Option<Vec<String>> {
+            let super::FontLoadQuery::Authored { families, .. } =
+                super::parse_font_load_query(query)?
+            else {
+                return None;
+            };
+            Some(
+                families
+                    .into_iter()
+                    .filter_map(|family| match family {
+                        super::CssFontFamily::Named(name) => Some(name),
+                        super::CssFontFamily::Generic(_) => None,
+                    })
+                    .collect(),
+            )
+        }
+        assert_eq!(
+            named_families(
+                r#"italic bold 16px/2 "A, B", Literal\ Family, "Literal\"Quote", serif"#
+            ),
+            Some(vec![
+                "A, B".to_owned(),
+                "Literal Family".to_owned(),
+                "Literal\"Quote".to_owned(),
+            ])
+        );
+        assert_eq!(
+            named_families(r#"16px "sans-serif", sans-serif"#),
+            Some(vec!["sans-serif".to_owned()])
+        );
+        assert_eq!(
+            named_families(r#"16px "a\0 b""#),
+            Some(vec!["a\u{fffd}b".to_owned()])
+        );
+        assert_eq!(named_families("caption"), None);
     }
 }
