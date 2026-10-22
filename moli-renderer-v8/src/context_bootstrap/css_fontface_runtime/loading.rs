@@ -201,24 +201,24 @@ pub(super) fn initialize<'s>(
     publish_state(scope, face);
 }
 
+/// Observing .loaded creates its stable promise in the FontFace realm. Native
+/// status and CSS loading remain independent of whether the promise is read.
 pub(super) fn loaded_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     face: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
+    let context = face.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(promise) = get_private_value(scope, face, FONT_FACE_LOADED_SLOT)
         .and_then(|value| v8::Local::<v8::Promise>::try_from(value).ok())
     {
         return Some(promise);
     }
-    let load = super::state::get(scope, face)?;
+    let resource = super::state::get(scope, face)?;
     let (status, error) = {
-        let load = load.borrow();
-        (load.status(), load.error())
+        let resource = resource.borrow();
+        (resource.status(), resource.error())
     };
-    let context = face.get_creation_context(scope)?;
-    let scope = &mut v8::ContextScope::new(scope, context);
-    // Keep creation lazy so native errors do not report a rejection before
-    // script reads the promise.
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     set_private_value(scope, face, FONT_FACE_LOADED_SLOT, promise.into());
@@ -233,7 +233,9 @@ pub(super) fn loaded_promise<'s>(
         }
         FontFaceStatus::Unloaded | FontFaceStatus::Loading => {
             set_private_value(scope, face, RESOLVER, resolver.into());
-            // Only a pending promise needs to keep its settlement endpoint alive.
+            // Retaining a pending promise keeps its native settlement endpoint
+            // alive, including CSS-started loads. The JS heap owns this edge,
+            // allowing an otherwise unreachable cycle to be collected.
             set_private_value(scope, promise.into(), PROMISE_OWNER, face.into());
         }
     }
