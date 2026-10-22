@@ -33,12 +33,13 @@ pub(super) fn install_console<'s>(
     let overrides = WorkerConsoleOverridesDeclaration::default()
         .bind(scope)
         .map_err(|error| anyhow!("failed to create Worker console overrides: {error}"))?;
-    crate::console_forwarding::install_console_overrides(
+    let console = crate::console_forwarding::install_console_overrides(
         scope,
         global,
         overrides,
         WORKER_ORIGINAL_CONSOLE_SLOT,
     )?;
+    crate::context_bootstrap::initialize_console_namespace(scope, console)?;
     Ok(())
 }
 
