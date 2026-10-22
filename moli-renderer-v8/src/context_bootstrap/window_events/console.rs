@@ -15,6 +15,8 @@ impl crate::console_forwarding::ConsoleOverrides for WindowConsole {
         "clear",
         "assert",
         "table",
+        "dir",
+        "dirxml",
         "time",
         "timeLog",
         "timeEnd",

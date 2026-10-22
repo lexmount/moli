@@ -1779,6 +1779,7 @@ fn install_window_runtime_state<'s>(
 
     let console =
         crate::console_forwarding::install_console_overrides::<WindowConsole>(scope, global)?;
+    initialize_console_namespace(scope, console)?;
     prepare_window_console_memory(scope, console)?;
     let webkit_storage_info = build_legacy_storage_info_object(scope)?;
     WindowBootstrapGlobalSlotsDeclaration::new(
