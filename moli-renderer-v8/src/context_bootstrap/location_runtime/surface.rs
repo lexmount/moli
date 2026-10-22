@@ -1,6 +1,5 @@
 use super::super::navigation_window::window_location_for_holder;
 use super::*;
-const DOCUMENT_LOCATION_WINDOW_SLOT: &str = "__moliDocumentLocationWindow";
 use crate::util::{get_private_value, set_private_value};
 use crate::webidl;
 use moli_webapi_declare::WebApiObject;
@@ -52,20 +51,31 @@ struct DocumentLocationAccessorDeclaration {
     location: (),
 }
 
-pub(crate) fn install_constructed_document_location_runtime_state<'s>(
+pub(in crate::context_bootstrap) fn document_location_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-) -> anyhow::Result<()> {
-    set_private_value(
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    if !crate::web_api_interfaces::Document::is_instance(scope, receiver) {
+        return None;
+    }
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, receiver)
+            .ok()?;
+    if !unsafe { &*runtime_ptr }.document_is_fully_active(handle) {
+        return Some(v8::null(scope).into());
+    }
+    // A Document has no separate Location. Resolve its relevant Window on
+    // every read so a newly materialized wrapper cannot retain a null cache.
+    let window = crate::native_bridge::document::document_associated_window_for_object(
         scope,
-        document,
-        DOCUMENT_LOCATION_WINDOW_SLOT,
-        v8::null(scope).into(),
-    );
-    install_document_location_accessor(scope, document)
+        runtime_ptr,
+        handle,
+        receiver,
+    )?;
+    window_location_for_holder(scope, window).map(Into::into)
 }
 
-fn install_document_location_accessor<'s>(
+pub(crate) fn install_document_location_accessor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<()> {
@@ -106,28 +116,6 @@ fn install_document_location_accessor<'s>(
         v8::PropertyAttribute::DONT_DELETE,
         "location",
     )
-}
-
-pub(crate) fn sync_document_location_runtime_state_from_window<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-    window: v8::Local<'s, v8::Object>,
-) {
-    set_private_value(
-        scope,
-        document,
-        DOCUMENT_LOCATION_WINDOW_SLOT,
-        window.into(),
-    );
-    install_public_location_accessor(scope, document);
-}
-
-pub(in crate::context_bootstrap) fn document_location<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let window = crate::util::get_private_object(scope, document, DOCUMENT_LOCATION_WINDOW_SLOT)?;
-    window_location_for_holder(scope, window)
 }
 
 pub(crate) fn sync_global_location_runtime_state(scope: &mut v8::PinScope<'_, '_>, href: &str) {
@@ -294,15 +282,4 @@ pub(in crate::context_bootstrap) fn window_navigation_setter<'s>(
         value,
         v8::PropertyAttribute::NONE,
     );
-}
-
-fn install_public_location_accessor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) {
-    let key = v8str(scope, "location");
-    if object.has_own_property(scope, key.into()).unwrap_or(false) {
-        return;
-    }
-    let _ = install_document_location_accessor(scope, object);
 }

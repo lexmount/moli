@@ -18,9 +18,9 @@ pub(super) use access::set_location_href;
 pub(in crate::context_bootstrap) use access::wrap_location_object;
 
 pub(super) use install::{
-    build_location_constructor_template,
-    install_location_runtime_state, location_belongs_to_current_local_window,
-    location_has_relevant_document, location_owner_has_current_realm,
+    build_location_constructor_template, install_location_runtime_state,
+    location_belongs_to_current_local_window, location_has_relevant_document,
+    location_owner_has_current_realm,
 };
 pub(super) use navigation::{
     is_same_document_fragment_navigation, resolve_location_navigation_target,
@@ -30,14 +30,13 @@ pub(super) use slots::{location_href_slot, sync_location_object};
 pub(crate) use surface::refresh_global_location_security_origin;
 pub(crate) use surface::sync_global_location_runtime_state;
 pub(in crate::context_bootstrap) use surface::{
-    document_location, window_location_setter, window_navigation_setter,
+    document_location_value, window_location_setter, window_navigation_setter,
 };
 pub(crate) use surface::{
-    install_constructed_document_location_runtime_state,
-    sync_document_location_runtime_state_from_window,
-    sync_window_location_history_navigation_runtime_surface, sync_window_location_runtime_state,
-    window_location_href,
+    install_document_location_accessor, sync_window_location_history_navigation_runtime_surface,
+    sync_window_location_runtime_state, window_location_href,
 };
+
 pub(in crate::context_bootstrap) fn put_forward_location_href<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
