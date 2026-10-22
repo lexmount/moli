@@ -52,10 +52,10 @@ pub(crate) fn install_console_overrides<'s>(
     Ok(console)
 }
 
-pub(crate) fn captured_console_method<'s>(
+pub(crate) fn captured_console_method_by_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     console_slot: &'static str,
-    method_name: &'static str,
+    method_name: v8::Local<'s, v8::String>,
 ) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Function>)> {
     let global = scope.get_current_context().global(scope);
     let console =
@@ -63,7 +63,7 @@ pub(crate) fn captured_console_method<'s>(
     let native_methods =
         v8::Local::<v8::Object>::try_from(get_private_value(scope, console, console_slot)?).ok()?;
     let method = v8::Local::<v8::Function>::try_from(
-        native_methods.get_real_named_property(scope, v8str(scope, method_name).into())?,
+        native_methods.get_real_named_property(scope, method_name.into())?,
     )
     .ok()?;
     Some((console, method))
