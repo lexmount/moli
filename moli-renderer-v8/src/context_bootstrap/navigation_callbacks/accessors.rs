@@ -55,16 +55,7 @@ pub(in crate::context_bootstrap) fn document_location_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    let Ok((host, document)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    else {
-        return;
-    };
-    if !unsafe { &*host }.document_is_fully_active(document) {
-        rv.set_null();
-        return;
-    }
-    match object_window_slot_value(scope, receiver, WINDOW_LOCATION_SLOT).filter(|value| !value.is_undefined()) {
+    match super::super::location_runtime::document_location_value(scope, receiver) {
         Some(value) => rv.set(value),
         None => rv.set_null(),
     }
@@ -76,15 +67,7 @@ pub(in crate::context_bootstrap) fn document_location_setter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    let Ok((host, document)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    else {
-        return;
-    };
-    let location = unsafe { &*host }
-        .document_is_fully_active(document)
-        .then(|| object_window_slot_value(scope, receiver, WINDOW_LOCATION_SLOT))
-        .flatten()
+    let location = super::super::location_runtime::document_location_value(scope, receiver)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
     let Some(location) = location else {
         webidl::throw_type_error(scope, "Cannot assign href to a null Location.");
