@@ -1561,17 +1561,43 @@ mod tests {
         let mut tab = host.open_tab()?;
         let page = concat!(
             "data:text/html,<title>Auxiliary close</title>",
+            "<style>a{display:block;width:36px;height:24px}</style>",
             r#"<a href='about:blank' onclick='const child = window.open("about:blank");"#,
-            "child.close(); return false'>Open and close</a>",
+            "if (!this.opened) { this.opened = true; child.close(); } return false'>",
+            "Open and close</a>",
         );
         navigate(&tab, page)?;
-        show_tab(&mut tab, "Auxiliary close", 1, [255; 4]).await?;
+        show_tab(&mut tab, "Auxiliary close", 1, [255; 4])
+            .await
+            .context("presenting the auxiliary close fixture")?;
+
         click(&tab, 0)?;
+        let canceled = next_popup(&mut events).await?;
+        assert!(
+            canceled
+                .auxiliary_window
+                .as_ref()
+                .context("canceled auxiliary window")?
+                .is_closed()
+        );
+        drop(canceled);
+
+        click(&tab, 0)?;
+        let popup = next_popup(&mut events).await?;
+        let expected = popup
+            .auxiliary_window
+            .clone()
+            .context("adopted auxiliary window")?;
+        let mut child = host.open_popup(popup)?;
+        show_tab(&mut child, "", 2, [255; 4]).await?;
+        navigate(&child, "javascript:void window.close()")?;
         let closed = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match events.recv().await {
-                    Some(BrowserEvent::ClosePopup(window)) => break Ok(window),
-                    Some(BrowserEvent::Popup(_)) => {}
+                    Some(BrowserEvent::ClosePopup(window)) if window == expected => {
+                        break Ok(window);
+                    }
+                    Some(_) => {}
                     None => {
                         break Err(anyhow::anyhow!(
                             "browser host closed before the script's close request"
@@ -1580,7 +1606,8 @@ mod tests {
                 }
             }
         })
-        .await??;
+        .await
+        .context("waiting for the adopted window's close request")??;
         assert!(closed.is_closed());
         Ok(())
     }
