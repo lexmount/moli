@@ -211,20 +211,32 @@ pub(super) fn loaded_promise<'s>(
         return Some(promise);
     }
     let load = super::state::get(scope, face)?;
+    let (status, error) = {
+        let load = load.borrow();
+        (load.status(), load.error())
+    };
     let context = face.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    // Native errors can exist before page code observes .loaded. Creating a
-    // rejected promise in the constructor would report an unhandled rejection
-    // even when the page never obtains that promise.
-    let resolver = v8::PromiseResolver::new(scope).expect("FontFace loaded resolver");
+    // Keep creation lazy so native errors do not report a rejection before
+    // script reads the promise.
+    let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     set_private_value(scope, face, FONT_FACE_LOADED_SLOT, promise.into());
-    set_private_value(scope, face, RESOLVER, resolver.into());
-    // A retained pending .loaded promise also retains its settlement endpoint.
-    // Loading faces have a Window-owned native root, released on completion
-    // or retirement; unloaded JS-only cycles remain collectible.
-    set_private_value(scope, promise.into(), PROMISE_OWNER, face.into());
-    settle_loaded_promise(scope, face, &load);
+    match status {
+        FontFaceStatus::Loaded => {
+            let _ = resolver.resolve(scope, face.into());
+        }
+        FontFaceStatus::Error => {
+            let error = error.expect("native failed font has an error");
+            let exception = new_dom_exception_value(scope, error.message, error.name);
+            let _ = resolver.reject(scope, exception);
+        }
+        FontFaceStatus::Unloaded | FontFaceStatus::Loading => {
+            set_private_value(scope, face, RESOLVER, resolver.into());
+            // Only a pending promise needs to keep its settlement endpoint alive.
+            set_private_value(scope, promise.into(), PROMISE_OWNER, face.into());
+        }
+    }
     Some(promise)
 }
 
