@@ -4,7 +4,10 @@ use style::{
     moli_font_face::{parse_font_face_source_list, supports_font_source},
     properties::{CSSWideKeyword, shorthands::font},
     stylesheets::CssRuleType,
-    values::{computed::font::SingleFontFamily, specified::font::FontFamily},
+    values::{
+        computed::font::{FontFamilyNameSyntax, SingleFontFamily},
+        specified::font::FontFamily,
+    },
 };
 
 use crate::{FontSelectionCapabilities, stylo_stylesheet::with_descriptor_declaration_context};
@@ -37,6 +40,8 @@ pub fn parse_font_face_sources(source: &str) -> Option<Vec<CssFontSource>> {
 pub enum CssFontFamily {
     Named(String),
     Generic(style::values::computed::font::GenericFontFamily),
+    /// Stylo represents the CSS math generic as an identifier on Servo.
+    Math,
 }
 
 /// A CSS font-family lookup key matching Blink's case-folding hash: Unicode
@@ -88,6 +93,12 @@ fn families(family: &FontFamily) -> Vec<CssFontFamily> {
     values
         .iter()
         .map(|family| match family {
+            SingleFontFamily::FamilyName(name)
+                if name.syntax == FontFamilyNameSyntax::Identifiers
+                    && str::eq_ignore_ascii_case(&name.name, "math") =>
+            {
+                CssFontFamily::Math
+            }
             SingleFontFamily::FamilyName(name) => CssFontFamily::Named(name.name.to_string()),
             SingleFontFamily::Generic(generic) => CssFontFamily::Generic(*generic),
         })
@@ -118,6 +129,8 @@ pub enum FontLoadQuery {
     },
 }
 
+/// Parse the entire shorthand once. FontFaceSet has no cascade for variable
+/// substitution and disallows reserved identifiers even inside family names.
 pub fn parse_system_font_shorthand(css_text: &str) -> Option<String> {
     use style::values::specified::font::SystemFont;
     use style_traits::ToCss;
@@ -129,8 +142,6 @@ pub fn parse_system_font_shorthand(css_text: &str) -> Option<String> {
     )
 }
 
-/// Parse the entire shorthand once. FontFaceSet has no cascade for variable
-/// substitution and disallows reserved identifiers even inside family names.
 pub fn parse_font_load_query(query: &str) -> Option<FontLoadQuery> {
     use style::values::specified::font::SystemFont;
     if Parser::new(query).parse_entirely(SystemFont::parse).is_ok() {
@@ -513,7 +524,7 @@ mod tests {
                     .into_iter()
                     .filter_map(|family| match family {
                         super::CssFontFamily::Named(name) => Some(name),
-                        super::CssFontFamily::Generic(_) => None,
+                        super::CssFontFamily::Generic(_) | super::CssFontFamily::Math => None,
                     })
                     .collect(),
             )
@@ -535,6 +546,10 @@ mod tests {
         assert_eq!(
             named_families(r#"16px "a\0 b""#),
             Some(vec!["a\u{fffd}b".to_owned()])
+        );
+        assert_eq!(
+            named_families(r#"16px MaTh, \6d ath, "math""#),
+            Some(vec!["math".to_owned()])
         );
         assert_eq!(named_families("caption"), None);
     }
