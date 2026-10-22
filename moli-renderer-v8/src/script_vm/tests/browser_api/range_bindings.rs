@@ -214,14 +214,12 @@ fn borrowed_range_members_share_boundaries_and_selection_identity_across_realms(
           check(clone !== target && clone.startContainer === text && clone.startOffset === 2, 'cloneRange');
           const fragment = methods.cloneContents.call(target);
           check(fragment.textContent === 'c' && fragment.ownerDocument === text.ownerDocument, 'cloneContents');
-          if (flavor !== 'xml') {
-            for (const name of ['nodeType', 'parentNode', 'ownerDocument'])
-              Object.defineProperty(text, name, {configurable: true, get() {throw Error('public ' + name);}});
-            const parsed = methods.createContextualFragment.call(target, '<b>parsed</b>');
-            for (const name of ['nodeType', 'parentNode', 'ownerDocument']) delete text[name];
-            check(parsed.firstChild.localName === 'b' && parsed.textContent === 'parsed' &&
-              parsed.ownerDocument === text.ownerDocument, 'native contextual fragment');
-          }
+          for (const name of ['nodeType', 'parentNode', 'ownerDocument'])
+            Object.defineProperty(text, name, {configurable: true, get() {throw Error('public ' + name);}});
+          const parsed = methods.createContextualFragment.call(target, '<b>parsed</b>');
+          for (const name of ['nodeType', 'parentNode', 'ownerDocument']) delete text[name];
+          check(parsed.firstChild.localName === 'b' && parsed.textContent === 'parsed' &&
+            parsed.ownerDocument === text.ownerDocument, 'native contextual fragment');
           methods.collapse.call(target, false);
           check(get('collapsed') && get('startOffset') === 3 && target.startOffset === 3, 'collapse');
           if (selected) {
