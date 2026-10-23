@@ -1,3 +1,4 @@
+use super::abort::remove_websocket_stream_abort;
 use super::helpers::{
     set_websocket_value_slot, websocket_dom_exception_value, websocket_id, websocket_object_slot,
     websocket_value_slot,
@@ -66,6 +67,7 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
             extensions,
             ..
         } => {
+            remove_websocket_stream_abort(scope, stream);
             let setup = js::capture_pending(
                 scope,
                 |scope| {
@@ -156,6 +158,7 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
             }
         }
         WebSocketEvent::Error { message, .. } => {
+            remove_websocket_stream_abort(scope, stream);
             let error = new_websocket_error_object(scope, message, Some(1006), "");
             reject_websocket_stream_pair(scope, stream, error);
             WebSocketDispatchResult::Dispatched
@@ -167,6 +170,7 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
             was_clean,
             ..
         } => {
+            remove_websocket_stream_abort(scope, stream);
             if *was_clean {
                 let mut had_interrupted_write = false;
                 if let Some(readable) =
