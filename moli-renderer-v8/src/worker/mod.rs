@@ -84,8 +84,10 @@ pub(crate) use global_scope::{
     send_worker_websocket_blob,
     send_worker_websocket_text,
     service_worker_runtime_identity,
+    set_worker_websocket_stream_abort_registration,
     start_worker_font_face_fetch,
     start_worker_message_port_tasks,
+    take_worker_websocket_stream_abort_registration,
     try_worker_xhr_abort_callback,
     try_worker_xhr_reschedule_timeout_after_timeout_change,
     try_worker_xhr_send_callback,
@@ -115,6 +117,7 @@ pub(crate) use global_scope::{
     worker_storage_partition_identity,
     worker_termination_requested,
     worker_trusted_types_for_script_requirements,
+    worker_websocket_wrapper,
 };
 pub(crate) use global_scope::{cancel_worker_scheduler_task, queue_worker_scheduler_task};
 pub(crate) use handle::WorkerMessage;

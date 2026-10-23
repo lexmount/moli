@@ -8,10 +8,11 @@ use super::stream::reject_websocket_stream_abort;
 use super::*;
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi::websocket_values::WebSocketStreamConstructorArgs;
+use moli_webapi::websocket_values::{
+    WebSocketStreamConstructorArgs, WebSocketStreamOptionsMembers,
+};
 use moli_webapi_declare::WebApiObject;
 use moli_websocket::websocket_url_is_potentially_trustworthy;
-
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::WebSocket)]
@@ -53,6 +54,8 @@ struct WebSocketObjectDeclaration {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::WebSocketStream)]
 struct WebSocketStreamObjectDeclaration<'scope> {
+    #[webapi(slot = WEBSOCKET_STREAM_CLOSE_REQUESTED_SLOT, init = false)]
+    close_requested: (),
     #[webapi(slot = WEBSOCKET_STREAM_URL_SLOT)]
     url: v8::Local<'scope, v8::String>,
     #[webapi(slot = WEBSOCKET_STREAM_OPENED_SLOT)]
@@ -311,10 +314,10 @@ fn websocket_stream_constructor_callback_inner<'s>(
     };
     let options = parsed.options;
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        throw_type_error(
-            scope,
-            "Failed to construct 'WebSocketStream': runtime is unavailable.",
-        );
+        let stream = args.this();
+        if construct_worker_websocket_stream(scope, stream, &parsed.url, options).is_some() {
+            rv.set(stream.into());
+        }
         return;
     };
     let Some((owner, environment, is_secure_context)) =
@@ -385,4 +388,75 @@ fn websocket_stream_constructor_callback_inner<'s>(
         install_websocket_stream_abort(scope, socket_id, signal);
     }
     rv.set(stream.into());
+}
+
+fn construct_worker_websocket_stream<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+    raw_url: &str,
+    options: WebSocketStreamOptionsMembers<'s>,
+) -> Option<()> {
+    let Some(document_url) = crate::worker::worker_current_script_url(scope) else {
+        throw_type_error(
+            scope,
+            "Failed to construct 'WebSocketStream': runtime is unavailable.",
+        );
+        return None;
+    };
+    if options
+        .signal
+        .is_some_and(|signal| signal.is_aborted(scope))
+    {
+        initialize_websocket_stream(scope, stream, "")?;
+        reject_websocket_stream_abort(scope, stream);
+        return Some(());
+    }
+    let url = match normalize_websocket_stream_url(&document_url, raw_url) {
+        Ok(url) => url,
+        Err(message) => {
+            throw_websocket_dom_exception(scope, "SyntaxError", 12, &message);
+            return None;
+        }
+    };
+    let csp_outcome = crate::worker::check_worker_websocket_csp(scope, &document_url, &url)?;
+    if !csp_outcome.blocks_request()
+        && websocket_mixed_content_is_blocked(
+            crate::worker::worker_realm_secure_context_available(scope),
+            &url,
+        )
+    {
+        throw_websocket_dom_exception(
+            scope,
+            "SecurityError",
+            18,
+            "Failed to construct 'WebSocketStream': An insecure WebSocket connection may not be initiated from a secure origin.",
+        );
+        return None;
+    }
+    if let Err(message) = validate_websocket_stream_protocols(&options.protocols) {
+        throw_websocket_dom_exception(scope, "SyntaxError", 12, &message);
+        return None;
+    }
+    initialize_websocket_stream(scope, stream, url.as_str())?;
+    let Some(socket_id) = crate::worker::register_worker_websocket(
+        scope,
+        stream,
+        document_url,
+        url,
+        options.protocols,
+        csp_outcome,
+    ) else {
+        throw_type_error(
+            scope,
+            "Failed to construct 'WebSocketStream': runtime is unavailable.",
+        );
+        return None;
+    };
+    WebSocketStreamRegisteredSocketDeclaration::new(socket_id as f64)
+        .initialize(scope, stream)
+        .expect("WebSocketStream registered socket declaration should initialize");
+    if let Some(signal) = options.signal {
+        install_websocket_stream_abort(scope, socket_id, signal);
+    }
+    Some(())
 }
