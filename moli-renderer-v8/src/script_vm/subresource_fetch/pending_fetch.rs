@@ -190,6 +190,7 @@ impl PendingSubresourceFetchState {
             .map(|dispatch| &dispatch.request)
             .or_else(|| match &self.continuation {
                 PendingSubresourceContinuation::ChildDocument(fetch) => fetch.request(),
+                PendingSubresourceContinuation::Beacon(beacon) => Some(&beacon.request),
                 PendingSubresourceContinuation::Fetch(fetch) => {
                     fetch.intercepted_request.as_deref()
                 }
