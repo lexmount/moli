@@ -423,6 +423,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
     if spec.interface.name() == "EncodedAudioChunk" {
         moli_webapi::encoded_chunk::audio::install_template(scope, template);
     }
+
     if spec.interface.name() == "ImageData" {
         install_image_data_template_bindings(scope, template);
     }
