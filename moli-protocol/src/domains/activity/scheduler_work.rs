@@ -509,12 +509,19 @@ impl ProtocolSchedulerWork {
         Some(action.kind())
     }
 
-    #[cfg(feature = "test-support")]
+    /// Recognizes the synthetic stop-loading observation in test-support builds.
     pub fn is_root_frame_stopped_loading(&self) -> bool {
-        matches!(
-            &self.payload,
-            ProtocolSchedulerWorkPayload::ProtocolObservation(_)
-        )
+        #[cfg(feature = "test-support")]
+        {
+            matches!(
+                &self.payload,
+                ProtocolSchedulerWorkPayload::ProtocolObservation(_)
+            )
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            false
+        }
     }
 
     #[cfg(feature = "test-support")]
