@@ -56,8 +56,8 @@ struct HostTransitionEventInitDeclaration<'scope> {
     pseudo_element: v8::Local<'scope, v8::String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ListenerFilter {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ListenerFilter {
     Capturing,
     Bubbling,
     All,
