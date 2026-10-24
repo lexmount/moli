@@ -21,6 +21,7 @@ mod error;
 mod fetch_url_list;
 mod file_loader;
 mod headers;
+mod http_authentication;
 mod navigation_https;
 mod network_fetch_result;
 mod proxy;
