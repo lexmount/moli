@@ -54,7 +54,8 @@ fn document_import_and_adopt_accept_real_arguments_and_reject_proxies() {
         const clone = Document.prototype.importNode.call(__importDocument, __importElement,
             { customElementRegistry: __importRegistry, selfOnly: true });
         if (clone === __importElement || clone.ownerDocument !== document || clone.childNodes.length !== 0) return 'clone';
-        if (Document.prototype.adoptNode.call(__importDocument, __importElement) !== __importElement) return 'adopt';
+        const adopted = Document.prototype.adoptNode.call(__importDocument, __importElement);
+        if (adopted !== __importElement || !Node.prototype.isSameNode.call(adopted, __importElement)) return 'adopt';
         for (const [method, receiver, node] of [
             ['importNode', __importDocument, new Proxy(__importElement, {get: __importTrap, getPrototypeOf: __importTrap})],
             ['adoptNode', __importDocument, new Proxy(__importElement, {get: __importTrap, getPrototypeOf: __importTrap})],
