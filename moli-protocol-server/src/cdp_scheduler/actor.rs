@@ -625,7 +625,7 @@ async fn handle_scheduler_input(
             input = input_kind,
         );
     }
-    let ok = match input {
+    let mut ok = match input {
         SchedulerInput::ProtocolWorkCompletion(completion) => {
             flush_owned_protocol_work(
                 frontend_router,
@@ -733,6 +733,16 @@ async fn handle_scheduler_input(
             .await
         }
     };
+    if ok {
+        let output = scheduler.complete_ready_renderer_output_continuations();
+        ok = flush_protocol_output_with_runtime_deferred_reply_routing(
+            frontend_router,
+            scheduler,
+            pending_runtime_deferred_replies,
+            output,
+        )
+        .await;
+    }
     if let Some(started) = trace_started {
         tracing::info!(
             target: "moli_cdp_runtime",
@@ -2085,6 +2095,7 @@ fn take_internal_command_response(
     }
     *output = ProtocolOutputSequence::from_background_events(passthrough);
     Some((|| {
+        // This control API consumes the structured protocol result.
         let response = response.context("CDP internal command returned no response")?;
         let resource = match metadata.method.as_deref() {
             Some("Target.attachToBrowserTarget" | "Target.attachToTarget") => response
