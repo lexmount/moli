@@ -119,13 +119,13 @@ globalThis.xhrRealmResult = 'pending';
     for (const sender of [XMLHttpRequest.prototype, xhrOwner.XMLHttpRequest.prototype]) {
       const url = URL.createObjectURL(new Blob(['native reply'], {type: 'text/plain'}));
       prototype.open.call(realXhr, 'GET', url);
+      URL.revokeObjectURL(url);
       const onloadend = Object.getOwnPropertyDescriptor(realm.XMLHttpRequestEventTarget.prototype, 'onloadend');
       const done = new Promise(resolve => onloadend.set.call(realXhr, resolve));
       sender.send.call(realXhr);
       await done;
-      URL.revokeObjectURL(url);
       assert(property('readyState').get.call(realXhr) === 4, 'native DONE state');
-      assert(property('status').get.call(realXhr) === 200, 'borrowed send loads the Blob response');
+      assert(property('status').get.call(realXhr) === 200, 'captured Blob load survives revocation');
       assert(property('responseText').get.call(realXhr) === 'native reply', 'shared response text');
       assert(property('response').get.call(realXhr) === 'native reply', 'shared response value');
       assert(prototype.getResponseHeader.call(realXhr, 'content-type') === 'text/plain', 'shared response headers');
