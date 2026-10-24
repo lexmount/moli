@@ -221,7 +221,7 @@ pub(crate) fn invoke_simple_event_target_phase<'s>(
 ) {
     if let Some(target) = resolve_simple_event_target(scope, receiver) {
         let state = EventState::new(scope, event);
-        invoke_simple_event_listeners(scope, &target, event_type, state, capture, None);
+        invoke_simple_event_listeners(scope, &target, event_type, state, capture, None, None);
     }
 }
 
@@ -232,6 +232,7 @@ fn invoke_simple_event_listeners<'s>(
     state: EventState<'s>,
     capture: bool,
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
+    handler_override: Option<(&[v8::Local<'s, v8::Value>], EventHandlerType)>,
 ) -> SimpleEventDispatchResult {
     let registry = target.registry;
     let target = target.identity.dispatch_target;
@@ -309,11 +310,16 @@ fn invoke_simple_event_listeners<'s>(
         if listener.handler_slot.is_some()
             && let Some(returned) = outcome.value
         {
-            apply_handler_return_value(
+            let handler_type = if error_arguments.is_some() {
+                EventHandlerType::OnErrorEventHandler
+            } else {
+                EventHandlerType::EventHandler
+            };
+            apply_event_handler_return_value(
                 scope,
                 state,
                 v8::Local::new(scope, &returned),
-                error_arguments.is_some(),
+                handler_type,
             );
         }
         if listener.passive {
@@ -470,18 +476,4 @@ fn invoke_simple_event_callback_with_invocation<'s>(
             },
         )
     })
-}
-
-fn apply_handler_return_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    state: EventState<'s>,
-    returned: v8::Local<'s, v8::Value>,
-    error_handler: bool,
-) {
-    let handler_type = if error_handler {
-        EventHandlerType::OnErrorEventHandler
-    } else {
-        EventHandlerType::EventHandler
-    };
-    apply_event_handler_return_value(scope, state, returned, handler_type);
 }

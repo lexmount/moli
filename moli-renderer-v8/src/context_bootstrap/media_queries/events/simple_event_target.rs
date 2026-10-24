@@ -15,8 +15,7 @@ pub(crate) use dispatch::{
 #[cfg(test)]
 pub(crate) use handlers::install_simple_event_target_handlers;
 pub(crate) use handlers::{
-    install_simple_event_target_handlers, simple_event_target_handler_getter_callback,
-    simple_event_target_handler_setter_callback,
+    simple_event_target_handler_getter_callback, simple_event_target_handler_setter_callback,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use listeners::SimpleObjectEventListenerInspectorSnapshot;
@@ -25,6 +24,7 @@ use listeners::SimpleObjectEventListenerSnapshot;
 pub(crate) use listeners::simple_event_target_inspector_listener_snapshots;
 pub(crate) use listeners::simple_object_event_target_register_webidl_listener;
 pub(crate) use listeners::{
+    clear_simple_event_target_listeners, simple_object_event_activate_uncompiled_handler,
     simple_object_event_listeners_snapshot, simple_object_event_remove_listener_value_for_type,
     simple_object_event_set_handler, simple_object_has_event_listeners,
 };

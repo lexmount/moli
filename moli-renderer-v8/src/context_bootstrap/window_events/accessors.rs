@@ -13,6 +13,11 @@ fn require_window_receiver<'s>(
     if context_host_ptr_from_window_object(scope, args.this()).is_some() {
         return true;
     }
+    if window_event_handler_name_from_data(scope, args.data())
+        .is_some_and(|name| crate::native_bridge::element::legacy_lenient_this_event_handler(&name))
+    {
+        return false;
+    }
     webidl::throw_type_error(
         scope,
         "Window event handler called on incompatible receiver.",
@@ -35,13 +40,49 @@ fn window_event_target<'s>(
 ) -> Option<(*mut PageScriptHost, EventTargetHandle)> {
     let host_ptr = context_host_ptr_from_window_object(scope, receiver)
         .or_else(|| context_host_ptr_from_global_bridge(scope))?;
-    let target = match window_child_context_handle(scope, receiver) {
-        Some(handle) => EventTargetHandle::ChildWindow(
-            unsafe { &*host_ptr }.current_child_window_event_target(handle)?,
+    let host = unsafe { &mut *host_ptr };
+    if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, receiver)
+    {
+        return host.lightweight_popup_event_handler_property_value(scope, popup_id, property_name);
+    }
+    match window_child_context_handle(scope, receiver) {
+        Some(handle) => {
+            host.child_window_event_handler_property_value(scope, handle, property_name)
+        }
+        None => crate::native_bridge::element::resolve_window_event_handler_content_attribute(
+            scope,
+            host_ptr,
+            property_name.strip_prefix("on").unwrap_or(property_name),
         ),
         None => EventTargetHandle::Window,
     };
-    Some((host_ptr, target))
+    let handler = v8::Local::<v8::Object>::try_from(value).ok();
+    let host = unsafe { &mut *host_ptr };
+    if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, receiver)
+    {
+        host.set_lightweight_popup_event_handler_property(scope, popup_id, property_name, handler);
+        return;
+    }
+    match window_child_context_handle(scope, receiver) {
+        Some(handle) => {
+            let relevant_context = handler
+                .and_then(|handler| handler.get_creation_context(scope))
+                .unwrap_or_else(|| scope.get_current_context());
+            host.set_child_window_event_handler_property(
+                scope,
+                handle,
+                property_name,
+                handler,
+                relevant_context,
+            );
+        }
+        None => host.set_registered_event_handler_property(
+            scope,
+            EventTargetHandle::Window,
+            property_name.strip_prefix("on").unwrap_or(property_name),
+            handler,
+        ),
+    }
 }
 
 pub(in crate::context_bootstrap) fn window_event_handler_getter_function<'s>(
@@ -141,7 +182,7 @@ fn window_event_value_for_receiver<'s>(
             } else {
                 crate::native_bridge::OwnerDispatchScope::Top
             };
-            let host = unsafe { &*host_ptr };
+            let host = unsafe { &mut *host_ptr };
             let owner = host.current_window_execution_context_owner(dispatch_scope)?;
             let (_, context) = host.window_execution_context(scope, owner, dispatch_scope)?;
             let global = context.global(scope);
@@ -172,5 +213,109 @@ pub(in crate::context_bootstrap) fn window_event_setter<'s>(
         "event",
         args.get(0),
     );
+    rv.set_undefined();
+}
+
+pub(in crate::context_bootstrap) fn window_onmessageerror_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_window_receiver(scope, &args) {
+        return;
+    }
+    rv.set(
+        window_event_handler_value(scope, args.this(), "onmessageerror")
+            .unwrap_or_else(|| v8::null(scope).into()),
+    );
+}
+
+pub(in crate::context_bootstrap) fn window_onmessageerror_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_window_receiver(scope, &args) {
+        return;
+    }
+    set_window_event_handler_value(scope, args.this(), "onmessageerror", args.get(0));
+    rv.set_undefined();
+}
+
+pub(in crate::context_bootstrap) fn window_onerror_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_window_receiver(scope, &args) {
+        return;
+    }
+    rv.set(
+        window_event_handler_value(scope, args.this(), "onerror")
+            .unwrap_or_else(|| v8::null(scope).into()),
+    );
+}
+
+pub(in crate::context_bootstrap) fn window_onerror_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_window_receiver(scope, &args) {
+        return;
+    }
+    set_window_event_handler_value(scope, args.this(), "onerror", args.get(0));
+    rv.set_undefined();
+}
+
+pub(in crate::context_bootstrap) fn window_onunhandledrejection_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_window_receiver(scope, &args) {
+        return;
+    }
+    rv.set(
+        window_event_handler_value(scope, args.this(), "onunhandledrejection")
+            .unwrap_or_else(|| v8::null(scope).into()),
+    );
+}
+
+pub(in crate::context_bootstrap) fn window_onunhandledrejection_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_window_receiver(scope, &args) {
+        return;
+    }
+    set_window_event_handler_value(scope, args.this(), "onunhandledrejection", args.get(0));
+    rv.set_undefined();
+}
+
+pub(in crate::context_bootstrap) fn window_onrejectionhandled_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_window_receiver(scope, &args) {
+        return;
+    }
+    rv.set(
+        window_event_handler_value(scope, args.this(), "onrejectionhandled")
+            .unwrap_or_else(|| v8::null(scope).into()),
+    );
+}
+
+pub(in crate::context_bootstrap) fn window_onrejectionhandled_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_window_receiver(scope, &args) {
+        return;
+    }
+    set_window_event_handler_value(scope, args.this(), "onrejectionhandled", args.get(0));
     rv.set_undefined();
 }

@@ -129,6 +129,7 @@ __jsonStream.send();
             from_cache: false,
             cache_state: Default::default(),
             network_metadata: Default::default(),
+            preload_state: Default::default(),
         },
         network_request_headers: None,
     })

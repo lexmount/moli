@@ -50,7 +50,7 @@ struct HostTransitionEventInitDeclaration<'scope> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ListenerFilter {
+pub(crate) enum ListenerFilter {
     Capturing,
     Bubbling,
 }
