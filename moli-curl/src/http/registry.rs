@@ -99,6 +99,7 @@ impl<H: Handler, C> HttpRegistry<H, C> {
         self.complete(multi, failed);
     }
 
+    #[cfg(test)]
     pub(crate) fn contains(&self, id: CurlTransferId) -> bool {
         self.active.contains_key(&id)
     }
