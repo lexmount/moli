@@ -10,6 +10,23 @@ mod workflow;
 pub use task::{CompletedProtocolSchedulerWork, PendingProtocolSchedulerWork};
 
 impl CdpConnection {
+    pub(crate) fn renderer_output_projection_receipt(
+        &mut self,
+        predecessor: moli_core::RendererOutputFence,
+        target_id: Option<String>,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        let (projected, receipt) = tokio::sync::oneshot::channel();
+        self.publish_protocol_work(move |sequence| {
+            crate::domains::activity::ProtocolSchedulerWork::renderer_projection_receipt(
+                sequence,
+                predecessor,
+                target_id,
+                projected,
+            )
+        });
+        receipt
+    }
+
     pub(crate) fn publish_renderer_fenced_protocol_output(
         &mut self,
         events: Vec<super::BackgroundProtocolEvent>,
@@ -296,7 +313,7 @@ impl CdpConnection {
                         .all(|fence| self.renderer_output_cursor_is_projected(fence.cursor())),
                     "materialized protocol output cannot cross its concrete renderer predecessor"
                 );
-                output.events
+                output.finish()
             }
             #[cfg(feature = "test-support")]
             ReadyProtocolSchedulerWork::ProtocolObservation(work) => {

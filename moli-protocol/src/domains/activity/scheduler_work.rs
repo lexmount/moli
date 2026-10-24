@@ -96,6 +96,16 @@ pub struct RendererFencedProtocolOutput {
     pub predecessors: Vec<RendererOutputFence>,
     target_id: Option<String>,
     before_target_retirement: bool,
+    projected: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl RendererFencedProtocolOutput {
+    pub(crate) fn finish(self) -> Vec<BackgroundProtocolEvent> {
+        if let Some(projected) = self.projected {
+            let _ = projected.send(());
+        }
+        self.events
+    }
 }
 
 enum ProtocolSchedulerWorkPayload {
@@ -203,6 +213,7 @@ impl ProtocolSchedulerWork {
                 predecessors,
                 target_id,
                 before_target_retirement: false,
+                projected: None,
             },
         )
     }
@@ -219,6 +230,7 @@ impl ProtocolSchedulerWork {
                 predecessors,
                 target_id: None,
                 before_target_retirement: true,
+                projected: None,
             },
         )
     }
@@ -237,6 +249,27 @@ impl ProtocolSchedulerWork {
         }
     }
 
+    /// A local continuation waits on the same exact projection fence as wire
+    /// output. It produces no wire event and does not acquire a target load
+    /// lane that the continuation itself must release.
+    pub(crate) fn renderer_projection_receipt(
+        publish_sequence: ProtocolWorkPublishSequence,
+        predecessor: RendererOutputFence,
+        target_id: Option<String>,
+        projected: tokio::sync::oneshot::Sender<()>,
+    ) -> Self {
+        Self::frozen_output(
+            publish_sequence,
+            RendererFencedProtocolOutput {
+                events: Vec::new(),
+                predecessors: vec![predecessor],
+                target_id,
+                before_target_retirement: false,
+                projected: Some(projected),
+            },
+        )
+    }
+
     pub fn retirement_cleanup_renderer_delivery_predecessors(&self) -> &[RendererOutputFence] {
         match &self.payload {
             ProtocolSchedulerWorkPayload::RendererFencedOutput(output)
@@ -245,6 +278,20 @@ impl ProtocolSchedulerWork {
                 &output.predecessors
             }
             _ => &[],
+        }
+    }
+
+    /// Local continuations also follow owner actions emitted by this concrete
+    /// source. The adapter uses its existing source metadata to admit those
+    /// actions before releasing the continuation; no renderer rescan is needed.
+    pub fn renderer_output_continuation_predecessor(&self) -> Option<RendererOutputCursor> {
+        match &self.payload {
+            ProtocolSchedulerWorkPayload::RendererFencedOutput(output)
+                if output.projected.is_some() =>
+            {
+                output.predecessors.first().map(RendererOutputFence::cursor)
+            }
+            _ => None,
         }
     }
 
@@ -468,14 +515,16 @@ impl ProtocolSchedulerWork {
         match &self.payload {
             #[cfg(feature = "test-support")]
             ProtocolSchedulerWorkPayload::ProtocolObservation(_) => false,
+            ProtocolSchedulerWorkPayload::RendererFencedOutput(output) => {
+                output.projected.is_some()
+            }
             ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(_)
             | ProtocolSchedulerWorkPayload::TopLevelNavigationOwnerAction(_)
             | ProtocolSchedulerWorkPayload::PageTargetTerminationOwnerAction(_) => true,
             ProtocolSchedulerWorkPayload::PopupTargetNavigationOwnerAction(action) => {
                 action.is_command_followup()
             }
-            ProtocolSchedulerWorkPayload::RendererFencedOutput(_)
-            | ProtocolSchedulerWorkPayload::NavigationRequestContinuation(..)
+            ProtocolSchedulerWorkPayload::NavigationRequestContinuation(..)
             | ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(_)
             | ProtocolSchedulerWorkPayload::WorkerRetirementOwnerAction(_) => false,
         }
@@ -517,6 +566,13 @@ impl ProtocolSchedulerWork {
     /// work retains its explicit Page, output and command prerequisites.
     pub fn navigation_dependency(&self) -> ProtocolNavigationDependency {
         match &self.payload {
+            ProtocolSchedulerWorkPayload::RendererFencedOutput(output)
+                if output.projected.is_some() =>
+            {
+                // A before-load continuation decides whether that pending load
+                // may begin. Waiting for the load here would create a cycle.
+                ProtocolNavigationDependency::ReplacesPendingLoad
+            }
             ProtocolSchedulerWorkPayload::TopLevelNavigationOwnerAction(_)
             | ProtocolSchedulerWorkPayload::NavigationRequestContinuation(..)
             | ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(_)

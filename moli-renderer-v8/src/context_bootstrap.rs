@@ -66,9 +66,9 @@ mod media_metadata;
 mod media_recorder;
 mod media_streams;
 pub(crate) use media_streams::constraints::MediaTrackConstraintsTask;
-pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 #[cfg(test)]
 pub(crate) use media_streams::inert_track_for_test;
+pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 mod payment_request;
 pub(crate) mod remote_playback;
 mod video_playback_quality;
@@ -313,13 +313,13 @@ mod trusted_types;
 mod url_form;
 mod url_pattern;
 use moli_webapi::url_search_params as url_search_params_runtime;
+pub(crate) mod rtc_certificate;
+mod rtc_rtp;
 mod video_codecs;
 mod view_transition_runtime;
 mod web_audio_runtime;
 mod web_storage;
 mod webassembly_runtime;
-pub(crate) mod rtc_certificate;
-mod rtc_rtp;
 pub(crate) use rtc_rtp::rtp_transceivers::apply_task as apply_webrtc_task;
 pub(crate) use rtc_rtp::script_transform::run_worker_task as run_rtp_transform_worker_task;
 mod websocket;
@@ -424,12 +424,13 @@ pub(crate) fn build_encoded_chunk_from_clone_payload<'s>(
 
 pub(crate) use self::events::{
     EVENT_DISPATCHING_SLOT, EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT,
-    EVENT_STOP_PROPAGATION_SLOT, EventHandlerType, apply_before_unload_event_handler_return_value,
-    apply_event_handler_return_value, clear_event_composed_path, construct_original_error_event,
-    construct_original_message_event, error_event_handler_arguments, event_attribute,
-    event_backing, event_bool_attribute, event_callback_values, event_initialized,
-    event_internal_bool_flag, event_is_dispatching, event_is_error_event, event_is_mouse_event,
-    event_private_value, event_source_retargets_on_access, initialize_event_object,
+    EVENT_STOP_PROPAGATION_SLOT, EventHandlerType, EventWorldPolicy,
+    apply_before_unload_event_handler_return_value, apply_event_handler_return_value,
+    clear_event_composed_path, construct_original_error_event, construct_original_message_event,
+    construct_worker_error_event, error_event_handler_arguments, event_attribute, event_backing,
+    event_bool_attribute, event_callback_values, event_initialized, event_internal_bool_flag,
+    event_is_dispatching, event_is_error_event, event_is_mouse_event, event_private_value,
+    event_source_retargets_on_access, initialize_event_object,
     initialize_native_security_policy_violation_event, mark_agent_submit_event, mark_event_trusted,
     new_event_state, new_event_wrapper, node_event_callback_values, set_event_composed_path,
     set_event_internal_flag, set_event_private_value, set_event_source_value, set_event_trusted,
@@ -520,15 +521,15 @@ pub(crate) use self::media_queries::SimpleObjectEventListenerInspectorSnapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use self::media_queries::simple_event_target_inspector_listener_snapshots;
 pub(crate) use self::media_queries::{
-    ResolvedSimpleEventTarget, dispatch_media_query_events, dispatch_simple_event_target_event,
-    dispatch_simple_event_target_event_collecting_errors,
+    ResolvedSimpleEventTarget, clear_simple_event_target_listeners, dispatch_media_query_events,
+    dispatch_simple_event_target_event, dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
     dispatch_simple_event_target_event_with_checkpoint,
     dispatch_simple_event_target_event_with_original_target, initialize_simple_event_target,
-    install_simple_event_target_handlers, simple_event_target_handler_getter_callback,
-    simple_event_target_handler_setter_callback, simple_object_event_listeners_snapshot,
-    simple_object_event_set_handler, simple_object_event_target_register_webidl_listener,
-    simple_object_has_event_listeners,
+    invoke_simple_event_target_listeners, simple_event_target_handler_getter_callback,
+    simple_event_target_handler_setter_callback, simple_object_event_activate_uncompiled_handler,
+    simple_object_event_listeners_snapshot, simple_object_event_set_handler,
+    simple_object_event_target_register_webidl_listener, simple_object_has_event_listeners,
 };
 pub(crate) use self::message_ports::current_message_port_registry;
 use self::message_ports::schedule_scope_callback;
@@ -662,12 +663,12 @@ pub(crate) use self::websocket::{
     WebSocketDispatchResult, WebSocketStreamAbortRegistration, dispatch_websocket_event,
 };
 pub(crate) use self::window_events::{
-    WINDOW_EVENT_HANDLER_PROPERTIES,
-    clear_simple_window_event_handler_values, dispatch_window_callback_exception,
-    dispatch_window_error_event, dispatch_window_error_event_with_details,
-    dispatch_window_promise_rejection_event, dispatch_window_report_error_message,
-    event_handler_property_is_exposed, install_simple_window_event_handlers,
-    is_window_event_handler_property, window_event_handler_properties,
+    WINDOW_EVENT_HANDLER_PROPERTIES, clear_simple_window_event_handler_values,
+    dispatch_window_callback_exception, dispatch_window_error_event,
+    dispatch_window_error_event_with_details, dispatch_window_promise_rejection_event,
+    dispatch_window_report_error_message, event_handler_property_is_exposed,
+    install_simple_window_event_handlers, is_window_event_handler_property,
+    window_event_handler_properties,
 };
 #[cfg(test)]
 pub(crate) use self::window_lazy_surface::window_lazy_surface_diagnostics;
@@ -1344,3 +1345,6 @@ pub(crate) fn set_event_private_bool<'s>(
 pub(crate) use self::events::event_trusted;
 #[cfg(test)]
 pub(crate) use navigator_runtime::midi_map_for_test;
+
+#[cfg(test)]
+pub(crate) use self::media_queries::install_simple_event_target_handlers;
