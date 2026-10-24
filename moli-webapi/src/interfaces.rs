@@ -117,6 +117,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     RTCDTMFSender: EventTarget;
     RTCDTMFToneChangeEvent: Event;
     RTCDtlsTransport: EventTarget;
+    RTCEncodedAudioFrame;
+    RTCEncodedVideoFrame;
     RTCError: DOMException;
     RTCErrorEvent: Event;
     RTCIceTransport: EventTarget;
@@ -551,8 +553,6 @@ moli_webapi_declare::declare_web_api_catalog! {
     QuotaExceededError: DOMException;
     RTCDataChannel: EventTarget;
     RTCIceCandidate;
-    RTCEncodedAudioFrame;
-    RTCEncodedVideoFrame;
     RTCPeerConnection: EventTarget;
     RTCPeerConnectionIceEvent: Event;
     RTCDataChannelEvent: Event;
