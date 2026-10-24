@@ -43,6 +43,7 @@ pub(crate) struct ControlledResourceLoad {
     cancel: FetchCancelHandle,
     interception: crate::network::interception_output::ResourceInterceptionContext,
     connect_policy: Option<DocumentConnectPolicySnapshot>,
+    csp_source_location: crate::content_security_policy::ContentSecurityPolicySourceLocation,
     csp_violations: Vec<crate::content_security_policy::ContentSecurityPolicyUrlViolation>,
     preflight_headers: Vec<(String, String)>,
     initial_decision: Option<oneshot::Receiver<ResourceInterceptionDecision>>,
@@ -140,6 +141,7 @@ impl ControlledResourceLoad {
             cancel,
             interception,
             connect_policy: None,
+            csp_source_location: Default::default(),
             csp_violations: Vec::new(),
             preflight_headers: Vec::new(),
             initial_decision: None,
@@ -357,8 +359,10 @@ impl ControlledResourceLoad {
         self.info
             .request_snapshot(
                 self.request_initiator_type,
-                self.load.disposition()
-                    == crate::network::loads::ResourceLoadDisposition::Keepalive,
+                matches!(
+                    self.load.disposition(),
+                    crate::network::loads::ResourceLoadDisposition::Keepalive { .. }
+                ),
             )
             .expect("native resource load has a handle")
             .with_redirect(redirect)
@@ -402,8 +406,7 @@ impl ControlledResourceLoad {
             })
         {
             violation.blocked_uri = self.request.redirect_chain()[0].from_url.to_string();
-            crate::content_security_policy::ContentSecurityPolicySourceLocation::default()
-                .apply_to(&mut violation);
+            self.csp_source_location.apply_to(&mut violation);
             self.csp_violations.push(violation);
         }
         let violation = self.connect_policy.as_ref().and_then(|policy| {
@@ -437,8 +440,7 @@ impl ControlledResourceLoad {
                 "XMLHttpRequest",
             );
             if self.interception.is_worker() {
-                crate::content_security_policy::ContentSecurityPolicySourceLocation::default()
-                    .apply_to(&mut violation);
+                self.csp_source_location.apply_to(&mut violation);
                 self.csp_violations.push(violation);
             }
             return Err(message);
@@ -535,8 +537,7 @@ impl ControlledResourceLoad {
                 self.publish_request_observation(self.request.redirect_chain().last().cloned());
             }
             if self.interception.worker_control_closed() {
-                if self.load.disposition()
-                    != crate::network::loads::ResourceLoadDisposition::Keepalive
+                if !matches!(self.load.disposition(), crate::network::loads::ResourceLoadDisposition::Keepalive { .. })
                 {
                     return Err("net::ERR_ABORTED".into());
                 }
