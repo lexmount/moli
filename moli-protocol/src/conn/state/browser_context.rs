@@ -1477,6 +1477,10 @@ impl BrowserContext {
     }
 
     pub(crate) fn clear_browser_cache(&self) -> Result<(), String> {
+        self.renderer_runtime_owner_access()
+            .clear_cors_preflight_cache(None)
+            .map_err(|error| format!("FailedToClearCorsPreflightCache: {error}"))?;
+
         // Inspector bodies and open Fetch streams belong to their sessions.
         // Clear the backing store first so a new renderer cache miss cannot
         // refill the memory cache from an old disk entry.
@@ -1491,6 +1495,9 @@ impl BrowserContext {
     }
 
     pub(crate) fn clear_http_cache_for_origin(&self, origin: &url::Url) -> Result<usize, String> {
+        self.renderer_runtime_owner_access()
+            .clear_cors_preflight_cache(Some(origin))
+            .map_err(|error| format!("FailedToClearCorsPreflightCache: {error}"))?;
         let Some(cache) = &self.http_cache else {
             return Ok(0);
         };
