@@ -1396,6 +1396,9 @@ impl BrowserContext {
     }
 
     pub(crate) fn clear_http_cache(&self) -> Result<(), String> {
+        self.renderer_runtime_owner_access()
+            .clear_cors_preflight_cache(None)
+            .map_err(|error| format!("FailedToClearCorsPreflightCache: {error}"))?;
         let Some(cache) = &self.http_cache else {
             return Ok(());
         };
@@ -1405,6 +1408,9 @@ impl BrowserContext {
     }
 
     pub(crate) fn clear_http_cache_for_origin(&self, origin: &url::Url) -> Result<usize, String> {
+        self.renderer_runtime_owner_access()
+            .clear_cors_preflight_cache(Some(origin))
+            .map_err(|error| format!("FailedToClearCorsPreflightCache: {error}"))?;
         let Some(cache) = &self.http_cache else {
             return Ok(0);
         };
