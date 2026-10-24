@@ -276,6 +276,23 @@ impl SchedulerQueues {
     }
 
     pub(super) fn work_source_is_pending(&self, work: &ProtocolSchedulerWork) -> bool {
+        if let Some(predecessor) = work.renderer_output_continuation_predecessor() {
+            let earlier = |cursor: RendererOutputCursor| {
+                cursor.stream() == predecessor.stream()
+                    && cursor.sequence() <= predecessor.sequence()
+            };
+            if self.renderer_outputs.get(&predecessor.stream()).is_some_and(|fifo| {
+                fifo.iter().any(|output| {
+                    output.projection_pending && earlier(output.renderer_output_cursor)
+                })
+            }) || self.owner_actions.iter().any(|pending| {
+                pending.is_command_followup()
+                    && pending.renderer_output_continuation_predecessor().is_none()
+                    && pending.renderer_output_source().is_some_and(earlier)
+            }) {
+                return true;
+            }
+        }
         self.delivery_predecessor_is_pending(work.renderer_delivery_predecessor())
             || work
                 .retirement_cleanup_renderer_delivery_predecessors()

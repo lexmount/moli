@@ -1926,6 +1926,17 @@ impl CdpScheduler {
         self.complete_bounded_protocol_work(ProtocolSchedulerWork::is_command_followup, true)
     }
 
+    /// A receipt for a projected renderer prefix can be completed during a paused command.
+    pub(crate) fn complete_ready_renderer_output_continuations(
+        &mut self,
+    ) -> ProtocolOutputSequence {
+        self.apply_protocol_state_events();
+        self.complete_bounded_protocol_work(
+            |work| work.renderer_output_continuation_predecessor().is_some(),
+            false,
+        )
+    }
+
     /// Completes frozen outputs admitted from one exact renderer stream before
     /// exposing the Runtime response fenced by `predecessor`.
     pub(crate) fn complete_renderer_output_predecessor_before_runtime_response(
