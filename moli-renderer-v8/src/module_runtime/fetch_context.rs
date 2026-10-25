@@ -18,6 +18,7 @@ use crate::{
     network_host::{FetchCspRedirectState, WindowCspReportRequestContext},
     page_task_queue::RendererResourceCompletionSender,
     protocol_types::NavigationResponse,
+    service_worker_runtime::ServiceWorkerRequestDestination,
     types::SubresourceResourceType,
 };
 
@@ -33,6 +34,7 @@ pub(crate) struct NativeModuleFetchContext {
     source_location: Option<ContentSecurityPolicySourceLocation>,
     service_worker: DynamicScriptServiceWorkerContext,
     request_origin: moli_url::WebOrigin,
+    destination: ServiceWorkerRequestDestination,
     resource_type: SubresourceResourceType,
     timing: Mutex<FetchResourceTiming>,
     entry: Mutex<Option<ResourcePerformanceEntry>>,
@@ -58,11 +60,12 @@ impl NativeModuleFetchContext {
         let loader = host.document_resource_loader_for_dispatch_scope(owner)?;
         let policy = host.document_connect_policy_snapshot_for_owner(owner)?;
         let policy = match kind {
-            ModuleKind::Css => policy.for_style_preload(metadata.nonce().map(str::to_owned)),
-            ModuleKind::Json => policy,
-            _ => policy.for_script_preload(crate::planning::ScriptFetchMetadata {
+            ModuleKind::Css => policy.for_style_request(metadata.nonce().map(str::to_owned)),
+            ModuleKind::Json | ModuleKind::Text => policy,
+            _ => policy.for_script_request(crate::planning::ScriptFetchMetadata {
                 nonce: metadata.nonce().map(str::to_owned),
                 integrity: metadata.integrity().map(str::to_owned),
+                parser_inserted: metadata.parser_inserted,
                 ..Default::default()
             }),
         };
@@ -81,12 +84,20 @@ impl NativeModuleFetchContext {
                 document_url: loader.fetch_context().document_url().clone(),
             },
             request_origin: loader.fetch_context().request_origin(),
+            destination: match kind {
+                ModuleKind::Css => ServiceWorkerRequestDestination::Style,
+                ModuleKind::Json => ServiceWorkerRequestDestination::Json,
+                ModuleKind::Text => ServiceWorkerRequestDestination::Text,
+                ModuleKind::JavaScript | ModuleKind::WebAssembly => {
+                    ServiceWorkerRequestDestination::Script
+                }
+            },
             resource_type: if kind == ModuleKind::Css {
                 SubresourceResourceType::Stylesheet
             } else {
                 SubresourceResourceType::Script
             },
-            // Modulepreload uses the single-module script fetch algorithm,
+            // All these requests use the single-module script fetch algorithm,
             // including its script initiator, regardless of its DOM source.
             timing: Mutex::new(FetchResourceTiming::from_captured_initiator(
                 "script",
@@ -94,6 +105,20 @@ impl NativeModuleFetchContext {
             )),
             entry: Mutex::default(),
         }))
+    }
+
+    pub(crate) fn route_native_csp(
+        &self,
+        context: crate::content_security_policy::ModuleFetchCspContext,
+        location: Option<ContentSecurityPolicySourceLocation>,
+    ) -> crate::content_security_policy::ModuleFetchCspContext {
+        let completion_tx = self.completion_tx.clone();
+        let report_context = self.report_context.clone();
+        context
+            .with_source_location(location)
+            .with_violation_reporter(move |violation| {
+                queue_module_csp_violation(&completion_tx, &report_context, violation);
+            })
     }
 
     pub(crate) fn check_initial(&self, url: &Url) -> Result<(), String> {
@@ -124,7 +149,7 @@ impl NativeModuleFetchContext {
         }
         let error = enforced
             .first()
-            .map(|v| document_content_security_policy_error_message(v, "modulepreload"));
+            .map(|v| document_content_security_policy_error_message(v, "module"));
         for violation in reports.into_iter().chain(enforced) {
             queue_module_csp_violation(&self.completion_tx, &self.report_context, violation);
         }
@@ -223,6 +248,7 @@ impl NativeModuleFetchContext {
                 browser_context_runtime: self.service_worker.browser_context_runtime.clone(),
                 client_id: self.service_worker.client_id,
                 document_url: self.service_worker.document_url.clone(),
+                destination: Some(self.destination),
             };
             let outcome = request_client.fetch_resource_text_with_service_worker(
                 request,

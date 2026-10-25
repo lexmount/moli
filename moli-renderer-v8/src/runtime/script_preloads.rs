@@ -233,6 +233,7 @@ impl ServiceWorkerScriptPreloadContext {
                 browser_context_runtime,
                 client_id,
                 document_url,
+                destination: None,
             },
             owner_wake,
         }
