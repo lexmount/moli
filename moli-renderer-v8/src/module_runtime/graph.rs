@@ -1113,6 +1113,22 @@ impl NativeModuleGraphJob {
                             key.clone(),
                             fetch.dependency().cloned(),
                         );
+                    let location = if request.is_top_level_tree_fetch() {
+                        self.dynamic_import_request()
+                            .and_then(PendingDynamicModuleImport::csp_source_location)
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    let request =
+                        request.with_csp_source_location(Some(location.unwrap_or_default()));
+                    let request = match owner.prepare_module_fetch(request) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            owner.mark_module_failed(key.clone(), error.clone());
+                            return Err(error);
+                        }
+                    };
                     let context =
                         match owner.module_fetch_csp_context(&key, &request.fetch_metadata) {
                             Ok(context) => context,
@@ -1121,6 +1137,12 @@ impl NativeModuleGraphJob {
                                 return Err(error);
                             }
                         };
+                    let context = match request.fetch_context() {
+                        Some(fetch) => {
+                            fetch.route_native_csp(context, request.csp_source_location().cloned())
+                        }
+                        None => context,
+                    };
                     let admission = context.check_initial_request(key.url());
                     owner.queue_module_fetch_csp_violations(&context);
                     if let Err(error) = admission {
@@ -4324,22 +4346,22 @@ import "./c.mjs";
                 r#"{"imports":{"dyn":"./dynamic.mjs"},"integrity":{"./dynamic.mjs":"sha384-dyn"}}"#,
             )
             .expect("import map should register");
-        let _js_runtime = crate::JsRuntime::initialize();
-        let mut isolate = v8::Isolate::new(Default::default());
-        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
-        let scope = &mut scope.init();
-        let context = v8::Context::new(scope, Default::default());
-        let scope = &mut v8::ContextScope::new(scope, context);
-        let resolver = v8::PromiseResolver::new(scope).expect("promise resolver");
-        let mut job = NativeModuleGraphJob::dynamic_import(PendingDynamicModuleImport::new(
-            v8::Global::new(scope, scope.get_current_context()),
-            v8::Global::new(scope, resolver),
-            crate::module_runtime::DynamicModuleImportOwner::main_for_test(),
-            "dyn",
-            url("https://example.test/app/page.html"),
-            ModuleAttributesKey::empty(),
-            ModuleImportPhase::Evaluation,
-        ));
+        let mut job = vm
+            .with_default_context_scope_for_test(|scope, _| {
+                let resolver = v8::PromiseResolver::new(scope).expect("promise resolver");
+                Ok(NativeModuleGraphJob::dynamic_import(
+                    PendingDynamicModuleImport::new(
+                        v8::Global::new(scope, scope.get_current_context()),
+                        v8::Global::new(scope, resolver),
+                        crate::module_runtime::DynamicModuleImportOwner::main_for_test(),
+                        "dyn",
+                        url("https://example.test/app/page.html"),
+                        ModuleAttributesKey::empty(),
+                        ModuleImportPhase::Evaluation,
+                    ),
+                ))
+            })
+            .expect("dynamic import should use the document realm");
 
         let fetches = match job
             .advance_dynamic_import_owner_lane(&mut vm)
