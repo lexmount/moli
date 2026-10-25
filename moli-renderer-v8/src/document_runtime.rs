@@ -97,8 +97,8 @@ pub(crate) use script_lifecycle::{
 };
 pub(crate) use security_policy::{
     DocumentConnectPolicySnapshot, DocumentContentSecurityPolicyCheck,
-    DocumentContentSecurityPolicyViolation, DocumentNavigationEmbeddingContext,
-    DocumentRequestPolicySnapshot, DocumentSubresourceCspKind,
+    DocumentContentSecurityPolicyViolation, DocumentCspViolationMetadata,
+    DocumentNavigationEmbeddingContext, DocumentRequestPolicySnapshot, DocumentSubresourceCspKind,
     document_content_security_policy_error_message,
 };
 pub(crate) use stylesheet_runtime::attribute_reprocesses_connected_stylesheet;

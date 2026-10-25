@@ -42,6 +42,33 @@ pub(super) struct MetaCspProcessing {
     >,
 }
 
+/// Native Document metadata retained independently of a queued report's owner.
+#[derive(Clone, Default)]
+pub(crate) struct DocumentCspViolationMetadata {
+    pub(crate) response_status: u16,
+    pub(crate) referrer: String,
+}
+
+impl DocumentCspViolationMetadata {
+    pub(crate) fn apply_fields<'a>(
+        &'a self,
+        fields: ContentSecurityPolicyViolationEventFields<'a>,
+    ) -> ContentSecurityPolicyViolationEventFields<'a> {
+        ContentSecurityPolicyViolationEventFields {
+            referrer: &self.referrer,
+            status_code: i32::from(self.response_status),
+            ..fields
+        }
+    }
+
+    pub(crate) fn event_fields<'a>(
+        &'a self,
+        violation: &'a DocumentContentSecurityPolicyViolation,
+    ) -> ContentSecurityPolicyViolationEventFields<'a> {
+        self.apply_fields(ContentSecurityPolicyViolationEventFields::from(violation))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DocumentSubresourceCspKind {
     Image,
@@ -2444,7 +2471,8 @@ impl DocumentRuntime {
         let event_target = EventTargetHandle::Node(target.unwrap_or(document));
         let event_target_value =
             event_target_value(scope, host_ptr, event_target).map_err(anyhow::Error::msg)?;
-        let fields = self.content_security_policy_violation_event_fields(document, violation);
+        let metadata = unsafe { &*host_ptr }.document_csp_violation_metadata(document);
+        let fields = metadata.event_fields(violation);
         let event = create_content_security_policy_violation_event(
             scope,
             event_target_value,
@@ -2461,21 +2489,6 @@ impl DocumentRuntime {
         )
         .map_err(anyhow::Error::msg)?;
         Ok(())
-    }
-
-    pub(crate) fn content_security_policy_violation_event_fields<'a>(
-        &self,
-        document: DomHandle,
-        violation: &'a DocumentContentSecurityPolicyViolation,
-    ) -> ContentSecurityPolicyViolationEventFields<'a> {
-        ContentSecurityPolicyViolationEventFields {
-            status_code: i32::from(
-                self.dom_host
-                    .document_source_response_status_for_handle(document)
-                    .unwrap_or(0),
-            ),
-            ..ContentSecurityPolicyViolationEventFields::from(violation)
-        }
     }
 
     fn document_content_security_policies_for_optional_document(

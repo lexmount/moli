@@ -12,16 +12,18 @@ pub struct RendererNavigationPolicy(Arc<NavigationPolicyData>);
 struct NavigationPolicyData {
     referrer_policy: Option<String>,
     embedder_policy: crate::cross_origin_isolation::CrossOriginEmbedderPolicy,
-    document_content_security_policies: Vec<crate::content_security_policy::ContentSecurityPolicy>,
     csp: crate::content_security_policy::InheritedContentSecurityPolicy,
 }
 
 impl RendererNavigationPolicy {
+    pub(crate) fn referrer_policy(&self) -> Option<&str> {
+        self.0.referrer_policy.as_deref()
+    }
+
     pub(crate) fn capture(policy: &crate::document_runtime::DocumentPolicyContainer) -> Self {
         Self(Arc::new(NavigationPolicyData {
             referrer_policy: policy.referrer_policy.clone(),
             embedder_policy: policy.cross_origin_embedder_policy,
-            document_content_security_policies: policy.document_content_security_policies.clone(),
             csp: crate::content_security_policy::InheritedContentSecurityPolicy {
                 self_url: policy.content_security_policy_self_url.clone(),
                 header_policies: policy.response_content_security_policies.clone(),

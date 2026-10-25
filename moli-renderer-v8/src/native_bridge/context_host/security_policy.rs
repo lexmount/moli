@@ -8,11 +8,13 @@ use crate::{
         ContentSecurityPolicyDisposition, ContentSecurityPolicyNonUrlKind,
         ContentSecurityPolicyRedirectStatus, ContentSecurityPolicyScriptElementRequest,
         IsolatedWorldTrustedTypesPolicy, TrustedTypesForScriptRequirements,
+        current_script_violation_location,
     },
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
     document_runtime::{
         DocumentContentSecurityPolicyCheck, DocumentContentSecurityPolicyViolation,
-        DocumentPolicyContainer, DocumentSubresourceCspKind, DomHandle,
+        DocumentCspViolationMetadata, DocumentPolicyContainer, DocumentSubresourceCspKind,
+        DomHandle,
     },
     native_bridge::{
         active_child_window_handle, active_lightweight_popup_id,
@@ -1942,10 +1944,25 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn content_security_policy_response_status(
+    pub(crate) fn document_csp_violation_metadata(
+        &self,
+        document: DomHandle,
+    ) -> DocumentCspViolationMetadata {
+        DocumentCspViolationMetadata {
+            response_status: self
+                .dom_host()
+                .document_source_response_status_for_handle(document)
+                .unwrap_or(0),
+            referrer: self
+                .document_referrer_for_document_handle(document)
+                .to_owned(),
+        }
+    }
+
+    pub(crate) fn document_csp_violation_metadata_for_owner(
         &self,
         owner: OwnerDispatchScope,
-    ) -> Option<u16> {
+    ) -> Option<DocumentCspViolationMetadata> {
         let document = match owner {
             OwnerDispatchScope::Top => Some(self.document_handle()),
             OwnerDispatchScope::Child(handle) => {
@@ -1955,7 +1972,6 @@ impl PageScriptHost {
                 self.lightweight_popup_document_handle(popup_id)
             }
         }?;
-        self.dom_host()
-            .document_source_response_status_for_handle(document)
+        Some(self.document_csp_violation_metadata(document))
     }
 }
