@@ -2444,11 +2444,12 @@ impl DocumentRuntime {
         let event_target = EventTargetHandle::Node(target.unwrap_or(document));
         let event_target_value =
             event_target_value(scope, host_ptr, event_target).map_err(anyhow::Error::msg)?;
+        let fields = self.content_security_policy_violation_event_fields(document, violation);
         let event = create_content_security_policy_violation_event(
             scope,
             event_target_value,
             event_target_value,
-            violation,
+            &fields,
         )
         .map_err(anyhow::Error::msg)?;
         self.dispatch_public_event_best_effort(
@@ -2460,6 +2461,21 @@ impl DocumentRuntime {
         )
         .map_err(anyhow::Error::msg)?;
         Ok(())
+    }
+
+    pub(crate) fn content_security_policy_violation_event_fields<'a>(
+        &self,
+        document: DomHandle,
+        violation: &'a DocumentContentSecurityPolicyViolation,
+    ) -> ContentSecurityPolicyViolationEventFields<'a> {
+        ContentSecurityPolicyViolationEventFields {
+            status_code: i32::from(
+                self.dom_host
+                    .document_source_response_status_for_handle(document)
+                    .unwrap_or(0),
+            ),
+            ..ContentSecurityPolicyViolationEventFields::from(violation)
+        }
     }
 
     fn document_content_security_policies_for_optional_document(
@@ -3050,10 +3066,9 @@ fn create_content_security_policy_violation_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     current_target: v8::Local<'s, v8::Value>,
     target: v8::Local<'s, v8::Value>,
-    violation: &DocumentContentSecurityPolicyViolation,
+    fields: &ContentSecurityPolicyViolationEventFields<'_>,
 ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
-    let fields = ContentSecurityPolicyViolationEventFields::from(violation);
-    let event = create_security_policy_violation_event(scope, &fields)
+    let event = create_security_policy_violation_event(scope, fields)
         .ok_or_else(|| anyhow::anyhow!("failed to create CSP violation event"))?;
     if let Ok(target) = v8::Local::<v8::Object>::try_from(current_target)
         && let Some(context) = target.get_creation_context(scope)
@@ -3064,7 +3079,7 @@ fn create_content_security_policy_violation_event<'s>(
     {
         let scope = &mut v8::ContextScope::new(scope, context);
         crate::content_security_policy::notify_content_security_policy_reporting_observers(
-            scope, &fields,
+            scope, fields,
         );
     }
     let _ = crate::context_bootstrap::event_backing(scope, event).set(

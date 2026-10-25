@@ -1941,4 +1941,21 @@ impl PageScriptHost {
             );
         }
     }
+
+    pub(crate) fn content_security_policy_response_status(
+        &self,
+        owner: OwnerDispatchScope,
+    ) -> Option<u16> {
+        let document = match owner {
+            OwnerDispatchScope::Top => Some(self.document_handle()),
+            OwnerDispatchScope::Child(handle) => {
+                self.child_browsing_context_document_handle(handle)
+            }
+            OwnerDispatchScope::LightweightPopup(popup_id) => {
+                self.lightweight_popup_document_handle(popup_id)
+            }
+        }?;
+        self.dom_host()
+            .document_source_response_status_for_handle(document)
+    }
 }

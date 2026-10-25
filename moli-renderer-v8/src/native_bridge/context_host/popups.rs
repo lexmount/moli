@@ -267,6 +267,7 @@ enum LightweightPopupClassicScriptAdvance {
 }
 
 struct LightweightPopupDocumentProjectionSource<'a> {
+    response_status: Option<u16>,
     response_links: &'a crate::response_links::DocumentResponseLinks,
     task: LightweightPopupNavigationTaskToken,
     document_url: &'a Url,
@@ -3044,6 +3045,7 @@ impl PageScriptHost {
             | LocalChildDocumentPreparation::Historical(snapshot) => {
                 let snapshot = *snapshot;
                 let loaded = LoadedChildDocument {
+                    response_status: snapshot.response_status,
                     response_links: Default::default(),
                     final_url: snapshot.url,
                     policy_container: snapshot.policy_container,
@@ -3142,6 +3144,7 @@ impl PageScriptHost {
                     &head.final_url,
                 );
                 let loaded = LoadedChildDocument {
+                    response_status: Some(head.status),
                     response_links: crate::response_links::DocumentResponseLinks::parse(
                         &head.final_url,
                         &head.headers,
@@ -3395,6 +3398,7 @@ impl PageScriptHost {
                     scope,
                     window,
                     LightweightPopupDocumentProjectionSource {
+                        response_status: loaded.response_status,
                         response_links: &loaded.response_links,
                         task,
                         document_url: &final_url,
@@ -3933,6 +3937,11 @@ impl PageScriptHost {
         let document_handle =
             self.remember_lightweight_popup_document_handle(scope, popup_id, document);
         if let Some(document_handle) = document_handle {
+            self.dom_host_mut()
+                .set_document_source_response_status_for_handle(
+                    document_handle,
+                    source.response_status,
+                );
             let _ = crate::context_bootstrap::install_css_runtime_state_for_document(
                 scope,
                 window,
@@ -5052,6 +5061,7 @@ impl PageScriptHost {
             scope,
             window,
             LightweightPopupDocumentProjectionSource {
+                response_status: None,
                 response_links: &Default::default(),
                 task,
                 document_url: &document_url,
