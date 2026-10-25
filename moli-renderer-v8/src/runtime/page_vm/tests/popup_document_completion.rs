@@ -78,6 +78,7 @@ fn loaded_popup_completion(
         target,
         Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
             NavigationMainResource::without_request_observation(LoadedChildDocument {
+                response_status: None,
                 response_links: Default::default(),
                 final_url: Url::parse(final_url).expect("popup completion final URL"),
                 policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
