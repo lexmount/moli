@@ -86,6 +86,12 @@ impl PageVm {
             return Ok(self.discard_stale_child_module_terminal(source, owner, current_owner));
         }
 
+        if let Some(entry) = completion
+            .fetch_context()
+            .and_then(|context| context.take_performance_entry())
+        {
+            self.vm_mut().record_child_module_performance_entry(completion.target(), entry);
+        }
         let _followup = self
             .vm_mut()
             .apply_current_child_dynamic_import_fetch_completion(
@@ -113,7 +119,7 @@ impl PageVm {
             .fetch_context()
             .and_then(|context| context.take_performance_entry())
         {
-            self.vm_mut().record_child_modulepreload_performance_entry(completion.target(), entry);
+            self.vm_mut().record_child_module_performance_entry(completion.target(), entry);
         }
         let _followup = self
             .vm_mut()
