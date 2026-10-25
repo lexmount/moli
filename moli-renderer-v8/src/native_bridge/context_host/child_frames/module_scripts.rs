@@ -13,8 +13,7 @@ use crate::{
         FrameDocumentTaskOwner, FrameRealmId, FrameRequestKind,
     },
     module_runtime::{
-        ModuleFetchMetadata, ModuleGraphFetchedSource, ModuleMapKey, NativeModuleGraphFetchRequest,
-        NativeModuleSingleFetchRequest,
+        ModuleGraphFetchedSource, NativeModuleGraphFetchRequest, NativeModuleSingleFetchRequest,
     },
     page_task_queue::RendererPageChildParserModuleRootStartTarget,
     planning::PreparedScript,
@@ -852,6 +851,7 @@ impl PageScriptHost {
         loader: &crate::network::context::DocumentResourceLoader,
         start: FrameDocumentModuleFetchClientStart,
         task: FrameDocumentModuleDependencyFetchTask,
+        request: NativeModuleGraphFetchRequest,
         child_handle: DomHandle,
     ) {
         if !matches!(
@@ -863,7 +863,6 @@ impl PageScriptHost {
                 .finish_document_request(start.owner().document_id, start.request_id());
             return;
         }
-        let request = task.fetch_request().clone();
         let owner = task.owner();
         debug_assert_eq!(owner.document_owner(), start.owner());
         let request_id = start.request_id();
@@ -910,6 +909,7 @@ impl PageScriptHost {
         &mut self,
         loader: &crate::network::context::DocumentResourceLoader,
         fetch_start: FrameDocumentParserModuleRootFetchStart,
+        request: NativeModuleGraphFetchRequest,
         target: ChildDocumentModuleFetchTarget,
     ) {
         if !matches!(
@@ -918,22 +918,16 @@ impl PageScriptHost {
         ) {
             return;
         }
-        let policy = self
-            .child_browsing_context_document_handle(target.child_handle())
-            .and_then(|document| {
-                crate::context_bootstrap::document_referrer_policy_for_native_document(
-                    self, document,
-                )
-            });
-        let request =
-            child_parser_module_root_fetch_request(&fetch_start.script, fetch_start.start.key())
-                .with_document_referrer_policy(policy);
         let csp_context = self.module_fetch_csp_context_for_owner(
             crate::native_bridge::context_host::OwnerDispatchScope::Child(target.child_handle()),
             request.source_url(),
             request.kind(),
             request.fetch_metadata(),
         );
+        let csp_context = csp_context.map(|context| match request.fetch_context() {
+            Some(fetch) => fetch.route_native_csp(context, request.csp_source_location().cloned()),
+            None => context,
+        });
         let request = request.with_csp_context(csp_context.clone());
         let completion_csp_context = csp_context.clone();
         let completion_tx = self.resource_completion_tx.clone();
@@ -1021,16 +1015,4 @@ impl PageScriptHost {
             .frame_owner_store
             .finish_document_request(owner.document_id, completion.request_id())
     }
-}
-
-fn child_parser_module_root_fetch_request(
-    script: &PreparedScript,
-    key: &ModuleMapKey,
-) -> NativeModuleGraphFetchRequest {
-    NativeModuleGraphFetchRequest::new(
-        key.url().clone(),
-        script.initiator_url.clone(),
-        ModuleFetchMetadata::from_top_level_script_fetch_metadata(&script.fetch_metadata),
-        key.kind(),
-    )
 }
