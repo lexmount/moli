@@ -108,7 +108,7 @@ use super::inspector_task_runner::WorkerInspectorTaskRunner;
 use super::inspector_task_runner::{WorkerInspectorTask, WorkerInspectorTaskMode};
 use super::module_runtime::{
     WorkerBootstrapError, WorkerBootstrapEvaluationResult, WorkerModuleBootstrapResume,
-    WorkerModuleBootstrapStart, WorkerModuleFetchedSource, WorkerModuleGraphFetchCompletion,
+    WorkerModuleBootstrapStart, WorkerModuleFetchedSource, WorkerModuleGraphFetchEvent,
     WorkerModuleGraphFetchCspSource, WorkerModuleGraphFetchRequest, WorkerModulePendingBootstrap,
     WorkerModuleSource, complete_worker_module_graph_fetch,
     evaluate_module_worker_bootstrap_source, install_classic_worker_dynamic_module_runtime,
@@ -662,7 +662,7 @@ fn start_worker_module_graph_fetch(
     network_partition_key: Option<String>,
     module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
     worker_global_policy: crate::content_security_policy::InheritedContentSecurityPolicy,
-    completion_tx: mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
+    completion_tx: mpsc::UnboundedSender<WorkerModuleGraphFetchEvent>,
 ) {
     // Bootstrap module graphs use outside settings, including data: workers.
     // Later dynamic imports belong to the Worker's own execution origin.
@@ -691,6 +691,7 @@ fn start_worker_module_graph_fetch(
     let resource_kind = request.module_type().csp_resource_kind(resource_kind);
     let initiator = request.initiator_url().clone();
     let source_location = request.source_location().cloned();
+    let csp_events = completion_tx.clone();
     let csp_context = crate::content_security_policy::ModuleFetchCspContext::new(
         request.url().clone(),
         None,
@@ -713,16 +714,15 @@ fn start_worker_module_graph_fetch(
                 check(ContentSecurityPolicyDisposition::Enforce),
             )
         },
-    );
+    ).with_violation_reporter(move |violation| {
+        let _ = csp_events.send(WorkerModuleGraphFetchEvent::CspViolation(Box::new(violation)));
+    });
     if let Err(error) = csp_context.check_initial_request(request.url()) {
-        let _ = completion_tx.send(
-            WorkerModuleGraphFetchCompletion::new(
-                fetch_id,
-                request.module_key(),
-                Err(error.to_string()),
-            )
-            .with_csp_violations(csp_context.take_violations()),
-        );
+        let _ = completion_tx.send(WorkerModuleGraphFetchEvent::completed(
+            fetch_id,
+            request.module_key(),
+            Err(error.to_string()),
+        ));
         return;
     }
     let browser_request_metadata = match request.browser_request_metadata() {
@@ -736,14 +736,11 @@ fn start_worker_module_graph_fetch(
                 .with_network_partition_key(network_partition_key)
                 .with_browser_request_metadata(browser_request_metadata),
             Err(error) => {
-                let _ = completion_tx.send(
-                    WorkerModuleGraphFetchCompletion::new(
-                        fetch_id,
-                        request.module_key(),
-                        Err(error.to_string()),
-                    )
-                    .with_csp_violations(csp_context.take_violations()),
-                );
+                let _ = completion_tx.send(WorkerModuleGraphFetchEvent::completed(
+                    fetch_id,
+                    request.module_key(),
+                    Err(error.to_string()),
+                ));
                 return;
             }
         };
@@ -814,8 +811,7 @@ fn start_worker_module_graph_fetch(
                     .with_resource(resource)
                     .with_response_referrer_policy(response_referrer_policy))
             });
-        let completion = WorkerModuleGraphFetchCompletion::new(fetch_id, completion_key, result)
-            .with_csp_violations(response_csp_context.take_violations());
+        let completion = WorkerModuleGraphFetchEvent::completed(fetch_id, completion_key, result);
         let _ = completion_tx_for_callback.send(completion);
     };
     let Some(load) = loader.register_load(
@@ -823,14 +819,11 @@ fn start_worker_module_graph_fetch(
         ResourceLoadDisposition::Ordinary,
         None,
     ) else {
-        let _ = completion_tx.send(
-            WorkerModuleGraphFetchCompletion::new(
-                fetch_id,
-                request.module_key(),
-                Err("worker module dependency fetch rejected during shutdown".to_owned()),
-            )
-            .with_csp_violations(csp_context.take_violations()),
-        );
+        let _ = completion_tx.send(WorkerModuleGraphFetchEvent::completed(
+            fetch_id,
+            request.module_key(),
+            Err("worker module dependency fetch rejected during shutdown".to_owned()),
+        ));
         return;
     };
     let completion_load = load.clone();
@@ -847,15 +840,14 @@ fn start_worker_module_graph_fetch(
     {
         load.finish();
         let _ = completion_tx.send(
-            WorkerModuleGraphFetchCompletion::new(
+            WorkerModuleGraphFetchEvent::completed(
                 fetch_id,
                 request.module_key(),
                 Err(format!(
                     "failed to start module worker dependency fetch `{}`: {error}",
                     request.url()
                 )),
-            )
-            .with_csp_violations(csp_context.take_violations()),
+            ),
         );
     }
 }
@@ -911,7 +903,7 @@ fn flush_one_worker_indexed_db_task(scope: &mut v8::PinScope<'_, '_>) {
 fn flush_worker_module_fetches(
     scope: &mut v8::PinScope<'_, '_>,
     state: &Rc<RefCell<WorkerGlobalState>>,
-    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
+    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchEvent>,
 ) {
     for request in take_worker_module_graph_fetches(scope) {
         start_worker_module_graph_fetch(
@@ -945,7 +937,7 @@ fn run_worker_dynamic_module_import(
     isolate: &mut v8::OwnedIsolate,
     context: &v8::Global<v8::Context>,
     state: &Rc<RefCell<WorkerGlobalState>>,
-    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
+    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchEvent>,
 ) {
     let scope = pin!(v8::HandleScope::new(isolate));
     let scope = &mut scope.init();
@@ -994,7 +986,7 @@ async fn run_worker_pre_bootstrap_debugger_pause(
     worker_isolate: &mut WorkerIsolateState,
     context: &v8::Global<v8::Context>,
     state: &Rc<RefCell<WorkerGlobalState>>,
-    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
+    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchEvent>,
     script_url: &str,
     rx: &mut mpsc::UnboundedReceiver<WorkerMessage>,
     pending_bootstrap_messages: &mut VecDeque<WorkerMessage>,
@@ -1733,7 +1725,7 @@ async fn worker_main(
         mpsc::unbounded_channel::<WorkerFetchEvent>();
     let (xhr_completion_tx, mut xhr_completion_rx) = mpsc::unbounded_channel::<WorkerXhrEvent>();
     let (module_graph_fetch_tx, mut module_graph_fetch_rx) =
-        mpsc::unbounded_channel::<WorkerModuleGraphFetchCompletion>();
+        mpsc::unbounded_channel::<WorkerModuleGraphFetchEvent>();
     let (module_evaluation_tx, mut module_evaluation_rx) =
         mpsc::unbounded_channel::<WorkerBootstrapEvaluationResult>();
     let (websocket_event_tx, mut websocket_events) = WorkerWebSocketEvents::new();
@@ -2087,7 +2079,7 @@ async fn worker_main(
         };
 
         enum WorkerModuleCompletion {
-            GraphFetch(Box<WorkerModuleGraphFetchCompletion>),
+            GraphFetch(WorkerModuleGraphFetchEvent),
             Evaluation(WorkerBootstrapEvaluationResult),
         }
 
@@ -2131,7 +2123,7 @@ async fn worker_main(
                 completion = fetch_completion_rx.recv() => WorkerLoopWake::Fetch(completion),
                 completion = xhr_completion_rx.recv() => WorkerLoopWake::Xhr(completion),
                 completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleCompletion(
-                    completion.map(|completion| WorkerModuleCompletion::GraphFetch(Box::new(completion))),
+                    completion.map(WorkerModuleCompletion::GraphFetch),
                 ),
                 completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleCompletion(
                     completion.map(WorkerModuleCompletion::Evaluation),
@@ -3145,7 +3137,12 @@ async fn worker_main(
                 let mut bootstrap_failed = false;
                 run_worker_task_with_admission(scope, closing, |scope| {
                     let resume = match completion {
-                        WorkerModuleCompletion::GraphFetch(completion) => {
+                        WorkerModuleCompletion::GraphFetch(WorkerModuleGraphFetchEvent::CspViolation(violation)) => {
+                            let loader = state.borrow().loader.clone();
+                            dispatch_worker_csp_violation_event(scope, &loader, &violation);
+                            return true;
+                        }
+                        WorkerModuleCompletion::GraphFetch(WorkerModuleGraphFetchEvent::Complete(completion)) => {
                             let Some(outcome) =
                                 complete_worker_module_graph_fetch(scope, &completion)
                             else {
@@ -3167,10 +3164,6 @@ async fn worker_main(
                                 );
                                 return false;
                             };
-                            for violation in completion.csp_violations() {
-                                let loader = state.borrow().loader.clone();
-                                dispatch_worker_csp_violation_event(scope, &loader, violation);
-                            }
                             let resume = resume_worker_module_trees(
                                 scope,
                                 pending_module_bootstrap.as_deref_mut(),
