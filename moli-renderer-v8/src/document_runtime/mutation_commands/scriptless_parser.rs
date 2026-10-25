@@ -118,7 +118,7 @@ impl DocumentRuntime {
         self.apply_parser_style_policy(host_ptr, effects);
         let changes = effects.stylesheet_owners().changes();
         if !changes.is_empty() {
-            let prime = self.prime_stylesheet_owner_runtime_changes(host_ptr, changes);
+            let prime = self.prime_stylesheet_owner_runtime_changes(None, host_ptr, changes);
             self.pending_connected_style_load_prime_result.extend(prime);
         }
     }

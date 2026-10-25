@@ -102,6 +102,8 @@ pub(crate) struct NativeModuleGraphFetchRequest {
     dependency: Option<NativeModuleGraphDependencyRequest>,
     csp_context: Option<crate::content_security_policy::ModuleFetchCspContext>,
     fetch_context: Option<std::sync::Arc<super::NativeModuleFetchContext>>,
+    csp_source_location:
+        Option<crate::content_security_policy::ContentSecurityPolicySourceLocation>,
 }
 
 pub(crate) struct ModuleScriptGraphFetchContinuation {
@@ -239,6 +241,7 @@ impl NativeModuleGraphFetchRequest {
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
     }
 
@@ -401,6 +404,20 @@ impl NativeModuleGraphFetchRequest {
         self.fetch_context.as_ref()
     }
 
+    pub(crate) fn with_csp_source_location(
+        mut self,
+        location: Option<crate::content_security_policy::ContentSecurityPolicySourceLocation>,
+    ) -> Self {
+        self.csp_source_location = location;
+        self
+    }
+
+    pub(crate) fn csp_source_location(
+        &self,
+    ) -> Option<&crate::content_security_policy::ContentSecurityPolicySourceLocation> {
+        self.csp_source_location.as_ref()
+    }
+
     pub(crate) fn module_kind(&self) -> ModuleKind {
         self.kind
     }
@@ -550,7 +567,7 @@ impl NativeModuleGraphFetchRequest {
                     network_result = Some(std::sync::Arc::new(Ok(response.clone())));
                     if let Some(context) = &response_context {
                         if csp_context.is_none()
-                            && let Err(error) = context.check_response_url(&response) {
+                            && let Err(error) = context.check_response_url(&source_url, &response) {
                             context.record_failure(&source_url);
                             return Err(error);
                         }
@@ -3455,6 +3472,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
@@ -3534,6 +3552,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
@@ -3588,6 +3607,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
@@ -3629,6 +3649,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
@@ -3689,6 +3710,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
@@ -3741,6 +3763,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
@@ -3782,6 +3805,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
@@ -3816,6 +3840,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
@@ -4603,6 +4628,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         };
         let (tx, rx) = oneshot::channel();
         let registry = ResourceLoadRegistry::new(
@@ -4678,6 +4704,7 @@ import "./c.mjs";
             dependency: None,
             csp_context: None,
             fetch_context: None,
+            csp_source_location: None,
         }
         .request(&moli_url::WebOrigin::from_url(&url(
             "https://app.example.test/page",
