@@ -51,6 +51,7 @@ pub(crate) struct ResourceServiceWorkerContext {
     pub(crate) browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
     pub(crate) client_id: crate::service_worker_runtime::ServiceWorkerClientId,
     pub(crate) document_url: url::Url,
+    pub(crate) destination: Option<crate::service_worker_runtime::ServiceWorkerRequestDestination>,
 }
 
 impl ResourceRequestClient {
@@ -252,7 +253,7 @@ impl ResourceRequestClient {
                     .service_worker_runtime_if_initialized()
             {
                 controlled = controlled
-                    .with_service_worker_from_request(Some(runtime), Some(context.client_id));
+                    .with_service_worker_from_request(Some(runtime), Some(context.client_id), context.destination);
             }
             return controlled.run_document_resource().await;
         }
@@ -263,7 +264,7 @@ impl ResourceRequestClient {
             );
             let fetch = context.browser_context_runtime.fetch_service_worker_subresource_for_client_with_metadata(
                 context.client_id, context.document_url, &request, self, task_runner,
-                crate::service_worker_runtime::ServiceWorkerRequestDestination::for_subresource_resource_type(resource_type)
+                context.destination.or_else(|| crate::service_worker_runtime::ServiceWorkerRequestDestination::for_subresource_resource_type(resource_type))
                     .unwrap_or(crate::service_worker_runtime::ServiceWorkerRequestDestination::Empty),
                 resource_type,
             );
