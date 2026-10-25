@@ -2265,7 +2265,7 @@ pub(super) fn finish_runtime_mutation_effects(
         && !stylesheet_owner_changes.is_empty()
     {
         let mut prime_result =
-            runtime.prime_stylesheet_owner_runtime_changes(host_ptr, &stylesheet_owner_changes);
+            runtime.prime_stylesheet_owner_runtime_changes(Some(scope), host_ptr, &stylesheet_owner_changes);
         crate::native_bridge::document::apply_stylesheet_owner_css_projections(
             scope,
             unsafe { &*host_ptr },
@@ -2290,6 +2290,7 @@ pub(super) fn finish_runtime_mutation_effects(
 impl DocumentRuntime {
     pub(super) fn prime_stylesheet_owner_runtime_changes(
         &mut self,
+        mut scope: Option<&mut v8::PinScope<'_, '_>>,
         host_ptr: *mut PageScriptHost,
         stylesheet_owner_changes: &[crate::dom::native::DomStylesheetOwnerChange],
     ) -> ConnectedStyleLoadPrimeResult {
@@ -2312,8 +2313,15 @@ impl DocumentRuntime {
                     .install_cached_linked_stylesheet_for_owner(owner, url);
             }
             let prepared_loads = self.prepare_connected_style_loads(owner, false);
-            for prepared_load in prepared_loads {
+            for mut prepared_load in prepared_loads {
                 debug_assert_eq!(prepared_load.owner(), owner);
+                if let Some(scope) = scope.as_deref_mut() {
+                    self.capture_modulepreload_csp_source_location(
+                        scope,
+                        unsafe { &*host_ptr },
+                        &mut prepared_load,
+                    );
+                }
                 prime_result
                     .extend(self.commit_prepared_connected_style_load(host_ptr, prepared_load));
             }
