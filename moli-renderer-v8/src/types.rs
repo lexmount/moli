@@ -1855,6 +1855,7 @@ pub(super) struct ChildDynamicImportFetchCompletion {
     target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
     load_id: u64,
     result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
+    fetch_context: Option<std::sync::Arc<crate::module_runtime::NativeModuleFetchContext>>,
 }
 
 impl ChildDynamicImportFetchCompletion {
@@ -1867,7 +1868,22 @@ impl ChildDynamicImportFetchCompletion {
             target,
             load_id,
             result,
+            fetch_context: None,
         }
+    }
+
+    pub(super) fn with_fetch_context(
+        mut self,
+        context: Option<std::sync::Arc<crate::module_runtime::NativeModuleFetchContext>>,
+    ) -> Self {
+        self.fetch_context = context;
+        self
+    }
+
+    pub(super) fn fetch_context(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::module_runtime::NativeModuleFetchContext>> {
+        self.fetch_context.as_ref()
     }
 
     pub(super) fn target(&self) -> crate::frame_owner_model::ChildDocumentModuleFetchTarget {
