@@ -1276,6 +1276,15 @@ impl PageScriptHost {
         ) else {
             return DocumentCspOutcome::Allowed;
         };
+        self.queue_document_connect_csp_check_with_script_location(scope, owner, check)
+    }
+
+    pub(crate) fn queue_document_connect_csp_check_with_script_location<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: OwnerDispatchScope,
+        check: DocumentContentSecurityPolicyCheck,
+    ) -> DocumentCspOutcome {
         if check.has_no_violations() {
             return DocumentCspOutcome::Allowed;
         }
@@ -1335,38 +1344,8 @@ impl PageScriptHost {
         request_url: &url::Url,
         redirect_status: ContentSecurityPolicyRedirectStatus,
     ) -> Option<DocumentContentSecurityPolicyCheck> {
-        match owner {
-            OwnerDispatchScope::Top => {
-                // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-                Some(
-                    unsafe { &*self.document_runtime }
-                        .document_connect_csp_check_with_redirect_status(
-                            request_url,
-                            redirect_status,
-                        ),
-                )
-            }
-            OwnerDispatchScope::Child(_) | OwnerDispatchScope::LightweightPopup(_) => {
-                let snapshot = self.owner_document_policy(owner)?;
-                let document_origin = self
-                    .window_document_origin(owner)
-                    .and_then(|origin| url::Url::parse(&origin).ok());
-                // Keep the actual Document URL for reports. Only unbound local
-                // policies use the receiver origin as a fallback for 'self'.
-                // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-                Some(
-                    unsafe { &*self.document_runtime }
-                        .document_connect_csp_check_for_document_with_redirect_status(
-                            snapshot.document_handle,
-                            document_url,
-                            document_origin.as_ref(),
-                            snapshot.policy_container,
-                            request_url,
-                            redirect_status,
-                        ),
-                )
-            }
-        }
+        let policy = self.document_connect_policy_snapshot_for_owner(owner)?;
+        Some(policy.check_url(document_url, request_url, redirect_status))
     }
 
     #[cfg(feature = "devtools")]
