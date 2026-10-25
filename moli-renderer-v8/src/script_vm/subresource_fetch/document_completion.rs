@@ -227,7 +227,7 @@ impl ScriptVm {
         }
         FrameDocumentModuleTerminalQueueFollowup::none()
     }
-    pub(crate) fn record_child_modulepreload_performance_entry(
+    pub(crate) fn record_child_module_performance_entry(
         &mut self,
         target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
         entry: crate::context_bootstrap::ResourcePerformanceEntry,

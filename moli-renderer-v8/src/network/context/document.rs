@@ -240,6 +240,7 @@ impl DocumentResourceLoader {
             browser_context_runtime,
             client_id,
             document_url: self.fetch_context().document_url().clone(),
+            destination: None,
         }
     }
 
