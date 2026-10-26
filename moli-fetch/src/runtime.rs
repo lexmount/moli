@@ -94,6 +94,7 @@ pub(crate) struct FetchRuntimeHandle {
 struct FetchRuntimeInner {
     curl_waker: curl::multi::MultiWaker,
     websocket_connector: crate::CurlWebSocketConnector,
+    webtransport_connector: crate::WebTransportConnector,
     request_tx: Sender<RuntimeCommand>,
     shutdown_requested: Arc<AtomicBool>,
     #[cfg(test)]
@@ -298,9 +299,24 @@ impl FetchRuntimeOwner {
         let websocket_connector = curl_runtime
             .websocket_connector()
             .with_network_address_policy(config.network_address_policy());
+        let connect_timeout_ms = config
+            .http_connect_timeout_ms()
+            .unwrap_or(config.request_timeout_ms());
+        let webtransport_owner = moli_webtransport::Owner::new(moli_webtransport::Config {
+            tls: config.tls_config().clone(),
+            address_policy: config.network_address_policy(),
+            host_resolve: config.http_host_resolve().to_vec(),
+            proxy: config.http_proxy().map(str::to_owned),
+            no_proxy: config.http_no_proxy().map(str::to_owned),
+            connect_timeout: (connect_timeout_ms != 0)
+                .then_some(Duration::from_millis(connect_timeout_ms)),
+            ..Default::default()
+        });
+        let webtransport_connector = webtransport_owner.connector();
         let curl_http = curl_runtime.http_sender();
         let curl_waker = curl_runtime.waker();
         let owner = RuntimeOwner {
+            _webtransport_owner: webtransport_owner,
             config: config.clone(),
             cookie_store,
             client_hint_preferences,
@@ -332,6 +348,7 @@ impl FetchRuntimeOwner {
             inner: Arc::new(FetchRuntimeInner {
                 websocket_connector,
                 curl_waker,
+                webtransport_connector,
                 request_tx,
                 shutdown_requested,
                 #[cfg(test)]
@@ -401,6 +418,10 @@ impl Drop for FetchRuntimeOwner {
 impl FetchRuntimeHandle {
     pub(crate) fn websocket_connector(&self) -> crate::CurlWebSocketConnector {
         self.inner.websocket_connector.clone()
+    }
+
+    pub(crate) fn webtransport_connector(&self) -> crate::WebTransportConnector {
+        self.inner.webtransport_connector.clone()
     }
 
     #[cfg(test)]
@@ -569,6 +590,7 @@ impl FetchRuntimeHandle {
     }
 
     pub(crate) fn request_shutdown(&self) {
+        self.inner.webtransport_connector.request_shutdown();
         let first_shutdown = !self.inner.shutdown_requested.swap(true, Ordering::SeqCst);
         if first_shutdown {
             let _ = self.inner.request_tx.send(RuntimeCommand::Shutdown);
@@ -577,6 +599,9 @@ impl FetchRuntimeHandle {
 }
 
 struct RuntimeOwner {
+    // Dropping the semantic owner, including unwinding, retires QUIC work even
+    // when cloneable request capabilities remain resident in renderer contexts.
+    _webtransport_owner: moli_webtransport::Owner,
     config: FetchConfig,
     cookie_store: SharedBrowserCookieStore,
     client_hint_preferences: SharedClientHintPreferences,
