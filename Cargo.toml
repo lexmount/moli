@@ -121,7 +121,14 @@ members = [
     "multi-media/moli-video",
     "multi-media/moli-video-frame",
 ]
-exclude = ["vendor/html5ever-0.40.1", "vendor/url-2.5.8", "vendor/shiguredo_libvpx-2026.1.0", "vendor/quinn-0.11.12"]
+exclude = [
+    "vendor/html5ever-0.40.1",
+    "vendor/url-2.5.8",
+    "vendor/shiguredo_libvpx-2026.1.0",
+    "vendor/quinn-0.11.12",
+    "vendor/web-transport-proto-0.6.3",
+    "vendor/web-transport-quinn-0.13.5",
+]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
@@ -136,6 +143,8 @@ glifo = { git = "https://github.com/lexmount/vello", rev = "34e7dcdbf7fc0c219c46
 [patch.crates-io]
 # Backport upstream terminal-reader waker cleanup for passive RESET observers.
 quinn = { path = "vendor/quinn-0.11.12" }
+web-transport-proto = { path = "vendor/web-transport-proto-0.6.3" }
+web-transport-quinn = { path = "vendor/web-transport-quinn-0.13.5" }
 # Share AWS-LC 0.46 with aws-lc-rs until upstream openssl-sys updates its backend.
 openssl-sys = { git = "https://github.com/lexmount/rust-openssl", rev = "4497b245b09660f838dd00750616929b4cfe52ba" }
 shiguredo_libvpx = { path = "vendor/shiguredo_libvpx-2026.1.0" }
