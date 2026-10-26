@@ -15,11 +15,11 @@ impl crate::console_forwarding::ConsoleOverrides for WorkerConsole {
         "error",
         "debug",
         "trace",
-        "count",
-        "countReset",
         "time",
         "timeLog",
         "timeEnd",
+        "count",
+        "countReset",
         "profile",
         "profileEnd",
     ];
@@ -29,12 +29,11 @@ impl crate::console_forwarding::ConsoleOverrides for WorkerConsole {
         args: &v8::FunctionCallbackArguments<'s>,
         method: &'static str,
     ) {
-        if !crate::console_forwarding::takes_label(method)
-            && !matches!(method, "profile" | "profileEnd")
-        {
+        if !matches!(method, "profile" | "profileEnd") {
             report_worker_console_message(scope, args, method);
         }
-        call_original_worker_console_method(scope, args, method);
+        let name = v8str(scope, method);
+        call_original_worker_console_method(scope, args, name);
     }
 }
 
@@ -99,20 +98,16 @@ fn report_worker_console_message<'s>(
 fn call_original_worker_console_method<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-    method_name: &'static str,
+    method_name: v8::Local<'s, v8::String>,
 ) {
-    let Some((original_console, method)) = crate::console_forwarding::captured_console_method(
+    let mut forwarded_args = Vec::with_capacity(args.length().max(0) as usize);
+    for index in 0..args.length() {
+        forwarded_args.push(args.get(index));
+    }
+    crate::context_bootstrap::forward_native_console_arguments(
         scope,
-        WORKER_ORIGINAL_CONSOLE_SLOT,
+        &forwarded_args,
         method_name,
-    ) else {
-        return;
-    };
-
-    let Some(forwarded_args) =
-        crate::console_forwarding::forwarded_arguments(scope, args, method_name)
-    else {
-        return;
-    };
-    let _ = method.call(scope, original_console.into(), &forwarded_args);
+        WORKER_ORIGINAL_CONSOLE_SLOT,
+    );
 }
