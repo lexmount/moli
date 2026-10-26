@@ -80,6 +80,7 @@ pub use moli_header_field::{
 };
 pub use moli_url_policy::{LocalFileNavigationAccess, LocalFilePolicy};
 pub use moli_web_bot_auth::{WebBotAuthProfile, WebBotAuthSigner};
+pub use moli_webtransport::Connector as WebTransportConnector;
 pub use network_fetch_result::{
     NetworkExchangeObservation, NetworkFetchFailureContext, NetworkFetchFailureRequestContext,
     NetworkFetchResult, NetworkObservationJournal, NetworkRequestObservation,
