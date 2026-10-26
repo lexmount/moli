@@ -6514,10 +6514,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "der",
  "futures-util",
  "http",
  "moli-curl",
  "moli-dns-resolver",
+ "openssl",
  "parking_lot 0.12.5",
  "quinn",
  "rcgen",
