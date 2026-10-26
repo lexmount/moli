@@ -96,7 +96,6 @@ pub(crate) type PageRenderingUpdateTargetEffect =
 pub(crate) type PageRenderingUpdateTurnAction = PageWindowDocumentTaskTurnAction<
     RendererPageRenderingUpdateTaskId,
     RendererPageRenderingUpdateTaskKind,
-    PageRenderingUpdateTargetEffect,
     RenderingUpdateTarget,
 >;
 

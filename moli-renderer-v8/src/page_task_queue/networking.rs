@@ -27,6 +27,7 @@ pub(crate) enum RendererPageNetworkingOwner {
     TextTrackLoad(RendererPageTextTrackLoadOwner),
     WorkerHostBridge(RendererPageWorkerHostBridgeOwner),
     WebRtc(super::RendererPageWebRtcOwner),
+    WebTransport(super::RendererPageWebTransportOwner),
 }
 
 /// One concrete task in the Page-owned HTML networking source.
@@ -38,11 +39,13 @@ pub(crate) enum RendererPageNetworkingTask {
     TextTrackLoad(RendererPageTextTrackLoadTask),
     WorkerHostBridge(RendererPageWorkerHostBridgeTask),
     WebRtc(super::RendererPageWebRtcTask),
+    WebTransport(super::RendererPageWebTransportTask),
 }
 
 impl RendererPageNetworkingTask {
     pub(crate) fn owner(&self) -> RendererPageNetworkingOwner {
         match self {
+            Self::WebTransport(task) => RendererPageNetworkingOwner::WebTransport(task.owner()),
             Self::WebRtc(task) => RendererPageNetworkingOwner::WebRtc(task.owner()),
             Self::ResourceCompletion(completion) => {
                 RendererPageNetworkingOwner::ResourceCompletion(completion.owner())
@@ -211,7 +214,8 @@ impl RendererPageNetworkingSource {
             | RendererPageNetworkingTask::StyleElementEvent(_)
             | RendererPageNetworkingTask::TextTrackLoad(_)
             | RendererPageNetworkingTask::WorkerHostBridge(_)
-            | RendererPageNetworkingTask::WebRtc(_) => None,
+            | RendererPageNetworkingTask::WebRtc(_)
+            | RendererPageNetworkingTask::WebTransport(_) => None,
         }
     }
 
@@ -228,7 +232,8 @@ impl RendererPageNetworkingSource {
             | RendererPageNetworkingTask::StyleElementEvent(_)
             | RendererPageNetworkingTask::TextTrackLoad(_)
             | RendererPageNetworkingTask::WorkerHostBridge(_)
-            | RendererPageNetworkingTask::WebRtc(_) => return None,
+            | RendererPageNetworkingTask::WebRtc(_)
+            | RendererPageNetworkingTask::WebTransport(_) => return None,
         }
         let (ready, task) = self.pop_front_task()?;
         let RendererPageNetworkingTask::ResourceCompletion(completion) = task else {
@@ -254,6 +259,7 @@ pub(crate) enum PageNetworkingTurnAction {
     TextTrackLoad(PageTextTrackLoadTurnAction),
     WorkerHostBridge(PageWorkerHostBridgeTurnAction),
     WebRtc(super::PageWebRtcTurnAction),
+    WebTransport(super::PageWebTransportTurnAction),
 }
 
 pub(crate) type PageNetworkingTurnOutcome = PageOwnerTurnOutcome<PageNetworkingTurnAction>;

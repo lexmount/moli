@@ -169,6 +169,7 @@ pub(crate) use rendering_events::RenderingEventPhase;
 #[cfg(feature = "devtools")]
 mod screencast_paint;
 mod webrtc_tasks;
+mod webtransport_tasks;
 pub(crate) use media_loads::PendingMediaLoadTerminalFollowup;
 pub(crate) use realtime_layout::LayoutPublicationRequest;
 #[cfg(feature = "devtools")]
@@ -1215,6 +1216,7 @@ pub(crate) struct PageScriptHost {
     media_element_events: media_element_events::MediaElementEventState,
     media_playback: media_playback::MediaPlaybackState,
     webrtc_tasks: webrtc_tasks::WebRtcTaskState,
+    webtransport_tasks: webtransport_tasks::WebTransportTaskState,
     element_toggle_events: element_toggle_events::ElementToggleEventState,
     form_navigations: form_navigations::FormNavigationState,
     text_track_default_modes: text_track_default_modes::TextTrackDefaultModeState,

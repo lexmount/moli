@@ -29,6 +29,12 @@ mod main_document_task_owner;
 mod main_native_module_task;
 mod main_parser_continuation;
 mod media_element_event;
+mod webtransport;
+pub(crate) use webtransport::{
+    PageWebTransportTargetEffect, PageWebTransportTurnAction, PageWebTransportTurnOutcome,
+    RendererPageWebTransportOwner, RendererPageWebTransportSender, RendererPageWebTransportTask,
+    RendererPageWebTransportTaskId, RendererPageWebTransportTaskKind,
+};
 mod webrtc;
 pub(crate) use webrtc::{
     PageWebRtcTargetEffect, PageWebRtcTurnAction, PageWebRtcTurnOutcome, RendererPageWebRtcOwner,
@@ -163,8 +169,8 @@ pub(crate) enum PageWindowDocumentTaskTargetEffect<T = WindowDocumentTaskTarget>
 pub(crate) struct PageWindowDocumentTaskTurnAction<
     I,
     K,
-    E = PageWindowDocumentTaskTargetEffect,
     T = WindowDocumentTaskTarget,
+    E = PageWindowDocumentTaskTargetEffect<T>,
 > {
     pub(crate) owner: RendererPageWindowDocumentTaskOwner<T>,
     pub(crate) task_id: I,
