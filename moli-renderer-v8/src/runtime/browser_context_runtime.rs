@@ -346,19 +346,34 @@ impl RendererBrowserContextRuntime {
         browser_resource_runtime_owner: crate::network::BrowserResourceRuntimeOwnerRegistration,
         debugger_enabled: bool,
     ) -> RendererBrowserContextRuntimeOwner {
+        Self::try_new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
+            service_worker_storage,
+            browser_resource_runtime_owner,
+            debugger_enabled,
+        )
+        .expect("initialize browser resource runtime")
+    }
+
+    pub fn try_new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
+        service_worker_storage: RendererServiceWorkerStorage,
+        browser_resource_runtime_owner: crate::network::BrowserResourceRuntimeOwnerRegistration,
+        debugger_enabled: bool,
+    ) -> anyhow::Result<RendererBrowserContextRuntimeOwner> {
         let (resource_runtime_owner_root, browser_resource_runtime_binding) =
-            crate::network::BrowserResourceRuntimeOwnerRoot::new(browser_resource_runtime_owner);
+            crate::network::BrowserResourceRuntimeOwnerRoot::try_new(
+                browser_resource_runtime_owner,
+            )?;
         let runtime =
             Self::new_with_service_worker_resource_store_and_browser_resource_runtime_binding(
                 service_worker_storage,
                 browser_resource_runtime_binding,
                 debugger_enabled,
             );
-        RendererBrowserContextRuntimeOwner {
+        Ok(RendererBrowserContextRuntimeOwner {
             runtime: Some(runtime),
             producer_registry: RendererProducerRegistry::new(),
             resource_runtime_owner_root: Some(resource_runtime_owner_root),
-        }
+        })
     }
 
     fn new_with_service_worker_resource_store_and_browser_resource_runtime_binding(
