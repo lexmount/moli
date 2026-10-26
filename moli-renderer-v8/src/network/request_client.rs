@@ -172,7 +172,8 @@ impl ResourceRequestClient {
         cookie_store: SharedBrowserCookieStore,
     ) -> Result<ResourceRequestClientOwner> {
         let registration = BrowserResourceRuntimeOwner::try_new(config, cookie_store)?;
-        let (resource_runtime_owner, binding) = BrowserResourceRuntimeOwnerRoot::new(registration);
+        let (resource_runtime_owner, binding) =
+            BrowserResourceRuntimeOwnerRoot::try_new(registration)?;
         let client = Self::from_browser_resource_runtime(binding.current());
         Ok(ResourceRequestClientOwner {
             client,

@@ -338,11 +338,11 @@ impl Browser {
         // Document's own execution policy can take effect.
         page_network_policy.set_bypass_service_worker(config.script_execution_disabled());
         let browser_context_owner =
-            RendererBrowserContextRuntime::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
+            RendererBrowserContextRuntime::try_new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
                 partition.renderer_service_worker_storage(),
                 resource_runtime,
                 config.debugger_enabled(),
-            );
+            )?;
         #[cfg(feature = "molio")]
         let browser_context_owner =
             browser_context_owner.with_native_max_touch_points(config.native_max_touch_points);
