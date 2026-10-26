@@ -794,6 +794,7 @@ impl PageScriptHost {
         if self.current_document_resource_loader().is_some() {
             self.invalidate_document_cookie_cache();
         }
+        self.webtransport_tasks.retain(|_| false);
         let retired = self.document_resource_loaders.retire_all();
         for loader in retired {
             let registry_id = loader.load_diagnostics().registry_id;
