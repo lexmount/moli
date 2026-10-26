@@ -3,6 +3,7 @@ use super::*;
 mod attribute_namespaces;
 mod blob_mime;
 mod computed_style;
+mod context_retirement;
 mod cors_preflight;
 mod cors_redirect;
 mod cors_response;
