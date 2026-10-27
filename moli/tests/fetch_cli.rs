@@ -79,6 +79,8 @@ mod viewport;
 mod web_security;
 #[path = "fetch_cli/webgl.rs"]
 mod webgl;
+#[path = "fetch_cli/xhr_timeout.rs"]
+mod xhr_timeout;
 
 struct Output {
     status: OutputStatus,
