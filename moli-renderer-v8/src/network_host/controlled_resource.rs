@@ -32,6 +32,7 @@ use crate::{
 };
 
 pub(crate) struct ControlledResourceLoad {
+    redirect_owner: Option<super::RedirectOwner>,
     blob_url_entry: Option<super::CapturedBlobUrl>,
     policy_context: crate::types::SubresourcePolicyContext,
     observe_request: bool,
@@ -98,6 +99,10 @@ impl ControlledResourceLoad {
         }
     }
 
+    pub(crate) fn with_redirect_owner(mut self, owner: Option<super::RedirectOwner>) -> Self {
+        self.redirect_owner = owner;
+        self
+    }
     pub(crate) fn with_blob_url_entry(mut self, entry: Option<super::CapturedBlobUrl>) -> Self {
         self.blob_url_entry = entry;
         self
@@ -120,6 +125,7 @@ impl ControlledResourceLoad {
         request_initiator_type: SubresourceRequestInitiatorType,
     ) -> Self {
         Self {
+            redirect_owner: None,
             policy_context: Default::default(),
             observe_request: interception.is_worker(),
             blob_url_entry: super::CapturedBlobUrl::capture(&request.url),
@@ -850,6 +856,9 @@ impl ControlledResourceLoad {
                     )
                     .await?;
                 return Ok((delivered, network_request_headers));
+            }
+            if let Some(owner) = &self.redirect_owner {
+                owner.admit(&self.cancel).await?;
             }
             self.preflight_headers = self.request.request_headers.to_byte_strings();
             // ExtraInfo describes the first on-wire request of the current hop.
