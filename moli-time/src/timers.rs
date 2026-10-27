@@ -277,6 +277,18 @@ impl<T> TimerScheduler<T> {
             .any(|timer| predicate(&timer.payload))
     }
 
+    /// Check for a matching timer that can run now, including due delayed timers.
+    pub fn has_due_matching(&self, now: Instant, mut predicate: impl FnMut(&T) -> bool) -> bool {
+        self.ready
+            .values()
+            .chain(
+                self.delayed
+                    .range(..=(now, u64::MAX))
+                    .map(|(_, timer)| timer),
+            )
+            .any(|timer| predicate(&timer.payload))
+    }
+
     pub fn finish_running(&mut self, id: TimerId) {
         self.running.remove(&id);
         self.cancelled_running.remove(&id);
