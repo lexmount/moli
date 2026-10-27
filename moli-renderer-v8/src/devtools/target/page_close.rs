@@ -113,7 +113,7 @@ impl PageClose {
 }
 
 impl V8WatchdogTask for RendererDevToolsTarget {
-    fn fire(self: Arc<Self>) {
+    fn fire(self: Arc<Self>, _: crate::v8_execution_watchdog::V8ExecutionWatchdogRegistrationKey) {
         let close = self
             .page_close
             .as_ref()
