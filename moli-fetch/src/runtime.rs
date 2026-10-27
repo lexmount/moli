@@ -313,13 +313,14 @@ impl FetchRuntimeOwner {
         client_hint_preferences: SharedClientHintPreferences,
     ) -> Result<(RuntimeOwner, FetchRuntimeHandle)> {
         let (request_tx, request_rx) = crossbeam_channel::unbounded();
-        let (curl_runtime, curl_completion_rx) = CurlMultiRuntime::new_with_write_resume(
+        let (curl_runtime, curl_completion_rx) = CurlMultiRuntime::new_with_http_handler_poll(
             curl_runtime_config(config),
             Some(|handler: &mut FetchTransferHandler| {
                 handler
                     .raw_streaming_mut()
                     .is_some_and(RawStreamingResponseCollector::resume_write_if_ready)
             }),
+            FetchTransferHandler::poll_upload_progress,
         )
         .context("failed to start fetch curl multi runtime")?;
         let websocket_connector = curl_runtime
@@ -1329,6 +1330,13 @@ impl RuntimeOwner {
     }
 
     fn finish_active_transfer(&self, mut completion: RuntimeCurlCompletion) {
+        if let Some(observer) = completion
+            .easy
+            .as_ref()
+            .and_then(|easy| easy.get_ref().upload_observer.as_ref())
+        {
+            observer.finish_reporting();
+        }
         completion
             .context
             .response_progress()
@@ -1362,24 +1370,23 @@ impl RuntimeOwner {
             };
             match cookies {
                 Ok(_) => {
-                    state.active_transfers = state.active_transfers.saturating_sub(1);
                     // No collector received this private 401. Keep the same
                     // logical request, body, cancellation and uncommitted stream
                     // channels; this is an authentication retry, not a redirect.
                     match completion.context {
                         ActiveTransferContext::Buffered(mut context) => {
                             context.job.request.http_authentication = Some(retry.prepared);
-                            self.start_job_or_reply(state, context.job);
+                            self.handle_buffered_outcome(self.start_job_attempt(context.job));
                         }
                         ActiveTransferContext::Streaming(mut context) => {
                             context.job.request.http_authentication = Some(retry.prepared);
                             context.job.easy = completion.easy;
-                            self.start_streaming_job_or_reply(state, context.job);
+                            self.start_streaming_job_or_reply(context.job);
                         }
                         ActiveTransferContext::StreamingRaw(mut context) => {
                             context.job.request.http_authentication = Some(retry.prepared);
                             context.job.easy = completion.easy;
-                            self.start_raw_streaming_job_or_reply(state, context.job);
+                            self.start_raw_streaming_job_or_reply(context.job);
                         }
                     }
                     return;
@@ -2734,6 +2741,8 @@ pub(crate) struct FetchTransferHandler {
     response_body_observed: bool,
     network_observation_recorder: Option<NetworkObservationRecorder>,
     upload_observer: Option<crate::UploadObserver>,
+    upload_response_status: Option<u16>,
+    upload_request_is_connect: bool,
     proxy_connect_response_recorder: ProxyConnectResponseRecorder,
     dictionary_response: Option<crate::compression_dictionary::DictionaryResponse>,
     http_authentication: Option<crate::http_authentication::HttpAuthenticationResponse>,
@@ -2810,6 +2819,8 @@ impl FetchTransferHandler {
             response_body_observed: false,
             network_observation_recorder: None,
             upload_observer: None,
+            upload_response_status: None,
+            upload_request_is_connect: false,
             proxy_connect_response_recorder: ProxyConnectResponseRecorder::default(),
             dictionary_response: None,
             http_authentication: None,
@@ -2868,9 +2879,20 @@ impl FetchTransferHandler {
     ) {
         self.response_body_observed = false;
         self.upload_observer = upload_observer;
+        self.upload_response_status = None;
+        self.upload_request_is_connect = false;
+        if let Some(observer) = &self.upload_observer {
+            observer.begin_transfer();
+        }
         self.network_observation_recorder = network_observation_recorder;
         self.proxy_connect_response_recorder
             .begin_transfer(capture_proxy_connect_response);
+    }
+
+    fn poll_upload_progress(&mut self) {
+        if let Some(observer) = &self.upload_observer {
+            observer.report_if_due();
+        }
     }
 
     pub(crate) fn begin_dictionary_response(&mut self, request: &Request, url: &Url) {
@@ -3064,6 +3086,18 @@ impl Handler for FetchTransferHandler {
     }
 
     fn header(&mut self, data: &[u8]) -> bool {
+        if let Some(status) = crate::response::parse_http_response_status_line(data) {
+            self.upload_response_status = Some(status.status);
+        } else if data.iter().all(|byte| matches!(*byte, b'\r' | b'\n'))
+            && self
+                .upload_response_status
+                .take()
+                .is_some_and(|status| status >= 200)
+            && !self.upload_request_is_connect
+            && let Some(observer) = &self.upload_observer
+        {
+            observer.finish_reporting();
+        }
         let connection = &mut self.response.network_metadata_mut().connection;
         // The collector owns this hop until the final header block closes.
         // Publish the same immutable snapshot to the journal and the response.
@@ -3128,6 +3162,7 @@ impl Handler for FetchTransferHandler {
                 let is_proxy_connect = self
                     .proxy_connect_response_recorder
                     .record_outgoing_header_block(data);
+                self.upload_request_is_connect = is_proxy_connect;
                 if !is_proxy_connect && let Some(observer) = &self.upload_observer {
                     observer.request_headers_sent();
                 }
