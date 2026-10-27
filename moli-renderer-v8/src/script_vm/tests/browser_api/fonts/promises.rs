@@ -55,6 +55,8 @@ addEventListener('rejectionhandled', event => {
 "#,
     )
     .unwrap();
+    vm.eval("0").unwrap();
+    assert_eq!(vm.eval("JSON.stringify(events)").unwrap(), "[]");
     assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
     assert_eq!(
         vm.eval("JSON.stringify(events)").unwrap(),
@@ -69,7 +71,12 @@ addEventListener('rejectionhandled', event => {
     );
     vm.eval("promises.forEach(promise => promise.catch(() => {}))")
         .unwrap();
+    vm.eval("0").unwrap();
     assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert_eq!(
+        vm.eval("JSON.stringify(events.slice(2))").unwrap(),
+        r#"[["rejectionhandled",0,"SyntaxError"]]"#
+    );
     assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
     assert_eq!(
         vm.eval("JSON.stringify(events.slice(2))").unwrap(),
