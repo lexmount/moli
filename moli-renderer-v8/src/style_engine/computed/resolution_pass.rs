@@ -24,7 +24,6 @@ use style::{
     shared_lock::StylesheetGuards,
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
-    thread_state::{self, ThreadState},
     traversal::{resolve_style, restyle_element},
     traversal_flags::TraversalFlags,
     values::specified::{Margin, NoCalcLength},
@@ -34,7 +33,7 @@ use style::{
 use super::STYLE_RESOLUTION_CONTEXTS;
 use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
-    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, child_restyle_scope, document_quirks_mode,
+    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, StyloLayoutThreadStateGuard, child_restyle_scope, document_quirks_mode,
     marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
     stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
 };
@@ -595,28 +594,6 @@ struct EmptyRegisteredSpeculativePainters;
 impl RegisteredSpeculativePainters for EmptyRegisteredSpeculativePainters {
     fn get(&self, _name: &Atom) -> Option<&dyn RegisteredSpeculativePainter> {
         None
-    }
-}
-
-struct StyloLayoutThreadStateGuard {
-    entered: bool,
-}
-
-impl StyloLayoutThreadStateGuard {
-    fn enter() -> Self {
-        let entered = !thread_state::get().contains(ThreadState::LAYOUT);
-        if entered {
-            thread_state::enter(ThreadState::LAYOUT);
-        }
-        Self { entered }
-    }
-}
-
-impl Drop for StyloLayoutThreadStateGuard {
-    fn drop(&mut self) {
-        if self.entered {
-            thread_state::exit(ThreadState::LAYOUT);
-        }
     }
 }
 

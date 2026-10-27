@@ -5667,6 +5667,7 @@ dependencies = [
  "lopdf",
  "markup5ever",
  "moli-action-window",
+ "moli-animation",
  "moli-broadcast-channel",
  "moli-browser-profile",
  "moli-canvas",

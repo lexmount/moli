@@ -530,6 +530,7 @@ impl PageScriptHost {
             opfs_owner_state: None,
             history_queue: HistoryQueueState::default(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
+            animation_transition: super::animation_transition::AnimationTransitionState::default(),
             scroll_observable_effect_batch:
                 super::interaction_batch::ScrollObservableEffectBatchState::default(),
             view_transition_updates:
@@ -842,6 +843,10 @@ impl PageScriptHost {
         );
         self.initialize_realtime_document_fonts();
         self.request_realtime_rendering_opportunity();
+    }
+
+    pub(crate) fn has_page_task_capabilities(&self) -> bool {
+        self.page_task_capabilities.get().is_some()
     }
 
     pub(crate) fn page_websocket_sender(

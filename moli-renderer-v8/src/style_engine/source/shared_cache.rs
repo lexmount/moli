@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use moli_crypto::Sha256Context;
 use parking_lot::Mutex;
 
-use super::super::{source_key::StyleSourceKey, stylesheet::stylesheet_import_urls};
+use super::super::{source_key::StyleSourceKey, stylesheet::stylesheet_imports_and_css_lifecycle};
 use super::store::StylesheetFontFaceDescriptor;
 
 const RETAINED_BYTES_LIMIT: usize = 64 * 1024;
@@ -30,9 +30,15 @@ pub(super) struct SharedStyleSourceContents {
     base_url: Arc<url::Url>,
     css_fingerprint: [u8; 32],
     // Live owner sheets have their own parsed rule trees. Text-only callers
-    // share one fallback parse for selector dependencies and import discovery.
-    imports: OnceLock<Arc<[url::Url]>>,
+    // share one fallback parse for import discovery and CSS animation admission.
+    metadata: OnceLock<SharedStyleSourceMetadata>,
     font_faces: OnceLock<Arc<[StylesheetFontFaceDescriptor]>>,
+}
+
+#[derive(Debug)]
+struct SharedStyleSourceMetadata {
+    import_urls: Arc<[url::Url]>,
+    may_have_css_lifecycle: bool,
 }
 
 #[derive(Debug)]
@@ -80,7 +86,7 @@ impl SharedStyleSourceContents {
             css_text,
             base_url: Arc::new(base_url),
             css_fingerprint,
-            imports: OnceLock::new(),
+            metadata: OnceLock::new(),
             font_faces: OnceLock::new(),
         }
     }
@@ -105,6 +111,11 @@ impl SharedStyleSourceContents {
         self.css_fingerprint
     }
 
+    pub(super) fn may_have_css_lifecycle(&self) -> bool {
+        let metadata = self.metadata();
+        metadata.may_have_css_lifecycle || !metadata.import_urls.is_empty()
+    }
+
     pub(super) fn font_faces(&self) -> Arc<[StylesheetFontFaceDescriptor]> {
         Arc::clone(self.font_faces.get_or_init(|| {
             crate::css_style::parse_css_font_faces(self.css_text())
@@ -116,20 +127,26 @@ impl SharedStyleSourceContents {
     }
 
     pub(super) fn import_urls(&self) -> &[url::Url] {
-        self.import_urls_cached().as_ref()
+        &self.metadata().import_urls
     }
 
     pub(super) fn import_urls_handle(&self) -> Arc<[url::Url]> {
-        Arc::clone(self.import_urls_cached())
+        Arc::clone(&self.metadata().import_urls)
     }
 
     fn matches_input(&self, css_text: &str, base_url: &url::Url) -> bool {
         self.css_text.as_ref() == css_text && self.base_url.as_ref() == base_url
     }
 
-    fn import_urls_cached(&self) -> &Arc<[url::Url]> {
-        self.imports
-            .get_or_init(|| stylesheet_import_urls(self.css_text(), self.base_url()).into())
+    fn metadata(&self) -> &SharedStyleSourceMetadata {
+        self.metadata.get_or_init(|| {
+            let (imports, may_have_css_lifecycle) =
+                stylesheet_imports_and_css_lifecycle(self.css_text(), self.base_url());
+            SharedStyleSourceMetadata {
+                import_urls: imports.into(),
+                may_have_css_lifecycle,
+            }
+        })
     }
 }
 

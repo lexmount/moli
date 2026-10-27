@@ -30,6 +30,8 @@ mod abort_signal_dependencies;
 mod abort_signal_route;
 #[cfg(feature = "ace-protocol")]
 pub mod ace_page_task;
+mod animation_bindings;
+mod animation_model;
 mod app_manifest;
 mod blob;
 mod broadcast_channel_runtime;
