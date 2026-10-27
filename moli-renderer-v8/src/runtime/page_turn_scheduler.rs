@@ -13,6 +13,7 @@
 //! must carry and validate its exact execution-context/document identity.
 
 use crate::page_task_queue::{RendererOwnerWakeSource, RendererPageReadyDescriptor};
+use crate::resource_ready::PageTaskPriority;
 use moli_time::TaskQueueKind;
 use std::time::Instant;
 
@@ -26,6 +27,7 @@ pub(super) struct PageTurnScheduler<Entry> {
     residence: RendererPageEntryResidenceSlot<Entry>,
     scheduled_trigger: Option<PageTurnTrigger>,
     delayed_while_immediate_waited: usize,
+    notifications_while_timer_waited: usize,
     turn_class_arbitration: PageTurnClassArbitrationState,
 }
 
@@ -53,6 +55,7 @@ impl PageTurnTrigger {
 }
 
 const MAX_DELAYED_TASKS_WHILE_IMMEDIATE_WAITS: usize = 3;
+const MAX_NETWORK_NOTIFICATIONS_BEFORE_DELAYED_TIMER: usize = 8;
 const MAX_CONSECUTIVE_PAGE_TURNS_PER_CLASS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -196,6 +199,7 @@ impl<Entry> PageTurnScheduler<Entry> {
             residence: RendererPageEntryResidenceSlot::new(entry),
             scheduled_trigger: None,
             delayed_while_immediate_waited: 0,
+            notifications_while_timer_waited: 0,
             turn_class_arbitration: PageTurnClassArbitrationState::default(),
         }
     }
@@ -307,7 +311,13 @@ impl<Entry> PageTurnScheduler<Entry> {
     ) -> Option<RendererPageReadyDescriptor> {
         let mut immediate = None;
         let mut delayed = None;
+        let mut notification = None;
         for descriptor in descriptors {
+            if matches!(descriptor, RendererPageReadyDescriptor::Networking { owner, .. }
+                if owner.precedes_delayed_timer())
+            {
+                notification = Some(descriptor);
+            }
             let scheduling = descriptor.scheduling_info();
             let oldest = match scheduling.kind {
                 TaskQueueKind::Immediate => &mut immediate,
@@ -317,6 +327,21 @@ impl<Entry> PageTurnScheduler<Entry> {
                 *oldest = Some((scheduling.order_key(), descriptor));
             }
         }
+        // Keep queued upload and response notifications ahead of an expired
+        // timer, with a bound so continuous notifications cannot starve it.
+        if let (Some((_, timer @ RendererPageReadyDescriptor::Timer { .. })), Some(task)) =
+            (delayed, notification)
+            && immediate.is_none_or(|(key, _)| key.0 == PageTaskPriority::Normal)
+        {
+            if self.notifications_while_timer_waited < MAX_NETWORK_NOTIFICATIONS_BEFORE_DELAYED_TIMER {
+                self.notifications_while_timer_waited += 1;
+                self.delayed_while_immediate_waited = 0;
+                return Some(task);
+            }
+            self.notifications_while_timer_waited = 0;
+            return Some(timer);
+        }
+        self.notifications_while_timer_waited = 0;
         let selected = match (immediate, delayed) {
             (Some((immediate_key, immediate)), Some((delayed_key, delayed))) => {
                 let same_priority = immediate_key.0 == delayed_key.0;
@@ -936,6 +961,18 @@ mod tests {
         }
     }
 
+    fn upload_descriptor(ready_at: Instant, order: u64) -> RendererPageReadyDescriptor {
+        RendererPageReadyDescriptor::Networking {
+            ready: ready_metadata(ready_at, order),
+            owner: RendererPageNetworkingOwner::ResourceCompletion(
+                RendererPageResourceCompletionOwner::async_subresource(
+                    RendererDocumentToken::new_for_testing(crate::PageId::new_for_testing(1), 1),
+                    crate::types::AsyncSubresourceFetchEventTarget::Upload { internal_id: order },
+                ),
+            ),
+        }
+    }
+
     fn websocket_descriptor(ready_at: Instant, order: u64) -> RendererPageReadyDescriptor {
         RendererPageReadyDescriptor::WebSocket {
             ready: ready_metadata(ready_at, order),
@@ -1385,6 +1422,21 @@ mod tests {
             ]),
             Some(timer)
         );
+    }
+
+    #[test]
+    fn queued_uploads_precede_delayed_timers_with_a_fairness_bound() {
+        let mut scheduler = PageTurnScheduler::new(());
+        let base = Instant::now();
+        let foreground = v8_foreground_descriptor(base, 1);
+        let timer = timer_descriptor(base, 2, TaskQueueKind::Delayed);
+        let upload = upload_descriptor(base, 3);
+
+        assert_eq!(scheduler.select_ready_descriptor([foreground, upload]), Some(foreground));
+        for _ in 0..MAX_NETWORK_NOTIFICATIONS_BEFORE_DELAYED_TIMER {
+            assert_eq!(scheduler.select_ready_descriptor([foreground, timer, upload]), Some(upload));
+        }
+        assert_eq!(scheduler.select_ready_descriptor([foreground, timer, upload]), Some(timer));
     }
 
     #[test]
