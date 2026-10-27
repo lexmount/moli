@@ -4835,6 +4835,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-animation"
+version = "0.1.0"
+
+[[package]]
 name = "moli-bounded-buffer"
 version = "0.1.0"
 
