@@ -193,6 +193,20 @@ impl StyloStylesheetSource {
         }
     }
 
+    pub(crate) fn may_have_css_lifecycle(&self) -> bool {
+        match &self.contents {
+            StyloStylesheetSourceContents::Text { shared } => shared.may_have_css_lifecycle(),
+            StyloStylesheetSourceContents::Live {
+                stylesheet,
+                contents_revision,
+                derived_state,
+                ..
+            } => derived_state.may_have_css_lifecycle(*contents_revision, || {
+                super::super::stylesheet::stylesheet_may_have_css_lifecycle(stylesheet)
+            }),
+        }
+    }
+
     /// Whether this installed source's top-level media list is effective for
     /// compatibility paths that inspect serialized CSS outside Stylo.
     pub(crate) fn media_matches(

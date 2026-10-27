@@ -3,7 +3,7 @@ use super::{
     rendering_updates::PendingRenderingUpdatePayload,
 };
 use crate::{
-    document_runtime::{DomHandle, EventTargetHandle},
+    document_runtime::DomHandle,
     page_task_queue::RendererPageRenderingUpdateTaskKind,
 };
 
@@ -12,7 +12,7 @@ pub(super) enum RealtimeEventPayload {
     DocumentScroll { end: bool },
     ElementScroll { element: DomHandle, end: bool },
     PostParseAutofocus,
-    AnimationStartScan(EventTargetHandle),
+    AnimationTransitionScan,
 }
 
 impl RealtimeEventPayload {
@@ -111,11 +111,11 @@ impl PageScriptHost {
                 kind,
                 &[RealtimeEventPayload::PostParseAutofocus],
             ),
-            PendingRenderingUpdatePayload::AnimationStartScan(target_handle) => self
+            PendingRenderingUpdatePayload::AnimationTransitionScan => self
                 .queue_realtime_events(
                     target,
                     kind,
-                    &[RealtimeEventPayload::AnimationStartScan(target_handle)],
+                    &[RealtimeEventPayload::AnimationTransitionScan],
                 ),
             _ => unreachable!("environment notifications have their own Realtime residence"),
         }
@@ -240,12 +240,12 @@ impl PageScriptHost {
             RealtimeEventPayload::PostParseAutofocus => {
                 return self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target);
             }
-            RealtimeEventPayload::AnimationStartScan(event_target) => {
-                return self.dispatch_authorized_animation_start_scan(
+            RealtimeEventPayload::AnimationTransitionScan => {
+                return self.dispatch_authorized_animation_transition_scan(
                     scope,
                     host_ptr,
                     target,
-                    event_target,
+                    true,
                 );
             }
             RealtimeEventPayload::DocumentScroll { end } => (None, end),
