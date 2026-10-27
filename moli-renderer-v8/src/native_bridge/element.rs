@@ -157,7 +157,12 @@ pub(crate) use self::base_prototypes::install_html_select_element_prototype_bind
 use self::shadow_template::*;
 
 pub(crate) use animations::{
-    dispatch_animation_start_scan, queue_animation_start_for_listener_target,
+    animation_owner_for_node, animation_style_may_apply, animations_for_element,
+    dispatch_animation_timeline_tick, dispatch_animation_transition_scan,
+    document_may_have_css_lifecycle, element_tree_has_inline_css_lifecycle,
+    next_animation_transition_deadline, observe_animation_style, queue_animation_instance_sample,
+    queue_animation_start_for_listener_target, sample_animation_properties_through,
+    sample_animation_property, sample_animation_values,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::scroll_node_into_view_if_needed;
@@ -180,9 +185,20 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, StyleMode, active_css_animation_transform_value,
-    computed_style_export_values_for_document_snapshot, css_animation_start_applies,
-    raw_inline_style_property_value, style_property_value,
+    ComputedStyleExportValues, ComputedStyleRead, StyleMode,
+    computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
+    cssom_style_entry_requires_structured_parser,
+    cssom_style_property_mutation_affected_names_with_pdb,
+    cssom_style_property_mutation_cleanup_names_with_pdb,
+    cssom_style_property_uses_preferred_pdb_supplemental_entries,
+    cssom_style_property_write_can_use_pdb_storage, cssom_text_decoration_line_value_is_compat,
+    parse_cssom_style_property_entries_for_write, parse_cssom_style_property_entries_with_base,
+    parse_inline_css_text_with_base, pdb_property_priority_for_cssom_query_with_side_entries,
+    pdb_property_value_for_cssom_query_with_side_entries, raw_inline_style_property_value,
+    serialize_animation_range_shorthand, serialize_animation_shorthand_from_longhands,
+    serialize_transition_shorthand_from_longhands, set_pdb_block_property_collecting_entries,
+    style_entries_css_text_with_pdb, style_entries_property_priority_with_pdb,
+    style_entries_property_value_with_pdb, style_property_value,
 };
 
 use super::document::{

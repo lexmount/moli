@@ -42,8 +42,7 @@ impl ScriptVm {
         root: WindowDocumentTaskTarget,
     ) -> Result<bool> {
         let mut invoked = false;
-        // Follow the corresponding Blink PageAnimator/HTML phases. This
-        // migrates the existing animation compatibility scan, not a timeline.
+        // Follow the corresponding Blink PageAnimator/HTML phases.
         // Take each Document's batch only when entering that phase: a parent
         // callback can publish a new child viewport before the child's turn.
         for phase in [
@@ -51,8 +50,7 @@ impl ScriptVm {
             PreAnimationPhase::Resize,
             PreAnimationPhase::Queued(RenderingEventPhase::Scroll),
             PreAnimationPhase::Media,
-            PreAnimationPhase::Queued(RenderingEventPhase::Animation),
-            PreAnimationPhase::Queued(RenderingEventPhase::Fullscreen),
+            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::AnimationTransitionScan),
         ] {
             let mut index = 0;
             while let Some(target) = unsafe { &*host_ptr }.rendering_document(id, root, index) {

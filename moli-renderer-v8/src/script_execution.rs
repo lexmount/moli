@@ -37,20 +37,24 @@ pub(crate) fn construct<'s>(
     run(scope, |scope| constructor.new_instance(scope, arguments))
 }
 
-/// Keep a Web IDL callback and synchronous exception reporting inside one
-/// script entry. The relevant and incumbent scopes can unwind before the
-/// report, but a Scoped checkpoint must wait for the error handler too.
-pub(crate) fn with_callback_scope<'s, R>(
-    scope: &mut v8::PinScope<'s, '_>,
-    invoke_and_report: impl FnOnce(&mut v8::PinScope<'s, '_>) -> R,
-) -> R {
-    if scope.get_microtasks_policy() == v8::MicrotasksPolicy::Scoped {
-        let result = run(scope, invoke_and_report);
-        crate::script_vm::finish_scoped_window_callback(scope);
-        result
-    } else {
-        invoke_and_report(scope)
-    }
+pub(crate) fn freeze_animation_time(
+    scope: &mut v8::PinScope<'_, '_>,
+) -> Option<crate::native_bridge::AnimationScriptTimeGuard> {
+    let (_, crate::common_runtime::RuntimeExecutionContext::Window(host)) =
+        crate::common_runtime::CommonRuntimeBinding::from_scope(scope)?
+    else {
+        return None;
+    };
+    Some(
+        unsafe { &*host }
+            .animation_transition_state()
+            .enter_script_time(std::time::Instant::now()),
+    )
+}
+
+pub(crate) fn perform_animation_microtask_checkpoint(scope: &mut v8::PinScope<'_, '_>) {
+    let _sample = freeze_animation_time(scope);
+    scope.perform_microtask_checkpoint();
 }
 
 // Page and worker isolates use Explicit policy: this records native nesting,
@@ -60,5 +64,6 @@ fn run<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     execute: impl FnOnce(&mut v8::PinScope<'s, '_>) -> R,
 ) -> R {
+    let _sample = freeze_animation_time(scope);
     moli_v8_util::with_microtasks_scope(scope, execute)
 }
