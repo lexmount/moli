@@ -19,7 +19,9 @@ pub(in crate::worker) struct PendingWorkerFetch {
 }
 
 pub(crate) enum WorkerFetchEvent {
+    RedirectAdmission { fetch_id: u32, admission: crate::network_host::RedirectAdmission },
     PolicyViolations(Vec<crate::content_security_policy::ContentSecurityPolicyUrlViolation>),
+
     Completion(Box<WorkerFetchCompletion>),
     StreamingStarted(WorkerFetchStreamingStarted),
     BodyReady(WorkerFetchBodyReady),
@@ -190,6 +192,10 @@ mod body_ready_tests {
 }
 
 pub(in crate::worker) enum WorkerXhrEvent {
+    RedirectAdmission {
+        xhr_id: u32,
+        admission: crate::network_host::RedirectAdmission,
+    },
     ResourceTiming {
         xhr_id: Option<u32>,
         timing: WorkerResourceTiming,

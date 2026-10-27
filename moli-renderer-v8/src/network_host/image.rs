@@ -133,7 +133,7 @@ pub(crate) fn start_scanned_image_preload(
     let cancel_handle = load.cancel_handle();
     task_runner.spawn(async move {
         let result = match super::async_fetch::fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
-            &loader, request, Some(cancel_handle), Vec::new(), None)
+            &loader, request, Some(cancel_handle), Vec::new(), None, None)
             .await
         {
             Ok(observed) => {
@@ -484,6 +484,7 @@ pub(crate) fn start_image_element_resource_fetch(
         request_url,
         "GET".to_owned(),
         Default::default(),
+        None,
         None,
     );
     Ok(ImageElementResourceFetchStart::Pending)
