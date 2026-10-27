@@ -1038,6 +1038,19 @@ pub(in crate::worker) fn drain_worker_fetch_completion(
     event: WorkerFetchEvent,
 ) {
     match event {
+        WorkerFetchEvent::RedirectAdmission {
+            fetch_id,
+            admission,
+        } => {
+            if state
+                .borrow()
+                .pending_fetches
+                .get(&fetch_id)
+                .is_some_and(|pending| !pending.load.is_cancelled())
+            {
+                admission.grant();
+            }
+        }
         WorkerFetchEvent::ResourceTiming { fetch_id, timing } => {
             if !state.borrow().pending_fetches.contains_key(&fetch_id) {
                 timing.publish(scope);

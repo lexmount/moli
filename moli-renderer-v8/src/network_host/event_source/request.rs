@@ -280,6 +280,7 @@ pub(crate) fn start_event_source_request<'s>(
         prepared.resolved_url,
         "GET".to_owned(),
         prepared.request_headers,
+        None,
     );
 }
 

@@ -358,6 +358,7 @@ fn spawn_content_security_policy_report_fetch(
         request.url,
         request.method,
         request.request_headers.clone(),
+        None,
     );
 }
 

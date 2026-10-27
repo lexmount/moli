@@ -328,6 +328,7 @@ impl SubresourceRequestDispatch {
             request_url,
             request_method,
             request_headers,
+            None,
         );
     }
 }

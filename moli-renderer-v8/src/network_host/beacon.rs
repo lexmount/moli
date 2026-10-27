@@ -491,6 +491,7 @@ fn start_window_ping(
         info.url,
         info.method,
         info.request_headers,
+        None,
     );
     true
 }

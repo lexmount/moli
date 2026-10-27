@@ -278,6 +278,7 @@ pub(super) fn spawn_network_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
+        host.window_redirect_owner(internal_id),
     );
     Ok(internal_id)
 }
