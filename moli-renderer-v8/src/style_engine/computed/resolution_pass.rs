@@ -23,7 +23,8 @@ use style::{
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
-    traversal::restyle_element,
+    traversal::{resolve_style, restyle_element},
+    traversal_flags::TraversalFlags,
     values::specified::{Margin, NoCalcLength},
 };
 
@@ -31,7 +32,7 @@ use style::{
 use super::STYLE_RESOLUTION_CONTEXTS;
 use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
-    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, child_restyle_scope, document_quirks_mode,
+    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, StyloLayoutThreadStateGuard, child_restyle_scope, document_quirks_mode,
     marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
     stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
 };
@@ -624,6 +625,14 @@ fn install_shadow_cascade_data_for_resolution(
                 dom_adapter.set_shadow_cascade_data(*root, cascade_data.clone());
             }
         });
+}
+
+struct EmptyRegisteredSpeculativePainters;
+
+impl RegisteredSpeculativePainters for EmptyRegisteredSpeculativePainters {
+    fn get(&self, _name: &Atom) -> Option<&dyn RegisteredSpeculativePainter> {
+        None
+    }
 }
 
 #[cfg(test)]

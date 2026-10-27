@@ -51,6 +51,7 @@ impl CssCustomPropertyRegistry {
         true
     }
 
+    #[cfg(test)]
     fn registration(&self, name: &str) -> Option<CssCustomPropertyRegistration> {
         self.registrations
             .borrow()
@@ -99,6 +100,7 @@ impl MoliStyleEngine {
         RegisterCustomPropertyResult::SuccessfullyRegistered
     }
 
+    #[cfg(test)]
     pub(crate) fn registered_css_custom_property_registration_for_document(
         &self,
         document: crate::document_runtime::DomHandle,

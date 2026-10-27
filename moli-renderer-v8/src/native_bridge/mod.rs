@@ -5,7 +5,8 @@ mod bridge;
 mod child_window_surface;
 mod collections;
 mod context_host;
-pub(crate) use context_host::{SvgUseLoad, WindowTaskLedger};
+pub(crate) use context_host::AnimationScriptTimeGuard;
+pub(crate) use context_host::WindowTaskLedger;
 mod current_input;
 #[cfg(feature = "devtools")]
 pub use context_host::RendererScreencastPaintSession;
