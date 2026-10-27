@@ -66,6 +66,7 @@ fn schedule_worker_xhr_timeout<'s>(
     if xhr_id == 0 {
         return;
     }
+    let first_deadline = tokio::time::Instant::now() + Duration::from_millis(delay_ms);
 
     cancel_worker_xhr_timeout(scope, xhr);
     let Some(timers) = worker_timer_scheduler(scope) else {
@@ -86,7 +87,11 @@ fn schedule_worker_xhr_timeout<'s>(
     };
     let callback =
         super::super::timer_callback::WorkerTimerCallback::browser_function(scope, callback);
-    let id = schedule_worker_timer(&timers, WorkerTimerTask::once(callback), delay_ms);
+    let mut task = WorkerTimerTask::once(callback);
+    task.explicit_deadline = true;
+    let id = timers
+        .borrow_mut()
+        .schedule_at(task, delay_ms, first_deadline.into_std());
     set_xhr_state_number(scope, xhr, XHR_TIMEOUT_TIMER_SLOT, f64::from(id.get()));
 }
 
@@ -736,7 +741,8 @@ pub(in crate::worker) fn drain_worker_xhr_event(
                 timing.publish(scope);
             }
         }
-        WorkerXhrEvent::Upload { xhr_id, report: event } => {
+        WorkerXhrEvent::Upload { xhr_id, report } => {
+
             let xhr = {
                 let state = state.borrow();
                 let Some(pending) = state.pending_xhrs.get(&xhr_id) else {
@@ -744,12 +750,13 @@ pub(in crate::worker) fn drain_worker_xhr_event(
                 };
                 v8::Local::new(scope, &pending.xhr)
             };
-            if !apply_xhr_upload_event(scope, xhr, u64::from(xhr_id), event)
+            if !apply_xhr_upload_event(scope, xhr, u64::from(xhr_id), report.event)
                 && let Some(pending) = state.borrow_mut().pending_xhrs.remove(&xhr_id)
             {
                 pending.timing.abort(scope);
                 pending.load.cancel();
             }
+            drop(report);
         }
         WorkerXhrEvent::Completion(completion) => {
             drain_worker_xhr_completion(scope, state, *completion)

@@ -2138,6 +2138,7 @@ async fn worker_main(
 
     // ── Event loop ─────────────────────────────────────────────────────────
     // Process incoming messages and timers until closed or terminated.
+    let mut deferred_browser_deadline_turns = 0;
     loop {
         if termination_requested.load(Ordering::Acquire) {
             trace!(url = %script_url, "worker termination won before the next task");
@@ -2236,6 +2237,32 @@ async fn worker_main(
             && let Some(message) = pending_bootstrap_messages.pop_front()
         {
             WorkerLoopWake::Message(Some(message))
+        } else if worker_timers
+            .borrow()
+            .has_due_matching(tokio::time::Instant::now().into_std(), |task| {
+                task.explicit_deadline
+            })
+        {
+            // Network/browser notifications already queued during a long
+            // script task precede its delayed timer wake. If none are ready,
+            // run the expired browser deadline immediately, rather than
+            // waiting a second timeout interval after that task returns.
+            tokio::select! {
+                biased;
+                msg = next_message => WorkerLoopWake::Message(msg),
+                completion = fetch_completion_rx.recv() => WorkerLoopWake::Fetch(completion),
+                completion = xhr_completion_rx.recv() => WorkerLoopWake::Xhr(completion),
+                completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleCompletion(completion.map(WorkerModuleCompletion::GraphFetch)),
+                completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleCompletion(completion.map(WorkerModuleCompletion::Evaluation)),
+                wake = worker_runtime_wake_rx.recv() => WorkerLoopWake::RuntimeWake(wake),
+                event = websocket_events.recv() => WorkerLoopWake::WebSocket(event),
+                completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
+                completion = opfs_completion_rx.recv() => WorkerLoopWake::Opfs(completion),
+                _ = async {}, if has_runnable_module_runtime_activity => WorkerLoopWake::ModuleRuntime,
+                _ = async {}, if has_pending_indexed_db_tasks => WorkerLoopWake::IndexedDb,
+                _ = async {}, if has_ready_file_reading_tasks => WorkerLoopWake::FileReading,
+                _ = async {} => WorkerLoopWake::Timer,
+            }
         } else {
             tokio::select! {
                 msg = next_message => WorkerLoopWake::Message(msg),
@@ -3432,8 +3459,31 @@ async fn worker_main(
         worker_timers
             .borrow_mut()
             .promote_due(tokio::time::Instant::now().into_std());
+        let next_timer_batch_order = moli_time::next_task_enqueue_order();
+        // Queued network notifications can precede an expired XHR timeout.
+        // Bound the deferral so that a busy network queue cannot starve it.
+        let defer_browser_deadline = deferred_browser_deadline_turns < 8
+            && (!xhr_completion_rx.is_empty() || !fetch_completion_rx.is_empty())
+            && worker_timers
+                .borrow()
+                .ready_head_matching(None, |task| task.explicit_deadline)
+                .is_some();
+        if defer_browser_deadline {
+            deferred_browser_deadline_turns += 1;
+        } else {
+            deferred_browser_deadline_turns = 0;
+        }
         while state.borrow().callback_task_delivery_allowed() {
-            let Some(mut timer) = worker_timers.borrow_mut().take_next_ready() else {
+            let timer = {
+                let mut timers = worker_timers.borrow_mut();
+                timers
+                    .ready_head_matching(None, |task| {
+                        !defer_browser_deadline || !task.explicit_deadline
+                    })
+                    .filter(|head| head.order < next_timer_batch_order)
+                    .and_then(|head| timers.take_ready(head))
+            };
+            let Some(mut timer) = timer else {
                 break;
             };
             let next_interval = timer

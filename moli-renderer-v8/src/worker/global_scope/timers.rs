@@ -3,7 +3,6 @@ use super::*;
 use crate::html_timer::{HtmlTimerTask, schedule_html_timer};
 use crate::scheduling::ScheduledTask;
 use moli_time::{TimerId, TimerScheduler};
-use std::time::Duration;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DedicatedWorkerGlobalScope.requestAnimationFrame")]
@@ -71,6 +70,7 @@ fn queue_worker_html_timer<'s>(
         WorkerTimerTask {
             callback,
             html_timer: Some(html_timer),
+            explicit_deadline: false,
             extra_args,
         },
         delay_ms,
@@ -255,6 +255,7 @@ pub(in crate::worker) struct WorkerTimerTask {
     pub(in crate::worker) callback: WorkerTimerCallback,
     pub(in crate::worker) html_timer: Option<HtmlTimerTask>,
     pub(in crate::worker) extra_args: Vec<v8::Global<v8::Value>>,
+    pub(in crate::worker) explicit_deadline: bool,
 }
 
 impl WorkerTimerTask {
@@ -263,6 +264,7 @@ impl WorkerTimerTask {
             callback,
             html_timer: None,
             extra_args: Vec::new(),
+            explicit_deadline: false,
         }
     }
 }
@@ -272,8 +274,9 @@ pub(in crate::worker) fn schedule_worker_timer(
     task: WorkerTimerTask,
     delay_ms: u64,
 ) -> TimerId {
-    let deadline = tokio::time::Instant::now().into_std() + Duration::from_millis(delay_ms);
-    timers.borrow_mut().schedule_at(task, delay_ms, deadline)
+    timers
+        .borrow_mut()
+        .schedule_after(task, delay_ms, tokio::time::Instant::now().into_std())
 }
 
 pub(crate) fn queue_worker_scheduler_task(
