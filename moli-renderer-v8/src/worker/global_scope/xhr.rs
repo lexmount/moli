@@ -1,7 +1,7 @@
 use super::*;
 use crate::network_host::ResolveContextUrlError;
 use crate::network_host::controlled_resource::{ControlledXhrContext, start_buffered_xhr};
-use crossbeam_channel::{after, never, select};
+use crossbeam_channel::{Select, after, never};
 use moli_webapi_declare::WebApiObject;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -528,13 +528,23 @@ fn send_synchronous_worker_xhr(
         prepared.request_headers.to_byte_strings(),
         Some(control),
     );
-    let result = select! {
-        recv(response_rx) -> result => result.unwrap_or_else(|_| Err("worker sync XHR resource task dropped response channel".into())),
-        recv(timeout_rx) -> _ => {
-            load.cancel();
-            throw_synchronous_xhr_failure(scope, xhr, &request_url_text, "TimeoutError");
-            return;
-        }
+    let mut wait = Select::new();
+    let response = wait.recv(&response_rx);
+    wait.recv(&timeout_rx);
+    let selected = {
+        let _native_wait =
+            crate::v8_execution_watchdog::V8ExecutionWatchdog::pause_for_native_wait();
+        wait.select()
+    };
+    let result = if selected.index() == response {
+        selected.recv(&response_rx).unwrap_or_else(|_| {
+            Err("worker sync XHR resource task dropped response channel".to_owned())
+        })
+    } else {
+        let _ = selected.recv(&timeout_rx);
+        load.cancel();
+        throw_synchronous_xhr_failure(scope, xhr, &request_url_text, "TimeoutError");
+        return;
     };
     if state.borrow().network_cancel.is_cancelled() {
         return;
