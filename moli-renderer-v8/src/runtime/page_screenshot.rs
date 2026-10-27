@@ -341,6 +341,9 @@ impl PageVm {
         }
         let surface = self.vm().viewport_surface().unwrap_or_default();
         let viewport = layout_viewport_for_surface(surface);
+        // A running effect changes pixels without a DOM/style mutation. Admit
+        // one demand sample before the stable before/after capture token pair.
+        self.vm().prepare_animation_visual_sample();
         let visual_state_before = self
             .vm()
             .visual_state_token(
