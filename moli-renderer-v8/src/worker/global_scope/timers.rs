@@ -52,6 +52,7 @@ pub(super) fn worker_set_timeout_callback<'s>(
             id: WorkerTimerId::Timer(timer_id),
             callback,
             delay_ms,
+            first_deadline: None,
             is_interval: false,
             extra_args,
         };
@@ -99,6 +100,7 @@ pub(super) fn worker_set_interval_callback<'s>(
             id: WorkerTimerId::Timer(timer_id),
             callback,
             delay_ms,
+            first_deadline: None,
             is_interval: true,
             extra_args,
         };
@@ -251,6 +253,7 @@ pub(super) fn worker_request_animation_frame_callback<'s>(
             target_timestamp,
         ),
         delay_ms: 16,
+        first_deadline: None,
         is_interval: false,
         extra_args: Vec::new(),
     };
@@ -342,7 +345,13 @@ impl WorkerIsolateTimerQueues {
     }
 
     pub(in crate::worker) fn drain_cancelled(&self) -> HashSet<WorkerTimerId> {
-        std::mem::take(&mut *self.cancelled.borrow_mut())
+        let cancelled = std::mem::take(&mut *self.cancelled.borrow_mut());
+        if !cancelled.is_empty() {
+            self.pending
+                .borrow_mut()
+                .retain(|timer| !cancelled.contains(&timer.id));
+        }
+        cancelled
     }
 }
 
@@ -356,6 +365,10 @@ pub(in crate::worker) struct TimerInfo {
     pub(in crate::worker) id: WorkerTimerId,
     pub(in crate::worker) callback: WorkerTimerCallback,
     pub(in crate::worker) delay_ms: u64,
+    /// Browser algorithms such as XHR count from send(), including time spent
+    /// in the registering script task. Ordinary JS timers retain their existing
+    /// event-loop admission and interval scheduling.
+    pub(in crate::worker) first_deadline: Option<tokio::time::Instant>,
     pub(in crate::worker) is_interval: bool,
     pub(in crate::worker) extra_args: Vec<v8::Global<v8::Value>>,
 }
