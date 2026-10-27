@@ -35,6 +35,7 @@ pub(crate) async fn fetch_cors_script_text(
         Some(cancel_handle),
         Vec::new(),
         None,
+        None,
     )
     .await?;
     if let Some(response_start) = response_start {
@@ -106,8 +107,8 @@ pub(crate) async fn fetch_intercepted_window_hop(
     )
 }
 
-#[cfg(any(test, feature = "devtools"))]
-pub(crate) async fn fetch_browser_subresource_with_preflight_and_network_metadata(
+#[cfg(test)]
+async fn fetch_browser_subresource_with_preflight_and_network_metadata(
     loader: ResourceRequestClient,
     request: Request,
     cancel_handle: Option<FetchCancelHandle>,
@@ -118,6 +119,7 @@ pub(crate) async fn fetch_browser_subresource_with_preflight_and_network_metadat
         request,
         cancel_handle,
         preflight_request_headers,
+        None,
         None,
     )
     .await
@@ -139,7 +141,7 @@ pub(crate) async fn fetch_browser_subresource_with_preflight_headers(
     .map(NetworkFetchResult::into_response)
 }
 
-pub(crate) async fn fetch_browser_subresource_with_preflight_headers_and_network_metadata(
+async fn fetch_browser_subresource_with_preflight_headers_and_network_metadata(
     loader: ResourceRequestClient,
     request: Request,
     cancel_handle: Option<FetchCancelHandle>,
@@ -151,6 +153,26 @@ pub(crate) async fn fetch_browser_subresource_with_preflight_headers_and_network
         cancel_handle,
         preflight_request_headers,
         None,
+        None,
+    )
+    .await
+}
+
+#[cfg(any(test, feature = "devtools"))]
+pub(crate) async fn fetch_browser_subresource_for_owner(
+    loader: ResourceRequestClient,
+    request: Request,
+    cancel_handle: Option<FetchCancelHandle>,
+    preflight_request_headers: Vec<(String, String)>,
+    redirect_owner: Option<&RedirectOwner>,
+) -> Result<NetworkFetchResult<Response>, String> {
+    fetch_browser_subresource_with_preflight_headers_and_observer(
+        loader,
+        request,
+        cancel_handle,
+        preflight_request_headers,
+        None,
+        redirect_owner,
     )
     .await
 }
@@ -161,18 +183,20 @@ async fn fetch_browser_subresource_with_preflight_headers_and_observer(
     cancel_handle: Option<FetchCancelHandle>,
     preflight_request_headers: Vec<(String, String)>,
     preflight_observer: Option<&CorsPreflightNetworkObserver>,
+    redirect_owner: Option<&RedirectOwner>,
 ) -> Result<NetworkFetchResult<Response>, String> {
     if let Some(preload) = loader.consume_document_preload(&request) {
         let response = preload.response().await?.response.into();
         return Ok(NetworkFetchResult::without_request_observation(response));
     }
-    if browser_request_needs_cors_redirect_checks(&request) {
+    if browser_request_needs_cors_redirect_checks(&request) || redirect_owner.is_some() {
         return fetch_browser_subresource_with_cors_redirect_checks(
             loader,
             request,
             cancel_handle,
             preflight_request_headers,
             preflight_observer,
+            redirect_owner,
         )
         .await;
     }
@@ -349,6 +373,7 @@ async fn fetch_browser_subresource_with_cors_redirect_checks(
     cancel_handle: Option<FetchCancelHandle>,
     preflight_request_headers: Vec<(String, String)>,
     preflight_observer: Option<&CorsPreflightNetworkObserver>,
+    redirect_owner: Option<&RedirectOwner>,
 ) -> Result<NetworkFetchResult<Response>, String> {
     if !request.auth_requires_buffered_transport() {
         let redirect_mode = request.redirect_mode();
@@ -358,6 +383,7 @@ async fn fetch_browser_subresource_with_cors_redirect_checks(
             cancel_handle,
             preflight_request_headers,
             preflight_observer,
+            redirect_owner,
         )
         .await?;
         let (response, journal) = observed.into_parts_with_observation_journal();
@@ -425,7 +451,11 @@ async fn fetch_browser_subresource_with_cors_redirect_checks(
                     response, journal,
                 ));
             }
-            SubresourceResponseTransition::FollowedRedirect => {}
+            SubresourceResponseTransition::FollowedRedirect => {
+                if let Some(owner) = redirect_owner {
+                    owner.admit(&cancel_handle).await?;
+                }
+            }
         }
     }
 }
@@ -436,6 +466,7 @@ async fn fetch_browser_subresource_raw_stream_with_cors_redirect_checks(
     cancel_handle: Option<FetchCancelHandle>,
     preflight_request_headers: Vec<(String, String)>,
     preflight_observer: Option<&CorsPreflightNetworkObserver>,
+    redirect_owner: Option<&RedirectOwner>,
 ) -> Result<NetworkFetchResult<StreamingRawResponse>, String> {
     let mut redirects = ManualCorsRedirectState::new(
         loader.bind_browser_site_context(request),
@@ -484,6 +515,9 @@ async fn fetch_browser_subresource_raw_stream_with_cors_redirect_checks(
         // Keep completed connections reusable without waiting for an unused,
         // unfinished redirect body or cancelling the logical request.
         response.discard_unused().await;
+        if let Some(owner) = redirect_owner {
+            owner.admit(&cancel_handle).await?;
+        }
     }
 }
 
@@ -528,7 +562,25 @@ async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_network
     headers: Vec<(String, String)>,
 ) -> Result<NetworkFetchResult<StreamingRawResponse>, String> {
     fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
-        loader, request, cancel, headers, None,
+        loader, request, cancel, headers, None, None,
+    )
+    .await
+}
+
+pub(crate) async fn fetch_browser_subresource_raw_stream_for_owner(
+    loader: &ResourceRequestClient,
+    request: Request,
+    cancel_handle: Option<FetchCancelHandle>,
+    preflight_request_headers: Vec<(String, String)>,
+    redirect_owner: Option<&RedirectOwner>,
+) -> Result<NetworkFetchResult<StreamingRawResponse>, String> {
+    fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
+        loader,
+        request,
+        cancel_handle,
+        preflight_request_headers,
+        None,
+        redirect_owner,
     )
     .await
 }
@@ -539,6 +591,7 @@ async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_observe
     cancel_handle: Option<FetchCancelHandle>,
     preflight_request_headers: Vec<(String, String)>,
     preflight_observer: Option<&CorsPreflightNetworkObserver>,
+    redirect_owner: Option<&RedirectOwner>,
 ) -> Result<NetworkFetchResult<StreamingRawResponse>, String> {
     if let Some(preload) = loader.consume_document_preload(&request) {
         let response = crate::network::streaming_raw_response_from_local_response(
@@ -546,13 +599,14 @@ async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_observe
         );
         return Ok(NetworkFetchResult::without_request_observation(response));
     }
-    if browser_request_needs_cors_redirect_checks(&request) {
+    if browser_request_needs_cors_redirect_checks(&request) || redirect_owner.is_some() {
         return fetch_browser_subresource_raw_stream_with_cors_redirect_checks(
             loader,
             request,
             cancel_handle,
             preflight_request_headers,
             preflight_observer,
+            redirect_owner,
         )
         .await;
     }
@@ -744,6 +798,7 @@ pub(crate) fn spawn_async_subresource_fetch(
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
     request_body: Option<String>,
+    redirect_owner: Option<RedirectOwner>,
 ) {
     let request = request.with_body_text(request_body.as_deref().map(std::sync::Arc::from));
     let request = completion_tx.observe_subresource_request(request, internal_id);
@@ -836,6 +891,7 @@ pub(crate) fn spawn_async_subresource_fetch(
                 cancel_handle,
                 preflight_request_headers,
                 Some(&preflight_observer),
+                redirect_owner.as_ref(),
             )
             .await
             .map(|observed| {
@@ -875,6 +931,7 @@ pub(crate) fn spawn_async_subresource_fetch(
             cancel_handle,
             preflight_request_headers,
             Some(&preflight_observer),
+            redirect_owner.as_ref(),
             internal_id,
             request_url_for_event,
             request_method_for_event,
@@ -919,6 +976,7 @@ async fn fetch_browser_image_into_parkable(
         cancel_handle,
         preflight_request_headers,
         preflight_observer,
+        None,
     )
     .await?;
     collect_image_response_into_parkable(observed, manager).await
@@ -960,6 +1018,7 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
     cancel_handle: Option<FetchCancelHandle>,
     preflight_request_headers: Vec<(String, String)>,
     preflight_observer: Option<&CorsPreflightNetworkObserver>,
+    redirect_owner: Option<&RedirectOwner>,
     internal_id: u64,
     request_url: url::Url,
     request_method: String,
@@ -967,27 +1026,15 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
     request_body: Option<String>,
 ) -> Result<(), String> {
     let body_source_id = new_network_body_source_id();
-    let requires_manual_preflight_redirects =
-        browser_request_needs_manual_preflight_redirects(&request, &preflight_request_headers);
-    let observed = if requires_manual_preflight_redirects {
-        fetch_browser_subresource_raw_stream_with_manual_preflight_redirects(
-            &loader,
-            request,
-            cancel_handle,
-            preflight_request_headers,
-            preflight_observer,
-        )
-        .await?
-    } else {
-        fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
-            &loader,
-            request,
-            cancel_handle,
-            preflight_request_headers,
-            preflight_observer,
-        )
-        .await?
-    };
+    let observed = fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
+        &loader,
+        request,
+        cancel_handle,
+        preflight_request_headers,
+        preflight_observer,
+        redirect_owner,
+    )
+    .await?;
     let (response, request_observation) = observed.into_parts();
     let head = response.head();
     let body = crate::network::ResourceInterceptionBody::new(response, loader.disk_pool());
@@ -1332,6 +1379,8 @@ mod tests {
     fn follow_rejects_an_invalid_final_redirect_location_without_parsing_manual_redirects() {
         let url = Url::parse("https://origin.test/source").unwrap();
         let mut head = ResponseHead {
+            request_include_credentials: false,
+
             final_url: url.clone(),
             status: 302,
             status_text: None,
@@ -1857,6 +1906,7 @@ mod tests {
                 Some(cancel.clone()),
                 headers,
                 None,
+                None,
             ),
         )
         .await?
@@ -2089,6 +2139,7 @@ mod tests {
             "GET".to_owned(),
             request_headers.into(),
             None,
+            None,
         );
 
         match next_async_subresource_event(&mut queue).await? {
@@ -2211,6 +2262,7 @@ mod tests {
             "GET".to_owned(),
             request_headers.clone(),
             None,
+            None,
         );
 
         let AsyncSubresourceFetchEvent::Completion(completion) =
@@ -2312,6 +2364,7 @@ mod tests {
             "GET".to_owned(),
             Vec::new().into(),
             None,
+            None,
         );
 
         let body_source_id = match next_async_subresource_event(&mut queue).await? {
@@ -2397,6 +2450,7 @@ mod tests {
                 "GET".to_owned(),
                 Default::default(),
                 None,
+                None,
             );
             match next_async_subresource_event(&mut queue).await? {
                 AsyncSubresourceFetchEvent::Completion(completion) => {
@@ -2473,6 +2527,7 @@ mod tests {
             request_url,
             "GET".to_owned(),
             Vec::new().into(),
+            None,
             None,
         );
 
@@ -2580,6 +2635,7 @@ mod tests {
             "POST".to_owned(),
             request_headers.into(),
             Some("payload".to_owned()),
+            None,
         );
 
         head_sent_rx
@@ -2744,6 +2800,7 @@ mod tests {
             "POST".to_owned(),
             request_headers.into(),
             Some("payload".to_owned()),
+            None,
         );
 
         head_sent_rx
