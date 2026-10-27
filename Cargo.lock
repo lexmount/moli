@@ -4936,6 +4936,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-animation"
+version = "0.1.0"
+
+[[package]]
 name = "moli-audio"
 version = "0.1.0"
 dependencies = [
