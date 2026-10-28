@@ -68,9 +68,9 @@ impl<'s> webidl::WebIdlConverter<'s> for custom_elements::CustomElementRegistryA
                 brand_check: web_api_interfaces::CustomElementRegistry::is_instance,
             },
         )?;
-        Ok(Self::Registry(custom_elements::registry_store_key(
-            scope, registry.0,
-        )))
+        let key = custom_elements::registry_store_key(scope, registry.0)
+            .ok_or_else(|| webidl::WebIdlError::cannot_convert(context, "CustomElementRegistry"))?;
+        Ok(Self::Registry(key))
     }
 }
 
