@@ -108,7 +108,12 @@ impl PageScriptHost {
         &mut self,
         realm_token: RuntimeObservableContextToken,
     ) {
-        self.retire_event_callbacks_matching(|identity| identity.realm_token() == realm_token);
+        for store in std::iter::once(&mut self.custom_elements)
+            .chain(self.child_custom_elements.values_mut())
+            .chain(self.scoped_custom_elements.values_mut())
+        {
+            store.retire_execution_state_for_realm(realm_token);
+        }
         #[cfg(feature = "audio-ext")]
         if let Some(audio) = self.window_audio.remove(&realm_token) {
             audio.retire();
@@ -219,10 +224,16 @@ impl PageScriptHost {
         // these LocalDOMWindow/ExecutionContext-owned services when the frame
         // is detached while ordinary retained Document/Node values remain
         // usable.
-        drop(std::mem::take(&mut self.custom_elements));
-        self.child_custom_elements.clear();
-        self.scoped_custom_elements.clear();
-        self.foreign_custom_elements.clear();
+        // Release execution-owned registry roots while preserving weak native
+        // metadata. A retained JS registry traces its old values after close;
+        // it must neither lose them nor resume installing new definitions.
+        for store in std::iter::once(&mut self.custom_elements)
+            .chain(self.child_custom_elements.values_mut())
+            .chain(self.scoped_custom_elements.values_mut())
+            .chain(self.foreign_custom_elements.values_mut())
+        {
+            store.retire_execution_state();
+        }
         drop(std::mem::take(&mut self.custom_element_reactions));
         drop(std::mem::take(&mut self.observers));
         drop(std::mem::take(&mut self.child_window_proxy_records));
