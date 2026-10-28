@@ -1,6 +1,5 @@
 (() => {
-  const registry = customElements;
-  const pending = registry.whenDefined('x-resolving');
+  const registry = globalThis.testRegistry;  const pending = registry.whenDefined('x-resolving');
   class Resolving extends HTMLElement {}
   let reads = 0;
   const observations = [];

@@ -1687,12 +1687,16 @@ fn range_clone_and_contextual_fragment_deliver_initial_attribute_reactions() {
 
 #[test]
 fn custom_element_registry_promise_resolution_allows_constructor_then_getter_reentry() {
-    let mut vm = new_storage_test_vm("https://registry-promise-reentry.test/");
-    vm.eval(include_str!("registry_promise_reentry.js"))
-        .expect("constructor.then may re-enter both registry resolution paths");
-    assert_eq!(
-        vm.eval("registryPromiseReentryFacts()")
-            .expect("promise resolution facts after the checkpoint"),
-        r#"{"reads":2,"observations":[true,true,true,true],"fulfilled":2}"#
-    );
+    for registry in ["customElements", "new CustomElementRegistry()"] {
+        let mut vm = new_storage_test_vm("https://registry-promise-reentry.test/");
+        vm.eval(&format!("globalThis.testRegistry = {registry}"))
+            .unwrap();
+        vm.eval(include_str!("registry_promise_reentry.js"))
+            .expect("constructor.then may re-enter both registry resolution paths");
+        assert_eq!(
+            vm.eval("registryPromiseReentryFacts()")
+                .expect("promise resolution facts after the checkpoint"),
+            r#"{"reads":2,"observations":[true,true,true,true],"fulfilled":2}"#
+        );
+    }
 }
