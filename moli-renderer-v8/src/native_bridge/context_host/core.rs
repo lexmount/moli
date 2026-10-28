@@ -2388,9 +2388,13 @@ impl PageScriptHost {
                 None => CustomElementRegistryAssociation::Null,
             };
             let shadow_registry = match self.custom_element_registry_association(shadow_root) {
-                Some(CustomElementRegistryAssociation::Registry(
-                    CustomElementRegistryKey::Global,
-                )) if document.is_some() => document_registry,
+                Some(CustomElementRegistryAssociation::Registry(key))
+                    if document.is_some()
+                        && key.is_global()
+                        && key.owner() == self.custom_element_registry_owner_id() =>
+                {
+                    document_registry
+                }
                 Some(association) => association,
                 None => self.inferred_custom_element_registry_association(shadow_root),
             };
