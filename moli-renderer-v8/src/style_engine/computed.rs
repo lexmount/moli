@@ -858,6 +858,19 @@ fn with_resolved_style_in_current_world<R>(
     })
 }
 
+pub(super) fn install_shadow_cascade_data_for_resolution(
+    world: &DocumentStyleWorld,
+    dom_adapter: &moli_selector::StyloDomHostBinding<'_>,
+) {
+    world
+        .document_state
+        .with_shadow_cascade_data(|shadow_cascade_data| {
+            for (root, cascade_data) in shadow_cascade_data {
+                dom_adapter.set_shadow_cascade_data(*root, cascade_data.clone());
+            }
+        });
+}
+
 fn child_restyle_scope(hint: RestyleHint) -> RestyleHint {
     let direct_children =
         RestyleHint::RECASCADE_SELF | RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE;

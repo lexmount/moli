@@ -33,6 +33,8 @@ pub(crate) use computed::take_style_resolution_context_count_for_test;
 mod document_world;
 mod drain;
 mod invalidation;
+mod keyframes;
+pub(crate) use keyframes::ResolvedKeyframe;
 pub(crate) mod media_list;
 mod mutation_effect;
 mod native_invalidation;
