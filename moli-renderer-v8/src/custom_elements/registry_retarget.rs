@@ -50,28 +50,33 @@ pub(crate) fn apply_registry_association_retargets(
     unsafe { &mut *host_ptr }.apply_custom_element_registry_association_retargets(retargets);
 }
 
-pub(crate) fn apply_parser_created_null_registry_associations(
+pub(crate) fn apply_parser_created_registry_associations(
     host_ptr: *mut PageScriptHost,
-    handles: &[DomHandle],
+    associations: &[crate::parser::ParserCustomElementRegistryAssociation],
 ) {
+    use crate::parser::ParserCustomElementRegistryAssociation;
+
     let host = unsafe { &mut *host_ptr };
-    for &handle in handles {
+    for &association in associations {
+        let (handle, registry) = match association {
+            ParserCustomElementRegistryAssociation::Null(handle) => {
+                (handle, CustomElementRegistryAssociation::Null)
+            }
+            ParserCustomElementRegistryAssociation::DocumentDefault(root) => {
+                if host.custom_element_registry_association(root).is_some() {
+                    continue;
+                }
+                let Some(document) = host.dom_host().owner_document_handle(root) else {
+                    continue;
+                };
+                (
+                    root,
+                    host.effective_custom_element_registry_association(document),
+                )
+            }
+        };
         if should_record_import_clone_registry_association(host.dom_host(), handle) {
-            host.set_custom_element_registry_association(
-                handle,
-                CustomElementRegistryAssociation::Null,
-            );
-        }
-    }
-    for root in host
-        .dom_host()
-        .declarative_shadow_roots_with_document_registry()
-    {
-        if host.custom_element_registry_association(root).is_none()
-            && let Some(document) = host.dom_host().owner_document_handle(root)
-        {
-            let association = host.effective_custom_element_registry_association(document);
-            host.set_custom_element_registry_association(root, association);
+            host.set_custom_element_registry_association(handle, registry);
         }
     }
 }
