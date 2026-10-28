@@ -34,7 +34,7 @@ mod document_world;
 mod drain;
 mod invalidation;
 mod keyframes;
-pub(crate) use keyframes::ResolvedKeyframe;
+pub(crate) use keyframes::{ResolvedKeyframe, css_animation_declarations};
 pub(crate) mod media_list;
 mod mutation_effect;
 mod native_invalidation;
