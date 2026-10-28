@@ -10,7 +10,9 @@ use crate::{
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
-use moli_webapi::events::{construct_native_event, init::EventInit};
+use moli_webapi::events::{
+    construct_native_event, init::EventInit, value::construct_native_animation_playback_event,
+};
 use moli_webapi_declare::WebApiObject;
 use std::collections::HashSet;
 
@@ -2124,6 +2126,25 @@ pub(crate) fn create_transition_event<'s>(
         bubbles,
         cancelable,
     )?;
+    mark_event_trusted(scope, event);
+    set_event_target(scope, event, target);
+    set_event_current_target(scope, event, target);
+    clear_event_composed_path(scope, event);
+    Ok(event)
+}
+
+/// The payload was captured when the notification entered its Document queue.
+pub(crate) fn create_animation_playback_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_type: &str,
+    target: v8::Local<'s, v8::Value>,
+    current_time: Option<f64>,
+    timeline_time: Option<f64>,
+) -> std::result::Result<v8::Local<'s, v8::Object>, String> {
+    let event = construct_native_animation_playback_event(
+        scope, event_type, current_time, timeline_time,
+    )
+    .ok_or_else(|| "failed to construct AnimationPlaybackEvent".to_owned())?;
     mark_event_trusted(scope, event);
     set_event_target(scope, event, target);
     set_event_current_target(scope, event, target);
