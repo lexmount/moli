@@ -836,6 +836,15 @@ impl HostTimeoutScheduler {
     }
 
     #[cfg(test)]
+    pub(crate) fn take_next_timeout_delay_for_test(&mut self) -> Option<u64> {
+        let timer = self
+            .scheduler
+            .take_next_ready(Instant::now() + Duration::from_secs(1))?;
+        self.scheduler.finish_running(timer.id);
+        Some(timer.delay_ms)
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_ready_callback_timer(&self) -> bool {
         self.scheduler
             .next_ready_deadline_matching(Instant::now(), |task| {
