@@ -1458,6 +1458,19 @@ fn canceled_dragstart_and_cancel_command_consume_the_held_gesture() {
 }
 
 #[test]
+fn cancel_dragging_without_a_session_preserves_the_pending_click() {
+    let mut vm = new_rendered_test_vm("https://drag-cancel-click.test/", DRAG_INTERCEPT_PAGE);
+    vm.eval(
+        "window.__clicks = 0; document.getElementById('target').addEventListener('click', () => window.__clicks++)",
+    )
+    .expect("install click listener");
+    dispatch_drag_mouse(&mut vm, 20.0, 120.0, "mousedown", true);
+    vm.cancel_dragging().expect("cancel without an active drag");
+    dispatch_drag_mouse(&mut vm, 20.0, 120.0, "mouseup", true);
+    assert_eq!(vm.eval("window.__clicks").expect("click count"), "1");
+}
+
+#[test]
 fn intercepted_drop_revalidates_target_and_operations_and_finishes_without_a_hit() {
     for rejection in ["not-canceled", "none", "disallowed", "new-target", "no-hit"] {
         let mut vm = new_rendered_test_vm("https://drag-rejected-drop.test/", DRAG_INTERCEPT_PAGE);
