@@ -3776,4 +3776,58 @@ async fn shared_worker_target_console_messages_emit_to_target_session_and_advanc
     });
 }
 
+#[tokio::test]
+async fn native_worker_console_packets_preserve_utf16_and_exact_session_routing() {
+    let mut conn = CdpConnection::default();
+    let mut context = BrowserContext::new("BID-native-console".to_owned());
+    let mut target = SharedWorkerTargetState::new(
+        moli_core::RendererOwnerLocalHostId::new_for_testing(1),
+        SharedWorkerInstanceId::from_u64(17),
+        "TID-native-console".to_owned(),
+        None,
+        "https://example.test/shared.js".to_owned(),
+        "worker".to_owned(),
+    );
+    target.attach_session("SID-first".to_owned());
+    target.attach_session("SID-second".to_owned());
+    target.set_runtime_frontend_enabled("SID-first", true);
+    target.set_runtime_frontend_enabled("SID-second", true);
+    target.record_runtime_execution_context_created_event(&worker_context_created_event(
+        90_017, "worker",
+    ));
+    context.insert_shared_worker_target(target);
+    conn.install_browser_context_fixture_for_test(context);
+    let payload = moli_inspector_json::InspectorJson::from_slice((r#"{"method":"Runtime.consoleAPICalled","params":{"type":"log","executionContextId":90017,"timestamp":0,"args":[{"type":"string","value":"\ud800"},{"type":"object","description":"\ud801","objectId":"native-console-object"}]}}"#).as_bytes()).unwrap();
+    let outputs = record_shared_worker_target_runtime_inspector_messages(
+        &mut conn,
+        "BID-native-console",
+        SharedWorkerInstanceId::from_u64(17),
+        Some("SID-first".to_owned()),
+        vec![RendererRuntimeInspectorMessage::protocol(payload)],
+    );
+    let mut prepared =
+        ProtocolOutputPayloads::from_slot(TargetPreparedOutputSlot::from_outputs(outputs));
+    let mut command = crate::conn::CommandDispatchContext::default();
+    let mut ctx = crate::testing::TestContext::from_conn(conn);
+    let projection = WorkerTargetOutputProjection::take(&mut prepared).unwrap();
+    ctx.run_fixture_projection(&mut command, move |driver, context| {
+        Box::pin(projection.run_owned_shutdown(driver, context))
+    })
+    .await
+    .expect("project native worker console output");
+    let events = command.take_protocol_events();
+    assert_eq!(events.len(), 1);
+    let message = events.into_iter().next().unwrap().into_cdp_message();
+    assert_eq!(message.method(), Some("Runtime.consoleAPICalled"));
+    assert_eq!(message.session_id(), Some("SID-first"));
+    let wire = serde_json::to_string(&message).unwrap();
+    assert!(wire.contains(r#""value":"\ud800""#));
+    assert!(wire.contains(r#""description":"\ud801""#));
+    assert!(wire.contains(r#""objectId":"native-console-object""#));
+    assert!(
+        !message.is_materialized(),
+        "raw UTF-16 console payload stays opaque"
+    );
+}
+
 mod retirement_workflow;
