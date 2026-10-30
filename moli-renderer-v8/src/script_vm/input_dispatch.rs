@@ -2277,7 +2277,7 @@ impl ScriptVm {
             sampled: sampled.as_deref(),
             modifiers,
         };
-        self._context_host.borrow_mut().clear_mouse_press();
+        self._context_host.borrow_mut().clear_mouse_presses();
         let active = &mut self.active_drag_session as *mut Option<ActiveDragSession>;
         self.with_default_context_scope(|scope, runtime_ptr| {
             // SAFETY: with_default_context_scope runs synchronously under
@@ -3050,6 +3050,12 @@ impl ScriptVm {
         should_insert_text: bool,
         location: u32,
     ) -> Result<RendererInputDispatchOutcome> {
+        if self.active_drag_session.is_some() {
+            if event_name == "keydown" && key == "Escape" {
+                self.finish_active_drag(DragFinishReason::Canceled, modifiers)?;
+            }
+            return self.finish_input_event_dispatch_turn(Ok(input_dispatch_outcome(true)));
+        }
         if event_name == "keypress" && self.suppress_next_keypress_after_canceled_raw_keydown {
             self.suppress_next_keypress_after_canceled_raw_keydown = false;
             return Ok(input_dispatch_outcome(false));
