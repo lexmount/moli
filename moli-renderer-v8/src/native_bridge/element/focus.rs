@@ -757,24 +757,13 @@ pub(crate) fn update_focus(
     update_focus_with_selection(scope, runtime_ptr, next, SelectionBehaviorOnFocus::Restore)
 }
 
-#[cfg(feature = "devtools")]
-/// Drop keeps its own insertion range; focusing must not replace it with the
-/// caret that keyboard editing would initialize at the host's beginning.
-pub(crate) fn update_focus_preserving_selection(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    next: Option<DomHandle>,
-) {
-    update_focus_with_selection(scope, runtime_ptr, next, SelectionBehaviorOnFocus::Preserve);
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SelectionBehaviorOnFocus {
     Restore,
     Preserve,
 }
 
-pub(crate) fn focus_text_control_preserving_selection(
+pub(crate) fn focus_element_preserving_selection(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     target: DomHandle,
