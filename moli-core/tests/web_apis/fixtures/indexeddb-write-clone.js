@@ -172,6 +172,34 @@ async function writeCloneProbe(prefix = 'write-clone-probe') {
   const writeKeyCursor = await writeRequest(tx.objectStore('inline').openKeyCursor(1));
   writeThrows('cursor: readwrite key-only delete', () => writeKeyCursor.delete(), 'InvalidStateError');
   await done;
+  for (const method of ['add', 'put']) {
+    for (const queued of [false, true]) {
+      const label = `abort-${method}-${queued ? 'queued' : 'started'}`;
+      const blocker = queued ? db.transaction('out', 'readwrite') : null;
+      const blockerDone = blocker && writeTransaction(blocker);
+      if (blocker) blocker.objectStore('out').get(99);
+      const aborted = db.transaction('out', 'readwrite');
+      const abortOrder = [];
+      aborted.addEventListener('abort', () => abortOrder.push('abort'));
+      const abortedDone = writeTransaction(aborted);
+      const target = aborted.objectStore('out');
+      let request;
+      try {
+        request = target[method]({get value() { aborted.abort(); return 'cancelled'; }}, 99);
+        writeCheck(`${label}: returns request`, request instanceof IDBRequest && request.readyState === 'pending');
+        request.onerror = event => { abortOrder.push('request:' + request.error.name); event.preventDefault(); };
+      } catch (error) { writeCheck(`${label}: returns request`, false, error); }
+      writeCheck(`${label}: transaction aborts`, await abortedDone === 'abort');
+      writeCheck(`${label}: request error precedes abort`, JSON.stringify(abortOrder) === '["request:AbortError","abort"]', JSON.stringify(abortOrder));
+      writeCheck(`${label}: aborted request completes`, request?.readyState === 'done', request?.readyState);
+      writeThrows(`${label}: remains inactive`, () => target.get(99), 'TransactionInactiveError');
+      if (blockerDone) await blockerDone;
+      const verification = db.transaction('out');
+      const verificationDone = writeTransaction(verification);
+      writeCheck(`${label}: cancelled value absent`, await writeRequest(verification.objectStore('out').get(99)) === undefined);
+      await verificationDone;
+    }
+  }
   tx = db.transaction('inline', 'readwrite'); done = writeTransaction(tx);
   store = tx.objectStore('inline');
   const abortingCursor = await writeRequest(store.openCursor(1));
