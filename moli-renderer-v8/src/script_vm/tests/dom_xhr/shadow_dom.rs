@@ -3,6 +3,8 @@ mod split30_cached_registry_serialization;
 
 #[path = "shadow_dom/split30_gethtml_derived_options.rs"]
 mod split30_gethtml_derived_options;
+#[path = "shadow_dom/split30_shadow_related_target.rs"]
+mod split30_shadow_related_target;
 #[path = "shadow_dom/split30_slot_derived_options.rs"]
 mod split30_slot_derived_options;
 
