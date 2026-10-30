@@ -58,8 +58,10 @@ moli_webapi_declare::declare_web_api_catalog! {
     Lock;
     LockManager;
     MIDIAccess: EventTarget;
+    MIDIConnectionEvent: Event;
     MIDIInput: MIDIPort;
     MIDIInputMap;
+    MIDIMessageEvent: Event;
     MIDIOutput: MIDIPort;
     MIDIOutputMap;
     MIDIPort: EventTarget;
@@ -194,8 +196,6 @@ moli_webapi_declare::declare_web_api_catalog! {
     ConvolverNode: AudioNode;
     Blob;
     BlobEvent: Event;
-    MIDIConnectionEvent: Event;
-    MIDIMessageEvent: Event;
     BroadcastChannel: EventTarget;
     ByteLengthQueuingStrategy;
     CDATASection: Text;
