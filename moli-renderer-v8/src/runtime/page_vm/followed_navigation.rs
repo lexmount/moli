@@ -1498,6 +1498,7 @@ impl PageVm {
             .viewport_frames
             .resolve_surface(request.document_settings.viewport_surface);
         request.validate_bootstrap_configuration()?;
+        self.vm_mut().publish_main_document_navigation_history()?;
         // Browser requests retain the destination identity while resolving the
         // latest source state at commit. A session-history position alone is
         // only a fallback for requests without that explicit history handle.
