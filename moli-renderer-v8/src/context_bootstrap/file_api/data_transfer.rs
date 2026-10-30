@@ -1036,9 +1036,8 @@ fn data_transfer_drop_effect_setter<'s>(
             return;
         }
     };
-    if data_transfer_mode(scope, instance.target()) != DragDataStoreMode::Disabled
-        && !private_bool_property(scope, instance.target(), DATA_TRANSFER_CLIPBOARD_SLOT)
-            .unwrap_or(false)
+    if !private_bool_property(scope, instance.target(), DATA_TRANSFER_CLIPBOARD_SLOT)
+        .unwrap_or(false)
     {
         native_set_drag_drop_effect(scope, instance.target(), &value);
     }
