@@ -104,7 +104,7 @@ async fn disable_cleanup_reports_policy_failure_while_the_target_resumes_navigat
     let messages = plan
         .into_background_events(Some(3), Some("SID-1"))
         .into_iter()
-        .map(crate::conn::BackgroundProtocolEvent::into_protocol_message)
+        .map(|event| event.into_protocol_message())
         .collect::<Vec<_>>();
     assert!(
         messages.iter().find(|message| message["id"] == 3).unwrap()["error"]["message"]
