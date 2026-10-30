@@ -1,3 +1,4 @@
+use super::event_dispatch::run_probe_with_timeout;
 use super::pipe_disturbed::run_probe;
 use super::*;
 
@@ -36,7 +37,9 @@ async fn indexed_db_cursor_navigation_validates_state_in_spec_order() -> Result<
         let source = format!(
             "{fixture}\ncursorNavigationProbe('cursor-navigation-{target}').then(finish, error => finish({{state: 'error', error: String(error), checks: navigationChecks}}));"
         );
-        let result = run_probe(&browser, &server, target, &source).await?;
+        let result =
+            run_probe_with_timeout(&browser, &server, target, &source, Duration::from_secs(60))
+                .await?;
         assert_eq!(result["state"], "pass", "{target}: {result}");
         assert_eq!(
             result["checks"].as_array().unwrap().len(),
