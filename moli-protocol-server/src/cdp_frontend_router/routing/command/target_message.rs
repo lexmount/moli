@@ -62,21 +62,17 @@ impl CdpFrontendRoutingState {
                 break;
             };
             let ack = json!({"id": request.id(), "result": {}});
-            acknowledgements.push(route.encode(ack).into_value());
+            acknowledgements.push(route.encode(ack));
             route.nest(&target_session_id);
             nested = true;
             let mut parsed = match CdpFrontendRequest::parse_str(&raw) {
                 Ok(parsed) => parsed,
                 Err(error) => {
-                    acknowledgements.push(
-                        route
-                            .encode(cdp_error_response(
-                                error.frontend_request_id(),
-                                error.response_code(),
-                                error.response_message(),
-                            ))
-                            .into_value(),
-                    );
+                    acknowledgements.push(route.encode(cdp_error_response(
+                        error.frontend_request_id(),
+                        error.response_code(),
+                        error.response_message(),
+                    )));
                     return Some(CdpPreparedFrontendCommand::TargetMessage {
                         frontend_id,
                         acknowledgements,
@@ -105,11 +101,11 @@ impl CdpFrontendRoutingState {
                 })
             }
             CdpPreparedFrontendCommand::ImmediateResponse { message, .. } => {
-                if message.get("sessionId").is_none() {
+                if message.session_id().is_none() {
                     // Unknown payload sessions have no valid reply session.
                     route.set_payload_session_id(None);
                 }
-                acknowledgements.push(route.encode(message).into_value());
+                acknowledgements.push(route.encode(message));
                 Some(CdpPreparedFrontendCommand::TargetMessage {
                     frontend_id,
                     acknowledgements,
