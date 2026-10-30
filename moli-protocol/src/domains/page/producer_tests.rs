@@ -3531,7 +3531,10 @@ async fn initial_document_navigation_noop_history_preserves_accepted_location() 
                     conn,
                     crate::conn::TopLevelNavigationOwnerAction::history(
                         page,
-                        moli_core::page::RendererPendingTopLevelHistoryTraversal { delta },
+                        moli_core::page::RendererPendingTopLevelHistoryTraversal {
+                            delta,
+                            beforeunload_checked: false,
+                        },
                     ),
                 )
             });
@@ -3603,7 +3606,10 @@ async fn initial_document_navigation_valid_history_supersedes_older_admission() 
                 conn,
                 crate::conn::TopLevelNavigationOwnerAction::history(
                     page,
-                    moli_core::page::RendererPendingTopLevelHistoryTraversal { delta: -1 },
+                    moli_core::page::RendererPendingTopLevelHistoryTraversal {
+                        delta: -1,
+                        beforeunload_checked: false,
+                    },
                 ),
             )
             .expect("a traversal with an existing destination must remain admissible")

@@ -2,13 +2,13 @@ use super::history_runtime::{native, state::history_window_owner};
 use super::navigation_window::{
     child_browsing_context_handle_for_runtime_owner, runtime_window_is_global, runtime_window_owner,
 };
-use super::*;
+
+use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
     NavigationActivationSeed, NavigationHistoryDocumentId, NavigationHistoryEntryId,
     NavigationHistoryEntryKey, NavigationHistoryEntrySeed, NavigationHistorySerializedEntry,
 };
 use crate::util::context_host_ptr_for_navigation_owner as context_host_ptr_for_navigation_seed_owner;
-use crate::{document_runtime::DomHandle, native_bridge::node_runtime_and_handle_from_object};
 
 pub(crate) fn capture_navigation_entry_seed_for_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -301,22 +301,8 @@ pub(crate) fn current_document_referrer_policy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    let document = get_own_static_property(scope, owner, "document")
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-    if let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_object(scope, document)
-    {
-        let runtime = unsafe { &*runtime_ptr };
-        return document_referrer_policy_for_native_document(runtime, document_handle)
-            .or_else(|| current_entry_referrer_policy(scope, owner));
-    }
-    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let document_handle = crate::native_bridge::document::detached_native_handle_for_runtime(
-        scope,
-        runtime_ptr,
-        document,
-    )?;
-    let runtime = unsafe { &*runtime_ptr };
-    document_referrer_policy_for_native_document(runtime, document_handle)
+    let (runtime_ptr, document_handle) = navigation_owner_native_document(scope, owner)?;
+    document_referrer_policy_for_native_document(unsafe { &*runtime_ptr }, document_handle)
         .or_else(|| current_entry_referrer_policy(scope, owner))
 }
 
@@ -345,6 +331,18 @@ pub(crate) fn document_referrer_policy_for_native_document(
                 .lightweight_popup_referrer_policy_for_document_handle(document_handle)
                 .map(ToOwned::to_owned)
         })
+}
+
+// Window.document is a native cached accessor. Policy inheritance resolves the
+// receiver's own native Document without evaluating author-visible properties.
+fn navigation_owner_native_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> Option<(*mut crate::native_bridge::PageScriptHost, DomHandle)> {
+    let runtime = super::window_accessors::window_host_ptr(scope, owner)?;
+    let document =
+        super::window_accessors::window_document_handle(scope, owner, unsafe { &*runtime })?;
+    Some((runtime, document))
 }
 
 fn current_entry_referrer_policy<'s>(
