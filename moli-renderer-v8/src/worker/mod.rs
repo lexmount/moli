@@ -68,7 +68,6 @@ pub(crate) use global_scope::{
     ensure_worker_opfs_directory_iterator_registry,
     ensure_worker_opfs_handle_registry,
     fetch_native_request,
-    forget_nested_worker_context,
     forget_worker_broadcast_channel_wrapper,
     forget_worker_message_port_wrapper,
     forward_nested_worker_error_after_owner_close,
@@ -120,6 +119,9 @@ pub(crate) use global_scope::{
     worker_storage_partition_identity,
     worker_termination_requested,
     worker_trusted_types_for_script_requirements,
+    queue_nested_worker_task,
+    register_nested_worker_handle,
+    terminate_nested_worker,
     worker_websocket_wrapper,
 };
 pub(crate) use global_scope::{cancel_worker_scheduler_task, queue_worker_scheduler_task};
