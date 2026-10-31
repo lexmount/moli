@@ -48,5 +48,6 @@ pub use options::{
 pub use types::{
     DatabaseHandle, IndexInfo, IndexOptions, IndexedDbExternalObject,
     IndexedDbFileSystemHandleBucket, IndexedDbFileSystemHandleKind, IndexedDbValue,
-    ObjectStoreInfo, ObjectStoreOptions, RecordSnapshot, TransactionHandle, TransactionMode,
+    ObjectStoreInfo, ObjectStoreOptions, RecordSnapshot, TransactionDurability, TransactionHandle,
+    TransactionMode,
 };
