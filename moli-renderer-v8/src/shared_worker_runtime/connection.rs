@@ -144,11 +144,17 @@ impl SharedWorkerRuntimeService {
                 host.enqueue_loading_completion(params, Ok(script))
             }
             SharedWorkerScriptLoadKind::Blob { script_url } => {
-                let script = load_shared_worker_blob_script_source(
-                    &script_url,
-                    &params.launch_context.request_client,
+                let access_key = crate::blob::ObjectUrlAccessKey::new(
+                    params
+                        .launch_context
+                        .execution_policy
+                        .worker_context_runtime
+                        .storage_partition_identity(),
+                    params.key.storage_key().clone(),
+                    None,
                 );
-                host.enqueue_loading_completion(params, script);
+                let result = load_shared_worker_blob_script_source(&script_url, &access_key);
+                host.enqueue_loading_completion(params, result);
             }
             SharedWorkerScriptLoadKind::Failure { message } => {
                 host.enqueue_loading_completion(params, Err(message))
