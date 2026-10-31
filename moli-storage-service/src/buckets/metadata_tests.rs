@@ -458,6 +458,30 @@ fn active_bucket_and_cache_advance_on_independent_fifos() -> Result<()> {
 }
 
 #[test]
+fn strict_default_policy_follows_the_bucket_without_pinning_active_records() -> Result<()> {
+    use StorageBucketDurability::{Relaxed, Strict};
+    let root = Root::new("default-policy");
+    let store = root.open();
+    let service = store.storage_service();
+    let mut registry = store.lock();
+    let name = IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME;
+    let identity =
+        registry.open_bucket_with_options("owner", name, None, Some(Strict), None, None)?;
+    drop(identity);
+    assert!(service.active_buckets.lock().is_empty());
+    assert_eq!(service.implicit_bucket_durability("owner"), Strict);
+    assert_eq!(service.implicit_bucket_durability("other"), Relaxed);
+    let id = registry.open_bucket("owner", name)?;
+    registry.set_bucket_expires_for_identity(&id, Some(1.0))?;
+    assert_eq!(service.implicit_bucket_durability("owner"), Relaxed);
+    registry.set_bucket_expires_for_identity(&id, None)?;
+    assert_eq!(service.implicit_bucket_durability("owner"), Strict);
+    registry.clear_origin("owner")?;
+    assert_eq!(service.implicit_bucket_durability("owner"), Relaxed);
+    Ok(())
+}
+
+#[test]
 fn active_records_follow_live_handles_and_can_be_reauthorized_by_id() -> Result<()> {
     let root = Root::new("resident");
     let store = root.open();

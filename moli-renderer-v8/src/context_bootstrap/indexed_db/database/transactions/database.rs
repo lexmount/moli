@@ -1,10 +1,10 @@
 use super::*;
 use crate::context_bootstrap::indexed_db::{
-    indexed_db_database_is_closed, indexed_db_database_sql_client,
+    IdbTransactionDurability, indexed_db_database_is_closed, indexed_db_database_sql_client,
     indexed_db_database_store_metadata, indexed_db_database_upgrade_transaction,
-    indexed_db_transaction_status, mark_indexed_db_database_closed,
+    indexed_db_transaction_status, mark_indexed_db_database_closed, resolve_transaction_durability,
     schedule_indexed_db_transaction_deactivation_after_microtask_checkpoint,
-    set_indexed_db_transaction_start_request,
+    set_indexed_db_transaction_durability, set_indexed_db_transaction_start_request,
 };
 
 use crate::webidl;
@@ -18,6 +18,15 @@ struct IdbDatabaseTransactionArgs {
     store_names: names::TransactionStoreNames,
     #[webidl(converter = "enum", default = TransactionModeWebIdl::Readonly)]
     mode: TransactionModeWebIdl,
+    #[webidl(index = 2, dictionary)]
+    options: IdbTransactionOptions,
+}
+
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "IDBTransactionOptions")]
+struct IdbTransactionOptions {
+    #[webidl(converter = "enum", default = IdbTransactionDurability::Default)]
+    durability: IdbTransactionDurability,
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_transaction_callback<'s>(
@@ -103,12 +112,29 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_transaction_callbac
             return;
         }
     };
+    let durability =
+        match resolve_transaction_durability(scope, database, parsed.options.durability) {
+            Ok(durability) => durability,
+            Err(error) => {
+                let error = request_error_object(scope, &error);
+                scope.throw_exception(error);
+                return;
+            }
+        };
     let Some(context) = database.get_creation_context(scope) else {
         return;
     };
     let result = {
         let scope = &mut v8::ContextScope::new(scope, context);
-        create_regular_transaction(scope, database, handle, &store_names, &stores, mode)
+        create_regular_transaction(
+            scope,
+            database,
+            handle,
+            &store_names,
+            &stores,
+            mode,
+            (parsed.options.durability, durability),
+        )
     };
     match result {
         Ok(Some(transaction)) => rv.set(transaction.into()),
@@ -127,6 +153,10 @@ fn create_regular_transaction<'s>(
     store_names: &[moli_indexeddb::IndexedDbName],
     stores: &[StoreId],
     mode: TransactionMode,
+    (durability_hint, durability): (
+        IdbTransactionDurability,
+        moli_indexeddb::TransactionDurability,
+    ),
 ) -> Result<Option<v8::Local<'s, v8::Object>>, IndexedDbError> {
     // Objects and task queues belong to the connection's realm even when the
     // operation was borrowed from another Window. Conversion and exceptions
@@ -151,6 +181,7 @@ fn create_regular_transaction<'s>(
     else {
         return Ok(None);
     };
+    set_indexed_db_transaction_durability(scope, transaction, durability_hint, durability);
     crate::context_bootstrap::indexed_db::typed_state::sql::configure_sql_transaction(
         scope,
         transaction,

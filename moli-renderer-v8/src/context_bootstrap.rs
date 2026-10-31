@@ -101,7 +101,8 @@ pub(crate) use indexed_db::{
     indexed_db_has_in_flight_sql_tasks_for_test, indexed_db_has_queued_task_kind_for_test,
     indexed_db_metadata_sharing_probe_for_test, indexed_db_native_cursor_count_for_test,
     indexed_db_transaction_commit_submitted_for_test, indexed_db_transaction_resources_for_test,
-    serialize_indexed_db_value_for_test, sql_transaction_handle_for_test,
+    serialize_indexed_db_value_for_test, sql_transaction_durability_for_test,
+    sql_transaction_handle_for_test,
 };
 pub(crate) use indexed_db::{dispatch_indexed_db_event_callback, has_indexed_db_wrapper_state};
 mod location_history_storage;
