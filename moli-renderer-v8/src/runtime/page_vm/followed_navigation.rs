@@ -105,12 +105,24 @@ pub(super) async fn load_followed_location_navigation(
     browser_navigation_kind: BrowserNavigationRequestKind,
     initiator: Option<&RendererNavigationInitiator>,
     stream_downloads: bool,
+    blob_resource: Option<&crate::network_host::CapturedBlobResource>,
     cancel: FetchCancelHandle,
 ) -> Result<LoadedFollowedLocationNavigation> {
     debug!(%url, "starting pre-commit location navigation fetch");
-    if let Some(response) = about_blank_navigation_response(&url).map(Ok).or_else(|| {
+    let local_response = match blob_resource {
+        Some(resource) => {
+            resource
+                .response(&url, &request_method, &request_headers)
+                .await
+        }
+        None => None,
+    }
+    .or_else(|| about_blank_navigation_response(&url).map(Ok))
+    .or_else(|| {
         crate::network_host::local_url_response_result(&url, &request_method, &request_headers)
-    }) {
+            .map(|response| response.map_err(Into::into))
+    });
+    if let Some(response) = local_response {
         let response = response?;
         if matches!(response.status, 204 | 205) {
             return Ok(LoadedFollowedLocationNavigation::NoDocument);
@@ -723,6 +735,7 @@ impl PageVmFollowedNavigationRequest {
         let kind = self.pending.browser_navigation_kind;
         let initiator = self.pending.navigation_initiator.clone();
         let stream_downloads = self.stream_downloads;
+        let blob_resource = self.pending.blob_resource.clone();
         async move {
             load_followed_location_navigation(
                 &loader,
@@ -735,6 +748,7 @@ impl PageVmFollowedNavigationRequest {
                 kind,
                 initiator.as_ref(),
                 stream_downloads,
+                blob_resource.as_ref(),
                 cancel,
             )
             .await
@@ -2049,6 +2063,7 @@ mod tests {
                 BrowserNavigationRequestKind::Navigate,
                 None,
                 false,
+                None,
                 FetchCancelHandle::new(),
             )
             .await;
@@ -2071,6 +2086,7 @@ mod tests {
             BrowserNavigationRequestKind::Navigate,
             None,
             false,
+            None,
             FetchCancelHandle::new(),
         )
         .await
