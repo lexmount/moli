@@ -103,14 +103,11 @@ fn committed_document_isolation<'s>(
     let host_ptr = window_host_ptr(scope, window)?;
     let host = unsafe { &*host_ptr };
     match window_child_context_handle(scope, window) {
-        Some(handle) => host
-            .frame_owner_current_child_snapshot(handle)
-            .map(|owner| {
-                owner
-                    .settings
-                    .document_policy_container
-                    .cross_origin_isolated
-            }),
+        Some(handle) => {
+            Some(host.window_cross_origin_isolated(
+                crate::native_bridge::OwnerDispatchScope::Child(handle),
+            ))
+        }
         None => Some(host.cross_origin_isolated()),
     }
 }
