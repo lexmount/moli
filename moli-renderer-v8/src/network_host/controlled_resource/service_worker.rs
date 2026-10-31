@@ -57,6 +57,7 @@ impl ControlledResourceLoad {
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let dispatch = ServiceWorkerFetchDispatch {
+            redirect_check: None,
             internal_id: self.info.internal_id,
             request: ServiceWorkerFetchRequest {
                 client_id: source.client_id,
