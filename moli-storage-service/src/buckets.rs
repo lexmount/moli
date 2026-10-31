@@ -874,6 +874,19 @@ impl StorageService {
             .map(|metadata| metadata.durability)
     }
 
+    pub fn implicit_bucket_durability(&self, storage_key: &str) -> StorageBucketDurability {
+        self.active_buckets
+            .lock()
+            .values()
+            .find(|(identity, _)| {
+                identity.storage_key() == storage_key
+                    && identity.name() == IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME
+            })
+            .map_or(StorageBucketDurability::Relaxed, |(_, record)| {
+                record.durability
+            })
+    }
+
     pub fn bucket_persisted_for_identity(&self, identity: &StorageBucketIdentity) -> Option<bool> {
         self.record_for_identity(identity)
             .map(|metadata| metadata.persisted)
