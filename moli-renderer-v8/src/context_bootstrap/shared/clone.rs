@@ -313,6 +313,19 @@ pub(crate) fn current_runtime_message_origin(scope: &mut v8::PinScope<'_, '_>) -
     RuntimeMessageSourceSecurity::current(scope).origin
 }
 
+pub(crate) unsafe extern "C" fn shared_array_buffer_constructor_enabled_callback(
+    context: v8::Local<'_, v8::Context>,
+) -> bool {
+    if crate::common_runtime::CommonRuntimeBinding::from_context(context).is_none() {
+        return false;
+    }
+    v8::callback_scope!(unsafe scope, context);
+    let scope = &mut v8::ContextScope::new(scope, context);
+    RuntimeMessageSourceSecurity::current(scope)
+        .shared_memory_agent_cluster()
+        .is_some()
+}
+
 fn wasm_module_message_allowed_for_target(
     payload: &V8StructuredClonePayload,
     target: &RuntimeMessageSourceSecurity,
