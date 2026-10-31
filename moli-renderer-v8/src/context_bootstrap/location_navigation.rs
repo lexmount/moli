@@ -1097,12 +1097,12 @@ fn navigate_location_object_with_options<'s>(
             let host = unsafe { &mut *host_ptr };
             let initiator_url =
                 explicit_initiator_url.or_else(|| location_navigation_initiator_url(scope, host));
+            let initiator = location_navigation_initiator_scope(scope, host);
             let queued = if let Some(initiator) = file_source {
                 host.queue_child_file_navigation_without_seed_update(
                     scope, handle, resolved, initiator,
                 )
             } else if is_javascript_url {
-                let initiator = location_navigation_initiator_scope(scope, host);
                 host.queue_child_browsing_context_navigation_without_seed_update(
                     scope,
                     handle,
@@ -1132,6 +1132,7 @@ fn navigate_location_object_with_options<'s>(
                                 #[cfg(feature = "molio")]
                                 LocationNavigationSource::AddressBar => None,
                             }),
+                        Some(initiator),
                     )
                 } else {
                     false
