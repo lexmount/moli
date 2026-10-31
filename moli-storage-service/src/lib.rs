@@ -70,6 +70,7 @@ pub struct StorageService {
     cache_pending_write_bytes: Arc<std::sync::atomic::AtomicUsize>,
     quota_coordinator: quota::BucketOrder,
     active_buckets: Arc<buckets::ActiveBuckets>,
+    strict_default_buckets: Arc<Mutex<HashMap<String, Option<f64>>>>,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
     web_locks: WebLocks,
 }
@@ -148,6 +149,7 @@ impl StorageService {
             cache_pending_write_bytes: Default::default(),
             quota_coordinator: quota::BucketOrder::default(),
             active_buckets: Default::default(),
+            strict_default_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
             web_locks: WebLocks::default(),
         })

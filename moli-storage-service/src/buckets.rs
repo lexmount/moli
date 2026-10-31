@@ -912,6 +912,16 @@ impl StorageService {
     // Publication is serialized with revocation on the catalog FIFO. Dropping
     // the last user only evicts metadata. Deletion invalidates all users.
     fn activate(&self, identity: &StorageBucketIdentity, record: BucketRecord) {
+        // Default IndexedDB connections have no bucket handle. Preserve explicit
+        // strict overrides without retaining a lease or the full bucket record.
+        if identity.name() == IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME {
+            let mut policies = self.strict_default_buckets.lock();
+            if record.durability == StorageBucketDurability::Strict {
+                policies.insert(identity.storage_key.clone(), record.expires);
+            } else {
+                policies.remove(identity.storage_key());
+            }
+        }
         let id = identity.bucket_id;
         let mut active = self.active_buckets.lock();
         let lease = identity.lease.get_or_init(|| {
@@ -996,6 +1006,21 @@ impl StorageService {
             .map(|metadata| metadata.durability)
     }
 
+    pub fn implicit_bucket_durability(&self, storage_key: &str) -> StorageBucketDurability {
+        if self
+            .strict_default_buckets
+            .lock()
+            .get(storage_key)
+            .is_some_and(|expires| {
+                expires.is_none_or(|time| time > storage_bucket_current_unix_ms())
+            })
+        {
+            StorageBucketDurability::Strict
+        } else {
+            StorageBucketDurability::Relaxed
+        }
+    }
+
     pub fn bucket_persisted_for_identity(&self, identity: &StorageBucketIdentity) -> Option<bool> {
         self.record_for_identity(identity)
             .map(|metadata| metadata.persisted)
@@ -1032,6 +1057,7 @@ impl StorageBucketRegistry {
 
     fn close(self) -> Result<()> {
         self.storage_service.active_buckets.lock().clear();
+        self.storage_service.strict_default_buckets.lock().clear();
         self.database.close()
     }
 
@@ -1277,6 +1303,12 @@ impl StorageBucketRegistry {
             let mut active = self.storage_service.active_buckets.lock();
             for identity in &identities {
                 active.remove(&identity.bucket_id());
+                if identity.name() == IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME {
+                    self.storage_service
+                        .strict_default_buckets
+                        .lock()
+                        .remove(identity.storage_key());
+                }
             }
         }
         #[cfg(test)]
@@ -1522,6 +1554,16 @@ impl StorageBucketRegistry {
         expires: Option<f64>,
     ) -> Result<bool> {
         let updated = self.database.set_expires(identity, expires)?;
+        if updated
+            && identity.name() == IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME
+            && let Some(expiry) = self
+                .storage_service
+                .strict_default_buckets
+                .lock()
+                .get_mut(identity.storage_key())
+        {
+            *expiry = expires;
+        }
         if updated
             && let Some((_, record)) = self
                 .storage_service
