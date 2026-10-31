@@ -1795,8 +1795,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn lightweight_popup_cross_origin_isolated(&self, popup_id: u64) -> bool {
-        self.lightweight_popup_document_record(popup_id)
-            .is_some_and(|document| document.state.policy_container.cross_origin_isolated)
+        self.window_cross_origin_isolated(super::OwnerDispatchScope::LightweightPopup(popup_id))
     }
 
     pub(crate) fn lightweight_popup_window_cross_origin_isolated(&self, popup_id: u64) -> bool {
