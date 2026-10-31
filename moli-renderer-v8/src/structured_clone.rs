@@ -2071,25 +2071,6 @@ impl<'s> PreparedStructuredClone<'s> {
                 WireTransfer::MessagePort(_)
                 | WireTransfer::VideoFrame(_)
                 | WireTransfer::AudioData(_) => {}
-                WireTransfer::ImageBitmap(bitmap) => {
-                    let Some(payload) = TransferredImageBitmap::capture(scope, bitmap) else {
-                        throw_data_clone_exception(
-                            scope,
-                            "A closed or non-origin-clean ImageBitmap cannot be transferred.",
-                        );
-                        return Err(JsFailure::Exception(()));
-                    };
-                    let transfer = &bitmap_transfers[self.payload.image_bitmaps.len()];
-                    self.payload
-                        .image_bitmaps
-                        .push(transfer.referenced.get().then_some(payload));
-                    detach_image_bitmap(scope, bitmap);
-                }
-                WireTransfer::OffscreenCanvas(canvas) => {
-                    self.payload.offscreen_canvases.push(
-                        transfer_offscreen_canvas(scope, canvas).ok_or(JsFailure::Exception(()))?,
-                    );
-                }
                 WireTransfer::ReadableStream(stream) => {
                     let prepared = prepare_readable_stream_transfer(scope, stream)?;
                     self.payload.readable_streams.push(ClonedReadableStream {
@@ -2110,6 +2091,25 @@ impl<'s> PreparedStructuredClone<'s> {
                         clone_id: self.payload.transform_streams.len() as u32,
                         payload: prepared.commit(scope)?,
                     });
+                }
+                WireTransfer::ImageBitmap(bitmap) => {
+                    let Some(payload) = TransferredImageBitmap::capture(scope, bitmap) else {
+                        throw_data_clone_exception(
+                            scope,
+                            "A closed or non-origin-clean ImageBitmap cannot be transferred.",
+                        );
+                        return Err(JsFailure::Exception(()));
+                    };
+                    let transfer = &bitmap_transfers[self.payload.image_bitmaps.len()];
+                    self.payload
+                        .image_bitmaps
+                        .push(transfer.referenced.get().then_some(payload));
+                    detach_image_bitmap(scope, bitmap);
+                }
+                WireTransfer::OffscreenCanvas(canvas) => {
+                    self.payload.offscreen_canvases.push(
+                        transfer_offscreen_canvas(scope, canvas).ok_or(JsFailure::Exception(()))?,
+                    );
                 }
             }
         }
