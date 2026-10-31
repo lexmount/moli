@@ -89,13 +89,27 @@ impl ScriptVm {
         task_runner: crate::network::RendererResourceTaskRunner,
         admission: RuntimeScriptAdmission,
     ) {
+        let (payload, binding, blob_resource) = admission.into_parts();
+        // Join a pending preload before its completion can run. The dynamic
+        // owner still orders evaluation and holds the script's load delay.
+        if let crate::host::RuntimeScriptAdmissionPayload::Script(script) = &payload
+            && crate::script_vm::prepared_script_uses_external_module_graph(script)
+        {
+            let id = self
+                .document_runtime
+                .runtime_script_work_mut()
+                .dynamic_scripts
+                .reserve_external_module(binding, blob_resource);
+            let actions = self.start_runtime_module_script_graph_for_owner(script, id);
+            self.commit_runtime_module_graph_start_actions(actions);
+            self.handle_runtime_script_work_at_explicit_boundary(true);
+            return;
+        }
         // Check CSP before starting the source fetch. A CORS or network failure
         // must not bypass CSP reporting by skipping the execution boundary.
-        let (payload, binding) = admission.into_parts();
         let payload = match payload {
             crate::host::RuntimeScriptAdmissionPayload::Script(script)
-                if script.source_kind == crate::types::ScriptSourceKind::External
-                    && !crate::script_vm::prepared_script_uses_external_module_graph(&script) =>
+                if script.source_kind == crate::types::ScriptSourceKind::External =>
             {
                 let request = self.content_security_policy_script_element_request(&script);
                 if let Some(violation) = self
@@ -136,25 +150,8 @@ impl ScriptVm {
             }
             payload => payload,
         };
-        // Start external module graphs at admission so ordered scripts can
-        // fetch in parallel. The dynamic owner still schedules evaluation and
-        // holds the load delay until the script's terminal event.
-        if let crate::host::RuntimeScriptAdmissionPayload::Script(script) = &payload
-            && script.kind == crate::types::ScriptKind::Module
-            && matches!(script.source, crate::planning::ScriptSource::External)
-            && matches!(script.url.scheme(), "http" | "https" | "file" | "blob")
-        {
-            let id = self
-                .document_runtime
-                .runtime_script_work_mut()
-                .dynamic_scripts
-                .reserve_external_module(binding);
-            let actions = self.start_runtime_module_script_graph_for_owner(script, id);
-            self.commit_runtime_module_graph_start_actions(actions);
-            self.handle_runtime_script_work_at_explicit_boundary(true);
-            return;
-        }
-        let admission = RuntimeScriptAdmission::from_boxed_payload(Box::new(payload), binding);
+        let admission = RuntimeScriptAdmission::from_boxed_payload(Box::new(payload), binding)
+            .with_blob_resource(blob_resource);
         let document_character_set = self.document_runtime.document_character_set().to_owned();
         let document_loader = self
             .current_main_document_resource_loader()

@@ -231,6 +231,7 @@ impl NativeModuleFetchContext {
         load: ResourceLoadLease,
         request: Request,
         request_initiator_type: crate::types::SubresourceRequestInitiatorType,
+        blob_resource: Option<crate::network_host::CapturedBlobResource>,
         callback: impl FnOnce(
             anyhow::Result<(
                 NavigationResponse,
@@ -244,6 +245,14 @@ impl NativeModuleFetchContext {
     ) {
         let request_client = load.request_client();
         load.task_runner().spawn(Box::pin(async move {
+            if let Some(resource) = blob_resource
+                && let Some(response) = resource.response(&request.url, "GET", &[]).await
+            {
+                let native = load.response_timing();
+                load.finish();
+                callback(response.map(|response| (response.into(), None, false)), native, false);
+                return;
+            }
             let service_worker = crate::network::ResourceServiceWorkerContext {
                 browser_context_runtime: self.service_worker.browser_context_runtime.clone(),
                 client_id: self.service_worker.client_id,

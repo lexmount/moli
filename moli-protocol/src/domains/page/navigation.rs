@@ -1893,6 +1893,7 @@ pub(super) fn start_session_owner_navigation_from_renderer(
     document_response: Option<moli_core::page::RendererAuxiliaryDocumentResponse>,
     initial_document_environment: Option<moli_core::page::RendererCapturedDocumentEnvironment>,
     navigation_initiator: Option<moli_core::page::RendererNavigationInitiator>,
+    blob_resource: Option<moli_core::page::RendererBlobUrlResource>,
 ) -> NavigateCommandStart {
     if let Some(history) = &navigation_history {
         match history.navigation_type() {
@@ -1997,6 +1998,7 @@ pub(super) fn start_session_owner_navigation_from_renderer(
             document_response,
             initial_document_environment,
             navigation_initiator,
+            blob_resource,
         )
     };
     clear_crash_state_for_renderer_navigation(conn, start, owner, &reloaded_after_crash_session_ids)
@@ -2710,6 +2712,7 @@ fn start_navigate_to_url_command_with_background_policy(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -2740,6 +2743,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     document_response: Option<moli_core::page::RendererAuxiliaryDocumentResponse>,
     initial_document_environment: Option<moli_core::page::RendererCapturedDocumentEnvironment>,
     navigation_initiator: Option<moli_core::page::RendererNavigationInitiator>,
+    blob_resource: Option<moli_core::page::RendererBlobUrlResource>,
 ) -> NavigateCommandStart {
     let mut out = Vec::new();
     let timestamp = monotonic_timestamp_seconds();
@@ -2798,6 +2802,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         load_metadata: navigation_initiator
             .as_ref()
             .map(|initiator| initiator.load_metadata()),
+        blob_resource,
         web_mcp_invocation,
         navigation_initiator,
         initial_document_environment,

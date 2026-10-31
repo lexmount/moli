@@ -28,13 +28,29 @@ impl PageScriptHost {
         handle: DomHandle,
         url: &Url,
     ) -> LocalChildDocumentPreparation {
+        self.materialize_local_child_snapshot_for_navigation_url_with_blob_resource(
+            handle, url, None,
+        )
+    }
+
+    fn materialize_local_child_snapshot_for_navigation_url_with_blob_resource(
+        &self,
+        handle: DomHandle,
+        url: &Url,
+        blob_resource: Option<&crate::network_host::CapturedBlobResource>,
+    ) -> LocalChildDocumentPreparation {
         let loader = self
             .owner_dispatch_scope_for_node(handle)
             .and_then(|scope| self.document_resource_loader_for_dispatch_scope(scope));
         let key = loader
             .as_ref()
             .and_then(|loader| loader.request_client().object_url_access_key());
-        let mut snapshot = match self.materialize_local_child_snapshot_for_url(url, Some(handle), LocalUrlAccess::Resource(key)) {
+        let mut snapshot = match self.materialize_local_child_snapshot_for_url_with_blob_resource(
+            url,
+            Some(handle),
+            blob_resource,
+            LocalUrlAccess::Resource(key),
+        ) {
             LocalChildDocumentPreparation::Ready(snapshot) => *snapshot,
             other => return other,
         };
@@ -57,6 +73,16 @@ impl PageScriptHost {
         owner: Option<DomHandle>,
         access: LocalUrlAccess<'_>,
     ) -> LocalChildDocumentPreparation {
+        self.materialize_local_child_snapshot_for_url_with_blob_resource(url, owner, None, access)
+    }
+
+    fn materialize_local_child_snapshot_for_url_with_blob_resource(
+        &self,
+        url: &Url,
+        owner: Option<DomHandle>,
+        blob_resource: Option<&crate::network_host::CapturedBlobResource>,
+        access: LocalUrlAccess<'_>,
+    ) -> LocalChildDocumentPreparation {
         match url.scheme() {
             "about" if url.path() == "blank" => {
                 LocalChildDocumentPreparation::Ready(Box::new(ChildBrowsingContextSnapshot::html(
@@ -66,7 +92,12 @@ impl PageScriptHost {
             }
             "http" | "https" => LocalChildDocumentPreparation::Unavailable,
             "blob" | "data" => {
-                let Some(response) = access.resolve(url, "GET").and_then(Result::ok) else {
+                let response =
+                    match blob_resource.and_then(|resource| resource.response_blocking(url)) {
+                        Some(response) => response.ok(),
+                        None => access.resolve(url, "GET").and_then(Result::ok),
+                    };
+                let Some(response) = response else {
                     return LocalChildDocumentPreparation::Unavailable;
                 };
                 let head = response.head();
@@ -117,6 +148,7 @@ impl PageScriptHost {
         &self,
         handle: DomHandle,
         bootstrap: &ChildBrowsingContextBootstrap,
+        blob_resource: Option<&crate::network_host::CapturedBlobResource>,
     ) -> LocalChildDocumentPreparation {
         if let Some(snapshot) = self
             .child_browsing_contexts
@@ -135,7 +167,12 @@ impl PageScriptHost {
                 ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone())
             }
             ChildBrowsingContextBootstrap::Url(url) => {
-                return self.materialize_local_child_snapshot_for_navigation_url(handle, url);
+                return self
+                    .materialize_local_child_snapshot_for_navigation_url_with_blob_resource(
+                        handle,
+                        url,
+                        blob_resource,
+                    );
             }
             ChildBrowsingContextBootstrap::Request(_) => {
                 return LocalChildDocumentPreparation::Unavailable;
