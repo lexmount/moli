@@ -168,6 +168,7 @@ pub(crate) fn prepare_popup_target(
         initial_document_environment,
         pending_auxiliary_page,
         url,
+        blob_resource,
         target_name,
         session_storage_store,
         initial_empty_document_storage_key,
@@ -258,6 +259,7 @@ pub(crate) fn prepare_popup_target(
                     response: document_response,
                     environment: initial_document_environment,
                     initiator: navigation_initiator,
+                    blob_resource,
                 }),
             }));
             emit_target_info_changed_for_target_background_event(
@@ -277,7 +279,8 @@ pub(crate) fn prepare_popup_target(
                 action
                     .with_document_response(document_response)
                     .with_initial_document_environment(initial_document_environment)
-                    .with_navigation_initiator(navigation_initiator),
+                    .with_navigation_initiator(navigation_initiator)
+                    .with_blob_resource(blob_resource),
             );
         }
         if let Some(activation) = activation {
@@ -393,6 +396,7 @@ pub(crate) fn prepare_popup_target(
                         response: document_response,
                         environment: initial_document_environment,
                         initiator: navigation_initiator,
+                        blob_resource,
                     }),
                 },
             ));
@@ -618,6 +622,7 @@ impl PreparedPopupNavigation {
             document_response,
             initial_document_environment,
             navigation_initiator,
+            blob_resource,
         ) = action.into_parts(conn)?;
         if !popup_target_has_loaded_page(conn, &browser_context_id, &target_id) {
             tracing::debug!(
@@ -651,30 +656,32 @@ impl PreparedPopupNavigation {
             | PopupTargetNavigationKind::WindowReference(_) => {}
         }
         let staged = url.is_none();
-        let (url, document_response, initial_document_environment, navigation_initiator) = match url
-        {
+        let (url, document_response, initial_document_environment, navigation_initiator, blob_resource) =
+            match url {
             Some(url) => (
                 url,
                 document_response,
                 initial_document_environment,
                 navigation_initiator,
+                blob_resource,
             ),
             None => {
                 let pending = conn
                     .target_host_for_owner(&owner_scope)?
                     .pending_initial_navigation()
                     .cloned()?;
-                let (response, environment, initiator) = pending
+                let (response, environment, initiator, blob_resource) = pending
                     .auxiliary
                     .map(|auxiliary| {
                         (
                             auxiliary.response,
                             auxiliary.environment,
                             auxiliary.initiator,
+                            auxiliary.blob_resource,
                         )
                     })
                     .unwrap_or_default();
-                (pending.url, response, environment, initiator)
+                (pending.url, response, environment, initiator, blob_resource)
             }
         };
         let auxiliary_navigation = match kind {
@@ -722,6 +729,7 @@ impl PreparedPopupNavigation {
             document_response,
             initial_document_environment,
             navigation_initiator,
+            blob_resource,
         );
         if staged {
             navigation
