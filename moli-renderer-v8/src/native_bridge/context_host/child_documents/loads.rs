@@ -131,6 +131,7 @@ impl PageScriptHost {
     ) -> Option<u64> {
         let PendingChildFrameNavigation {
             bootstrap,
+            blob_resource,
             initiator,
             initiator_url,
             target_snapshot,
@@ -241,6 +242,7 @@ impl PageScriptHost {
             response_body: None,
             initial_request: None,
             download_policy,
+            blob_resource,
             target_snapshot: target_snapshot.clone(),
             timing_origin: initiating_loader.fetch_context().request_origin(),
             target,
@@ -1215,6 +1217,7 @@ pub(crate) struct ChildDocumentFetch {
     initial_request: Option<std::sync::Arc<moli_fetch::DispatchedRequest>>,
     response_body: Option<crate::network::ResourceInterceptionBody>,
     download_policy: ChildNavigationDownloadPolicy,
+    blob_resource: Option<crate::RendererBlobUrlResource>,
     source_policy: Option<crate::runtime::RendererNavigationPolicy>,
     target_snapshot: ChildNavigationTargetSnapshot,
     timing_origin: moli_url::WebOrigin,
@@ -1313,6 +1316,11 @@ impl ChildDocumentFetch {
             .reserved_service_worker_client
             .as_ref()
             .map(|client| client.id());
+        let blob_request = self.request.as_ref().and_then(|request| {
+            self.blob_resource
+                .as_ref()
+                .map(|resource| (resource.clone(), request.request().clone()))
+        });
         let runtime = self.browser_context_runtime.clone();
         let loader = self.resource_loader.clone();
         let completion_tx = self.completion_tx.clone();
@@ -1326,6 +1334,18 @@ impl ChildDocumentFetch {
             let transfer = async {
                 if response.is_none() && buffered.is_none() {
                     return Err(UNSUPPORTED_CHILD_DOCUMENT_BOOTSTRAP.to_owned());
+                }
+                if let Some((resource, request)) = blob_request
+                    && let Some(response) = resource
+                        .response(
+                            &request.url,
+                            &request.method,
+                            &request.request_headers.to_byte_strings(),
+                        )
+                        .await
+                {
+                    return response.map(Into::into).map_err(|error| error.to_string());
+                }
                 }
                 if let Some(request) = service_worker_request {
                     if existing_client_id.is_none() {

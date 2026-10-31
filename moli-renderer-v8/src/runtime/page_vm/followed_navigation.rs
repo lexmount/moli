@@ -111,6 +111,7 @@ async fn load_followed_location_navigation(
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
     stream_downloads: bool,
+    blob_resource: Option<&crate::network_host::CapturedBlobResource>,
     cancel: FetchCancelHandle,
 ) -> Result<LoadedFollowedLocationNavigation> {
     debug!(%url, "starting pre-commit location navigation fetch");
@@ -118,18 +119,31 @@ async fn load_followed_location_navigation(
         FollowedNavigationSource::Captured(initiator) => Some(initiator),
         _ => None,
     };
+    let local_response = match blob_resource {
+        Some(resource) => {
+            resource
+                .response(&url, &request_method, &request_headers)
+                .await
+        }
+        None => None,
+    };
     // A blob may read a file synchronously and data URLs can require
     // substantial decoding. The local task still shares the owner thread.
-    let (url, request_method, request_headers, local) = match url.scheme() {
-        "blob" | "data" => {
+    let (url, request_method, request_headers, local) = match local_response {
+        Some(response) => (url, request_method, request_headers, Some(response)),
+        None if matches!(url.scheme(), "blob" | "data") => {
             tokio::task::spawn_blocking(move || {
-                let response =
-                    crate::network_host::local_url_response_result(&url, &request_method, &request_headers);
+                let response = crate::network_host::local_url_response_result(
+                    &url,
+                    &request_method,
+                    &request_headers,
+                )
+                .map(|response| response.map_err(Into::into));
                 (url, request_method, request_headers, response)
             })
             .await?
         }
-        _ => {
+        None => {
             let response = about_blank_navigation_response(&url).map(Ok);
             (url, request_method, request_headers, response)
         }
@@ -794,6 +808,7 @@ impl PageVmFollowedNavigationRequest {
                 pending.request_headers,
                 pending.browser_navigation_kind,
                 stream_downloads,
+                pending.blob_resource.as_ref(),
                 cancel,
             )
             .await
@@ -2243,6 +2258,7 @@ mod tests {
                 Vec::new(),
                 BrowserNavigationRequestKind::Navigate,
                 false,
+                None,
                 FetchCancelHandle::new(),
             )
             .await;
@@ -2264,6 +2280,7 @@ mod tests {
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
             false,
+            None,
             FetchCancelHandle::new(),
         )
         .await
