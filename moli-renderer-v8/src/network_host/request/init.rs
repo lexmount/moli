@@ -63,6 +63,8 @@ impl RequestInputSnapshot {
             ));
         }
         if init.has_any_member() {
+            self.is_history_navigation = false;
+            self.is_reload_navigation = false;
             if self.mode == RequestMode::Navigate {
                 self.mode = RequestMode::SameOrigin;
             }

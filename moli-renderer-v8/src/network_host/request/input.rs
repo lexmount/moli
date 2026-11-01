@@ -174,6 +174,8 @@ impl<'s> RequestInfo<'s> {
 pub(crate) struct RequestInputSnapshot {
     pub url: RequestInputUrl,
     pub blob_url_entry: Option<CapturedBlobUrl>,
+    pub is_history_navigation: bool,
+    pub is_reload_navigation: bool,
     pub method: String,
     pub mode: RequestMode,
     pub cache: RequestCacheWebIdl,
@@ -196,6 +198,8 @@ impl RequestInputSnapshot {
         Self {
             url: RequestInputUrl::Converted(url),
             blob_url_entry: None,
+            is_history_navigation: false,
+            is_reload_navigation: false,
             method: "GET".to_owned(),
             mode: RequestMode::Cors,
             cache: RequestCacheWebIdl::default(),
@@ -348,6 +352,8 @@ fn request_input_snapshot_from_private_slots<'s>(
         referrer_policy,
         integrity,
         keepalive,
+        is_history_navigation: request_slot_bool(scope, object, REQUEST_IS_HISTORY_NAVIGATION_SLOT),
+        is_reload_navigation: request_slot_bool(scope, object, REQUEST_IS_RELOAD_NAVIGATION_SLOT),
         priority,
         duplex,
         // The constructor transfers the input stream. Fetch reads bytes only

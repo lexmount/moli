@@ -4,7 +4,7 @@ mod init;
 use self::init::{ConstructedRequest, construct_request};
 use super::input::request_headers_guard_for_mode;
 use super::*;
-use crate::network_host::fetch_surface::{set_request_slot_bool, set_request_slot_value};
+use crate::network_host::fetch_surface::set_request_slot_value;
 use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi_declare::WebApiObject;
@@ -139,8 +139,8 @@ pub(crate) fn request_constructor_callback<'s>(
         request.priority.unwrap_or_default().as_ref().to_owned(),
         signal,
         request.duplex,
-        false,
-        false,
+        request.is_history_navigation,
+        request.is_reload_navigation,
         body_value,
     )
     .initialize(scope, obj)
