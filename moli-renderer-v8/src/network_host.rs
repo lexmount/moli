@@ -74,12 +74,21 @@ pub(crate) use self::body_source::consume_response_body_into_sink;
 #[cfg(test)]
 pub(crate) use self::body_source::pending_network_body_source_buffered_len_for_test;
 pub(crate) use self::body_source::{
-    BodyChunkSink, PendingNetworkBodySourceState, ServiceWorkerNativeBody,
-    announce_pending_network_body_bytes, bind_pending_network_body_capture,
-    close_pending_network_body_stream, enqueue_pending_network_body_chunk,
-    error_pending_network_body_stream, error_pending_network_body_stream_with_reason,
-    new_network_body_source_id, pending_network_body_stream, release_pending_opaque_response_body,
-    retain_pending_network_body_state_in_retired_realm, take_service_worker_native_body,
+    BodyChunkSink,
+    PendingNetworkBodySourceState,
+    ServiceWorkerNativeBody,
+    announce_pending_network_body_bytes,
+    bind_pending_network_body_capture,
+    close_pending_network_body_stream,
+    enqueue_pending_network_body_chunk,
+    error_pending_network_body_stream,
+    error_pending_network_body_stream_with_reason,
+    new_network_body_source_id,
+    pending_network_body_stream,
+    abort_pending_network_body_stream,
+    retain_pending_network_body_state_in_retired_realm,
+    take_service_worker_native_body,
+    release_pending_opaque_response_body,
 };
 pub(in crate::network_host) use self::body_source::{
     NetworkBodyConsumption, NetworkBodyConsumptionKind,
