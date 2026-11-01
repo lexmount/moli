@@ -195,6 +195,7 @@ impl CdpConnection {
             status: response_status,
             headers: response_headers,
             request_cookie_report,
+            request_include_credentials: false,
             redirected: !navigation.redirect_chain.is_empty(),
             redirect_chain: navigation.redirect_chain.clone(),
             from_cache: false,

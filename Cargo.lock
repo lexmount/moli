@@ -5322,6 +5322,7 @@ version = "0.1.0"
 dependencies = [
  "moli-web-mime",
  "serde",
+ "serde_json",
  "strum 0.28.0",
  "url",
 ]

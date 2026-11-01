@@ -719,6 +719,7 @@ fn migrate_cache_tables(connection: &Connection, postcard_entries: bool) -> Resu
             let response: CacheResponseHeadV1 = postcard::from_bytes(row.get_ref(2)?.as_blob()?)?;
             let head = FetchResponseHead {
                 metadata: FetchResponseMetadata {
+                    request_include_credentials: true,
                     response_type: response.metadata.response_type,
                     url_list: response
                         .metadata

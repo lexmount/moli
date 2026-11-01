@@ -979,11 +979,7 @@ fn vary_matches(
     request: &StorageBucketCachedRequest,
     query_headers: &[(String, String)],
 ) -> bool {
-    if matches!(
-        head.metadata.response_type,
-        moli_fetch_types::FetchResponseType::Opaque
-            | moli_fetch_types::FetchResponseType::OpaqueRedirect,
-    ) {
+    if !head.exposes_header("vary") {
         return true;
     }
     head.headers
