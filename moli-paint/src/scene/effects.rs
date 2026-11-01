@@ -15,11 +15,37 @@ use anyrender::{
     filters::{EdgeMode, FilterEffect, color_transformation::ColorMatrix},
 };
 use moli_layout::PaintFilter;
-use peniko::kurbo::Rect;
+use peniko::kurbo::{Affine, Rect};
 
-fn filter_effect(filter: &PaintFilter) -> Option<FilterEffect> {
-    let effect = match *filter {
-        PaintFilter::Blur(radius) => FilterEffect::blur(finite_nonnegative(radius)),
+fn filter_effect(
+    filter: &PaintFilter,
+    bounds: Rect,
+    backdrop: Option<Affine>,
+) -> Option<FilterEffect> {
+    let sigma = |radius| {
+        let radius = finite_nonnegative(radius);
+        let Some(transform) = backdrop else {
+            return radius;
+        };
+        // Limit the transformed panel, independent of the screenshot crop.
+        // Vello projects blur onto each axis and uses one averaged kernel for shadows.
+        let region = transform.transform_rect_bbox(bounds).expand();
+        let limit = region.width().max(region.height()).min(128.);
+        let [a, b, c, d, _, _] = transform.as_coeffs();
+        let (x, y) = (a.hypot(c), b.hypot(d));
+        let scale = if matches!(filter, PaintFilter::DropShadow { .. }) {
+            (x + y) * 0.5
+        } else {
+            x.max(y)
+        };
+        if scale > 0. {
+            radius.min((limit / scale) as f32)
+        } else {
+            0.
+        }
+    };
+    let mut effect = match *filter {
+        PaintFilter::Blur(radius) => FilterEffect::blur(sigma(radius)),
         PaintFilter::Offset(offset) => FilterEffect::Offset(peniko::kurbo::Vec2::new(
             f64::from(finite_or_zero(offset.x)),
             f64::from(finite_or_zero(offset.y)),
@@ -31,22 +57,21 @@ fn filter_effect(filter: &PaintFilter) -> Option<FilterEffect> {
         } => FilterEffect::drop_shadow(
             finite_or_zero(offset.x),
             finite_or_zero(offset.y),
-            finite_nonnegative(blur_radius),
+            sigma(blur_radius),
             super::to_backend_color(color),
         ),
         _ => FilterEffect::ColorMatrix(color_matrix(filter)?),
     };
+    if backdrop.is_some()
+        && let FilterEffect::GaussianBlur(blur) = &mut effect
+    {
+        blur.edge_mode = EdgeMode::Mirror;
+    }
     Some(effect)
 }
 
-fn filter_graph(filters: &[PaintFilter], bounds: Rect, blur_edge: EdgeMode) -> Option<Filter> {
-    let convert = |filter| {
-        let mut effect = filter_effect(filter)?;
-        if let FilterEffect::GaussianBlur(blur) = &mut effect {
-            blur.edge_mode = blur_edge;
-        }
-        Some(effect)
-    };
+fn filter_graph(filters: &[PaintFilter], bounds: Rect, backdrop: Option<Affine>) -> Option<Filter> {
+    let convert = |filter| filter_effect(filter, bounds, backdrop);
     Some(match filters {
         [filter] => Filter::single(convert(filter)?, bounds),
         _ => Filter::linear_list(
@@ -60,8 +85,9 @@ pub(crate) fn backdrop_filter(
     filters: &[PaintFilter],
     ancestor_layers: usize,
     bounds: Rect,
+    transform: Affine,
 ) -> Option<Filter> {
-    let mut graph = filter_graph(filters, bounds, EdgeMode::Mirror)?;
+    let mut graph = filter_graph(filters, bounds, Some(transform))?;
     graph.backdrop_ancestors = ancestor_layers;
     anyrender_vello_cpu::supports_backdrop_filter(&graph).then_some(graph)
 }
@@ -74,7 +100,7 @@ pub(crate) fn backend_filter(filters: &[PaintFilter], bounds: Rect) -> Option<Fi
     {
         return None;
     }
-    let graph = filter_graph(filters, bounds, EdgeMode::None)?;
+    let graph = filter_graph(filters, bounds, None)?;
     anyrender_vello_cpu::supports_filter(&graph).then_some(graph)
 }
 

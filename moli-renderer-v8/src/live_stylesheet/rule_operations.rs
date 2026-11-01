@@ -354,7 +354,7 @@ pub(super) fn with_native_parser_context<R>(
         ParsingMode::DEFAULT,
         quirks_mode,
         Cow::Borrowed(namespaces),
-        None,
+        moli_css_parse::filter_parse_reporter(),
         None,
         AttrTaint::default(),
     );

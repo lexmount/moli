@@ -174,3 +174,151 @@ document.body.innerHTML = '<section><i></i><i></i></section>';
     .await
     .expect("backdrop crop");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn backdrop_filter_respects_visibility_overflow_and_the_panels_own_layers() {
+    use moli_layout::{PaintFilter, PaintFragment};
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/backdrop-roots")?,
+            );
+            page.vm_mut().set_layout_policy(policy);
+            page.vm_mut().eval(
+                r#"
+document.head.innerHTML = `<style>
+html, body { margin: 0; background: red }
+div, b { position: absolute }
+#box { left: 10px; top: 10px; width: 40px; height: 40px }
+#glass { left: 0; top: 0; width: 100px; height: 40px; backdrop-filter: invert(1) }
+b { visibility: visible; width: 4px; height: 4px; background: blue }
+</style>`;
+document.body.innerHTML = '<div id=box><div id=glass><b></b></div></div>';
+"#,
+            )?;
+            let capture = |page: &mut PageVm| {
+                page.vm_mut()
+                    .screenshot_layout_snapshot(PaintViewport::new(120, 60, 1.))
+                    .map(|snapshot| snapshot.expect("backdrop fixture"))
+            };
+            let red = [255, 0, 0, 255];
+            let cyan = [0, 255, 255, 255];
+            for (parent, panel, count, inside, outside) in [
+                ("", "", 1, cyan, cyan),
+                // The visible child keeps the hidden stacking context in the paint plan.
+                ("", "visibility:hidden", 0, red, red),
+                ("overflow:hidden", "", 1, cyan, red),
+                ("clip-path:inset(0)", "", 1, red, red),
+                ("backdrop-filter:brightness(1)", "", 2, red, red),
+                // The panel's own foreground filter also inverts its sampled backdrop.
+                ("", "filter:invert(1);opacity:.5", 1, red, red),
+                ("", "backdrop-filter:none", 0, red, red),
+            ] {
+                page.vm_mut().eval(&format!(
+                    "box.style.cssText='{parent}';glass.style.cssText='{panel}'"
+                ))?;
+                let snapshot = capture(&mut page)?;
+                let readers = snapshot
+                    .fragments
+                    .iter()
+                    .filter(|f| matches!(f, PaintFragment::Backdrop { .. }))
+                    .count();
+                assert_eq!(readers, count, "{policy:?} {parent} {panel}");
+                let image = moli_paint::raster_snapshot(&snapshot)?;
+                for (x, expected) in [(30, inside), (80, outside)] {
+                    let i = (30 * image.width as usize + x) * 4;
+                    assert_eq!(
+                        image.rgba[i..i + 4],
+                        expected,
+                        "{policy:?} {parent} {panel} x={x}"
+                    );
+                }
+                if panel == "visibility:hidden" {
+                    let i = (12 * image.width as usize + 12) * 4;
+                    assert_eq!(image.rgba[i..i + 4], [0, 0, 255, 255]);
+                }
+            }
+
+            page.vm_mut().eval(
+                "glass.style.cssText='opacity:.5;filter:invert(1);\
+                 backdrop-filter:blur(3px) drop-shadow(1px 1px red) saturate(2)'",
+            )?;
+            let snapshot = capture(&mut page)?;
+            let filters = snapshot
+                .fragments
+                .iter()
+                .find_map(|f| match f {
+                    PaintFragment::Backdrop { filters, .. } => Some(filters.as_ref()),
+                    _ => None,
+                })
+                .expect("one backdrop chain");
+            assert!(matches!(
+                filters,
+                [
+                    PaintFilter::Blur(3.),
+                    PaintFilter::DropShadow { .. },
+                    PaintFilter::Saturate(2.)
+                ]
+            ));
+            moli_paint::raster_snapshot(&snapshot)?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("backdrop roots and visibility");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn screenshot_skips_over_budget_backdrops_only_for_the_affected_frame() {
+    use crate::runtime::{RendererCaptureScreenshotReply, RendererCaptureScreenshotRequest};
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/backdrop-budget")?,
+        );
+        page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 1024,
+            inner_height: 1024,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))?;
+        page.vm_mut().eval(
+            r#"
+document.head.innerHTML = `<style>
+body { margin: 0; background: red }
+i, b { position: absolute; inset: 0 }
+i { backdrop-filter: invert(1) }
+b { width: 20px; height: 20px; background: lime }
+</style>`;
+document.body.innerHTML = '<i></i>'.repeat(65) + '<b></b>';
+"#,
+        )?;
+        // 65 full-frame RGBA surfaces exceed the 256 MiB budget. The red
+        // canvas and foreground remain available, and the next frame can fit.
+        for (script, expected) in [
+            ("", [255, 0, 0, 255]),
+            (
+                "document.querySelectorAll('i+i').forEach(e=>e.remove())",
+                [0, 255, 255, 255],
+            ),
+        ] {
+            page.vm_mut().eval(script)?;
+            let RendererCaptureScreenshotReply::Captured(frame) =
+                page.capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())?
+            else {
+                panic!("expected screenshot")
+            };
+            let image = moli_image::decode_png(&frame.bytes)?;
+            assert_eq!(image.rgba[..4], [0, 255, 0, 255]);
+            assert_eq!(image.rgba[400..404], expected);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("bounded backdrop screenshot");
+}

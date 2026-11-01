@@ -5223,6 +5223,7 @@ dependencies = [
  "stylo",
  "stylo_static_prefs",
  "stylo_traits",
+ "tracing",
  "unicode-case-mapping",
  "url",
 ]
