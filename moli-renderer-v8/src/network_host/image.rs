@@ -131,6 +131,8 @@ pub(crate) fn start_scanned_image_preload(
     let loader = resource_loader.request_client().clone();
     let decode_runner = task_runner.clone();
     let cancel_handle = load.cancel_handle();
+    let network_credentials_mode =
+        loader.network_credentials_mode(RequestMode::NoCors, RequestCredentialsMode::Include);
     task_runner.spawn(async move {
         let result = match super::async_fetch::fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
             &loader, request, Some(cancel_handle), Vec::new(), None, None)
@@ -160,7 +162,7 @@ pub(crate) fn start_scanned_image_preload(
                     &response.head(),
                     &snapshot,
                     RequestMode::NoCors,
-                    RequestCredentialsMode::Include,
+                    network_credentials_mode,
                     policy_context,
                     loader.web_security_disabled(),
                 )
@@ -306,6 +308,7 @@ pub(crate) fn start_image_element_resource_fetch(
         &request_origin,
         &request_url,
         "GET",
+        request_mode,
         credentials_mode,
     );
     let request_headers = merge_subresource_request_headers(host.extra_http_headers(), &[]);
