@@ -61,8 +61,17 @@ each participating layer to that point and filters the sampled rectangle.
 The rounded border clips only the sampled result. The panel and its children
 then paint normally. Cropped captures include earlier panels needed as inputs,
 and viewport damage uses a full frame for scenes with backdrop reads.
-URL filters and spatial operations under unsupported transforms emit layout
-diagnostics. Filter storage is checked against the raster budget before replay.
+The backdrop blur standard deviation is capped at the smaller of 128 device
+pixels and the longest side of the transformed sampling rectangle. A viewport
+crop leaves this limit unchanged. Unsupported spatial transforms emit layout
+diagnostics. With warnings enabled, URL filters rejected by the CSS parser
+are reported at parse time.
+
+Moli checks Vello's filter storage for the whole frame before replay. The raster API
+returns a budget error when it cannot fit the frame. Screenshots and screencasts
+retry once without backdrop reads, retaining ordinary filters and foreground
+content. A successful retry logs `backdrop-filter-budget-exceeded`. The next
+frame starts with all its backdrop filters enabled.
 
 The AnyRender CPU adapter exposes a cached glyph measurer backed by Glifo's
 prepared-glyph ink query. Native PDF culling and filter image allocation consume

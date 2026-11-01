@@ -53,7 +53,7 @@ pub fn parse_stylesheet_without_import_loader(
         Arc::new(lock.wrap(media)),
         lock.clone(),
         None,
-        None,
+        crate::filter_parse_reporter(),
         quirks_mode,
         AllowImportRules::No,
     )

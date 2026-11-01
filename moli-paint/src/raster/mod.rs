@@ -822,10 +822,12 @@ pub(crate) fn paint_fragment_stream(
                     .take(*ancestor_layers)
                     .map(|scope| scope.folded_clips)
                     .sum();
+                let transform = device_transform(*transform, scale);
                 let graph = crate::scene::backdrop_filter(
                     filters,
                     ancestor_layers.saturating_sub(folded),
                     crate::geometry::to_backend_rect_allow_empty(clip.bounds()).unwrap_or_default(),
+                    transform,
                 )
                 .ok_or(PaintError::UnsupportedBackdropFilter)?;
                 // Only the sampled image is clipped to the rounded border.
@@ -833,7 +835,7 @@ pub(crate) fn paint_fragment_stream(
                     peniko::Fill::NonZero,
                     peniko::BlendMode::default(),
                     1.0,
-                    device_transform(*transform, scale),
+                    transform,
                     &to_backend_shape(clip),
                     None,
                     Some(Arc::new(graph)),

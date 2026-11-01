@@ -567,7 +567,7 @@ impl PreparedImageCapture {
         optimize_for_speed: bool,
     ) -> anyhow::Result<RendererCapturedScreenshot> {
         let Self {
-            snapshot,
+            mut snapshot,
             deficiency,
             reason,
             total_started,
@@ -592,7 +592,31 @@ impl PreparedImageCapture {
                 vision::BLURRED_VISION_SIGMA_CSS_PX * raster_scale,
             )?;
         }
-        let mut raster = cache.raster_snapshot(&snapshot)?;
+        let mut raster = match cache.raster_snapshot(&snapshot) {
+            Err(error @ moli_paint::PaintError::TransientRasterBudgetExceeded { .. }) => {
+                // Vello accounts for shared filter surfaces across the whole
+                // frame. Retry this owned capture once without backdrop reads.
+                // Keep all foreground content, clips and ordinary filters.
+                let before = snapshot.fragments.len();
+                snapshot.fragments.retain(|fragment| {
+                    !matches!(fragment, moli_layout::PaintFragment::Backdrop { .. })
+                });
+                let skipped = before - snapshot.fragments.len();
+                if skipped == 0 {
+                    return Err(error.into());
+                }
+                let image = cache.raster_snapshot(&snapshot)?;
+                tracing::warn!(
+                    target: "moli_paint",
+                    code = "backdrop-filter-budget-exceeded",
+                    skipped,
+                    %error,
+                    "Captured frame without backdrop filters"
+                );
+                image
+            }
+            result => result?,
+        };
         vision::apply(&mut raster, deficiency, raster_scale)?;
         if let Some(crop) = snapshot.raster_crop {
             crop_capture(&mut raster, crop)?;

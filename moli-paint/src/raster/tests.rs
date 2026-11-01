@@ -2294,3 +2294,271 @@ fn replacing_a_backdrop_input_repaints_the_filtered_bgra_viewport() {
     raster_snapshot_rows_into(&second, &mut actual, format, rows).unwrap();
     assert_eq!(actual, expected);
 }
+
+fn backdrop(rect: PaintRect, filters: Vec<PaintFilter>) -> PaintFragment {
+    PaintFragment::Backdrop {
+        clip: PaintShape::Rect(rect),
+        transform: PaintTransform2D::IDENTITY,
+        filters: filters.into_boxed_slice(),
+        ancestor_layers: 0,
+    }
+}
+
+fn effect_layer(opacity: f32, blend_mode: PaintBlendMode) -> PaintFragment {
+    PaintFragment::PushLayer {
+        opacity,
+        blend_mode,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 40.0, 40.0)),
+        transform: PaintTransform2D::IDENTITY,
+        filters: Box::default(),
+    }
+}
+
+fn assert_near(actual: [u8; 4], expected: [u8; 4], tolerance: u8) {
+    assert!(
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(a, e)| a.abs_diff(e) <= tolerance),
+        "expected {expected:?} +/- {tolerance}, got {actual:?}"
+    );
+}
+
+#[test]
+fn backdrop_inside_ancestor_opacity_applies_the_opacity_once() {
+    // The ancestor supplies opaque blue. Only the group composite applies opacity.
+    let rect = PaintRect::new(0.0, 0.0, 40.0, 40.0);
+    let mut snapshot = snapshot(40, 40, 1.0);
+    snapshot.push_fragment(effect_layer(0.5, PaintBlendMode::Normal));
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        rect,
+        PaintColor::new(0.0, 0.0, 1.0, 1.0),
+    ));
+    snapshot.push_fragment(backdrop(rect, vec![PaintFilter::Brightness(1.0)]));
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let image = raster_snapshot(&snapshot).expect("backdrop should rasterize");
+    assert_near(pixel(&image, 20, 20), [128, 128, 255, 255], 2);
+}
+
+#[test]
+fn backdrop_inside_ancestor_blend_applies_the_blend_once() {
+    let rect = PaintRect::new(0.0, 0.0, 40.0, 40.0);
+    let grey = PaintColor::new(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0);
+    let mut snapshot = snapshot(40, 40, 1.0);
+    snapshot.push_fragment(PaintFragment::solid_rect(rect, grey));
+    snapshot.push_fragment(effect_layer(1.0, PaintBlendMode::Multiply));
+    snapshot.push_fragment(PaintFragment::solid_rect(rect, grey));
+    snapshot.push_fragment(backdrop(rect, vec![PaintFilter::Brightness(1.0)]));
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let image = raster_snapshot(&snapshot).expect("backdrop should rasterize");
+    // grey multiply grey = 64; a second multiply would give 32.
+    assert_near(pixel(&image, 20, 20), [64, 64, 64, 255], 2);
+}
+
+fn rounded_backdrop(rect: PaintRect, radius: f32, filters: Vec<PaintFilter>) -> PaintFragment {
+    PaintFragment::Backdrop {
+        clip: PaintShape::RoundedRect {
+            rect,
+            radii: PaintCornerRadii::all(PaintCornerRadius::new(radius, radius)),
+        },
+        transform: PaintTransform2D::IDENTITY,
+        filters: filters.into_boxed_slice(),
+        ancestor_layers: 0,
+    }
+}
+
+/// White canvas with 2px black stripes at even 2px columns: x % 4 in {0, 1}.
+fn striped(width: u32, height: u32) -> PaintSnapshot {
+    let mut snapshot = snapshot(width, height, 1.0);
+    for x in (0..width).step_by(4) {
+        snapshot.push_fragment(PaintFragment::solid_rect(
+            PaintRect::new(x as f32, 0.0, 2.0, height as f32),
+            PaintColor::BLACK,
+        ));
+    }
+    snapshot
+}
+
+fn stripe_value(x: u32) -> [u8; 4] {
+    if x % 4 < 2 {
+        [0, 0, 0, 255]
+    } else {
+        [255, 255, 255, 255]
+    }
+}
+
+#[test]
+fn backdrop_blur_stays_inside_the_rounded_border_box_with_mirrored_edges() {
+    let mut snapshot = striped(60, 60);
+    snapshot.push_fragment(rounded_backdrop(
+        PaintRect::new(10.0, 10.0, 40.0, 40.0),
+        10.0,
+        vec![PaintFilter::Blur(4.0)],
+    ));
+    let image = raster_snapshot(&snapshot).expect("backdrop blur should rasterize");
+
+    // Inside: stripes average to mid grey.
+    for (x, y) in [(29, 30), (30, 30), (31, 30), (32, 30)] {
+        assert_near(pixel(&image, x, y), [128, 128, 128, 255], 24);
+    }
+    // Outside the border box: untouched.
+    for (x, y) in [
+        (5, 30),
+        (6, 30),
+        (55, 30),
+        (30, 5),
+        (31, 55),
+        (30, 9),
+        (50, 30),
+    ] {
+        assert_eq!(pixel(&image, x, y), stripe_value(x), "({x}, {y})");
+    }
+    // Inside the bounding box but outside the 10px corner radius: untouched.
+    for (x, y) in [(10, 10), (11, 11), (49, 10), (48, 48), (10, 49)] {
+        assert_eq!(pixel(&image, x, y), stripe_value(x), "corner ({x}, {y})");
+    }
+    // Edge rows/columns sample mirrored backdrop, not transparent black:
+    // they stay mid grey over both black and white stripes.
+    for (x, y) in [
+        (30, 10),
+        (31, 10),
+        (32, 10),
+        (33, 10),
+        (10, 30),
+        (49, 30),
+        (30, 49),
+    ] {
+        assert_near(pixel(&image, x, y), [128, 128, 128, 255], 40);
+    }
+}
+
+#[test]
+fn backdrop_root_skips_the_elements_own_layers() {
+    // Read through the panel's opacity layer, then fade the inverted blue once.
+    let rect = PaintRect::new(0.0, 0.0, 40.0, 40.0);
+    let mut snapshot = snapshot(40, 40, 1.0);
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        rect,
+        PaintColor::new(0.0, 0.0, 1.0, 1.0),
+    ));
+    snapshot.push_fragment(effect_layer(0.5, PaintBlendMode::Normal));
+    snapshot.push_fragment(PaintFragment::Backdrop {
+        clip: PaintShape::Rect(rect),
+        transform: PaintTransform2D::IDENTITY,
+        filters: Box::new([PaintFilter::Invert(1.0)]),
+        ancestor_layers: 1,
+    });
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let image = raster_snapshot(&snapshot).expect("backdrop should rasterize");
+    assert_near(pixel(&image, 20, 20), [128, 128, 128, 255], 2);
+}
+
+#[test]
+fn backdrop_inside_a_color_filter_layer_reads_only_that_layer() {
+    let mut snapshot = snapshot(40, 40, 1.0);
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(0.0, 0.0, 40.0, 40.0),
+        PaintColor::new(1.0, 0.0, 0.0, 1.0),
+    ));
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 40.0, 40.0)),
+        transform: PaintTransform2D::IDENTITY,
+        filters: Box::new([PaintFilter::Grayscale(1.0)]),
+    });
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(0.0, 0.0, 20.0, 40.0),
+        PaintColor::new(0.0, 0.0, 1.0, 1.0),
+    ));
+    snapshot.push_fragment(backdrop(
+        PaintRect::new(0.0, 0.0, 40.0, 40.0),
+        vec![PaintFilter::Invert(1.0)],
+    ));
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let image = raster_snapshot(&snapshot).expect("backdrop should rasterize");
+    // The red canvas fill is outside the Backdrop Root and stays visible.
+    assert_eq!(pixel(&image, 30, 20), [255, 0, 0, 255]);
+    // Blue inverted to yellow, then the root's grayscale applies once.
+    let [r, g, b, a] = pixel(&image, 10, 20);
+    assert!(
+        r == g && g == b && r > 200 && a == 255,
+        "{:?}",
+        [r, g, b, a]
+    );
+}
+
+#[test]
+fn non_finite_backdrop_blur_is_ignored() {
+    for radius in [f32::NAN, f32::INFINITY, -4.0] {
+        let mut snapshot = striped(20, 20);
+        snapshot.push_fragment(backdrop(
+            PaintRect::new(0.0, 0.0, 20.0, 20.0),
+            vec![PaintFilter::Blur(radius)],
+        ));
+        let image = raster_snapshot(&snapshot).expect("invalid blur should rasterize");
+        for x in 0..20 {
+            assert_eq!(pixel(&image, x, 10), stripe_value(x), "radius {radius}");
+        }
+    }
+}
+
+#[test]
+fn backdrop_blur_is_bounded_in_device_pixels_and_by_the_sampling_region() {
+    for (width, dpr, limit) in [(320, 1.0, 128.0), (160, 2.0, 64.0), (40, 1.5, 40.0)] {
+        let render = |radius| {
+            let mut scene = snapshot(width, 32, dpr);
+            scene.push_fragment(PaintFragment::solid_rect(
+                PaintRect::new(0.0, 0.0, width as f32 * 0.5, 32.0),
+                PaintColor::BLACK,
+            ));
+            scene.push_fragment(backdrop(
+                PaintRect::new(0.0, 0.0, width as f32, 32.0),
+                vec![PaintFilter::Blur(radius)],
+            ));
+            raster_snapshot(&scene).unwrap()
+        };
+        assert!(
+            render(1.0e9).rgba == render(limit).rgba,
+            "{width} at {dpr}x"
+        );
+    }
+}
+
+#[test]
+fn backdrop_blur_and_shadow_respect_their_device_scales() {
+    use anyrender::filters::FilterEffect;
+
+    let graph = crate::scene::backdrop_filter(
+        &[
+            PaintFilter::Blur(1e9),
+            PaintFilter::DropShadow {
+                offset: PaintPoint::new(0., 0.),
+                blur_radius: 1e9,
+                color: PaintColor::BLACK,
+            },
+        ],
+        0,
+        Rect::new(0., 0., 100., 100.),
+        Affine::scale_non_uniform(1., 3.),
+    )
+    .unwrap();
+    let FilterEffect::GaussianBlur(blur) = &graph.nodes()[0].effect else {
+        unreachable!()
+    };
+    let FilterEffect::DropShadow(shadow) = &graph.nodes()[1].effect else {
+        unreachable!()
+    };
+    // A uniform CSS blur must fit both axes. Shadows use the mean scale.
+    assert_eq!(
+        (blur.std_deviation_x, blur.std_deviation_y),
+        (128. / 3., 128. / 3.)
+    );
+    assert_eq!((shadow.std_deviation_x, shadow.std_deviation_y), (64., 64.));
+}
