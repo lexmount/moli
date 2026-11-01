@@ -521,6 +521,7 @@ impl ScriptVm {
             request_body: request_body.clone(),
             resource_type: pending.info.resource_type,
             request_cookie_report: response.request_cookie_report.clone(),
+            request_include_credentials: response.request_include_credentials,
             network_request_headers: response
                 .network_request_headers()
                 .map(|headers| headers.to_vec()),
@@ -647,12 +648,24 @@ impl ScriptVm {
             .captured_request()
             .filter(|_| window_fetch)
             .map_or_else(Vec::new, |request| request.redirect_chain().to_vec());
+        let request = super::request_for_pending_subresource(
+            &pending,
+            &pending.info.url,
+            &pending.info.method,
+            pending.info.request_headers.clone(),
+            pending.info.request_body_bytes.clone(),
+        )
+        .with_credentials_mode(pending.policy_context.network_credentials_mode(
+            pending.request_mode,
+            pending.credentials_mode,
+        ));
         let head = moli_fetch::ResponseHead {
             status_text: None,
             final_url: pending.info.url.clone(),
             status: response_code,
             headers: response_headers,
             request_cookie_report: pending.info.request_cookie_report.clone(),
+            request_include_credentials: request.allows_credentials_for_url(&request.url),
             cookie_set_reports: Vec::new(),
             redirected: !redirect_chain.is_empty(),
             redirect_chain,
@@ -903,6 +916,7 @@ impl ScriptVm {
                     status: response_code,
                     headers: response_headers,
                     request_cookie_report: pending.response.request_cookie_report,
+                    request_include_credentials: pending.response.request_include_credentials,
                     cookie_set_reports,
                     redirected: false,
                     redirect_chain: Vec::new(),
