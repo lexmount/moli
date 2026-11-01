@@ -669,6 +669,7 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
         base_url,
         Some("DedicatedWorkerGlobalScope"),
     )?;
+    let body_source_is_null = input.body_source_is_null;
     let body_stream = input.body_stream.clone();
     let (resolved_url, request) = input.into_request(scope);
     let cache = request.cache_label().to_owned();
@@ -693,6 +694,7 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
             keepalive: request.keepalive,
             use_cors_preflight: false,
             link_preload: false,
+            body_source_is_null,
             mixed_content_policy: Default::default(),
             is_history_navigation: false,
         },
@@ -968,6 +970,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
         let request = Request::new_browser(&method, resolved_url, None, headers, request_origin)
             .with_body(body)
             .with_mixed_content_policy(request_metadata.mixed_content_policy)
+            .with_body_source_is_null(request_metadata.body_source_is_null)
             .with_initiator_url(&document_url)
             .with_request_mode(request_mode)
             .with_credentials_mode(credentials_mode)

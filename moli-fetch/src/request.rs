@@ -84,6 +84,8 @@ pub struct Request {
     pub method: String,
     /// Includes the serializer's upload source and optional text projection.
     pub body: Option<crate::RequestBody>,
+    body_source_is_null: bool,
+    pub(crate) new_connection_fetch: bool,
     /// Wire bytes, with the source encoding resolved before header merging.
     pub request_headers: crate::RequestHeaders,
     redirect_headers: Option<crate::RequestHeaders>,
@@ -684,6 +686,8 @@ impl Request {
             url,
             method: "GET".to_owned(),
             body: None,
+            body_source_is_null: false,
+            new_connection_fetch: false,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -734,6 +738,8 @@ impl Request {
             url,
             method: "GET".to_owned(),
             body: None,
+            body_source_is_null: false,
+            new_connection_fetch: false,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -817,6 +823,8 @@ impl Request {
             url,
             method: method.to_owned(),
             body: body.map(Into::into),
+            body_source_is_null: false,
+            new_connection_fetch: false,
             request_headers: request_headers.into(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -1257,6 +1265,22 @@ impl Request {
         self
     }
 
+    /// Preserve Fetch's distinction between an immutable body source and an
+    /// author ReadableStream. Buffering stream bytes does not make its source
+    /// replayable for a 421 retry.
+    pub fn with_body_source_is_null(mut self, is_null: bool) -> Self {
+        self.body_source_is_null = is_null;
+        self
+    }
+
+    pub fn body_source_is_null(&self) -> bool {
+        self.body_source_is_null
+    }
+
+    pub(crate) fn can_retry_misdirected_request(&self) -> bool {
+        !self.new_connection_fetch && !self.body_source_is_null
+    }
+
     /// Sets the browser's redirect policy and its default transport handling.
     /// `Follow` enables runtime following, including after `with_single_hop()`.
     /// Caller-owned redirect loops must apply [`Self::with_single_hop`] last.
@@ -1458,12 +1482,14 @@ impl Request {
                     .push(("Content-Length".to_owned(), length.to_string().into_bytes()));
             }
         }
+        self.new_connection_fetch = false;
         if let Some(headers) = self.redirect_headers.take() {
             self.request_headers = headers;
         }
         if rewrites_method {
             self.method = "GET".to_owned();
             self.set_body(None, None);
+            self.body_source_is_null = false;
             self.request_headers
                 .retain(|(name, _)| !is_request_body_header_name(name));
         }
