@@ -111,6 +111,8 @@ pub use request::{
     SubresourceRequestMetadata,
 };
 pub use request_body::{RequestBody, UploadSource};
+mod mixed_content;
+pub use mixed_content::RequestMixedContentPolicy;
 pub use request_policy::{is_bad_port, should_request_be_blocked_due_to_bad_port};
 pub use response::{
     DispatchedRequest, InternalRedirectKind, MaterializedResponseBody, NegotiatedHttpVersion,
