@@ -9,6 +9,7 @@
 
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
+mod backdrop;
 mod filters;
 mod shadows;
 #[cfg(test)]
@@ -18,13 +19,14 @@ mod tests;
 use crate::geometry::to_backend_rect;
 use crate::geometry::{device_transform, to_backend_shape};
 use crate::scene::{paint_fragment, sanitize_unit, to_backend_blend_mode, to_backend_color};
-use crate::validation::validate_fragment_stream;
+use crate::validation::{PaintStreamMetrics, validate_fragment_stream};
 use crate::{PaintError, RasterImage};
 use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
+use backdrop::{BackdropCache, StreamMode};
 use filters::{apply_software_color_filter, is_software_color_filter};
-use moli_layout::{PaintCaptureSurface, PaintColor, PaintFragment, PaintSnapshot};
+use moli_layout::{PaintCaptureSurface, PaintColor, PaintDiagnostic, PaintFragment, PaintSnapshot};
 use peniko::kurbo::{Affine, Rect};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
@@ -53,16 +55,51 @@ pub enum RasterPixelFormat {
     Bgra8,
 }
 
+/// Raster pixels plus diagnostics for effects the raster backend degraded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RasterOutput {
+    pub image: RasterImage,
+    /// Backend-side fallbacks, in addition to `PaintSnapshot::diagnostics`.
+    pub diagnostics: Vec<PaintDiagnostic>,
+}
+
+/// Read-only inputs shared by the final pass and backdrop captures.
+struct RasterContext<'a> {
+    snapshot: &'a PaintSnapshot,
+    scale: f64,
+    dimensions: RasterBufferLayout,
+}
+
 /// Rasterizes an owned snapshot to row-major, straight-alpha RGBA8 pixels with Vello CPU.
 pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
-    let dimensions = validated_snapshot_layout(snapshot)?;
+    raster_snapshot_with_diagnostics(snapshot).map(|output| output.image)
+}
+
+/// Like [`raster_snapshot`], also returning raster-backend diagnostics such as
+/// `backdrop-filter-budget-exceeded`.
+pub fn raster_snapshot_with_diagnostics(
+    snapshot: &PaintSnapshot,
+) -> Result<RasterOutput, PaintError> {
+    raster_with_budget(snapshot, MAX_TRANSIENT_RASTER_BYTES)
+}
+
+fn raster_with_budget(
+    snapshot: &PaintSnapshot,
+    max_bytes: usize,
+) -> Result<RasterOutput, PaintError> {
+    let dimensions = validate_dimensions(snapshot.surface)?;
+    let stream = validate_fragment_stream(snapshot)?;
+    validate_resource_budget_within(dimensions, stream, max_bytes)?;
     let mut rgba = vec![0; dimensions.byte_len];
-    render_snapshot(snapshot, dimensions, &mut rgba);
+    let diagnostics = render_snapshot(snapshot, dimensions, &mut rgba, max_bytes);
     unpremultiply::<false>(&mut rgba);
-    Ok(RasterImage {
-        width: dimensions.width,
-        height: dimensions.height,
-        rgba,
+    Ok(RasterOutput {
+        image: RasterImage {
+            width: dimensions.width,
+            height: dimensions.height,
+            rgba,
+        },
+        diagnostics,
     })
 }
 
@@ -77,7 +114,7 @@ pub fn raster_buffer_layout(
         css_height,
         device_scale,
     ))?;
-    validate_resource_budget(dimensions, 0)?;
+    validate_resource_budget(dimensions, PaintStreamMetrics::default())?;
     Ok(dimensions)
 }
 
@@ -95,7 +132,7 @@ pub fn raster_snapshot_into(
             actual: pixels.len(),
         });
     }
-    render_snapshot(snapshot, dimensions, pixels);
+    let _ = render_snapshot(snapshot, dimensions, pixels, MAX_TRANSIENT_RASTER_BYTES);
     convert_raster_output(pixels, format);
     Ok(dimensions)
 }
@@ -119,6 +156,10 @@ pub fn raster_damage_rows(
         || previous.fonts != current.fonts
         || previous.svg_images != current.svg_images
         || previous.images.len() != current.images.len()
+        || current
+            .fragments
+            .iter()
+            .any(|fragment| matches!(fragment, PaintFragment::BackdropFilter { .. }))
     {
         return full;
     }
@@ -212,11 +253,11 @@ pub fn raster_snapshot_rows_into(
                 PaintFragment::PushLayer {
                     filter: Some(_),
                     ..
-                }
+                } | PaintFragment::BackdropFilter { .. }
             )
         })
     {
-        render_snapshot(snapshot, layout, pixels);
+        let _ = render_snapshot(snapshot, layout, pixels, MAX_TRANSIENT_RASTER_BYTES);
         convert_raster_output(pixels, format);
         return Ok(layout);
     }
@@ -268,9 +309,38 @@ fn validated_snapshot_layout(snapshot: &PaintSnapshot) -> Result<RasterBufferLay
     Ok(dimensions)
 }
 
-/// Paints premultiplied RGBA into the supplied pixel buffer.
-fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pixels: &mut [u8]) {
+/// Paints premultiplied RGBA into the supplied pixel buffer and returns any
+/// backend fallbacks encountered while resolving backdrops.
+fn render_snapshot(
+    snapshot: &PaintSnapshot,
+    dimensions: RasterBufferLayout,
+    pixels: &mut [u8],
+    max_bytes: usize,
+) -> Vec<PaintDiagnostic> {
     let scale = f64::from(snapshot.surface.device_scale);
+    let stream = validate_fragment_stream(snapshot)
+        .expect("raster snapshots are validated before they reach the renderer");
+    let ctx = RasterContext {
+        snapshot,
+        scale,
+        dimensions,
+    };
+    let mut diagnostics = Vec::new();
+    let mut backdrops = if stream.backdrop_count == 0 {
+        BackdropCache::default()
+    } else {
+        BackdropCache::plan(
+            &ctx,
+            backdrop_allowance(dimensions, stream, max_bytes),
+            &mut diagnostics,
+        )
+    };
+    let output = Rect::new(
+        0.0,
+        0.0,
+        f64::from(dimensions.width),
+        f64::from(dimensions.height),
+    );
 
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
@@ -283,17 +353,22 @@ fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pix
                 &snapshot.fragments,
                 scale,
                 dimensions,
-                Rect::new(
-                    0.0,
-                    0.0,
-                    f64::from(dimensions.width),
-                    f64::from(dimensions.height),
-                ),
+                output,
                 &mut shadow_image_bytes,
+                0,
+                &mut backdrops,
+                StreamMode::Final,
             );
         },
         pixels,
     );
+    drop(backdrops);
+    diagnostics
+}
+
+/// Straight-alpha readback used by backdrop captures and tests.
+fn unpremultiply_rgba(rgba: &mut [u8]) {
+    unpremultiply::<false>(rgba);
 }
 
 // Vello's Pixmap stores premultiplied channels; RasterImage and our software
@@ -316,20 +391,54 @@ fn unpremultiply<const BGRA: bool>(rgba: &mut [u8]) {
 
 fn validate_resource_budget(
     dimensions: RasterBufferLayout,
-    max_filter_depth: usize,
+    stream: PaintStreamMetrics,
 ) -> Result<(), PaintError> {
+    validate_resource_budget_within(dimensions, stream, MAX_TRANSIENT_RASTER_BYTES)
+}
+
+/// Surfaces owned by the output and nested filters, excluding backdrops.
+fn base_surface_bytes(dimensions: RasterBufferLayout, stream: PaintStreamMetrics) -> usize {
     // Backend filters may crop allocations to content bounds, whereas the
     // software color-filter fallback uses a complete surface. Charging every
     // nested filter as a complete surface is conservative and backend-neutral.
-    let surface_count = max_filter_depth.saturating_add(1);
-    let required_bytes = dimensions.byte_len.saturating_mul(surface_count);
-    if required_bytes > MAX_TRANSIENT_RASTER_BYTES {
+    let surface_count = stream.max_filter_depth.saturating_add(1);
+    dimensions.byte_len.saturating_mul(surface_count)
+}
+
+fn validate_resource_budget_within(
+    dimensions: RasterBufferLayout,
+    stream: PaintStreamMetrics,
+    max_bytes: usize,
+) -> Result<(), PaintError> {
+    let required_bytes = base_surface_bytes(dimensions, stream);
+    if required_bytes > max_bytes {
         return Err(PaintError::TransientRasterBudgetExceeded {
             required_bytes,
-            max_bytes: MAX_TRANSIENT_RASTER_BYTES,
+            max_bytes,
         });
     }
     Ok(())
+}
+
+/// Bytes left for cached backdrop regions. Backdrops degrade instead of
+/// failing the capture: regions beyond this allowance are skipped.
+///
+/// A capture is resolved while the final pass may be inside every nested
+/// filter surface, and renders its own full surface plus up to the same
+/// filter depth again; blur source, output, expanded pixmap and scratch
+/// buffers are charged by the stream metrics.
+fn backdrop_allowance(
+    dimensions: RasterBufferLayout,
+    stream: PaintStreamMetrics,
+    max_bytes: usize,
+) -> usize {
+    let capture = base_surface_bytes(dimensions, stream);
+    let blur = stream.max_backdrop_workspace_bytes;
+    max_bytes.saturating_sub(
+        base_surface_bytes(dimensions, stream)
+            .saturating_add(capture)
+            .saturating_add(blur),
+    )
 }
 
 fn validate_dimensions(surface: PaintCaptureSurface) -> Result<RasterBufferLayout, PaintError> {
@@ -409,6 +518,9 @@ fn paint_fragment_stream(
     dimensions: RasterBufferLayout,
     output: Rect,
     shadow_image_bytes: &mut usize,
+    base: usize,
+    backdrops: &mut BackdropCache,
+    mode: StreamMode,
 ) {
     // Native filters can move offscreen ink into the output. Count their
     // enclosing scope, including layers and clips pushed inside it.
@@ -416,6 +528,16 @@ fn paint_fragment_stream(
     let mut index = 0usize;
     while index < fragments.len() {
         let fragment = &fragments[index];
+        if let PaintFragment::BackdropFilter { .. } = fragment {
+            let ctx = RasterContext {
+                snapshot,
+                scale,
+                dimensions,
+            };
+            backdrops.paint(scene, &ctx, base + index, mode);
+            index += 1;
+            continue;
+        }
         if let PaintFragment::BoxShadow(shadow) = fragment
             && shadows::paint_cached_shadow(
                 scene,
@@ -484,6 +606,9 @@ fn paint_fragment_stream(
                     dimensions,
                     output,
                     shadow_image_bytes,
+                    base + index + 1,
+                    backdrops,
+                    mode,
                 );
             },
             &mut filtered_rgba,

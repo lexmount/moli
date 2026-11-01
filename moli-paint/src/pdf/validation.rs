@@ -97,7 +97,9 @@ pub(super) fn validate(snapshot: &PaintSnapshot) -> Result<(), PdfError> {
                     },
                 tiles.transform,
             ),
-            PaintFragment::PopLayer => continue,
+            PaintFragment::PopLayer
+            | PaintFragment::BackdropRoot
+            | PaintFragment::BackdropFilter { .. } => continue,
         };
         if !valid
             || !matrix

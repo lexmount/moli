@@ -314,7 +314,9 @@ mod tests {
     }
 
     fn record_shadows(snapshot: &PaintSnapshot, output: Rect, image_bytes: &mut usize) -> Scene {
+        use crate::raster::{BackdropCache, StreamMode};
         let mut scene = Scene::new();
+        let mut backdrops = BackdropCache::default();
         super::super::paint_fragment_stream(
             &mut scene,
             snapshot,
@@ -323,6 +325,9 @@ mod tests {
             super::super::validated_snapshot_layout(snapshot).unwrap(),
             output,
             image_bytes,
+            0,
+            &mut backdrops,
+            StreamMode::Final,
         );
         scene
     }

@@ -108,6 +108,9 @@ pub(crate) fn paint_fragment(
         PaintFragment::Image(image) => paint_image(scene, snapshot, image, scale),
         PaintFragment::SvgImage(image) => paint_svg_image(scene, snapshot, image, scale),
         PaintFragment::Tiles(tiles) => tiles::paint_tiles(scene, snapshot, tiles, scale, output),
+        // Resolved by the raster pass (needs already-painted pixels); vector
+        // consumers such as PDF export skip it.
+        PaintFragment::BackdropFilter { .. } | PaintFragment::BackdropRoot => {}
     }
 }
 

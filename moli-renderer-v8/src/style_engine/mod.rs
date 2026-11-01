@@ -30,6 +30,7 @@ mod computed;
 pub(crate) use computed::take_style_resolution_context_count_for_test;
 mod document_world;
 mod drain;
+pub(crate) mod filter_diagnostics;
 mod invalidation;
 pub(crate) mod media_list;
 mod mutation_effect;

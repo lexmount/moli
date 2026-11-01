@@ -64,6 +64,8 @@ impl PaintFragmentProfile {
                     moli_layout::PaintTileSource::Svg(..) => profile.svg_image += 1,
                     moli_layout::PaintTileSource::Brush(_) => profile.fill += 1,
                 },
+                moli_layout::PaintFragment::BackdropFilter { .. }
+                | moli_layout::PaintFragment::BackdropRoot => {}
             }
         }
         profile
@@ -570,7 +572,18 @@ impl PreparedImageCapture {
                 vision::BLURRED_VISION_SIGMA_CSS_PX * raster_scale,
             )?;
         }
-        let mut raster = moli_paint::raster_snapshot(&snapshot)?;
+        let moli_paint::RasterOutput {
+            image: mut raster,
+            diagnostics,
+        } = moli_paint::raster_snapshot_with_diagnostics(&snapshot)?;
+        for diagnostic in diagnostics {
+            tracing::warn!(
+                target: "moli_paint",
+                code = %diagnostic.code,
+                "{}",
+                diagnostic.message
+            );
+        }
         vision::apply(&mut raster, deficiency, raster_scale)?;
         if let Some(crop) = snapshot.raster_crop {
             crop_capture(&mut raster, crop)?;
