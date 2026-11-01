@@ -19,9 +19,10 @@ pub(super) use self::bindings::new_response_with_init;
 pub(crate) use self::bindings::{build_error_response_object, response_constructor_callback};
 pub(super) use self::body_methods::install_response_body_methods;
 pub(crate) use self::cors::{
-    FetchResponseSecurityViolation, cors_preflight_request_headers, cors_response_head,
-    fetch_response_needs_orb_body_validation, filter_cors_exposed_response_headers,
-    is_cors_policy_failure_message, validate_cors_preflight_response, validate_cors_response_chain,
+    FetchResponseSecurityViolation, check_opaque_response_policy, cors_preflight_request_headers,
+    cors_response_head, fetch_response_needs_orb_body_validation,
+    filter_cors_exposed_response_headers, is_cors_policy_failure_message,
+    validate_cors_preflight_response, validate_cors_response_chain,
     validate_cross_origin_embedder_and_document_isolation_policy,
     validate_cross_origin_resource_policy, validate_fetch_response_headers,
     validate_fetch_response_security_policy, validate_fetch_response_security_policy_with_body,
