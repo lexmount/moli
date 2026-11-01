@@ -72,7 +72,8 @@ pub(in crate::network_host) use self::body::{
 #[cfg(test)]
 pub(crate) use self::body_source::pending_network_body_source_buffered_len_for_test;
 pub(crate) use self::body_source::{
-    BodyChunkSink, PendingNetworkBodySourceState, announce_pending_network_body_bytes,
+    BodyChunkSink, PendingNetworkBodySourceState, abort_pending_network_body_stream,
+    announce_pending_network_body_bytes,
     bind_pending_network_body_capture, close_pending_network_body_stream,
     enqueue_pending_network_body_chunk, error_pending_network_body_stream,
     error_pending_network_body_stream_with_reason, new_network_body_source_id,
