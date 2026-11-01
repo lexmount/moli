@@ -85,6 +85,7 @@ pub(crate) use self::body_source::{
     error_pending_network_body_stream_with_reason,
     new_network_body_source_id,
     pending_network_body_stream,
+    abort_pending_network_body_stream,
     retain_pending_network_body_state_in_retired_realm,
     take_service_worker_native_body,
     release_pending_opaque_response_body,
