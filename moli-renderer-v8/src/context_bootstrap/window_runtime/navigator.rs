@@ -33,6 +33,7 @@ use crate::webidl;
 mod bucket_maintenance;
 mod cache_add;
 mod cache_query;
+mod cache_response_policy;
 mod cache_results;
 mod cache_runtime;
 pub(in crate::context_bootstrap) use cache_runtime::settle_cache_storage_result;

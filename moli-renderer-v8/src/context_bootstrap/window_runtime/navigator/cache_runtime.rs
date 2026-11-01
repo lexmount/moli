@@ -213,6 +213,10 @@ pub(in crate::context_bootstrap) fn settle_cache_storage_result<'s>(
                 .is_some_and(|value| value.is_true());
             let mut values = Vec::with_capacity(responses.len());
             for response in responses {
+                if let Err(message) = cache_response_policy::validate(scope, &response.head) {
+                    reject_type_error(scope, resolver, message);
+                    return;
+                }
                 let Some(response) = build_storage_bucket_cached_response_object(scope, response)
                 else {
                     reject_type_error(scope, resolver, "Cache could not build a Response.");
