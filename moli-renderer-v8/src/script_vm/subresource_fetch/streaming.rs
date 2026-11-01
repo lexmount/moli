@@ -120,6 +120,7 @@ impl ScriptVm {
                             cookie_report: response.request_cookie_report.clone(),
                         },
                         resource_type,
+                        request_include_credentials: response.request_include_credentials,
                         network_request_headers: response
                             .network_request_headers()
                             .map(|headers| headers.to_vec()),
@@ -192,6 +193,7 @@ impl ScriptVm {
                         },
                         final_url: response.final_url.clone(),
                         resource_type,
+                        request_include_credentials: response.request_include_credentials,
                         network_request_headers: response
                             .network_request_headers()
                             .map(|headers| headers.to_vec()),

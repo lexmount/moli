@@ -93,11 +93,13 @@ fn file_head(url: Url, path: &Path, size: u64) -> ResponseHead {
         status_text: None,
         headers,
         request_cookie_report: None,
+        request_include_credentials: false,
         cookie_set_reports: Vec::new(),
         redirected: false,
         redirect_chain: Vec::new(),
         from_cache: false,
         cache_state: Default::default(),
+        preload_state: Default::default(),
         negotiated_http_version: None,
     }
 }
