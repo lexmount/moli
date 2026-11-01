@@ -863,6 +863,7 @@ fn start_devtools_fulfill_intercepted_request_command(
                         request: request.clone(),
                         final_url: request.url.clone(),
                         resource_type: pending.resource_type,
+                        request_include_credentials: false,
                         network_request_headers: None,
                         response_status: response_code,
                         response_headers: Vec::new(),

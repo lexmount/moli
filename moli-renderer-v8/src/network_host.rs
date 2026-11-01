@@ -1,4 +1,6 @@
 pub(crate) use async_fetch::next_redirect_url;
+#[cfg(test)]
+pub(crate) use response::set_response_metadata;
 
 mod async_fetch;
 mod beacon;
@@ -181,6 +183,8 @@ pub(crate) use self::request_scope::{
 };
 #[cfg(test)]
 pub(crate) use self::response::materialize_response_object;
+#[cfg(test)]
+pub(crate) use self::response::response_metadata;
 pub(crate) use self::response::{
     FetchResponseRequest, FetchResponseSecurityViolation, MaterializedResponseBody,
     MaterializedResponseHead, build_error_response_object,
