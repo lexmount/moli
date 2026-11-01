@@ -1906,6 +1906,7 @@ mod tests {
                 StorageBucketCachedResponse {
                     head: moli_fetch_types::FetchResponseHead {
                         metadata: moli_fetch_types::FetchResponseMetadata {
+                            request_include_credentials: false,
                             response_type: moli_fetch_types::FetchResponseType::Default,
                             timing_allow_passed: true,
                             url_list: vec![
@@ -1995,6 +1996,7 @@ mod tests {
                 StorageBucketCachedResponse {
                     head: moli_fetch_types::FetchResponseHead {
                         metadata: moli_fetch_types::FetchResponseMetadata {
+                            request_include_credentials: false,
                             response_type: moli_fetch_types::FetchResponseType::Default,
                             timing_allow_passed: true,
                             url_list: vec![
@@ -2229,6 +2231,7 @@ mod tests {
         let response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    request_include_credentials: false,
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
@@ -2280,6 +2283,7 @@ mod tests {
         let first_response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    request_include_credentials: false,
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
@@ -2342,6 +2346,7 @@ mod tests {
         let replacement_response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    request_include_credentials: false,
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
@@ -2402,6 +2407,7 @@ mod tests {
         let response = |body: &str, headers: Vec<(String, Vec<u8>)>| StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    request_include_credentials: false,
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
@@ -2756,6 +2762,7 @@ mod tests {
         let original = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    request_include_credentials: false,
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
@@ -2771,6 +2778,7 @@ mod tests {
         let oversized = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    request_include_credentials: false,
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
@@ -3031,6 +3039,7 @@ mod tests {
                         StorageBucketCachedResponse {
                             head: moli_fetch_types::FetchResponseHead {
                                 metadata: moli_fetch_types::FetchResponseMetadata {
+                                    request_include_credentials: false,
                                     response_type: moli_fetch_types::FetchResponseType::Default,
                                     timing_allow_passed: true,
                                     url_list: Vec::new(),
@@ -3278,6 +3287,7 @@ mod tests {
         let response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    request_include_credentials: false,
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),

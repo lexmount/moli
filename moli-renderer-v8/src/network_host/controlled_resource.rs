@@ -112,10 +112,8 @@ impl ControlledResourceLoad {
     }
 
     fn effective_credentials_mode(&self) -> moli_fetch::RequestCredentialsMode {
-        self.policy_context.network_credentials_mode(
-            self.request.request_mode,
-            self.request.credentials_mode,
-        )
+        self.policy_context
+            .network_credentials_mode(self.request.request_mode, self.request.credentials_mode)
     }
 
     pub(crate) fn with_redirect_owner(mut self, owner: Option<super::RedirectOwner>) -> Self {
@@ -349,7 +347,11 @@ impl ControlledResourceLoad {
             Some(moli_fetch::RequestHeaderOverride::RedirectChain(_))
         );
         overrides.apply(&mut self.request);
-        if !self.blob_url_entry.as_ref().is_some_and(|entry| entry.matches(&self.request.url)) {
+        if !self
+            .blob_url_entry
+            .as_ref()
+            .is_some_and(|entry| entry.matches(&self.request.url))
+        {
             self.blob_url_entry = super::CapturedBlobUrl::capture(&self.request.url);
         }
         if persistent_headers {
@@ -506,11 +508,15 @@ impl ControlledResourceLoad {
                 status_text: None,
                 headers,
                 request_cookie_report: None,
+                request_include_credentials: self
+                    .request
+                    .allows_credentials_for_url(&self.request.url),
                 cookie_set_reports,
                 redirected: self.request.redirect_count() != 0,
                 redirect_chain: self.request.redirect_chain().to_vec(),
                 from_cache: false,
                 cache_state: Default::default(),
+                preload_state: Default::default(),
                 network_metadata: Default::default(),
             },
             body: crate::network::ResourceInterceptionBody::from_complete(
@@ -558,8 +564,10 @@ impl ControlledResourceLoad {
                 self.publish_request_observation(self.request.redirect_chain().last().cloned());
             }
             if self.interception.worker_control_closed() {
-                if !matches!(self.load.disposition(), crate::network::loads::ResourceLoadDisposition::Keepalive { .. })
-                {
+                if !matches!(
+                    self.load.disposition(),
+                    crate::network::loads::ResourceLoadDisposition::Keepalive { .. }
+                ) {
                     return Err("net::ERR_ABORTED".into());
                 }
                 next_request_pause = false;
@@ -635,7 +643,9 @@ impl ControlledResourceLoad {
                 .as_ref()
                 .is_some_and(|entry| entry.is_authorized_fetch(&self.request.url))
             {
-                crate::network::ResourceResponseSource::Local(Some(crate::types::FetchResponseType::Basic.into()))
+                crate::network::ResourceResponseSource::Local(Some(
+                    crate::types::FetchResponseType::Basic.into(),
+                ))
             } else {
                 crate::network::ResourceResponseSource::Network
             };
@@ -669,10 +679,12 @@ impl ControlledResourceLoad {
                             && self.load.request_client().is_document_bound())
                         .then(|| self.load.clone());
                         let snapshot = (!output.is_worker())
-                            .then(|| self.info.request_snapshot(
-                                self.request_initiator_type,
-                                self.load.disposition().is_keepalive(),
-                            ))
+                            .then(|| {
+                                self.info.request_snapshot(
+                                    self.request_initiator_type,
+                                    self.load.disposition().is_keepalive(),
+                                )
+                            })
                             .flatten()
                             .map(Box::new);
                         request = request.with_network_request_observer(move |redirects, info| {
@@ -719,6 +731,7 @@ impl ControlledResourceLoad {
                 if !self.interception.publish_continue(
                     PendingSubresourceContinueEvent::AuthRequired(PendingSubresourceAuthInfo {
                         response_preload_state: response.head.preload_state.clone(),
+                        request_include_credentials: response.head.request_include_credentials,
                         internal_id: self.info.internal_id,
                         request: self.response_pause_request(&response.head),
                         resource_type: self.info.resource_type,
@@ -761,6 +774,7 @@ impl ControlledResourceLoad {
                     PendingSubresourceContinueEvent::ResponsePaused(
                         PendingSubresourceResponseInfo {
                             preload_state: response.head.preload_state.clone(),
+                            request_include_credentials: response.head.request_include_credentials,
                             internal_id: self.info.internal_id,
                             request: self.response_pause_request(&response.head),
                             final_url: response.head.final_url.clone(),
