@@ -264,6 +264,29 @@ pub(crate) fn notify_report(
     }
 }
 
+/// Deliver a constructor report after the current task can register observers.
+pub(crate) fn queue_report(
+    scope: &mut v8::PinScope<'_, '_>,
+    report_type: &str,
+    url: &str,
+    body: serde_json::Value,
+) {
+    let report = serde_json::to_string(&(report_type, url, body)).expect("serialize native report");
+    let data = v8_string(scope, &report).expect("queued report should allocate");
+    queue_task(scope, notify_queued_report, data.into());
+}
+
+fn notify_queued_report<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let data = args.data().to_rust_string_lossy(scope);
+    let (kind, url, body): (String, String, serde_json::Value) =
+        serde_json::from_str(&data).expect("native queued report");
+    notify_report(scope, &kind, &url, body);
+}
+
 fn add_buffered_report<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
