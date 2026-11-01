@@ -693,6 +693,7 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
             keepalive: request.keepalive,
             use_cors_preflight: false,
             link_preload: false,
+            is_history_navigation: false,
         },
         signal: request
             .signal

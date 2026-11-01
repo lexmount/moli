@@ -284,6 +284,12 @@ pub(crate) fn build_service_worker_request_object<'s>(
         REQUEST_IS_RELOAD_NAVIGATION_SLOT,
         source.is_reload,
     );
+    set_request_slot_bool(
+        scope,
+        request,
+        REQUEST_IS_HISTORY_NAVIGATION_SLOT,
+        source.metadata.is_history_navigation,
+    );
     if let Some(bytes) = &source.body {
         let body = PreparedBodySource::buffered(bytes.bytes().clone(), bytes.has_blob_upload())
             .into_body_stream(scope, request)?;
