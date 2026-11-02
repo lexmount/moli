@@ -289,7 +289,7 @@ impl ControlledResourceLoad {
         tokio::select! {
             biased;
             () = self.cancel.cancelled() => Err("net::ERR_ABORTED".into()),
-            () = self.interception.worker_control_shutdown() => if self.load.disposition() != crate::network::loads::ResourceLoadDisposition::Keepalive {
+            () = self.interception.worker_control_shutdown() => if !self.load.disposition().is_keepalive() {
                 Err("net::ERR_ABORTED".into())
             } else { Ok(match phase {
                 InterceptionPhase::Request => ResourceInterceptionDecision::ContinueRequest {url:None,method:None,body:None,headers:None,intercept_response:false,handle_auth_requests:false},
@@ -355,8 +355,7 @@ impl ControlledResourceLoad {
         self.info
             .request_snapshot(
                 self.request_initiator_type,
-                self.load.disposition()
-                    == crate::network::loads::ResourceLoadDisposition::Keepalive,
+                self.load.disposition().is_keepalive(),
             )
             .expect("native resource load has a handle")
             .with_redirect(redirect)
@@ -529,9 +528,7 @@ impl ControlledResourceLoad {
                 self.publish_request_observation(self.request.redirect_chain().last().cloned());
             }
             if self.interception.worker_control_closed() {
-                if self.load.disposition()
-                    != crate::network::loads::ResourceLoadDisposition::Keepalive
-                {
+                if !self.load.disposition().is_keepalive() {
                     return Err("net::ERR_ABORTED".into());
                 }
                 next_request_pause = false;
@@ -628,10 +625,12 @@ impl ControlledResourceLoad {
                             && self.load.request_client().is_document_bound())
                         .then(|| self.load.clone());
                         let snapshot = (!output.is_worker())
-                            .then(|| self.info.request_snapshot(
-                                self.request_initiator_type,
-                                self.load.disposition() == crate::network::loads::ResourceLoadDisposition::Keepalive,
-                            ))
+                            .then(|| {
+                                self.info.request_snapshot(
+                                    self.request_initiator_type,
+                                    self.load.disposition().is_keepalive(),
+                                )
+                            })
                             .flatten()
                             .map(Box::new);
                         request = request.with_network_request_observer(move |redirects, info| {

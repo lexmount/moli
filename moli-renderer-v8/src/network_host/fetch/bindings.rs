@@ -343,12 +343,20 @@ fn window_fetch_callback_in_relevant_realm<'s>(
         return;
     }
 
-    if let Some(internal_id) = dispatch_service_worker_fetch(scope, host, resolver, &prepared) {
-        if let Some(signal) = signal {
-            install_window_fetch_abort_listener(scope, signal, internal_id);
+    match dispatch_service_worker_fetch(scope, host, resolver, &prepared) {
+        Ok(Some(internal_id)) => {
+            if let Some(signal) = signal {
+                install_window_fetch_abort_listener(scope, signal, internal_id);
+            }
+            rv.set(promise.into());
+            return;
         }
-        rv.set(promise.into());
-        return;
+
+        Ok(None) => {}
+        Err(message) => {
+            rv.set(make_rejected_promise(scope, &message).into());
+            return;
+        }
     }
 
     let internal_id = match spawn_network_fetch(scope, host, resolver, prepared) {
