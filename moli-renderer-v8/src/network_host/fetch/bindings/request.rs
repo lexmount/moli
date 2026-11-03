@@ -23,6 +23,7 @@ pub(super) struct PreparedWindowFetchRequest {
     pub(super) body: Option<moli_fetch::RequestBody>,
     pub(super) body_source_is_null: bool,
     pub(super) body_stream: Option<v8::Global<v8::Object>>,
+    pub(super) body_stream_locked: bool,
     pub(super) request_mode: moli_fetch::RequestMode,
     pub(super) credentials_mode: moli_fetch::RequestCredentialsMode,
     pub(super) redirect_mode: moli_fetch::RequestRedirectMode,
@@ -46,7 +47,7 @@ impl PreparedWindowFetchRequest {
                 &self.resolved_url,
                 &self.method,
                 &self.cors_preflight_request_headers,
-                false,
+                self.body_source_is_null,
             )
             .is_some()
     }
@@ -115,9 +116,9 @@ pub(super) fn prepare_window_fetch_request<'s>(
     let document_referrer_policy = effective_subresource_referrer_policy(host, request_scope);
     let policy_context = effective_subresource_policy_context(scope, host, request_scope);
     let network_partition_key = active_subresource_network_partition_key(host, request_scope);
-    let body_source_is_null = input.body_source_is_null;
-    let body_stream = input.body_stream.clone();
-    let (resolved_url, parsed) = input.into_request(scope);
+    let (resolved_url, parsed, upload) = input
+        .into_request(scope)
+        .map_err(WindowFetchError::Argument)?;
     let cache = parsed.cache_label().to_owned();
     let cors_preflight_request_headers = combined_headers_entries(&parsed.headers);
     let request_headers = merge_byte_string_request_headers(
@@ -174,8 +175,9 @@ pub(super) fn prepare_window_fetch_request<'s>(
         request_headers,
         cors_preflight_request_headers,
         body: parsed.body,
-        body_stream,
-        body_source_is_null,
+        body_stream: upload.stream,
+        body_stream_locked: upload.locked,
+        body_source_is_null: upload.source_is_null,
         request_mode: parsed.mode,
         credentials_mode: parsed.credentials,
         redirect_mode: parsed.redirect,

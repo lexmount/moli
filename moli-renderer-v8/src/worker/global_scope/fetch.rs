@@ -631,6 +631,7 @@ pub(in crate::worker) struct ResolvedWorkerFetchInput<'s> {
     method: String,
     body: Option<moli_fetch::RequestBody>,
     body_stream: Option<v8::Global<v8::Object>>,
+    body_stream_locked: bool,
     headers: Vec<(String, String)>,
     request_mode: moli_fetch::RequestMode,
     credentials_mode: RequestCredentialsMode,
@@ -648,6 +649,7 @@ impl ResolvedWorkerFetchInput<'_> {
             method: "GET".to_owned(),
             body: None,
             body_stream: None,
+            body_stream_locked: false,
             headers: Vec::new(),
             request_mode: RequestMode::Cors,
             credentials_mode: RequestCredentialsMode::SameOrigin,
@@ -669,9 +671,7 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
         base_url,
         Some("DedicatedWorkerGlobalScope"),
     )?;
-    let body_source_is_null = input.body_source_is_null;
-    let body_stream = input.body_stream.clone();
-    let (resolved_url, request) = input.into_request(scope);
+    let (resolved_url, request, upload) = input.into_request(scope)?;
     let cache = request.cache_label().to_owned();
     Ok(ResolvedWorkerFetchInput {
         blob_url_entry: request
@@ -680,7 +680,8 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
         resolved_url,
         method: request.method,
         body: request.body,
-        body_stream,
+        body_stream: upload.stream,
+        body_stream_locked: upload.locked,
         headers: request.headers,
         request_mode: request.mode,
         credentials_mode: request.credentials,
@@ -694,7 +695,7 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
             keepalive: request.keepalive,
             use_cors_preflight: false,
             link_preload: false,
-            body_source_is_null,
+            body_source_is_null: upload.source_is_null,
             mixed_content_policy: Default::default(),
             is_history_navigation: false,
         },
@@ -789,6 +790,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
         method,
         body,
         body_stream,
+        body_stream_locked,
         headers: request_headers,
         request_mode,
         credentials_mode,
@@ -1005,6 +1007,8 @@ pub(super) fn start_worker_resource_fetch<'s>(
                 kind,
                 font_face,
                 timing,
+                body_stream,
+                body_stream_locked,
             },
             document_url,
             signal_id,
@@ -1048,6 +1052,9 @@ pub(in crate::worker) fn reject_worker_fetches_for_signal<'s>(
             let resolver = v8::Local::new(scope, &pending.resolver);
             let _ = resolver.reject(scope, reason);
         }
+        if let Some(upload) = pending.upload {
+            upload.stop(scope, reason);
+        }
     }
 }
 
@@ -1057,6 +1064,16 @@ pub(in crate::worker) fn drain_worker_fetch_completion(
     event: WorkerFetchEvent,
 ) {
     match event {
+        WorkerFetchEvent::RequestUploadReady { fetch_id, result } => {
+            let upload = state
+                .borrow()
+                .pending_fetches
+                .get(&fetch_id)
+                .and_then(|pending| pending.upload.clone());
+            if let Some(upload) = upload {
+                upload.ready(scope, result);
+            }
+        }
         WorkerFetchEvent::RedirectAdmission {
             fetch_id,
             admission,
@@ -1129,6 +1146,14 @@ pub(in crate::worker) fn start_worker_streaming_fetch(
         started.capture,
     );
     let resolver = v8::Local::new(scope, &resolver);
+    let upload = state
+        .borrow()
+        .pending_fetches
+        .get(&started.fetch_id)
+        .and_then(|pending| pending.upload.clone());
+    if let Some(upload) = upload {
+        upload.finish(scope);
+    }
     let _ = moli_v8_util::js::pending::resolve(scope, resolver, response.into());
 }
 
@@ -1210,19 +1235,18 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
                     &response.metadata,
                 );
             let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
+            if let Some(upload) = pending.upload.as_ref() {
+                upload.finish(scope);
+            }
         }
         Err(message) => {
-            pending.timing.reject(scope);
-
-            if let Some(message) = v8_string(scope, &message) {
-                let _ = moli_v8_util::js::pending::reject(
-                    scope,
-                    resolver,
-                    v8::Exception::type_error(scope, message),
-                );
-            } else {
-                let _ =
-                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
+            pending.timing.publish(scope);
+            let reason = v8_string(scope, &message)
+                .map(|message| v8::Exception::type_error(scope, message))
+                .unwrap_or_else(|| v8::undefined(scope).into());
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
+            if let Some(upload) = pending.upload.as_ref() {
+                upload.stop(scope, reason);
             }
         }
     }

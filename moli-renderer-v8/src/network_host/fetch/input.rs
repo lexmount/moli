@@ -134,8 +134,14 @@ pub(crate) struct ResolvedFetchInput<'s> {
     resolved_url: url::Url,
     request: RequestInputSnapshot,
     body_owner: Option<v8::Local<'s, v8::Object>>,
-    pub(crate) body_stream: Option<v8::Global<v8::Object>>,
-    pub(crate) body_source_is_null: bool,
+    body_stream: Option<v8::Global<v8::Object>>,
+    body_source_is_null: bool,
+}
+
+pub(crate) struct FetchUpload {
+    pub(crate) stream: Option<v8::Global<v8::Object>>,
+    pub(crate) source_is_null: bool,
+    pub(crate) locked: bool,
 }
 
 impl<'s> ResolvedFetchInput<'s> {
@@ -143,10 +149,17 @@ impl<'s> ResolvedFetchInput<'s> {
     pub(crate) fn into_request(
         self,
         scope: &mut v8::PinScope<'s, '_>,
-    ) -> (url::Url, RequestInputSnapshot) {
-        if let Some(owner) = self.body_owner {
-            mark_request_input_body_used_for_fetch(scope, owner);
-        }
-        (self.resolved_url, self.request)
+    ) -> Result<(url::Url, RequestInputSnapshot, FetchUpload), FetchArgumentError> {
+        let locked = if let Some(owner) = self.body_owner {
+            mark_request_input_body_used_for_fetch(scope, owner)?
+        } else {
+            false
+        };
+        let upload = FetchUpload {
+            stream: self.body_stream,
+            source_is_null: self.body_source_is_null,
+            locked,
+        };
+        Ok((self.resolved_url, self.request, upload))
     }
 }
