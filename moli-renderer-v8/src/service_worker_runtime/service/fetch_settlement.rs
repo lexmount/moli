@@ -55,6 +55,7 @@ fn service_worker_redirect_target(
 
 fn fetch_request_for_job(job: &ServiceWorkerFetchJob) -> ServiceWorkerFetchRequest {
     ServiceWorkerFetchRequest {
+        body_stream: job.body_stream.clone(),
         client_id: job.client_id,
         resulting_client_id: job.resulting_client_id,
         url: job.request.url.clone(),
@@ -85,7 +86,9 @@ pub(super) fn service_worker_network_fallback_request_for_job(
                 .policy_context
                 .network_credentials_mode(job.request.request_mode, job.request.credentials_mode),
         )
-        .with_use_cors_preflight(job.metadata.use_cors_preflight)
+        .with_use_cors_preflight(
+            job.metadata.use_cors_preflight || job.request.body_source_is_null(),
+        )
         .with_browser_request_metadata(service_worker_fetch_browser_metadata(
             job.network_context.resource_type,
         ))
@@ -136,23 +139,25 @@ fn service_worker_fetch_can_forward_stream(
         final_url,
         &response_head.headers,
     )?;
-    Ok(job.direct_completion_tx.is_none()
-        && job.metadata.integrity.is_empty()
-        && !matches!(
-            job.network_context.resource_type,
-            crate::types::SubresourceResourceType::Audio
-                | crate::types::SubresourceResourceType::Font
-                | crate::types::SubresourceResourceType::Image
-                | crate::types::SubresourceResourceType::Media
-                | crate::types::SubresourceResourceType::TextTrack
-                | crate::types::SubresourceResourceType::Video
-        )
-        && !is_redirect_status(response_head.status)
-        && matches!(
-            response_head.metadata.response_type.as_str(),
-            "default" | "basic"
-        )
-        && !service_worker_fetch_response_requires_body_security_policy(job))
+    Ok(
+        (job.direct_completion_tx.is_none() || job.request_body_owner.is_some())
+            && job.metadata.integrity.is_empty()
+            && !matches!(
+                job.network_context.resource_type,
+                crate::types::SubresourceResourceType::Audio
+                    | crate::types::SubresourceResourceType::Font
+                    | crate::types::SubresourceResourceType::Image
+                    | crate::types::SubresourceResourceType::Media
+                    | crate::types::SubresourceResourceType::TextTrack
+                    | crate::types::SubresourceResourceType::Video
+            )
+            && !is_redirect_status(response_head.status)
+            && matches!(
+                response_head.metadata.response_type.as_str(),
+                "default" | "basic"
+            )
+            && !service_worker_fetch_response_requires_body_security_policy(job),
+    )
 }
 
 fn apply_service_worker_synthetic_redirect(
@@ -160,6 +165,9 @@ fn apply_service_worker_synthetic_redirect(
     response: ServiceWorkerFetchResponse,
     next_url: Url,
 ) -> Result<(), String> {
+    if response.head.status != 303 && job.request.body_source_is_null() {
+        return Err("Cannot replay a streaming request body after a redirect".to_owned());
+    }
     let from_url = response
         .head
         .metadata
@@ -187,6 +195,10 @@ fn apply_service_worker_synthetic_redirect(
             job.request_client.web_security_disabled(),
         )
         .map_err(|error| error.to_string())?;
+    if response.head.status == 303 {
+        job.body_stream = None;
+        job.metadata.body_source_is_null = job.request.body_source_is_null();
+    }
     job.cors_preflight_request_headers = job.request.request_headers.to_byte_strings();
     Ok(())
 }
@@ -223,9 +235,11 @@ impl ServiceWorkerRuntimeService {
             crate::page_task_queue::RendererResourceCompletionSender::direct_completion_only();
         let (direct_completion_tx, direct_completion_rx) = tokio::sync::oneshot::channel();
         let dispatch = ServiceWorkerFetchDispatch {
+            request_body_owner: None,
             redirect_check: None,
             internal_id: 0,
             request: ServiceWorkerFetchRequest {
+                body_stream: None,
                 client_id,
                 resulting_client_id: Some(client_id),
                 url: request.url.clone(),
@@ -264,6 +278,10 @@ impl ServiceWorkerRuntimeService {
         }
 
         match direct_completion_rx.await {
+            Ok(
+                ServiceWorkerDirectFetchResult::FallbackStream(_)
+                | ServiceWorkerDirectFetchResult::Stream(_),
+            ) => Err("worker script requests cannot contain an author stream".to_owned()),
             Ok(ServiceWorkerDirectFetchResult::Fallback) => Ok(None),
             Ok(ServiceWorkerDirectFetchResult::Response(response)) => Ok(Some(*response.response)),
             Ok(ServiceWorkerDirectFetchResult::Failure(message)) => Err(message),
@@ -275,12 +293,31 @@ impl ServiceWorkerRuntimeService {
 
     pub(super) fn dispatch_fetch_fallback(&self, mut job: ServiceWorkerFetchJob) {
         job.cancel_pending_navigation_preload();
+        if let Some(stream) = job.body_stream.take() {
+            // Startup failure can select network fallback before a FetchEvent
+            // ever acquires its receiver. Return that pipe to the exact client
+            // script owner; IO retains only the bounded native upload.
+            let Some(owner) = job.request_body_owner.as_ref() else {
+                self.complete_fetch_with_failure(
+                    job,
+                    "Missing request body owner for fallback".to_owned(),
+                );
+                return;
+            };
+            let (sender, body) = moli_fetch::UploadBody::channel();
+            owner(stream, sender, job.cancel_handle.clone());
+            job.request = job.request.with_upload_body(body);
+        }
         if let Some(completion_tx) = job.direct_completion_tx.take() {
             if job.request.redirect_count() > job.initial_redirect_count {
                 self.dispatch_direct_fetch_network_fallback(job, completion_tx);
                 return;
             }
-            let _ = completion_tx.send(ServiceWorkerDirectFetchResult::Fallback);
+            let result = job.request.upload_body().cloned().map_or(
+                ServiceWorkerDirectFetchResult::Fallback,
+                ServiceWorkerDirectFetchResult::FallbackStream,
+            );
+            let _ = completion_tx.send(result);
             return;
         }
         let request_client = job.request_client.clone();
@@ -405,7 +442,7 @@ impl ServiceWorkerRuntimeService {
             }
         };
         let (finished, completion) = tokio::sync::oneshot::channel();
-        let (runner, cancel, completion_tx, request_client, request, streaming_started) = {
+        let (runner, cancel, completion_tx, request_client, request, streaming_started, direct) = {
             let mut state = self.inner.state.lock();
             let Some(job) = state.pending_fetch_jobs.get_mut(&started.event_id) else {
                 return;
@@ -431,6 +468,26 @@ impl ServiceWorkerRuntimeService {
                             &started.response_head,
                         ),
             });
+            let direct = forward.then(|| job.direct_completion_tx.take()).flatten().map(|completion| {
+                let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+                job.direct_streaming_tx = Some(sender.clone());
+                (
+                    completion,
+                    sender,
+                    super::super::events::ServiceWorkerDirectFetchStream {
+                        body_source_id: started.body_source_id,
+                        head: service_worker_fetch_stream_response_head(
+                            job,
+                            &started.response_head,
+                        ),
+                        response_filter: service_worker_fetch_response_filter(
+                            &started.response_head,
+                            job.request.redirect_mode(),
+                        ),
+                        events,
+                    },
+                )
+            });
             job.body_transfer = Some(super::super::state::ServiceWorkerFetchBodyTransfer {
                 source_id: started.body_source_id,
                 forwarded: forward,
@@ -443,9 +500,17 @@ impl ServiceWorkerRuntimeService {
                 job.request_client.clone(),
                 job.request.clone(),
                 streaming_started,
+                direct,
             )
         };
-        if let Some(streaming_started) = streaming_started {
+        let direct_sender = direct.map(|(completion, sender, stream)| {
+            request_client.observe_service_worker_response_links(&request, &stream.head);
+            if completion.send(ServiceWorkerDirectFetchResult::Stream(Box::new(stream))).is_err() {
+                cancel.cancel();
+            }
+            sender
+        });
+        if direct_sender.is_none() && let Some(streaming_started) = streaming_started {
             request_client.observe_service_worker_response_links(&request, &streaming_started.head);
             let event = AsyncSubresourceFetchEvent::StreamingStarted(Box::new(streaming_started));
             if completion_tx.send_async_subresource_event(event).is_err() {
@@ -453,7 +518,9 @@ impl ServiceWorkerRuntimeService {
             }
         }
         runner.spawn(async move {
-            let result = if forward {
+            let result = if let Some(sender) = direct_sender {
+                deliver_direct_service_worker_body(&started.body, &cancel, &sender).await.map(|()| None)
+            } else if forward {
                 crate::network_host::deliver_document_body(
                     &completion_tx, started.body_source_id, &started.body, Some(&cancel),
                 ).await.map(|()| None)
@@ -683,7 +750,7 @@ impl ServiceWorkerRuntimeService {
             return;
         }
         let response_filter =
-            service_worker_fetch_response_filter(&response, job.request.redirect_mode());
+            service_worker_fetch_response_filter(&response.head, job.request.redirect_mode());
         let navigation_response = crate::protocol_types::NavigationResponse::from_head_and_body(
             moli_fetch::ResponseHead {
                 status_text: Some(response.head.status_text.clone()),
@@ -708,6 +775,11 @@ impl ServiceWorkerRuntimeService {
         if job.streaming_body_source_id.is_none() {
             job.request_client
                 .observe_service_worker_response_links(&job.request, &navigation_response.head());
+        }
+        if let Some(direct) = job.direct_streaming_tx.take() {
+            let _ = direct
+                .send(super::super::events::ServiceWorkerDirectFetchStreamEvent::Finished(Ok(())));
+            return;
         }
         if let Some(completion_tx) = job.direct_completion_tx.take() {
             let _ = completion_tx.send(ServiceWorkerDirectFetchResult::Response(
@@ -790,11 +862,49 @@ impl ServiceWorkerRuntimeService {
     }
 }
 
+async fn deliver_direct_service_worker_body(
+    body: &crate::network::ResourceInterceptionBody,
+    cancel: &moli_fetch::FetchCancelHandle,
+    sender: &tokio::sync::mpsc::UnboundedSender<super::super::events::ServiceWorkerDirectFetchStreamEvent>,
+) -> Result<(), String> {
+    use super::super::events::ServiceWorkerDirectFetchStreamEvent;
+
+    let mut offset = 0;
+    loop {
+        let (bytes, eof) = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                body.cancel();
+                return Err(crate::network_host::ABORTED_ERROR_TEXT.to_owned());
+            }
+            () = sender.closed() => {
+                body.cancel();
+                return Err("service worker response body channel closed".to_owned());
+            }
+            chunk = body.read_chunk(offset, 64 * 1024) => chunk.map_err(|error| error.to_string())?,
+        };
+        if !bytes.is_empty() {
+            offset += bytes.len();
+            if sender.send(ServiceWorkerDirectFetchStreamEvent::Chunk(bytes)).is_err() {
+                body.cancel();
+                return Err("service worker response body channel closed".to_owned());
+            }
+        }
+        if eof {
+            return Ok(());
+        }
+    }
+}
+
 fn finish_forwarded_service_worker_body(
     job: &ServiceWorkerFetchJob,
     body_source_id: crate::types::NetworkBodySourceId,
     result: Result<(), String>,
 ) {
+    if let Some(direct) = job.direct_streaming_tx.as_ref() {
+        let _ = direct.send(super::super::events::ServiceWorkerDirectFetchStreamEvent::Finished(result));
+        return;
+    }
     let _ = job.completion_tx.send_async_subresource_event(
         AsyncSubresourceFetchEvent::StreamingFinished(AsyncSubresourceStreamingFinished {
             internal_id: job.internal_id,
@@ -960,12 +1070,12 @@ fn service_worker_fetch_response_rejection(
 }
 
 fn service_worker_fetch_response_filter(
-    response: &ServiceWorkerFetchResponse,
+    response: &moli_fetch_types::FetchResponseHead,
     redirect_mode: moli_fetch::RequestRedirectMode,
 ) -> Option<AsyncSubresourceFetchResponseFilter> {
-    let mut metadata = response.head.metadata.clone();
+    let mut metadata = response.metadata.clone();
     if redirect_mode == moli_fetch::RequestRedirectMode::Manual
-        && is_redirect_status(response.head.status)
+        && is_redirect_status(response.status)
         && metadata.response_type.is_readable()
     {
         metadata.response_type = crate::types::FetchResponseType::OpaqueRedirect;
@@ -1226,6 +1336,9 @@ mod tests {
             ServiceWorkerFetchJob {
                 response_delivery: Default::default(),
                 initial_redirect_count: 0,
+                direct_streaming_tx: None,
+                request_body_owner: None,
+                body_stream: None,
                 request: {
                     let origin = moli_url::WebOrigin::from_url(&document_url);
                     let initiator = (document_url).clone();
@@ -2509,6 +2622,9 @@ mod tests {
         let mut job = ServiceWorkerFetchJob {
             response_delivery: Default::default(),
             initial_redirect_count: 0,
+            direct_streaming_tx: None,
+            request_body_owner: None,
+            body_stream: None,
             request: {
                 let origin = moli_url::WebOrigin::from_url(&request_url);
                 let initiator = request_url.clone();

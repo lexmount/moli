@@ -40,7 +40,7 @@ pub(crate) use events::{
     ServiceWorkerClientNavigateResult, ServiceWorkerClientsOpenWindow,
     ServiceWorkerClientsOpenWindowError, ServiceWorkerClientsOpenWindowResult,
     ServiceWorkerCloseNotification, ServiceWorkerDirectFetchResponse,
-    ServiceWorkerDirectFetchResult, ServiceWorkerFetchCompletion, ServiceWorkerFetchDispatch,
+    ServiceWorkerDirectFetchResult, ServiceWorkerDirectFetchStreamEvent, ServiceWorkerFetchCompletion, ServiceWorkerFetchDispatch,
     ServiceWorkerFetchEvent, ServiceWorkerFetchRequest, ServiceWorkerFetchRequestMetadata,
     ServiceWorkerFetchResult, ServiceWorkerFetchStreamStarted, ServiceWorkerGetNotifications,
     ServiceWorkerGetNotificationsResult, ServiceWorkerLifecycleCompletion,

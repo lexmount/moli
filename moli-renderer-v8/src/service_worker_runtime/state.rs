@@ -206,6 +206,7 @@ pub(super) struct ServiceWorkerRuntimeState {
     pub(super) registration_removals: u64,
     pub(super) pending_ready_jobs: Vec<ServiceWorkerReadyJob>,
     pub(super) pending_fetch_jobs: HashMap<ServiceWorkerEventId, ServiceWorkerFetchJob>,
+    pub(super) pending_fetch_body_uploads: HashMap<ServiceWorkerEventId, ServiceWorkerRunOwner>,
     pub(super) lifecycle_subscriptions:
         HashMap<ServiceWorkerRegistrationId, Vec<ServiceWorkerRegistrationSubscription>>,
     pub(super) live_clients: HashMap<ServiceWorkerClientId, ServiceWorkerClient>,
@@ -311,6 +312,7 @@ impl ServiceWorkerRuntimeState {
             registration_removals: 0,
             pending_ready_jobs: Vec::new(),
             pending_fetch_jobs: HashMap::new(),
+            pending_fetch_body_uploads: HashMap::new(),
             lifecycle_subscriptions: HashMap::new(),
             live_clients: HashMap::new(),
             notification_records: Vec::new(),
@@ -801,6 +803,12 @@ pub(super) enum ServiceWorkerFetchResponseDelivery {
 
 pub(super) struct ServiceWorkerFetchJob {
     pub(super) response_delivery: ServiceWorkerFetchResponseDelivery,
+    pub(super) direct_streaming_tx: Option<
+        tokio::sync::mpsc::UnboundedSender<super::events::ServiceWorkerDirectFetchStreamEvent>,
+    >,
+    pub(super) request_body_owner: Option<crate::context_bootstrap::RequestBodyOwner>,
+    pub(super) body_stream: Option<crate::context_bootstrap::ReadableStreamClonePayload>,
+
     pub(super) request: moli_fetch::Request,
     // Only redirects followed during this job transfer network fallback to it.
     pub(super) initial_redirect_count: usize,

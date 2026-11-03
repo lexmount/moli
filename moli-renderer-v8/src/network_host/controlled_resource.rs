@@ -12,7 +12,7 @@ pub(crate) use stream::{ControlledResourceCompletion, ControlledResourceStream};
 
 #[cfg(any(test, feature = "devtools"))]
 use moli_fetch::ResponseHead;
-use moli_fetch::{FetchCancelHandle, NetworkObservationJournal, Request, Response};
+use moli_fetch::{FetchCancelHandle, NetworkObservationJournal, Request};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -645,7 +645,7 @@ impl ControlledResourceLoad {
                 && let Some(source) = self.service_worker.clone()
                 && let Some(response) = self.fetch_service_worker_hop(source).await?
             {
-                synthetic = Some(LoadedResponse::from_response(response));
+                synthetic = Some(response);
             }
             let loader: ResourceRequestClient = self.load.request_client();
             let hop_cancel = self.cancel.child_for_subrequest();
@@ -888,6 +888,9 @@ impl ControlledResourceLoad {
                 if let Some(stream) = stream.as_deref_mut() {
                     stream.policy_violations(std::mem::take(&mut self.csp_violations));
                 }
+                if let Some(ControlledResourceStream::WorkerFetch(fetch)) = stream.as_deref_mut() {
+                    fetch.set_response_filter(self.response_source.filter().cloned());
+                }
                 // Whole-body security checks are needed for opaque responses,
                 // not for every request authored with mode: "no-cors".
                 let buffer_for_delivery = stream.as_ref().is_some_and(|stream| {
@@ -897,10 +900,14 @@ impl ControlledResourceLoad {
                         self.load.request_client().web_security_disabled(),
                     )
                 });
+                let synthetic_without_worker_filter = is_synthetic
+                    && self.response_source.filter().is_none_or(|filter| {
+                        filter.service_worker_metadata().is_none()
+                    });
                 let delivered = response
                     .deliver(
                         &self.info,
-                        if is_synthetic || manual || buffer_for_delivery {
+                        if synthetic_without_worker_filter || manual || buffer_for_delivery {
                             None
                         } else {
                             stream.as_deref_mut()
