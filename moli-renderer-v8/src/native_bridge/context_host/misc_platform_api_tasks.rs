@@ -31,6 +31,7 @@ pub(crate) enum MiscPlatformApiTask {
     MediaTrackConstraints(Box<MediaTrackConstraintsTask>),
     EncryptedMediaRequest(EncryptedMediaRequestTask),
     ContentSecurityPolicyViolation {
+        report: bool,
         element: Option<DomHandle>,
         violation: Box<DocumentContentSecurityPolicyViolation>,
     },
@@ -83,10 +84,24 @@ impl PageScriptHost {
                 );
             }
         }
+        self.queue_content_security_policy_violation_event_task(target, element, violation, false)
+    }
+
+    /// All newly queued CSP violation events share this exact-owner source,
+    /// including checks that have already recorded their inspector issue and
+    /// sent their network reports.
+    pub(crate) fn queue_content_security_policy_violation_event_task(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        element: Option<DomHandle>,
+        violation: &DocumentContentSecurityPolicyViolation,
+        report: bool,
+    ) -> bool {
         self.queue_misc_platform_api_task(
             target,
             RendererPageMiscPlatformApiTaskKind::ContentSecurityPolicyViolation,
             MiscPlatformApiTask::ContentSecurityPolicyViolation {
+                report,
                 element,
                 violation: Box::new(violation.clone()),
             },
@@ -239,38 +254,27 @@ impl PageScriptHost {
             }
             MiscPlatformApiTask::MediaTrackConstraints(task) => task.invoke(scope),
             MiscPlatformApiTask::EncryptedMediaRequest(task) => task.invoke(scope),
-            MiscPlatformApiTask::ContentSecurityPolicyViolation { element, violation } => {
-                // CSP checks the shadow-including root at dispatch time, not
-                // at the earlier policy check. A stale owner has
-                // already been rejected by the Page task arbiter.
-                let event_target = element
-                    .filter(|element| {
-                        self.dom_host().is_connected(*element)
-                            && self.dom_host().owner_document_handle(*element)
-                                == Some(resolved.document_handle)
-                    })
-                    .unwrap_or(resolved.document_handle);
-                let target = EventTargetHandle::Node(event_target);
-                let metadata = self.document_csp_violation_metadata(resolved.document_handle);
-                let fields = metadata.event_fields(&violation);
-                crate::host::event_target_value(scope, host_ptr, target)
-                    .ok()
-                    .and_then(|value| {
-                        create_content_security_policy_violation_event(scope, value, value, &fields)
-                            .ok()
-                    })
-                    .is_some_and(|event| {
-                        // SAFETY: the Host and its DocumentRuntime share one ScriptVm.
-                        let _ = unsafe { &mut *self.document_runtime }
-                            .dispatch_public_event_best_effort(
-                                scope,
-                                host_ptr,
-                                target,
-                                event,
-                                "securitypolicyviolation",
-                            );
-                        true
-                    })
+            MiscPlatformApiTask::ContentSecurityPolicyViolation {
+                report,
+                element,
+                violation,
+            } => {
+                if report {
+                    if !matches!(dispatch_scope, OwnerDispatchScope::LightweightPopup(_)) {
+                        self.record_content_security_policy_inspector_issue(element, &violation);
+                    }
+                    crate::network_host::send_content_security_policy_reports_for_window(
+                        scope, self, target, &violation,
+                    );
+                }
+                self.dispatch_csp_violation_in_document(
+                    scope,
+                    host_ptr,
+                    resolved.document_handle,
+                    element,
+                    &violation,
+                )
+                .is_ok()
             }
         };
         let effect = if invoked {

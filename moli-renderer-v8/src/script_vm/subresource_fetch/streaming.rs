@@ -662,37 +662,8 @@ impl ScriptVm {
         let Some(owner) = self.current_main_document_task_owner() else {
             return Ok(AsyncSubresourceFetchBodyActivity::NoWindowRealmEntered);
         };
-        let task = match identity.dispatch_scope() {
-            OwnerDispatchScope::LightweightPopup(_) => {
-                return self.with_default_context_scope(|scope, host_ptr| {
-                    // SAFETY: the default context scope keeps this ScriptVm's host alive.
-                    unsafe { &mut *host_ptr }.dispatch_document_connect_csp_violation_event_for_exact_owner_without_report_best_effort(
-                        scope, host_ptr, identity, violation,
-                    );
-                    Ok(AsyncSubresourceFetchBodyActivity::WindowRealmEntered)
-                });
-            }
-            OwnerDispatchScope::Child(handle) => {
-                let host = self._context_host.borrow();
-                let Some(document) = host.child_browsing_context_document_handle(handle) else {
-                    return Ok(AsyncSubresourceFetchBodyActivity::NoWindowRealmEntered);
-                };
-                let Some(event_owner) = host.current_child_document_task_owner(handle) else {
-                    return Ok(AsyncSubresourceFetchBodyActivity::NoWindowRealmEntered);
-                };
-                ContentSecurityPolicyViolationEventTask::for_element(
-                    owner,
-                    document,
-                    violation.clone(),
-                )
-                .with_event_document_owner(Some(event_owner))
-            }
-            OwnerDispatchScope::Top => {
-                ContentSecurityPolicyViolationEventTask::new(owner, violation.clone())
-            }
-        };
-        self.document_runtime
-            .record_content_security_policy_inspector_issue(task.target(), violation);
+        let task =
+            ContentSecurityPolicyViolationEventTask::for_window(owner, identity, violation.clone());
         // This networking task already owns the CSP event. Dispatch its body
         // now; queueing another lifecycle task would let module rejection win.
         match self.dispatch_content_security_policy_violation_event_body(&task) {

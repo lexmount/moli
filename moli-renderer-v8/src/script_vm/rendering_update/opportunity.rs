@@ -335,8 +335,7 @@ impl ScriptVm {
     ) -> Result<()> {
         // Use the final screen sample, including children added in this frame.
         let documents = unsafe { &*host_ptr }.active_layout_document_handles();
-        // Refresh each Document's candidates after any synchronous CSP
-        // events. Start a single budget only if a load is actually due.
+        // Start a single budget across documents only if a load is due.
         let current = || unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root);
         let mut candidates = documents
             .into_iter()

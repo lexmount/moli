@@ -722,18 +722,14 @@ impl DocumentRuntime {
             if !enforced.is_empty() {
                 self.dom_host.reject_base_url_policy_check(&check);
             }
-            let host = unsafe { &*host_ptr };
-            let Some((root, window)) = host
-                .current_main_document_task_owner()
-                .zip(host.window_document_task_target_for_node(scope, check.document))
+            let host = unsafe { &mut *host_ptr };
+            let Some(window) = host.window_document_task_target_for_node(scope, check.document)
             else {
                 continue;
             };
             for violation in report_only.into_iter().chain(enforced) {
-                self.enqueue_content_security_policy_violation_event_task(
-                    crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_window(
-                        root, window, violation,
-                    ),
+                host.queue_content_security_policy_violation_event_task(
+                    window, None, &violation, true,
                 );
             }
         }
@@ -956,19 +952,17 @@ impl DocumentRuntime {
         if violations.peek().is_none() {
             return;
         }
-        let host = unsafe { &*host_ptr };
-        let Some((root, window)) = host
-            .current_main_document_task_owner()
-            .zip(host.current_window_document_task_target_for_dispatch_scope(owner))
+        let host = unsafe { &mut *host_ptr };
+        let Some(window) = host.current_window_document_task_target_for_dispatch_scope(owner)
         else {
             return;
         };
         for violation in violations {
-            self.enqueue_content_security_policy_violation_event_task(
-                crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_window(
-                    root, window, violation,
-                )
-                .with_element(target),
+            host.queue_content_security_policy_violation_event_task(
+                window,
+                Some(target),
+                &violation,
+                true,
             );
         }
     }
@@ -2392,6 +2386,26 @@ impl DocumentRuntime {
         let document_owner = host
             .current_main_document_task_owner()
             .ok_or_else(|| anyhow::anyhow!("main CSP violation document owner is unavailable"))?;
+        if send_report
+            && let Some(element) = target
+            && let Some(owner) = host.csp_owner_for_node(element)
+            && !matches!(owner, crate::native_bridge::OwnerDispatchScope::Top)
+        {
+            let window_target = host
+                .current_window_document_task_target_for_dispatch_scope(owner)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("element CSP violation document owner is unavailable")
+                })?;
+            // Parser admission cannot run author code. Reuse the queued exact
+            // Window target so a retired child cannot receive this event later.
+            host.queue_content_security_policy_violation_event_task(
+                window_target,
+                target,
+                violation,
+                true,
+            );
+            return Ok(());
+        }
         self.record_content_security_policy_inspector_issue(target, violation);
         if send_report {
             crate::network_host::send_content_security_policy_reports_for_window(
@@ -2404,33 +2418,21 @@ impl DocumentRuntime {
                 violation,
             );
         }
-        let mut event_task = crate::page_task_queue::ContentSecurityPolicyViolationEventTask::new(
-            document_owner,
-            violation.clone(),
-        );
-        if let Some(element) = target {
-            event_task = event_task.with_element(element);
-        }
-        self.enqueue_content_security_policy_violation_event_task(event_task);
-        Ok(())
-    }
 
-    pub(crate) fn enqueue_content_security_policy_violation_event_task(
-        &mut self,
-        event_task: crate::page_task_queue::ContentSecurityPolicyViolationEventTask,
-    ) {
-        let work = PostParseLifecycleWork::DispatchContentSecurityPolicyViolation(event_task);
-        if self.has_active_parser_write_insertion_point() {
-            self.enqueue_parser_boundary_lifecycle_work(work);
-        } else if !self.dom_content_loaded_dispatched() {
-            self.enqueue_parser_owned_pre_domcontentloaded_page_owned_work(
-                PostParsePageOwnedWork::lifecycle_work(work),
+        // A later URL/Trusted Types violation must not overtake an earlier
+        // inline violation because parser lifecycle work uses another queue.
+        // Retain the source Document, and let dispatch-time CSP retargeting
+        // decide whether the original element still belongs to it.
+        let owner = crate::window_document_identity::WindowDocumentOwner::Frame(document_owner);
+        if let Some(task_target) = host.window_document_task_target_for_owner(owner) {
+            host.queue_content_security_policy_violation_event_task(
+                task_target,
+                target,
+                violation,
+                false,
             );
-        } else {
-            self.script_lifecycle
-                .scripts_mut()
-                .enqueue_post_parse_lifecycle_work(work);
         }
+        Ok(())
     }
 
     pub(crate) fn dispatch_csp_violation_in_document<'s>(

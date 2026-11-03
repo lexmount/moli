@@ -2024,16 +2024,17 @@ impl PageScriptHost {
         frame_handle: DomHandle,
         violation: &DocumentContentSecurityPolicyViolation,
     ) {
-        if let Some(owner) = self.owner_dispatch_scope_for_node(frame_handle) {
-            let host_ptr = self as *mut Self;
-            self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-                scope, host_ptr, owner, violation,
-            );
-        } else {
-            tracing::error!(
+        match self.owner_dispatch_scope_for_node(frame_handle) {
+            Some(owner @ OwnerDispatchScope::Top) => {
+                self.queue_content_security_policy_violation_task(scope, owner, None, violation);
+            }
+            Some(owner) => {
+                self.dispatch_window_csp_violation_best_effort(scope, owner, None, violation, true);
+            }
+            None => tracing::error!(
                 blocked_uri = violation.blocked_uri.as_str(),
                 "frame navigation CSP violation had no source document"
-            );
+            ),
         }
     }
 
