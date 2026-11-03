@@ -40,6 +40,9 @@ enum BodyState {
 #[derive(Debug)]
 enum BodyTransport {
     Network(Box<StreamingRawResponse>),
+    ServiceWorker(
+        mpsc::UnboundedReceiver<crate::service_worker_runtime::ServiceWorkerDirectFetchStreamEvent>,
+    ),
     Pipe {
         chunks: mpsc::Receiver<Vec<u8>>,
         completion: oneshot::Receiver<Result<()>>,
@@ -54,6 +57,15 @@ impl BodyTransport {
                     return Ok(Some(bytes));
                 }
                 response.finish().await?;
+            }
+            Self::ServiceWorker(events) => {
+                use crate::service_worker_runtime::ServiceWorkerDirectFetchStreamEvent as Event;
+                return match events.recv().await {
+                    Some(Event::Chunk(bytes)) => Ok(Some(bytes)),
+                    Some(Event::Finished(Ok(()))) => Ok(None),
+                    Some(Event::Finished(Err(error))) => Err(anyhow!(error)),
+                    None => Err(anyhow!("service worker response body channel closed")),
+                };
             }
             Self::Pipe { chunks, completion } => {
                 if let Some(bytes) = chunks.recv().await {
@@ -238,6 +250,19 @@ impl ResourceInterceptionBody {
 
     pub(crate) fn captured_len(&self) -> usize {
         self.captured.lock().len()
+    }
+
+    pub(crate) fn from_service_worker_stream(
+        events: mpsc::UnboundedReceiver<
+            crate::service_worker_runtime::ServiceWorkerDirectFetchStreamEvent,
+        >,
+        disk_pool: Option<moli_disk_pool::DiskPool>,
+    ) -> Self {
+        Self::receiving(
+            BodyTransport::ServiceWorker(events),
+            FetchCancelHandle::new(),
+            BodyCapture::receiving(disk_pool),
+        )
     }
 
     pub(crate) fn from_complete(body: SubresourceResponseBody) -> Self {

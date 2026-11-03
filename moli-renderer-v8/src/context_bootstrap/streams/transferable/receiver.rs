@@ -1,4 +1,8 @@
 use super::*;
+use crate::context_bootstrap::stream_adapter::{
+    enqueue_byte_chunk, finish_readable_byte_stream_source_close,
+    initialize_webidl_readable_stream_object, readable_stream_is_byte_stream,
+};
 use moli_streams::transfer::{
     ReceiverCancelPlan, ReceiverEnqueueOutcome, ReceiverEnqueuePlan, ReceiverMessageErrorPlan,
     ReceiverMessagePlan, ReceiverPullPlan,
@@ -10,11 +14,20 @@ pub(super) fn initialize<'s>(
     stream: v8::Local<'s, v8::Object>,
     payload: &ReadableStreamClonePayload,
 ) -> PendingResult<()> {
+    initialize_mode(scope, stream, payload, false)
+}
+
+pub(super) fn initialize_mode<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+    payload: &ReadableStreamClonePayload,
+    byte_stream: bool,
+) -> PendingResult<()> {
     let port =
         require_internal_stream_value(scope, "port lookup", "transferred stream", |scope| {
             ensure_message_port_wrapper_for_id(scope, payload.port_id)
         })?;
-    initialize_with_port(scope, stream, port)
+    initialize_with_port(scope, stream, port, byte_stream)
 }
 
 pub(super) fn new_from_port<'s>(
@@ -22,7 +35,7 @@ pub(super) fn new_from_port<'s>(
     port: v8::Local<'s, v8::Object>,
 ) -> PendingResult<v8::Local<'s, v8::Object>> {
     let stream = new_readable_stream_shell_object(scope);
-    initialize_with_port(scope, stream, port)?;
+    initialize_with_port(scope, stream, port, false)?;
     Ok(stream)
 }
 
@@ -30,11 +43,16 @@ fn initialize_with_port<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     port: v8::Local<'s, v8::Object>,
+    byte_stream: bool,
 ) -> PendingResult<()> {
     // Keep construction free of local close side effects. The payload owner or
     // prepared-transfer owner must discard the complete private channel if any
     // required V8 machinery below cannot be published.
-    initialize_readable_stream_object(scope, stream, None, 0.0, None);
+    if byte_stream {
+        initialize_webidl_readable_stream_object(scope, stream, None, true, 0.0, None);
+    } else {
+        initialize_readable_stream_object(scope, stream, None, 0.0, None);
+    }
     let state = state::create(scope, stream, port);
     let (onmessage, onmessageerror) =
         build_transfer_port_handlers(scope, state, message_callback, messageerror_callback)?;
@@ -100,13 +118,37 @@ fn message_callback<'s>(
     match state::snapshot(scope, state).plan_receiver_message(Some(kind)) {
         ReceiverMessagePlan::IgnoreLateMessage => {}
         ReceiverMessagePlan::EnqueueChunk => {
-            let Ok(result) = js::catch(enqueue_chunk(scope, stream, value)) else {
+            if readable_stream_is_byte_stream(scope, stream)
+                && v8::Local::<v8::Uint8Array>::try_from(value)
+                    .is_ok_and(|chunk| chunk.byte_length() == 0)
+            {
+                // Empty upload chunks are not EOF and cannot be enqueued by
+                // byte controllers. Retain the read and request another chunk.
+                let undefined = v8::undefined(scope).into();
+                if let Err(JsFailure::Exception(error)) =
+                    post_handling_error(scope, state, MessageKind::Pull, undefined)
+                {
+                    error_stream(scope, stream, error);
+                    state::finish(scope, state);
+                }
+                rv.set_undefined();
+                return;
+            }
+            let result = if readable_stream_is_byte_stream(scope, stream) {
+                enqueue_byte_chunk(scope, stream, value).map_err(JsFailure::Exception)
+            } else {
+                enqueue_chunk(scope, stream, value)
+            };
+            let Ok(result) = js::catch(result) else {
                 return;
             };
             let outcome = match result {
                 Ok(()) => ReceiverEnqueueOutcome::Enqueued,
                 Err(EnqueueChunkError::ClosedOrErrored) => ReceiverEnqueueOutcome::StreamTerminal,
-                Err(EnqueueChunkError::Strategy(_)) => ReceiverEnqueueOutcome::StrategyError,
+                Err(EnqueueChunkError::Strategy(error)) => {
+                    error_stream(scope, stream, error);
+                    ReceiverEnqueueOutcome::StrategyError
+                }
             };
             if matches!(outcome.plan(), ReceiverEnqueuePlan::Finish) {
                 state::finish(scope, state);
@@ -114,6 +156,9 @@ fn message_callback<'s>(
         }
         ReceiverMessagePlan::CloseStreamAndFinish => {
             let _ = close_stream(scope, stream);
+            if let Err(error) = finish_readable_byte_stream_source_close(scope, stream) {
+                error_stream(scope, stream, error);
+            }
             state::finish(scope, state);
         }
         ReceiverMessagePlan::ErrorStreamAndFinish => {
