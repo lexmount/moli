@@ -10,6 +10,9 @@ pub(crate) struct ServiceWorkerResourceFetch {
     pub(crate) runtime: ServiceWorkerRuntimeService,
     pub(crate) client_id: ServiceWorkerClientId,
     pub(crate) metadata: Option<ServiceWorkerFetchRequestMetadata>,
+    body_stream: Option<crate::context_bootstrap::ReadableStreamClonePayload>,
+    request_body_owner: Option<crate::context_bootstrap::RequestBodyOwner>,
+    destination: Option<ServiceWorkerRequestDestination>,
 }
 impl ControlledResourceLoad {
     pub(crate) fn with_service_worker(
@@ -23,6 +26,9 @@ impl ControlledResourceLoad {
                 runtime,
                 client_id,
                 metadata: Some(metadata),
+                body_stream: None,
+                request_body_owner: None,
+                destination: None,
             });
         }
         self
@@ -32,21 +38,32 @@ impl ControlledResourceLoad {
         mut self,
         runtime: Option<ServiceWorkerRuntimeService>,
         client_id: Option<ServiceWorkerClientId>,
+        destination: Option<ServiceWorkerRequestDestination>,
     ) -> Self {
         if let (Some(runtime), Some(client_id)) = (runtime, client_id) {
             self.service_worker = Some(ServiceWorkerResourceFetch {
                 runtime,
                 client_id,
                 metadata: None,
+                destination,
+                body_stream: None,
+                request_body_owner: None,
             });
         }
         self
     }
 
+    pub(crate) fn with_service_worker_request_body(mut self, body_stream: Option<crate::context_bootstrap::ReadableStreamClonePayload>, request_body_owner: Option<crate::context_bootstrap::RequestBodyOwner>) -> Self {
+        if let Some(source) = &mut self.service_worker {
+            source.body_stream = body_stream;
+            source.request_body_owner = request_body_owner;
+        }
+        self
+    }
     pub(super) async fn fetch_service_worker_hop(
         &mut self,
         source: ServiceWorkerResourceFetch,
-    ) -> Result<Option<Response>, String> {
+    ) -> Result<Option<LoadedResponse>, String> {
         if self.load.request_client().bypass_service_worker()
             || source
                 .runtime
@@ -58,18 +75,19 @@ impl ControlledResourceLoad {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let dispatch = ServiceWorkerFetchDispatch {
             redirect_check: None,
+            request_body_owner: source.request_body_owner,
             internal_id: self.info.internal_id,
             request: ServiceWorkerFetchRequest {
+                body_stream: self.service_worker.as_mut().and_then(|source| source.body_stream.take()),
                 client_id: source.client_id,
                 resulting_client_id: None,
                 url: self.request.url.clone(),
                 method: self.request.method.clone(),
                 headers: self.request.request_headers.to_byte_strings(),
                 body: self.request.body.clone(),
-                destination: ServiceWorkerRequestDestination::for_subresource_resource_type(
-                    self.info.resource_type,
-                )
-                .unwrap_or(ServiceWorkerRequestDestination::Empty),
+                destination: source.destination.or_else(|| {
+                    ServiceWorkerRequestDestination::for_subresource_resource_type(self.info.resource_type)
+                }).unwrap_or(ServiceWorkerRequestDestination::Empty),
                 request_mode: self.request.request_mode,
                 credentials_mode: self.request.credentials_mode,
                 redirect_mode: self.request.redirect_mode(),
@@ -114,13 +132,24 @@ impl ControlledResourceLoad {
         };
         match result {
             ServiceWorkerDirectFetchResult::Fallback => Ok(None),
+            ServiceWorkerDirectFetchResult::FallbackStream(body) => {
+                self.request = self.request.clone().with_upload_body(body);
+                Ok(None)
+            }
+            ServiceWorkerDirectFetchResult::Stream(stream) => {
+                self.response_source = crate::network::ResourceResponseSource::ServiceWorker {
+                    filter: stream.response_filter,
+                    response_url: None,
+                };
+                Ok(Some(LoadedResponse { head: stream.head, body: crate::network::ResourceInterceptionBody::from_service_worker_stream(stream.events, self.load.request_client().disk_pool()) }))
+            }
             ServiceWorkerDirectFetchResult::Failure(error) => Err(error),
             ServiceWorkerDirectFetchResult::Response(response) => {
                 self.response_source = crate::network::ResourceResponseSource::ServiceWorker {
                     filter: response.response_filter,
                     response_url: response.response_url,
                 };
-                Ok(Some((*response.response).into()))
+                Ok(Some(LoadedResponse::from_response((*response.response).into())))
             }
         }
     }
