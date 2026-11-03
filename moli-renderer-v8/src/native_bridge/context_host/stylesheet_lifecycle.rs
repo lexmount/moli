@@ -189,18 +189,11 @@ impl PageScriptHost {
         if current != owner {
             return;
         }
-        if let Some((root_owner, target)) = self.current_main_document_task_owner().zip(
-            self.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Child(
-                child,
-            )),
-        ) {
-            for violation in violations {
-                unsafe { &mut *self.document_runtime }
-                    .enqueue_content_security_policy_violation_event_task(
-                        crate::page_task_queue::ContentSecurityPolicyViolationEventTask::for_window(
-                            root_owner, target, violation,
-                        ),
-                    );
+        if let Some(target) = self
+            .current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Child(child))
+        {
+            for violation in &violations {
+                self.queue_content_security_policy_violation_event_task(target, None, violation, true);
             }
         }
     }

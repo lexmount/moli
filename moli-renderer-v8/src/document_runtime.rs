@@ -1,4 +1,6 @@
 use crate::content_security_policy::ContentSecurityPolicy;
+#[cfg(test)]
+use crate::page_task_queue::PostParseLifecycleWork;
 
 use std::{
     cell::RefCell,
@@ -52,7 +54,7 @@ use super::{
     },
     mutation_coordinator::{MutationCoordinator, RuntimeMutationOptions},
     native_bridge::{self, PageScriptHost},
-    page_task_queue::{PageTask, PageTaskQueue, PostParseLifecycleWork, PostParsePageOwnedWork},
+    page_task_queue::{PageTask, PageTaskQueue, PostParsePageOwnedWork},
     planning::PreparedScript,
     stylesheet_blocking::{
         DocumentBlockingStylesheetSignature, StylesheetBlockingState, StylesheetBlockingStatus,
