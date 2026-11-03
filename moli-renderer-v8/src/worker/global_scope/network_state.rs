@@ -20,9 +20,23 @@ pub(in crate::worker) struct PendingWorkerFetch {
 }
 
 pub(crate) enum WorkerFetchEvent {
+    RequestBodyProducer {
+        fetch_id: u32,
+        producer: crate::context_bootstrap::RequestBodyProducer,
+    },
+    ServiceWorkerUploadReady {
+        event_id: crate::runtime::ServiceWorkerEventId,
+        result: Result<(), moli_fetch::UploadBodyError>,
+    },
+    ServiceWorkerUploadFinished {
+        event_id: crate::runtime::ServiceWorkerEventId,
+        result: Result<(), moli_fetch::UploadBodyError>,
+    },
+
     RequestUploadReady { fetch_id: u32, result: Result<(), moli_fetch::UploadBodyError> },
     RedirectAdmission { fetch_id: u32, admission: crate::network_host::RedirectAdmission },
     PolicyViolations(Vec<crate::content_security_policy::ContentSecurityPolicyUrlViolation>),
+
 
 
     Completion(Box<WorkerFetchCompletion>),
