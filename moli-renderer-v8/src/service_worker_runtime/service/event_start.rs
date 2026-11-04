@@ -192,8 +192,48 @@ impl ServiceWorkerRuntimeService {
         if !registration_ready_to_delete_locked(state, registration) {
             return Vec::new();
         }
-        let registration_key = registration.key();
-        self.delete_registration_resources_for_key_locked(&registration_key);
+        // The persistent registration-map entry was removed by Unregister.
+        // Clearing this retired registration must not delete a replacement
+        // that has since been registered at the same storage key and scope.
+        self.clear_registration_locked(state, registration_id)
+    }
+
+    pub(super) fn clear_registration_locked(
+        &self,
+        state: &mut ServiceWorkerRuntimeState,
+        registration_id: ServiceWorkerRegistrationId,
+    ) -> Vec<LifecycleProgress> {
+        let Some(registration) = state.registrations.get(&registration_id) else {
+            return Vec::new();
+        };
+        let versions = [
+            registration.installing_version_id,
+            registration.waiting_version_id,
+            registration.active_version_id,
+        ];
+        for version_id in versions.into_iter().flatten() {
+            state.commit_registration_lifecycle(registration_id, |state, change| {
+                if let Some(version) = state.versions.get_mut(&version_id) {
+                    change.set_worker_state(version, ServiceWorkerVersionLifecycleState::Redundant);
+                }
+            });
+            // Keep the worker in its slot until the subsequent attributes task.
+            state.commit_registration_lifecycle(registration_id, |state, _| {
+                let registration = state
+                    .registrations
+                    .get_mut(&registration_id)
+                    .expect("registration being cleared");
+                if registration.installing_version_id == Some(version_id) {
+                    registration.installing_version_id = None;
+                }
+                if registration.waiting_version_id == Some(version_id) {
+                    registration.waiting_version_id = None;
+                }
+                if registration.active_version_id == Some(version_id) {
+                    registration.active_version_id = None;
+                }
+            });
+        }
         execute_pending_clear_locked(state, registration_id)
     }
 
