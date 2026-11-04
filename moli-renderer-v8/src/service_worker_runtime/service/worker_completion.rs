@@ -870,11 +870,11 @@ impl ServiceWorkerRuntimeService {
             if let Some(callbacks) = completion {
                 ServiceWorkerRegisterJob::send_all(callbacks, Err(register_error));
             }
-            let queue_progress =
-                self.advance_registration_job_queue_locked(&mut state, registration_id);
-            if failed_installing_version {
-                prune_empty_registration_after_start_failure_locked(&mut state, registration_id);
-            }
+            let queue_progress = if failed_installing_version {
+                self.cleanup_failed_install_version_locked(&mut state, registration_id, version_id)
+            } else {
+                self.advance_registration_job_queue_locked(&mut state, registration_id)
+            };
             (
                 queue_progress,
                 failed_pending_events,
