@@ -46,7 +46,8 @@ impl ServiceWorkerRuntimeState {
         self.registrations
             .values()
             .find(|registration| {
-                registration.storage_key == key.storage_key
+                !registration.pending_unregistration
+                    && registration.storage_key == key.storage_key
                     && registration.scope_url == key.scope_url
             })
             .map(|registration| registration.id)
@@ -456,29 +457,19 @@ impl ServiceWorkerRuntimeService {
             .map_err(registration_error_for_resource_store_failure)
     }
 
-    pub(super) fn set_registration_unregistered_locked(
+    pub(super) fn mark_registration_unregistered_locked(
         &self,
         registration: &mut ServiceWorkerRegistration,
-        unregistered: bool,
     ) -> Result<bool, ServiceWorkerRegistrationError> {
-        if registration.pending_unregistration == unregistered {
+        if registration.pending_unregistration {
             return Ok(false);
         }
         self.inner
             .resource_store
-            .set_registration_unregistered(registration.key(), unregistered)
+            .mark_registration_unregistered(registration.key())
             .map_err(registration_error_for_resource_store_failure)?;
-        registration.pending_unregistration = unregistered;
+        registration.pending_unregistration = true;
         Ok(true)
-    }
-
-    pub(super) fn delete_registration_resources_for_key_locked(
-        &self,
-        key: &ServiceWorkerRegistrationKey,
-    ) {
-        if let Err(error) = self.inner.resource_store.delete_registration(key) {
-            tracing::warn!(%error, "could not reap unregistered Service Worker resources");
-        }
     }
 
     pub(super) fn retire_version_resources(&self, version_id: ServiceWorkerVersionId) {
