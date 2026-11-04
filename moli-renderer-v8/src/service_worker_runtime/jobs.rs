@@ -692,6 +692,20 @@ pub(crate) enum ServiceWorkerUnregisterStart {
     Queued,
 }
 
+impl ServiceWorkerUnregisterStart {
+    pub(super) fn complete(
+        job: Option<ServiceWorkerUnregisterJob>,
+        result: Result<bool, ServiceWorkerRegistrationError>,
+    ) -> Self {
+        if let Some(job) = job {
+            job.send(result);
+            Self::Queued
+        } else {
+            Self::Completed(result)
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ServiceWorkerVersionLaunchConfig {
     pub(super) document_url: Url,

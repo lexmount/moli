@@ -618,6 +618,12 @@ mod tests {
         let (send, receive) = std::sync::mpsc::channel();
         store.enqueue_retirement(waiting.version_id, move |result| send.send(result).unwrap())?;
         assert!(receive.recv()?.is_err());
+        assert_eq!(store.registration_count(), 1);
+        assert!(
+            store
+                .registration_for_key(&registration_key_for(&waiting))
+                .is_none()
+        );
         assert_eq!(store.registration_count(), 0);
         Ok(())
     }
