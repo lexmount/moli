@@ -1,3 +1,15 @@
+use std::{rc::Rc, time::Duration};
+
+/// Native event-loop budget query for an IdleDeadline's creating realm.
+pub struct IdleDeadlineRuntime {
+    pub pending_work_budget:
+        for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>) -> Option<Duration>,
+}
+
+pub fn install_runtime(scope: &mut v8::PinScope<'_, '_>, runtime: IdleDeadlineRuntime) {
+    scope.get_current_context().set_slot(Rc::new(runtime));
+}
+
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_value, throw_type_error};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -88,6 +100,17 @@ fn window_idle_deadline_time_remaining_callback<'s>(
                 (now_ms - time_origin_ms).max(0.0),
             )
         });
+    let pending_work_budget = deadline
+        .get_creation_context(scope)
+        .and_then(|context| context.get_slot::<IdleDeadlineRuntime>())
+        .and_then(|runtime| (runtime.pending_work_budget)(scope, deadline));
+    let remaining_ms = pending_work_budget.map_or(remaining_ms, |budget| {
+        // Round the duration down so the estimate stays within the time
+        // before the next timer or rendering task.
+        remaining_ms.min(moli_time::coarsened_dom_time_millis(
+            budget.as_secs_f64() * 1000.0,
+        ))
+    });
     rv.set(v8::Number::new(scope, remaining_ms).into());
 }
 
