@@ -524,6 +524,19 @@ impl PageScriptHost {
         frame.is_idle() && !frame.source_requested
     }
 
+    pub(crate) fn next_idle_period_work_deadline(&self) -> Option<Instant> {
+        self.next_html_timer_deadline()
+            .into_iter()
+            .chain(
+                self.rendering
+                    .frame
+                    .borrow()
+                    .scheduled()
+                    .map(|frame| frame.deadline),
+            )
+            .min()
+    }
+
     pub(crate) fn current_rendering_opportunity(
         &self,
     ) -> Option<(RendererPageRenderingUpdateTaskId, WindowDocumentTaskTarget)> {

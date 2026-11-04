@@ -400,6 +400,10 @@ impl DocumentRuntime {
         self.timeouts.next_deadline()
     }
 
+    pub(crate) fn next_html_timer_deadline(&self) -> Option<std::time::Instant> {
+        self.timeouts.next_html_timer_deadline()
+    }
+
     pub(crate) fn event_listener_callback_ids(
         &self,
         target: EventTargetHandle,
