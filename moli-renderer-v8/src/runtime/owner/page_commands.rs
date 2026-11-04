@@ -1092,8 +1092,37 @@ impl RendererOwnerHandle {
                 wake_token: token,
             };
         }
-        entry.start_navigation_follow_step();
         let retire_page_on_failure = completion.retires_page_on_navigation_failure();
+        // Executing a renderer-owned javascript: URL can request another URL.
+        // Recheck the host route on every hop: claiming the javascript: task
+        // does not authorize a standalone network fetch on a browser Page.
+        if matches!(
+            entry.top_level_navigation_dispatch(),
+            RendererTopLevelNavigationDispatch::DelegateToBrowser
+        ) && !entry
+            .page_vm()
+            .vm()
+            .has_pending_javascript_location_navigation()
+        {
+            if let Err(error) = entry
+                .page_vm_mut()
+                .vm_mut()
+                .publish_pending_document_location_navigation()
+            {
+                return self
+                    .finish_live_page_navigation_failure(
+                        token,
+                        entry,
+                        retire_page_on_failure,
+                        LivePageNavigationFailureDisposition::ReturnToInitiator(error),
+                    )
+                    .await;
+            }
+            return self
+                .finish_live_page_navigation_completion(token, entry, completion)
+                .await;
+        }
+        entry.start_navigation_follow_step();
         if follow_count >= MAX_PENDING_LOCATION_NAVIGATION_TURNS {
             let failure = PageNavigationOwnerFailure::TooManyChainedLocationNavigations {
                 context: completion.chain_limit_error_context(),
