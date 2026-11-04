@@ -1,3 +1,15 @@
+use std::{rc::Rc, time::Duration};
+
+/// Native event-loop budget query for an IdleDeadline's creating realm.
+pub struct IdleDeadlineRuntime {
+    pub pending_work_budget:
+        for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>) -> Option<Duration>,
+}
+
+pub fn install_runtime(scope: &mut v8::PinScope<'_, '_>, runtime: IdleDeadlineRuntime) {
+    scope.get_current_context().set_slot(Rc::new(runtime));
+}
+
 use crate::interfaces as web_api_interfaces;
 use crate::performance::clock;
 use moli_v8_util::{get_private_value, throw_type_error};
@@ -71,13 +83,24 @@ fn window_idle_deadline_time_remaining_callback<'s>(
     let Some(deadline) = idle_deadline_receiver(scope, args.this()) else {
         return;
     };
-    let remaining_ms = (|| {
-        let clock = clock::get(scope, deadline)?;
-        let deadline_ms =
-            get_private_value(scope, deadline, IDLE_DEADLINE_MS_SLOT)?.number_value(scope)?;
-        Some(clock.remaining_millis(deadline_ms, moli_time::monotonic_epoch_millis()))
-    })()
-    .unwrap_or(0.0);
+    let Some(clock) = clock::get(scope, deadline) else {
+        rv.set(v8::Number::new(scope, 0.0).into());
+        return;
+    };
+    let remaining_ms = get_private_value(scope, deadline, IDLE_DEADLINE_MS_SLOT)
+        .and_then(|value| value.number_value(scope))
+        .map_or(0.0, |deadline_ms| {
+            clock.remaining_millis(deadline_ms, moli_time::monotonic_epoch_millis())
+        });
+    let pending_work_budget = deadline
+        .get_creation_context(scope)
+        .and_then(|context| context.get_slot::<IdleDeadlineRuntime>())
+        .and_then(|runtime| (runtime.pending_work_budget)(scope, deadline));
+    let remaining_ms = pending_work_budget.map_or(remaining_ms, |budget| {
+        // Round the duration down so the estimate stays within the time
+        // before the next timer or rendering task.
+        remaining_ms.min(clock.remaining_millis(budget.as_secs_f64() * 1000.0, 0.0))
+    });
     rv.set(v8::Number::new(scope, remaining_ms).into());
 }
 
