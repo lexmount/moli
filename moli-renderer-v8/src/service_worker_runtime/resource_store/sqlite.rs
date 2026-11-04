@@ -335,17 +335,25 @@ impl ServiceWorkerResourceStore {
         })
     }
 
-    pub(in super::super) fn set_registration_unregistered(
+    pub(in super::super) fn mark_registration_unregistered(
         &self,
         key: ServiceWorkerRegistrationKey,
-        unregistered: bool,
     ) -> Result<()> {
         self.mutate(move |connection| {
-            connection.execute(
-                "UPDATE registrations SET unregistered = ?3
+            let tx = connection.transaction()?;
+            let scope = key.scope_url.as_str();
+            tx.execute(
+                "UPDATE registrations SET unregistered = 1
                  WHERE storage_key=?1 AND scope_url=?2",
-                params![key.storage_key, key.scope_url.as_str(), unregistered],
+                params![key.storage_key, scope],
             )?;
+            // Live clients access installed scripts by version ID. Releasing
+            // these slots lets a replacement register without removing them.
+            tx.execute(
+                "UPDATE versions SET slot=NULL WHERE storage_key=?1 AND scope_url=?2",
+                params![key.storage_key, scope],
+            )?;
+            tx.commit()?;
             Ok(())
         })
     }
@@ -727,13 +735,6 @@ fn write_registration(
         fetch_handler_existence: registration.fetch_handler_existence,
         fetch_handler_type: registration.fetch_handler_type,
     })?;
-    // A new installation for this key can replace a tombstone left by
-    // failed physical deletion, without reviving that generation's scripts.
-    connection.execute(
-        "DELETE FROM registrations WHERE storage_key=?1 AND scope_url=?2
-         AND unregistered = 1",
-        params![storage_key, scope],
-    )?;
     connection.execute(
         "INSERT INTO registrations (storage_key, scope_url, options) VALUES (?1, ?2, ?3)
          ON CONFLICT(storage_key, scope_url) DO UPDATE SET options=excluded.options

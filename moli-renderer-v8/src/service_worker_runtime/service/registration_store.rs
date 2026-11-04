@@ -238,11 +238,9 @@ impl ServiceWorkerRuntimeService {
             scope_url: stored.scope_url.clone(),
             storage_key: stored.storage_key.clone(),
         };
-        if let Some(registration) = state
-            .registrations
-            .values()
-            .find(|registration| registration.key() == registration_key)
-        {
+        if let Some(registration) = state.registrations.values().find(|registration| {
+            !registration.pending_unregistration && registration.key() == registration_key
+        }) {
             return Some(registration.id);
         }
         if !matches!(
@@ -391,19 +389,18 @@ impl ServiceWorkerRuntimeService {
             .map_err(registration_error_for_resource_store_failure)
     }
 
-    pub(super) fn set_registration_unregistered_locked(
+    pub(super) fn mark_registration_unregistered_locked(
         &self,
         registration: &mut ServiceWorkerRegistration,
-        unregistered: bool,
     ) -> Result<bool, ServiceWorkerRegistrationError> {
-        if registration.pending_unregistration == unregistered {
+        if registration.pending_unregistration {
             return Ok(false);
         }
         self.inner
             .resource_store
-            .set_registration_unregistered(registration.key(), unregistered)
+            .mark_registration_unregistered(registration.key())
             .map_err(registration_error_for_resource_store_failure)?;
-        registration.pending_unregistration = unregistered;
+        registration.pending_unregistration = true;
         Ok(true)
     }
 
