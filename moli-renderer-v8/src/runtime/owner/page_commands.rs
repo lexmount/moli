@@ -1071,8 +1071,28 @@ impl RendererOwnerHandle {
                 wake_token: token,
             };
         }
-        entry.start_navigation_follow_step();
         let retire_page_on_failure = completion.retires_page_on_navigation_failure();
+        // A renderer-owned javascript: URL may have queued a Document navigation.
+        // Check the route again on each hop before preparing a standalone load.
+        match entry.delegate_pending_document_navigation() {
+            Ok(true) => {
+                return self
+                    .finish_live_page_navigation_completion(token, entry, completion)
+                    .await;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                return self
+                    .finish_live_page_navigation_failure(
+                        token,
+                        entry,
+                        retire_page_on_failure,
+                        LivePageNavigationFailureDisposition::ReturnToInitiator(error),
+                    )
+                    .await;
+            }
+        }
+        entry.start_navigation_follow_step();
         if follow_count >= MAX_PENDING_LOCATION_NAVIGATION_TURNS {
             let failure = PageNavigationOwnerFailure::TooManyChainedLocationNavigations {
                 context: completion.chain_limit_error_context(),
