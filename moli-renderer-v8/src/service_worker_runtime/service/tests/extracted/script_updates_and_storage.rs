@@ -501,6 +501,11 @@ fn unregister_persists_removal_before_releasing_controlled_scripts() {
     resource_store.fail_next_persist_for_test();
     service.unregister_client(client);
     assert_eq!(service.diagnostics_snapshot().registration_count, 0);
+    assert_eq!(
+        resource_store.registration_count(),
+        1,
+        "physical delete was faulted"
+    );
     assert!(
         service
             .matching_registration_for_client(&document_url)
@@ -508,8 +513,8 @@ fn unregister_persists_removal_before_releasing_controlled_scripts() {
     );
     assert_eq!(
         resource_store.registration_count(),
-        1,
-        "physical delete was faulted"
+        0,
+        "the next lookup retries pending retirement"
     );
     drop(service);
     resource_store.close().unwrap();
