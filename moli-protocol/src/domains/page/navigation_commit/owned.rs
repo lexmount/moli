@@ -165,7 +165,24 @@ impl PreparedNavigationProtocolCompletion {
             output_mode,
             prefix_output: None,
         };
-        if !conn.accepts_pending_document_navigation(&result.state.target_owner, &result.token) {
+        let target = &result.state.target_owner;
+        if !conn.accepts_pending_document_navigation(target, &result.token) {
+            // Native replacement adoption can precede this finite protocol
+            // completion. Supersession skips installation below, so the Page
+            // still owns this Document's response-gated parser continuation.
+            // Release only that adopted Document; beforeunload for the next
+            // navigation must not wait for an abandoned publication.
+            if let (Some(expected), Some(transaction)) = (expected.as_ref(), transaction.as_ref())
+                && conn.target_page_residence_identity(target).as_ref() == Some(&expected.target_page)
+                && conn.renderer_page_residence_identity_for_target(target)
+                    == Some(expected.renderer_page)
+                && let Some(page) = conn
+                    .page_target_mut_for_identity(target)
+                    .and_then(|host| host.runtime_slot.loaded_page_mut())
+                && page.renderer_devtools_agent_token() == transaction.current().agent_token()
+            {
+                drop(page.take_committed_document_post_response_continuation());
+            }
             super::super::push_superseded_navigation_result(&mut output, &result.state);
         } else {
             match navigation {
