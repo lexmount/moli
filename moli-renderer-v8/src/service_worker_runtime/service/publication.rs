@@ -113,7 +113,21 @@ impl ServiceWorkerRuntimeState {
         let worker_changes = self.worker_state_changes(registration_id, &change.worker_states);
         let attributes_changed =
             change.cleared || before != self.registration_attributes(registration_id);
+        let mut worker_events = change
+            .worker_states
+            .iter()
+            .map(|&(version_id, state)| {
+                ServiceWorkerLifecycleClientEvent::WorkerStateChanged(Arc::new(
+                    ServiceWorkerObjectStateChange {
+                        version_id,
+                        state,
+                        observers: Vec::new(),
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
         if let Some(callbacks) = change.install_started {
+            self.publish_worker_registration_lifecycle(registration_id, Vec::new());
             // Existing objects expose installing in Promise reactions. The
             // callbacks can attach listeners before updatefound is dispatched.
             self.publish_registration_lifecycle(
@@ -128,6 +142,8 @@ impl ServiceWorkerRuntimeState {
                 let snapshot = service_worker_registration_snapshot(self, registration);
                 ServiceWorkerRegisterJob::publish_locked(self, callbacks, snapshot);
             }
+            worker_events.insert(0, ServiceWorkerLifecycleClientEvent::UpdateFound);
+            self.publish_worker_registration_lifecycle(registration_id, worker_events);
             self.publish_registration_lifecycle(
                 registration_id,
                 RegistrationPublication {
@@ -137,6 +153,7 @@ impl ServiceWorkerRuntimeState {
                 },
             );
         } else if change.replace_controller {
+            self.publish_worker_registration_lifecycle(registration_id, worker_events);
             // controllerchange observes the new active phase and Worker state.
             // Worker statechange callbacks follow controllerchange.
             self.publish_registration_lifecycle(
@@ -155,7 +172,8 @@ impl ServiceWorkerRuntimeState {
                     ..Default::default()
                 },
             );
-        } else if attributes_changed || !worker_changes.is_empty() {
+        } else if attributes_changed || !worker_changes.is_empty() || !worker_events.is_empty() {
+            self.publish_worker_registration_lifecycle(registration_id, worker_events);
             self.publish_registration_lifecycle(
                 registration_id,
                 RegistrationPublication {
@@ -168,6 +186,16 @@ impl ServiceWorkerRuntimeState {
             );
         }
         result
+    }
+
+    fn publish_worker_registration_lifecycle(
+        &self,
+        registration_id: ServiceWorkerRegistrationId,
+        events: Vec<ServiceWorkerLifecycleClientEvent>,
+    ) {
+        for delivery in registration_notifications_locked(self, registration_id, events) {
+            delivery.send();
+        }
     }
 
     pub(in crate::service_worker_runtime) fn remove_registration(
