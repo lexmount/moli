@@ -1,4 +1,6 @@
-use crate::service_worker_request_ids::ServiceWorkerClientQueryRequestId;
+use crate::service_worker_request_ids::{
+    ServiceWorkerClientQueryRequestId, ServiceWorkerSkipWaitingRequestId,
+};
 
 use super::*;
 
@@ -369,10 +371,11 @@ impl ServiceWorkerRuntimeService {
     pub(crate) fn enqueue_skip_waiting_requested(
         &self,
         registration_id: ServiceWorkerRegistrationId,
-        version_id: ServiceWorkerVersionId,
+        owner: ServiceWorkerRunOwner,
+        request_id: ServiceWorkerSkipWaitingRequestId,
     ) {
         self.enqueue_service_lane_completion(move |service| {
-            service.finish_worker_skip_waiting_requested(registration_id, version_id);
+            service.finish_worker_skip_waiting_requested(registration_id, owner, request_id);
         });
     }
 
