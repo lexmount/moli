@@ -595,7 +595,11 @@ pub(super) fn active_registration_id_for_scope_locked(
             && registration.active_version_id.is_some()
     })?;
     let version = state.versions.get(&registration.active_version_id?)?;
-    if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Activated {
+    if !matches!(
+        version.lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Activating
+            | ServiceWorkerVersionLifecycleState::Activated
+    ) {
         return None;
     }
     Some(registration.id)
