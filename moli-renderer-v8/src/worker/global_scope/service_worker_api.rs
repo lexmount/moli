@@ -1313,12 +1313,9 @@ pub(super) fn service_worker_clients_claim_callback<'s>(
         && state
             .borrow_mut()
             .service_worker_requests()
-            .client_queries
+            .client_claims
             .publish_request(
-                PendingServiceWorkerClientQuery {
-                    resolver: v8::Global::new(scope, resolver),
-                    query_type: PendingServiceWorkerClientQueryType::Claim,
-                },
+                v8::Global::new(scope, resolver),
                 |request_id| {
                     parent_tx
                         .send(WorkerToParentMessage::ServiceWorkerClientsClaim {
@@ -1332,7 +1329,12 @@ pub(super) fn service_worker_clients_claim_callback<'s>(
     {
         return;
     }
-    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
+    let error = crate::context_bootstrap::new_dom_exception_value(
+        scope,
+        "The Service Worker is not active.",
+        "InvalidStateError",
+    );
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 pub(super) fn service_worker_clients_get_callback<'s>(

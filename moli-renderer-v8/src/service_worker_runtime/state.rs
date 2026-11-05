@@ -36,7 +36,7 @@ use super::{
     },
     diagnostics::ServiceWorkerMainScriptUpdateCheckDiagnostics,
     events::{
-        ServiceWorkerDirectFetchResult, ServiceWorkerFetchEvent, ServiceWorkerFetchRequestMetadata,
+        ServiceWorkerDirectFetchResult, ServiceWorkerFetchCompletion, ServiceWorkerFetchEvent, ServiceWorkerFetchRequestMetadata,
         ServiceWorkerLifecycleEvent, ServiceWorkerMessageEvent, ServiceWorkerNotificationEvent,
         ServiceWorkerPeriodicSyncEvent, ServiceWorkerPushEvent,
         ServiceWorkerPushSubscriptionSnapshot, ServiceWorkerRequestDestination,
@@ -814,7 +814,14 @@ pub(super) enum LifecycleProgress {
     Dispatch((SharedRendererServiceWorkerHost, ServiceWorkerLifecycleEvent)),
     FailPendingStarts(Vec<ServiceWorkerPendingStartEvent>, String),
     DispatchActivationFetches(Vec<ServiceWorkerFetchEvent>),
+    DispatchActivatedEvents(Vec<ServiceWorkerPendingStartEvent>),
     TerminateHost(SharedRendererServiceWorkerHost),
+    FailReplacedWorkerEvents(
+        Box<(
+            Vec<ServiceWorkerPendingStartEvent>,
+            Vec<ServiceWorkerFetchCompletion>,
+        )>,
+    ),
     ScheduleIdleTimeout(ServiceWorkerIdleTimeout),
     ForceUpdatePageLoadCompleted(Vec<tokio::sync::oneshot::Sender<()>>),
     FetchFailed(Box<(ServiceWorkerFetchJob, String)>),
