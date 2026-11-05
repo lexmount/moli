@@ -114,7 +114,8 @@ use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
     LifecycleProgress, ServiceWorkerClient, ServiceWorkerClientDocument,
     ServiceWorkerClientEndpoint, ServiceWorkerFetchJob, ServiceWorkerLifecycleStart,
-    ServiceWorkerMessageStart, ServiceWorkerNotificationStart, ServiceWorkerPeriodicSyncStart,
+    ServiceWorkerLifecycleNotificationDelivery, ServiceWorkerMessageStart,
+    ServiceWorkerNotificationStart, ServiceWorkerPeriodicSyncStart,
     ServiceWorkerPushStart, ServiceWorkerQueuedLaunch, ServiceWorkerReadyJob,
     ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState, ServiceWorkerSyncStart,
     WeakServiceWorkerRuntimeService,
@@ -244,13 +245,43 @@ fn service_worker_registration_snapshot(
     state: &ServiceWorkerRuntimeState,
     registration: &ServiceWorkerRegistration,
 ) -> ServiceWorkerRegistrationSnapshot {
+    service_worker_registration_snapshot_with_installing(
+        state,
+        registration,
+        registration.installing_version_id,
+    )
+}
+
+fn service_worker_registration_snapshot_for_worker(
+    state: &ServiceWorkerRuntimeState,
+    registration: &ServiceWorkerRegistration,
+) -> ServiceWorkerRegistrationSnapshot {
+    // Update runs the script before Install publishes the installing worker.
+    // The internal slot also reserves the in-progress registration job.
+    let installing = registration.installing_version_id.filter(|version_id| {
+        registration
+            .pending_register_jobs
+            .get(version_id)
+            .is_none_or(|job| job.install_started())
+    });
+    service_worker_registration_snapshot_with_installing(state, registration, installing)
+}
+
+fn service_worker_registration_snapshot_with_installing(
+    state: &ServiceWorkerRuntimeState,
+    registration: &ServiceWorkerRegistration,
+    installing: Option<ServiceWorkerVersionId>,
+) -> ServiceWorkerRegistrationSnapshot {
     ServiceWorkerRegistrationSnapshot::new(
         registration.id,
         registration.scope_url.clone(),
         registration.storage_key.clone(),
         registration.update_via_cache,
         registration.navigation_preload_state.clone(),
-        service_worker_version_snapshot(published_installing_version(state, registration)),
+        service_worker_version_snapshot(
+            published_installing_version(state, registration)
+                .filter(|version| Some(version.id) == installing),
+        ),
         service_worker_version_snapshot(
             registration
                 .waiting_version_id
@@ -626,6 +657,44 @@ fn current_epoch_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0)
+}
+
+fn registration_notifications_locked(
+    state: &ServiceWorkerRuntimeState,
+    registration_id: ServiceWorkerRegistrationId,
+    events: Vec<ServiceWorkerLifecycleClientEvent>,
+) -> Vec<ServiceWorkerLifecycleNotificationDelivery> {
+    if state.worker_lifecycle_watchers.is_empty() {
+        return Vec::new();
+    }
+    let Some(registration) = state.registrations.get(&registration_id) else {
+        return Vec::new();
+    };
+    let snapshot = service_worker_registration_snapshot_for_worker(state, registration);
+    state
+        .worker_lifecycle_watchers
+        .iter()
+        .filter_map(|(version_id, watcher)| {
+            let version = state.versions.get(version_id)?;
+            if version.registration_id != registration_id
+                || version.run != watcher.owner.cloned_run_identity()
+                || matches!(version.running_state, ServiceWorkerVersionRunningState::Stopped)
+            {
+                return None;
+            }
+            let completion_tx = watcher.completion_tx.upgrade()?;
+            if completion_tx.is_closed() {
+                return None;
+            }
+            Some(ServiceWorkerLifecycleNotificationDelivery {
+                completion_tx,
+                task: super::snapshots::ServiceWorkerRegistrationTask {
+                    registration: snapshot.clone(),
+                    events: events.clone(),
+                },
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
