@@ -1,6 +1,7 @@
 use parking_lot::MutexGuard;
 use rusqlite::ErrorCode;
 
+use super::registration_jobs::remove_version_and_shutdown_host_locked;
 use super::*;
 use crate::service_worker_runtime::resource_store::LifecycleWrite;
 
@@ -253,35 +254,39 @@ impl ServiceWorkerRuntimeService {
         registration_id: ServiceWorkerRegistrationId,
         version_id: ServiceWorkerVersionId,
     ) -> Vec<LifecycleProgress> {
-        let (pending_job, replaced) =
-            state.commit_registration_lifecycle(registration_id, |state, change| {
-                let registration = state.registrations.get_mut(&registration_id).unwrap();
-                registration.installing_version_id = None;
-                let job = registration.pending_register_jobs.remove(&version_id);
-                let previous = registration.waiting_version_id.replace(version_id);
-                let version = state.versions.get_mut(&version_id).unwrap();
-                change.set_worker_state(version, ServiceWorkerVersionLifecycleState::Installed);
-                if job
-                    .as_ref()
-                    .is_some_and(|job| job.skip_waiting_after_install())
-                {
-                    version.skip_waiting_requested = true;
-                }
-                state.record_target_version_updated(version_id);
-
-                // An activating predecessor still owns its promotion, even after
-                // this install has taken the waiting slot.
-                let replaced = previous
-                    .and_then(|id| state.versions.get_mut(&id))
-                    .filter(|old| {
-                        old.lifecycle_state == ServiceWorkerVersionLifecycleState::Installed
-                    })
-                    .map(|old| {
-                        change.set_worker_state(old, ServiceWorkerVersionLifecycleState::Redundant);
-                        old.id
-                    });
-                (job, replaced)
+        // Notify existing observers of redundancy before changing the waiting
+        // slot. An activating predecessor still owns its pending promotion.
+        let replaced = state.registrations[&registration_id]
+            .waiting_version_id
+            .filter(|&id| {
+                state.versions.get(&id).is_some_and(|version| {
+                    version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installed
+                })
             });
+        if let Some(id) = replaced {
+            state.commit_registration_lifecycle(registration_id, |state, change| {
+                change.set_worker_state(
+                    state.versions.get_mut(&id).unwrap(),
+                    ServiceWorkerVersionLifecycleState::Redundant,
+                );
+            });
+        }
+        let pending_job = state.commit_registration_lifecycle(registration_id, |state, change| {
+            let registration = state.registrations.get_mut(&registration_id).unwrap();
+            registration.installing_version_id = None;
+            let job = registration.pending_register_jobs.remove(&version_id);
+            registration.waiting_version_id = Some(version_id);
+            let version = state.versions.get_mut(&version_id).unwrap();
+            change.set_worker_state(version, ServiceWorkerVersionLifecycleState::Installed);
+            if job
+                .as_ref()
+                .is_some_and(|job| job.skip_waiting_after_install())
+            {
+                version.skip_waiting_requested = true;
+            }
+            state.record_target_version_updated(version_id);
+            job
+        });
         if let Some(mut job) = pending_job {
             let callbacks = job.complete();
             if !callbacks.is_empty() {
