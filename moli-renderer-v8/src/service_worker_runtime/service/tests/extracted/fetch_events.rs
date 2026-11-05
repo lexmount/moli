@@ -534,6 +534,9 @@ fn navigation_preload_state_survives_initial_activation() {
     );
     {
         let mut state = service.inner.state.lock();
+        let registration = state.registrations.get_mut(&registration_id).unwrap();
+        registration.waiting_version_id = None;
+        registration.active_version_id = Some(version_id);
         let version = state.versions.get_mut(&version_id).unwrap();
         version.lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
         version.in_flight_event_count = 1;
@@ -3004,6 +3007,26 @@ fn activating_new_worker_fails_replaced_active_fetch_and_pending_start_events() 
         );
     }
 
+    publish_activating_version_for_test(&service, registration_id, waiting_version_id);
+    {
+        let state = service.inner.state.lock();
+        assert_eq!(
+            state
+                .registrations
+                .get(&registration_id)
+                .unwrap()
+                .active_version_id,
+            Some(waiting_version_id)
+        );
+        assert_eq!(
+            state
+                .versions
+                .get(&active_version_id)
+                .unwrap()
+                .lifecycle_state,
+            ServiceWorkerVersionLifecycleState::Redundant
+        );
+    }
     service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
         event_id: ServiceWorkerEventId(2),
         owner: test_run_owner(waiting_version_id, &waiting_run),

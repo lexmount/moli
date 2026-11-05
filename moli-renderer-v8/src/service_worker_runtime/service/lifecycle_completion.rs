@@ -348,8 +348,16 @@ impl ServiceWorkerRuntimeService {
                 version.pending_activation_fetch_events.drain(..).collect(),
             ));
         }
-        if version.clients_claim_requested {
-            progress.extend(self.claim_clients_locked(state, registration_id));
+        // A restart can overlap the activation write. The start completion
+        // owns the queued events until the new host is running.
+        if matches!(
+            version.running_state,
+            ServiceWorkerVersionRunningState::Running { .. }
+        ) && !version.pending_start_events.is_empty()
+        {
+            progress.push(LifecycleProgress::DispatchActivatedEvents(
+                version.pending_start_events.drain(..).collect(),
+            ));
         }
         state.publish_ready_registrations();
         progress.extend(
@@ -379,6 +387,9 @@ impl ServiceWorkerRuntimeService {
                 LifecycleTransition::Activate { .. } => {
                     if registration.waiting_version_id == Some(version_id) {
                         registration.waiting_version_id = None;
+                    }
+                    if registration.active_version_id == Some(version_id) {
+                        registration.active_version_id = None;
                     }
                     None
                 }
@@ -493,6 +504,19 @@ impl ServiceWorkerRuntimeService {
             }
             LifecycleProgress::DispatchActivationFetches(events) => {
                 self.dispatch_pending_activation_fetch_events(events);
+            }
+            LifecycleProgress::DispatchActivatedEvents(events) => {
+                self.dispatch_started_worker_events(events);
+            }
+            LifecycleProgress::FailReplacedWorkerEvents(events) => {
+                let (pending, completions) = *events;
+                self.fail_pending_start_events(
+                    pending,
+                    "service worker was replaced by a newer active worker",
+                );
+                for completion in completions {
+                    self.finish_fetch_event_completed(completion);
+                }
             }
             LifecycleProgress::TerminateHost(host) => {
                 host.terminate_without_join();
