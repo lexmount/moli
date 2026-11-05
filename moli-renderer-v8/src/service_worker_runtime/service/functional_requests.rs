@@ -489,8 +489,13 @@ impl ServiceWorkerRuntimeService {
                     return;
                 }
             };
-            let result = if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Activated
-            {
+            // The registration can already be controlled by the activating
+            // worker while its activate event and storage commit are pending.
+            let result = if !matches!(
+                version.lifecycle_state,
+                ServiceWorkerVersionLifecycleState::Activating
+                    | ServiceWorkerVersionLifecycleState::Activated
+            ) {
                 Err("periodic sync registration requires an active service worker".to_owned())
             } else {
                 match state.registrations.get(&request.registration_id) {

@@ -454,9 +454,13 @@ fn stopped_waiting_activation_queues_lifecycle_event_and_starts_worker() {
         )),
         "activation start should refresh target status to activating: {activation_start_events:?}"
     );
-    let ServiceWorkerLifecycleStart::Start(launch) = start else {
-        panic!("expected stopped waiting activation to start worker");
-    };
+    let launch = start
+        .into_iter()
+        .find_map(|progress| match progress {
+            LifecycleProgress::StartWorker(launch) => Some(launch),
+            _ => None,
+        })
+        .expect("expected stopped waiting activation to start worker");
     assert_eq!(launch.params.registration_id, registration_id);
     assert_eq!(launch.params.run_owner.version_id(), waiting_version_id);
     let restarted_run = launch.params.run_owner.cloned_run_identity();
@@ -468,8 +472,8 @@ fn stopped_waiting_activation_queues_lifecycle_event_and_starts_worker() {
 
     let mut state = service.inner.state.lock();
     let registration = state.registrations.get(&registration_id).unwrap();
-    assert_eq!(registration.active_version_id, Some(active_version_id));
-    assert_eq!(registration.waiting_version_id, Some(waiting_version_id));
+    assert_eq!(registration.active_version_id, Some(waiting_version_id));
+    assert_eq!(registration.waiting_version_id, None);
     let waiting = state.versions.get(&waiting_version_id).unwrap();
     assert_eq!(
         waiting.lifecycle_state,
@@ -655,14 +659,26 @@ fn activating_new_worker_destroys_replaced_active_target() {
             .store_registration_resources_for_test(registration_id, waiting_version_id)
             .unwrap()
     );
-    service
-        .inner
-        .state
-        .lock()
-        .versions
-        .get_mut(&waiting_version_id)
-        .unwrap()
-        .lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
+    publish_activating_version_for_test(&service, registration_id, waiting_version_id);
+    {
+        let state = service.inner.state.lock();
+        assert_eq!(
+            state
+                .registrations
+                .get(&registration_id)
+                .unwrap()
+                .active_version_id,
+            Some(waiting_version_id)
+        );
+        assert_eq!(
+            state
+                .versions
+                .get(&active_version_id)
+                .unwrap()
+                .lifecycle_state,
+            ServiceWorkerVersionLifecycleState::Redundant
+        );
+    }
     finish_persisted_lifecycle(
         &service,
         ServiceWorkerLifecycleCompletion {

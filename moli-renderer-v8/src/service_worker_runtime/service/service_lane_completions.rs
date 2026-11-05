@@ -383,7 +383,7 @@ impl ServiceWorkerRuntimeService {
         request_id: ServiceWorkerClientQueryRequestId,
     ) {
         self.enqueue_service_lane_completion(move |service| {
-            service.finish_worker_clients_claim_request(registration_id, owner, request_id);
+            service.finish_clients_claim_requested(registration_id, owner, request_id);
         });
     }
 }

@@ -28,13 +28,13 @@ pub(in crate::worker) struct PendingServiceWorkerRegistrationUpdate {
 pub(in crate::worker) enum PendingServiceWorkerClientQueryType {
     Get,
     MatchAll,
-    Claim,
 }
 
 type PendingPromises<I> = PendingRequests<I, v8::Global<v8::PromiseResolver>>;
 
 #[derive(Default)]
 pub(in crate::worker) struct PendingServiceWorkerRequests {
+    pub(in crate::worker) client_claims: PendingPromises<ServiceWorkerClientQueryRequestId>,
     pub(in crate::worker) client_queries:
         PendingRequests<ServiceWorkerClientQueryRequestId, PendingServiceWorkerClientQuery>,
     pub(in crate::worker) client_navigations: PendingPromises<ServiceWorkerClientNavigateRequestId>,
@@ -66,7 +66,8 @@ pub(in crate::worker) struct PendingServiceWorkerRequests {
 
 impl PendingServiceWorkerRequests {
     fn has_pending(&self) -> bool {
-        !self.client_queries.is_empty()
+        !self.client_claims.is_empty()
+            || !self.client_queries.is_empty()
             || !self.client_navigations.is_empty()
             || !self.client_focuses.is_empty()
             || !self.open_windows.is_empty()
@@ -137,6 +138,31 @@ impl WorkerGlobalState {
     }
 }
 
+pub(in crate::worker) fn drain_service_worker_clients_claim_result(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    request_id: ServiceWorkerClientQueryRequestId,
+    claimed: bool,
+) {
+    let Some(resolver) = state
+        .borrow_mut()
+        .take_service_worker_request(request_id, |requests| &mut requests.client_claims)
+    else {
+        return;
+    };
+    let resolver = v8::Local::new(scope, &resolver);
+    if claimed {
+        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    } else {
+        let error = crate::context_bootstrap::new_dom_exception_value(
+            scope,
+            "The Service Worker is not active.",
+            "InvalidStateError",
+        );
+        let _ = resolver.reject(scope, error);
+    }
+}
+
 pub(in crate::worker) fn drain_service_worker_client_query_result(
     scope: &mut v8::PinScope<'_, '_>,
     state: &Rc<RefCell<WorkerGlobalState>>,
@@ -150,9 +176,6 @@ pub(in crate::worker) fn drain_service_worker_client_query_result(
     };
     let resolver = v8::Local::new(scope, &pending.resolver);
     match pending.query_type {
-        PendingServiceWorkerClientQueryType::Claim => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
         PendingServiceWorkerClientQueryType::Get => {
             let value = result
                 .clients
