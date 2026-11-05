@@ -7,6 +7,7 @@ slotmap::new_key_type! {
     pub(crate) struct ServiceWorkerRegistrationRequestId;
     pub(crate) struct ServiceWorkerReadyRequestId;
     pub(crate) struct ServiceWorkerUnregisterRequestId;
+    pub(crate) struct ServiceWorkerSkipWaitingRequestId;
     pub(crate) struct ServiceWorkerClientQueryRequestId;
     pub(crate) struct ServiceWorkerClientNavigateRequestId;
     pub(crate) struct ServiceWorkerClientFocusRequestId;
