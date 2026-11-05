@@ -331,6 +331,7 @@ impl ServiceWorkerRuntimeService {
             registration_id,
             ServiceWorkerRegistration {
                 id: registration_id,
+                registration_order: stored.registration_order,
                 storage_key: stored.storage_key.clone(),
                 scope_url: stored.scope_url.clone(),
                 script_url: stored.script_url.clone(),
@@ -528,6 +529,7 @@ pub(super) fn stored_registration_from_state_locked(
     let main_script_resource = version.main_script_resource.clone()?;
     Some(ServiceWorkerStoredRegistration {
         version_id,
+        registration_order: registration.registration_order,
         storage_key: registration.storage_key.clone(),
         scope_url: registration.scope_url.clone(),
         script_url: version.script_url.clone(),

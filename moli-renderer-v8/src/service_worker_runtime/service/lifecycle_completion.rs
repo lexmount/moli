@@ -1,7 +1,6 @@
 use parking_lot::MutexGuard;
 use rusqlite::ErrorCode;
 
-use super::registration_jobs::remove_version_and_shutdown_host_locked;
 use super::*;
 use crate::service_worker_runtime::resource_store::LifecycleWrite;
 
