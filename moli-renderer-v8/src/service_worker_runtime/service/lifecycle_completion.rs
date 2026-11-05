@@ -1,3 +1,4 @@
+use super::registration_jobs::remove_version_and_shutdown_host_locked;
 use super::*;
 
 impl ServiceWorkerRuntimeService {
@@ -31,56 +32,56 @@ impl ServiceWorkerRuntimeService {
             let mut progress = match completion.kind {
                 ServiceWorkerLifecycleEventKind::Install => {
                     let skip_waiting_requested = version.skip_waiting_requested;
-                    let (pending_job, result) =
-                        state.commit_registration_lifecycle(registration_id, |state, change| {
-                            let pending_job = state
-                                .registrations
-                                .get_mut(&registration_id)
-                                .and_then(|registration| {
-                                    registration.installing_version_id = None;
-                                    registration.pending_register_jobs.remove(&version_id)
-                                });
-                            let result = completion
-                                .result
-                                .map_err(ServiceWorkerRegistrationError::install)
-                                .and_then(|()| {
-                                    let version = state.versions.get_mut(&version_id).unwrap();
-                                    change.set_worker_state(
-                                        version,
-                                        ServiceWorkerVersionLifecycleState::Installed,
-                                    );
-                                    state.record_target_version_updated(version_id);
-                                    let previous_waiting_version_id = state
-                                        .registrations
-                                        .get_mut(&registration_id)
-                                        .and_then(|registration| {
-                                            registration.waiting_version_id.replace(version_id)
-                                        });
-                                    let stored = self.store_registration_resources_locked(
-                                        state,
-                                        registration_id,
-                                        version_id,
-                                    );
-                                    if stored.is_err()
-                                        && let Some(registration) =
-                                            state.registrations.get_mut(&registration_id)
-                                    {
-                                        registration.waiting_version_id =
-                                            previous_waiting_version_id;
-                                    }
-                                    stored
-                                });
-                            if let Err(error) = &result {
-                                let version = state.versions.get_mut(&version_id).unwrap();
-                                change.set_worker_state(
-                                    version,
-                                    ServiceWorkerVersionLifecycleState::Redundant,
-                                );
-                                version.last_start_error = Some(error.message.clone());
+                    let (pending_job, installing, waiting) = state
+                        .registrations
+                        .get_mut(&registration_id)
+                        .map(|registration| {
+                            (
+                                registration.pending_register_jobs.remove(&version_id),
+                                registration.installing_version_id,
+                                registration.waiting_version_id,
+                            )
+                        })
+                        .unwrap_or_default();
+                    let stored = completion
+                        .result
+                        .map_err(ServiceWorkerRegistrationError::install)
+                        .and_then(|()| {
+                            // Persist the candidate before changing any observed slots.
+                            let version = state.versions.get_mut(&version_id).unwrap();
+                            let previous_state = std::mem::replace(
+                                &mut version.lifecycle_state,
+                                ServiceWorkerVersionLifecycleState::Installed,
+                            );
+                            if let Some(registration) = state.registrations.get_mut(&registration_id) {
+                                registration.installing_version_id = None;
+                                registration.waiting_version_id = Some(version_id);
                             }
-                            (pending_job, result)
+                            let stored = self.store_registration_resources_locked(
+                                &state, registration_id, version_id,
+                            );
+                            state.versions.get_mut(&version_id).unwrap().lifecycle_state =
+                                previous_state;
+                            if let Some(registration) = state.registrations.get_mut(&registration_id) {
+                                registration.installing_version_id = installing;
+                                registration.waiting_version_id = waiting;
+                            }
+                            stored
                         });
-                    if let Err(error) = result {
+                    if let Err(error) = stored {
+                        state.commit_registration_lifecycle(registration_id, |state, change| {
+                            let version = state.versions.get_mut(&version_id).unwrap();
+                            change.set_worker_state(
+                                version,
+                                ServiceWorkerVersionLifecycleState::Redundant,
+                            );
+                            version.last_start_error = Some(error.message.clone());
+                            if let Some(registration) = state.registrations.get_mut(&registration_id)
+                                && registration.installing_version_id == Some(version_id)
+                            {
+                                registration.installing_version_id = None;
+                            }
+                        });
                         if let Some(mut pending_job) = pending_job {
                             ServiceWorkerRegisterJob::send_all(pending_job.complete(), Err(error));
                         }
@@ -94,6 +95,32 @@ impl ServiceWorkerRuntimeService {
                         ));
                         progress
                     } else {
+                        let mut progress = Vec::new();
+                        if let Some(previous) = waiting.filter(|previous| *previous != version_id) {
+                            state.commit_registration_lifecycle(registration_id, |state, change| {
+                                if let Some(version) = state.versions.get_mut(&previous) {
+                                    change.set_worker_state(
+                                        version,
+                                        ServiceWorkerVersionLifecycleState::Redundant,
+                                    );
+                                }
+                            });
+                            progress.extend(remove_version_and_shutdown_host_locked(
+                                &mut state, previous,
+                            ));
+                        }
+                        state.commit_registration_lifecycle(registration_id, |state, change| {
+                            let version = state.versions.get_mut(&version_id).unwrap();
+                            change.set_worker_state(
+                                version,
+                                ServiceWorkerVersionLifecycleState::Installed,
+                            );
+                            state.record_target_version_updated(version_id);
+                            if let Some(registration) = state.registrations.get_mut(&registration_id) {
+                                registration.installing_version_id = None;
+                                registration.waiting_version_id = Some(version_id);
+                            }
+                        });
                         let should_skip_waiting = skip_waiting_requested
                             || pending_job
                                 .as_ref()
@@ -115,11 +142,10 @@ impl ServiceWorkerRuntimeService {
                         {
                             version.skip_waiting_requested = true;
                         }
-                        let mut progress = self
-                            .activation_progress_for_registration_if_ready_locked(
-                                &mut state,
-                                registration_id,
-                            );
+                        progress.extend(self.activation_progress_for_registration_if_ready_locked(
+                            &mut state,
+                            registration_id,
+                        ));
                         progress.extend(
                             self.advance_registration_job_queue_locked(&mut state, registration_id),
                         );
