@@ -675,6 +675,9 @@ pub(crate) fn apply_document_focus_fixup(
     // This runs outside an author animation callback or timer. Its change/blur
     // handlers and cleanup microtasks still need their own execution budget.
     if V8ExecutionWatchdog::with_budget(scope, V8ExecutionWatchdogKind::FocusFixup, |scope| {
+        // Clear the automatic change before dispatching events so a blur handler's
+        // author focus change can still suppress navigation focus reset.
+        unsafe { &mut *runtime_ptr }.clear_document_focused_area_for_fixup(document, active);
         update_focus(scope, runtime_ptr, None);
         crate::script_cleanup::perform_callback_cleanup_checkpoint(scope);
     })
