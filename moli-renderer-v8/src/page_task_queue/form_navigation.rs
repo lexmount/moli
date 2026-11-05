@@ -11,14 +11,9 @@ use super::{
     },
 };
 
-/// Host-local key for one planned form navigation.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct RendererPageFormNavigationTaskId(u64);
-
-impl RendererPageFormNavigationTaskId {
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self(raw)
-    }
+slotmap::new_key_type! {
+    /// Host-local key for one planned form navigation.
+    pub(crate) struct RendererPageFormNavigationTaskId;
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
