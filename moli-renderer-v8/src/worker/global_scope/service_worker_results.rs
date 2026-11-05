@@ -9,7 +9,8 @@ use crate::service_worker_request_ids::{
     ServiceWorkerPeriodicSyncUnregistrationRequestId, ServiceWorkerPushGetSubscriptionRequestId,
     ServiceWorkerPushSubscribeRequestId, ServiceWorkerPushUnsubscribeRequestId,
     ServiceWorkerRegistrationUpdateRequestId, ServiceWorkerShowNotificationRequestId,
-    ServiceWorkerSyncGetTagsRequestId, ServiceWorkerSyncRegistrationRequestId,
+    ServiceWorkerSkipWaitingRequestId, ServiceWorkerSyncGetTagsRequestId,
+    ServiceWorkerSyncRegistrationRequestId,
 };
 
 use super::*;
@@ -34,6 +35,7 @@ type PendingPromises<I> = PendingRequests<I, v8::Global<v8::PromiseResolver>>;
 
 #[derive(Default)]
 pub(in crate::worker) struct PendingServiceWorkerRequests {
+    pub(in crate::worker) skip_waiting: PendingPromises<ServiceWorkerSkipWaitingRequestId>,
     pub(in crate::worker) client_claims: PendingPromises<ServiceWorkerClientQueryRequestId>,
     pub(in crate::worker) client_queries:
         PendingRequests<ServiceWorkerClientQueryRequestId, PendingServiceWorkerClientQuery>,
@@ -66,7 +68,8 @@ pub(in crate::worker) struct PendingServiceWorkerRequests {
 
 impl PendingServiceWorkerRequests {
     fn has_pending(&self) -> bool {
-        !self.client_claims.is_empty()
+        !self.skip_waiting.is_empty()
+            || !self.client_claims.is_empty()
             || !self.client_queries.is_empty()
             || !self.client_navigations.is_empty()
             || !self.client_focuses.is_empty()
@@ -136,6 +139,21 @@ impl WorkerGlobalState {
 
         true
     }
+}
+
+pub(in crate::worker) fn drain_service_worker_skip_waiting_result(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    request_id: ServiceWorkerSkipWaitingRequestId,
+) {
+    let Some(resolver) = state
+        .borrow_mut()
+        .take_service_worker_request(request_id, |requests| &mut requests.skip_waiting)
+    else {
+        return;
+    };
+    let resolver = v8::Local::new(scope, &resolver);
+    let _ = resolver.resolve(scope, v8::undefined(scope).into());
 }
 
 pub(in crate::worker) fn drain_service_worker_clients_claim_result(
