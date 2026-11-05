@@ -54,6 +54,8 @@ CREATE INDEX script_resources_by_version_request
 
 #[derive(Serialize, Deserialize)]
 struct RegistrationOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registration_order: Option<u64>,
     update_via_cache: String,
     navigation_preload_state: ServiceWorkerNavigationPreloadState,
     last_update_check_time_ms: Option<u64>,
@@ -80,6 +82,7 @@ struct StoreState {
     // succeeds in deleting the retired rows.
     pending_retirements: parking_lot::Mutex<BTreeSet<i64>>,
     next_version_id: AtomicU64,
+    next_registration_order: AtomicU64,
     path: Option<PathBuf>,
     #[cfg(test)]
     pending_persist_failures: std::sync::atomic::AtomicUsize,
@@ -143,6 +146,7 @@ impl ServiceWorkerResourceStore {
     pub fn deferred(path: PathBuf, runtime: RuntimeHandle, fresh_partition: bool) -> Self {
         let state = Arc::new(StoreState {
             path: Some(path.clone()),
+            next_registration_order: AtomicU64::new(1),
             ..Default::default()
         });
         let allocator = state.clone();
@@ -154,6 +158,10 @@ impl ServiceWorkerResourceStore {
             move |connection| {
                 connection.pragma_update(None, "synchronous", "FULL")?;
                 let next = initialize(connection)?;
+                allocator.next_registration_order.fetch_max(
+                    initialize_registration_order(connection)?,
+                    Ordering::Relaxed,
+                );
                 allocator.next_version_id.store(next, Ordering::Release);
                 Ok(())
             },
@@ -188,6 +196,7 @@ impl ServiceWorkerResourceStore {
             runtime,
             state: Arc::new(StoreState {
                 next_version_id: AtomicU64::new(1),
+                next_registration_order: AtomicU64::new(1),
                 ..Default::default()
             }),
         }
@@ -262,6 +271,12 @@ impl ServiceWorkerResourceStore {
         })
     }
 
+    pub(in super::super) fn allocate_registration_order(&self) -> u64 {
+        self.state
+            .next_registration_order
+            .fetch_add(1, Ordering::Relaxed)
+    }
+
     pub(in super::super) fn store_installed_version(
         &self,
         registration: ServiceWorkerStoredRegistration,
@@ -274,6 +289,9 @@ impl ServiceWorkerResourceStore {
             state
                 .next_version_id
                 .fetch_max(registration.version_id.as_u64() + 1, Ordering::Relaxed);
+            state
+                .next_registration_order
+                .fetch_max(registration.registration_order + 1, Ordering::Relaxed);
             registration.main_script_resource.release_staged_body();
             for resource in registration.imported_script_resources.values() {
                 resource.release_staged_body();
@@ -323,11 +341,15 @@ impl ServiceWorkerResourceStore {
         preload: &ServiceWorkerNavigationPreloadState,
         last_update_check_time_ms: Option<u64>,
     ) -> Result<()> {
-        let options =
-            encode_registration_options(update_via_cache, preload, last_update_check_time_ms)?;
+        let options = encode_registration_options(
+            update_via_cache,
+            preload,
+            last_update_check_time_ms,
+            None,
+        )?;
         self.mutate(move |connection| {
             connection.execute(
-                "UPDATE registrations SET options = ?3 WHERE storage_key = ?1 AND scope_url = ?2
+                "UPDATE registrations SET options = json_patch(options, ?3) WHERE storage_key = ?1 AND scope_url = ?2
                  AND unregistered = 0",
                 params![key.storage_key, key.scope_url.as_str(), options],
             )?;
@@ -523,7 +545,7 @@ impl ServiceWorkerResourceStore {
                  FROM registrations JOIN versions USING(storage_key, scope_url)
                  WHERE versions.slot IS NOT NULL
                    AND unregistered = 0 {filter}
-                 ORDER BY registrations.storage_key, registrations.scope_url, versions.slot",
+                 ORDER BY json_extract(options, '$.registration_order'), registrations.storage_key, registrations.scope_url, versions.slot",
             );
             let mut query = connection.prepare_cached(&sql)?;
             let candidates = query.query_map(rusqlite::params_from_iter(args), |row| {
@@ -696,12 +718,36 @@ fn initialize(connection: &mut Connection) -> Result<u64> {
     Ok(u64::try_from(largest)? + 1)
 }
 
+fn initialize_registration_order(connection: &Connection) -> Result<u64> {
+    let last: u64 = connection.query_row(
+        "SELECT coalesce(max(json_extract(options, '$.registration_order')), 0) FROM registrations",
+        [],
+        |row| row.get(0),
+    )?;
+    // Older databases exposed this deterministic order before any insertion
+    // index was recorded. Preserve it when assigning indices on upgrade.
+    let added = connection.execute(
+        "WITH missing AS MATERIALIZED (
+            SELECT storage_key, scope_url,
+                   row_number() OVER (ORDER BY storage_key, scope_url) + ?1 AS position
+              FROM registrations WHERE json_extract(options, '$.registration_order') IS NULL
+        )
+        UPDATE registrations AS r
+           SET options=json_set(r.options, '$.registration_order', missing.position)
+          FROM missing WHERE r.storage_key=missing.storage_key AND r.scope_url=missing.scope_url",
+        [last],
+    )?;
+    Ok(last + added as u64 + 1)
+}
+
 fn encode_registration_options(
     update_via_cache: ServiceWorkerUpdateViaCache,
     preload: &ServiceWorkerNavigationPreloadState,
     last_update_check_time_ms: Option<u64>,
+    registration_order: Option<u64>,
 ) -> Result<String> {
     Ok(serde_json::to_string(&RegistrationOptions {
+        registration_order,
         update_via_cache: update_via_cache.as_str().to_owned(),
         navigation_preload_state: preload.clone(),
         last_update_check_time_ms,
@@ -724,6 +770,7 @@ fn write_registration(
         registration.update_via_cache,
         &registration.navigation_preload_state,
         registration.last_update_check_time_ms,
+        Some(registration.registration_order),
     )?;
     let version = serde_json::to_string(&StoredVersion {
         script_url: registration.script_url.clone(),
@@ -815,6 +862,7 @@ fn read_registration(
     }
     Ok(ServiceWorkerStoredRegistration {
         version_id: ServiceWorkerVersionId(u64::try_from(version_id)?),
+        registration_order: options.registration_order.unwrap_or_default(),
         storage_key,
         scope_url: Url::parse(&scope_url)?,
         script_url: version.script_url,

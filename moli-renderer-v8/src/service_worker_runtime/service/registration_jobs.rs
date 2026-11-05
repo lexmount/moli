@@ -490,10 +490,12 @@ impl ServiceWorkerRuntimeService {
         job: &ServiceWorkerQueuedRegisterJob,
     ) -> ServiceWorkerRegistrationId {
         let id = self.next_unused_registration_id_locked(state);
+        let registration_order = self.inner.resource_store.allocate_registration_order();
         state.registrations.insert(
             id,
             ServiceWorkerRegistration {
                 id,
+                registration_order,
                 storage_key: job.storage_key.clone(),
                 scope_url: job.scope_url.clone(),
                 script_url: job.script_url.clone(),

@@ -580,17 +580,18 @@ fn registration_snapshots_for_storage_key_locked(
     state: &ServiceWorkerRuntimeState,
     storage_key: &str,
 ) -> Vec<ServiceWorkerRegistrationSnapshot> {
-    let mut snapshots = state
+    let mut registrations = state
         .registrations
         .values()
         .filter(|registration| {
             !registration.pending_unregistration && registration.storage_key == storage_key
         })
-        .map(|registration| service_worker_registration_snapshot(state, registration))
         .collect::<Vec<_>>();
-    // Registration IDs follow creation order in the registry.
-    snapshots.sort_unstable_by_key(|snapshot| snapshot.registration_id().as_u64());
-    snapshots
+    registrations.sort_by_key(|registration| registration.registration_order);
+    registrations
+        .into_iter()
+        .map(|registration| service_worker_registration_snapshot(state, registration))
+        .collect()
 }
 
 pub(super) fn service_worker_control_state_from_registration_active_version(
