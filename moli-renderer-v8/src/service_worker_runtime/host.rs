@@ -431,6 +431,20 @@ impl RendererServiceWorkerHost {
         true
     }
 
+    pub(super) fn dispatch_clients_claim_result(
+        &self,
+        request_id: crate::service_worker_request_ids::ServiceWorkerClientQueryRequestId,
+        claimed: bool,
+    ) {
+        let state = self.state.lock();
+        if let RendererServiceWorkerHostState::Running {
+            handle: Some(handle),
+        } = &*state
+        {
+            handle.dispatch_service_worker_clients_claim_result(request_id, claimed);
+        }
+    }
+
     pub(super) fn dispatch_client_query_result(
         &self,
         result: crate::runtime::ServiceWorkerClientQueryResult,
@@ -739,6 +753,8 @@ impl RendererServiceWorkerHost {
             handle: Some(handle),
         };
         drop(state);
+        // Bootstrap scripts can already issue requests whose promises need a
+        // reply. Publish their handle before the pump can deliver a request.
         if let Some(receiver) = receiver {
             spawn_parent_message_pump(service.clone(), Arc::clone(self), receiver);
         }
@@ -878,17 +894,18 @@ fn spawn_parent_message_pump(
                         service.enqueue_skip_waiting_requested(registration_id, version_id);
                     }
                     WorkerToParentMessage::ServiceWorkerClientsClaim {
+                        request_id,
                         registration_id,
                         version_id,
-                        request_id,
                     } => {
-                        if version_id == source_host.version_id() {
-                            service.enqueue_clients_claim_requested(
-                                registration_id,
-                                source_host.run_owner(),
-                                request_id,
-                            );
+                        if version_id != source_host.version_id() {
+                            continue;
                         }
+                        service.enqueue_clients_claim_requested(
+                            registration_id,
+                            source_host.run_owner(),
+                            request_id,
+                        );
                     }
                     WorkerToParentMessage::ServiceWorkerImportedScriptLoaded {
                         registration_id,

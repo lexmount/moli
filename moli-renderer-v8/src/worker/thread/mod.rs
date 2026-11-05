@@ -80,8 +80,8 @@ use super::global_scope::{
     close_worker_owned_message_ports, dispatch_nested_worker_event, dispatch_worker_csp_violation_event,
     dispatch_worker_csp_violation_event_for_state, dispatch_worker_websocket_event,
     drain_service_worker_client_focus_result, drain_service_worker_client_navigate_result,
-    drain_service_worker_client_query_result, drain_service_worker_clients_open_window_result,
-    drain_service_worker_get_notifications_result,
+    drain_service_worker_client_query_result, drain_service_worker_clients_claim_result,
+    drain_service_worker_clients_open_window_result, drain_service_worker_get_notifications_result,
     drain_service_worker_periodic_sync_get_tags_result,
     drain_service_worker_periodic_sync_registration_result,
     drain_service_worker_periodic_sync_unregistration_result,
@@ -2624,6 +2624,27 @@ async fn worker_main(
                     worker_isolate.worker_isolate_mut(),
                     &context,
                 );
+            }
+            WorkerLoopWake::Message(Some(WorkerMessage::ServiceWorkerClientsClaimResult {
+                request_id,
+                claimed,
+            })) => {
+                if pending_module_bootstrap.is_some() {
+                    pending_bootstrap_messages.push_back(
+                        WorkerMessage::ServiceWorkerClientsClaimResult {
+                            request_id,
+                            claimed,
+                        },
+                    );
+                    continue;
+                }
+                let scope = pin!(v8::HandleScope::new(worker_isolate.worker_isolate_mut()));
+                let scope = &mut scope.init();
+                let ctx = v8::Local::new(scope, &context);
+                let scope = &mut v8::ContextScope::new(scope, ctx);
+                drain_service_worker_clients_claim_result(scope, &state, request_id, claimed);
+                perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+                drain_worker_dynamic_module_imports(scope, &state, &module_graph_fetch_tx);
             }
             WorkerLoopWake::Message(Some(WorkerMessage::ServiceWorkerClientQueryResult(
                 result,
