@@ -233,6 +233,13 @@ impl ServiceWorkerPendingRegisterJob {
         self.phase
     }
 
+    pub(super) fn install_started(&self) -> bool {
+        matches!(
+            self.phase,
+            ServiceWorkerRegisterJobPhase::Install | ServiceWorkerRegisterJobPhase::Complete
+        )
+    }
+
     pub(super) fn start_update(&mut self) {
         self.phase = ServiceWorkerRegisterJobPhase::Update;
     }
