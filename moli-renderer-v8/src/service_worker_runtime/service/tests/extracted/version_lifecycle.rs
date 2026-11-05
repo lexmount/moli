@@ -159,12 +159,20 @@ fn installed_replacement_retires_previous_waiting_worker_before_publishing_new_w
     let installing_id = ServiceWorkerVersionId(3);
     let scope = url("https://example.test/app/");
     let mut lifecycle_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
-    service.watch_registration_lifecycle(
-        scope.clone(),
-        ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope),
-        crate::window_document_identity::WindowDocumentOwner::for_test(1),
+    let observer = service.register_client(
+        scope.join("observer.html").unwrap(),
+        1,
         lifecycle_queue.sender(),
     );
+    let observed = {
+        let mut state = service.inner.state.lock();
+        let window = state.window_subscription_for_client(observer).unwrap();
+        let snapshot = Arc::new(service_worker_registration_snapshot(
+            &state,
+            &state.registrations[&registration_id],
+        ));
+        state.export_registration(snapshot, Some(&window))
+    };
     let installing_run = exact_version_run(&service, installing_id);
 
     service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
@@ -181,31 +189,33 @@ fn installed_replacement_retires_previous_waiting_worker_before_publishing_new_w
         panic!("old waiting worker must receive its redundant statechange");
     };
     assert!(matches!(
-        retired.events.as_slice(),
-        [ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id, state: "redundant" }]
-            if *version_id == waiting_id
+        retired.change.events.as_slice(),
+        [ServiceWorkerLifecycleClientEvent::WorkerStateChanged(change)]
+            if change.version_id == waiting_id
+                && change.state == ServiceWorkerVersionLifecycleState::Redundant
+                && change.observes(observed.waiting.as_ref().unwrap())
     ));
-    let previous_waiting = retired.registration.waiting().unwrap();
-    assert_eq!(previous_waiting.version_id(), waiting_id);
-    assert_eq!(previous_waiting.state(), "redundant");
-    let still_installing = retired.registration.installing().unwrap();
-    assert_eq!(still_installing.version_id(), installing_id);
-    assert_eq!(still_installing.state(), "installing");
+    assert!(retired.change.attributes.is_none());
+    assert_eq!(observed.snapshot.waiting().unwrap().version_id(), waiting_id);
+    assert_eq!(
+        observed.snapshot.installing().unwrap().version_id(),
+        installing_id
+    );
     let Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(installed)) =
         lifecycle_queue.pop_internal()
     else {
         panic!("new waiting worker must receive its installed statechange");
     };
     assert!(matches!(
-        installed.events.as_slice(),
-        [ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id, state: "installed" }]
-            if *version_id == installing_id
+        installed.change.events.as_slice(),
+        [ServiceWorkerLifecycleClientEvent::WorkerStateChanged(change)]
+            if change.version_id == installing_id
+                && change.state == ServiceWorkerVersionLifecycleState::Installed
+                && change.observes(observed.installing.as_ref().unwrap())
     ));
-    assert!(installed.registration.installing().is_none());
-    assert_eq!(
-        installed.registration.waiting().unwrap().version_id(),
-        installing_id
-    );
+    let snapshot = installed.change.attributes.unwrap().snapshot;
+    assert!(snapshot.installing().is_none());
+    assert_eq!(snapshot.waiting().unwrap().version_id(), installing_id);
     assert!(!lifecycle_queue.has_ready_task());
     assert!(!waiting_host.has_running_worker());
     assert!(service.take_target_output_events_for_test().iter().any(|event| matches!(
