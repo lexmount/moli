@@ -202,6 +202,8 @@ pub(super) struct ServiceWorkerRuntimeState {
     pub(super) pending_fetch_body_uploads: HashMap<ServiceWorkerEventId, ServiceWorkerRunOwner>,
     pub(super) lifecycle_subscriptions:
         HashMap<ServiceWorkerRegistrationId, Vec<ServiceWorkerRegistrationSubscription>>,
+    pub(super) worker_lifecycle_watchers:
+        HashMap<ServiceWorkerVersionId, ServiceWorkerWorkerLifecycleWatcher>,
     pub(super) live_clients: HashMap<ServiceWorkerClientId, ServiceWorkerClient>,
     pub(super) notification_records: Vec<ServiceWorkerNotificationRecord>,
     pub(super) sync_registrations:
@@ -309,6 +311,7 @@ impl ServiceWorkerRuntimeState {
             pending_fetch_jobs: HashMap::new(),
             pending_fetch_body_uploads: HashMap::new(),
             lifecycle_subscriptions: HashMap::new(),
+            worker_lifecycle_watchers: HashMap::new(),
             live_clients: HashMap::new(),
             notification_records: Vec::new(),
             sync_registrations: HashMap::new(),
@@ -910,6 +913,25 @@ impl ServiceWorkerRegistrationSubscription {
             self.workers.pop();
         }
         self.workers.push((version_id, Arc::downgrade(observation)));
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ServiceWorkerWorkerLifecycleWatcher {
+    pub(super) owner: ServiceWorkerRunOwner,
+    pub(super) completion_tx: tokio::sync::mpsc::WeakUnboundedSender<WorkerMessage>,
+}
+
+pub(super) struct ServiceWorkerLifecycleNotificationDelivery {
+    pub(super) completion_tx: tokio::sync::mpsc::UnboundedSender<WorkerMessage>,
+    pub(super) task: super::snapshots::ServiceWorkerRegistrationTask,
+}
+
+impl ServiceWorkerLifecycleNotificationDelivery {
+    pub(super) fn send(self) {
+        let _ = self.completion_tx.send(WorkerMessage::ServiceWorkerRegistrationTask(Box::new(
+            self.task,
+        )));
     }
 }
 
