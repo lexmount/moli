@@ -72,6 +72,7 @@ impl ClientSecurityPolicy {
 
 #[derive(Clone, Default)]
 struct DocumentRequestContext {
+    navigation_timing_seed: Option<super::navigation::NavigationTiming>,
     preloads: super::preloads::DocumentPreloads,
     response_links: Option<super::context::DocumentResponseLinkObserver>,
     client_security_policy: ClientSecurityPolicy,
@@ -152,6 +153,24 @@ impl ScriptTextLoadExecution {
 }
 
 impl ResourceRequestClient {
+    /// Transfer a committed navigation's clock through initial page bootstrap.
+    /// The bootstrap consumes this seed before binding the Document client.
+    pub fn with_navigation_timing_seed(
+        mut self,
+        seed: &super::navigation::DocumentFetchContextSeed,
+    ) -> Self {
+        self.document_request_context_mut().navigation_timing_seed = Some(seed.navigation_timing());
+        self
+    }
+
+    pub(crate) fn take_navigation_timing_seed(
+        &mut self,
+    ) -> Option<super::navigation::NavigationTiming> {
+        self.document_requests
+            .as_mut()
+            .and_then(|context| Arc::make_mut(context).navigation_timing_seed.take())
+    }
+
     // Standalone clients must return their thread-affine lifetime owner; the
     // owner dereferences to this request-side handle for existing call sites.
     #[allow(clippy::new_ret_no_self)]
@@ -435,7 +454,7 @@ impl ResourceRequestClient {
         let mut client = Self::from_browser_resource_runtime_with_page_network_policy(
             seed.browser_resource_runtime(),
             seed.page_network_policy(),
-        );
+        ).with_navigation_timing_seed(seed);
         client.context = RequestClientContext::Navigation {
             local_file_url: seed
                 .loaded_local_file()
@@ -621,6 +640,16 @@ impl ResourceRequestClient {
         );
         if matches!(self.context, RequestClientContext::Navigation { .. }) {
             client.context = self.context.clone();
+        }
+        // The new Document gets its own policy, while retaining the clock of
+        // the navigation being committed. Committed Document clients have
+        // already consumed this seed and cannot pass it to inherited children.
+        if let Some(timing) = self
+            .document_requests
+            .as_ref()
+            .and_then(|context| context.navigation_timing_seed.clone())
+        {
+            client.document_request_context_mut().navigation_timing_seed = Some(timing);
         }
         client
     }
@@ -1506,12 +1535,9 @@ impl ResourceRequestClient {
                     &cached,
                     expires_at_unix_ms,
                 );
-                if let Some(sizes) = cached.body_sizes() {
-                    cancel_handle.set_response_body_sizes(sizes);
-                }
-                return Ok(NetworkFetchResult::without_request_observation(
-                    streaming_raw_response_from_cached_subresource(*cached)?,
-                ));
+                let response = streaming_raw_response_from_cached_subresource(*cached)?;
+                response.share_response_progress(&cancel_handle);
+                return Ok(NetworkFetchResult::without_request_observation(response));
             }
             Some(RawSubresourceCacheLookup::Revalidate(cached)) => {
                 let validators = validation_headers_from_headers(&cached.headers);
@@ -1590,6 +1616,7 @@ impl ResourceRequestClient {
                 cached.body_sizes(),
             )?
             .with_network_request_extra_info(response.network_request_extra_info().cloned());
+            response.share_response_progress(&completed.cancellation_handle());
             let completed = self.observe_streaming_response_links(&request, completed);
             return Ok(NetworkFetchResult::with_observation_journal(
                 completed,
@@ -1597,6 +1624,10 @@ impl ResourceRequestClient {
             ));
         }
         let response = self.observe_streaming_response_links(&request, response);
+        // A navigation may consume a completed document prefetch. It does not
+        // produce speculative entries or acquire a cache tee's body task on a
+        // miss. In particular, standalone navigation keeps its streaming owner.
+        let cache_key = cache_key.filter(|key| key.allows_response_store(&request));
         let response = if let Some(cache_key) = cache_key {
             self.tee_raw_subresource_response_for_memory_cache(request, cache_key, response)
         } else {
@@ -2161,24 +2192,8 @@ fn streaming_raw_response_from_head_and_body(
     body: Vec<u8>,
     body_sizes: Option<moli_fetch::FetchResponseBodySizes>,
 ) -> Result<StreamingRawResponse> {
-    let (body_tx, body_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
-    if !body.is_empty() {
-        body_tx
-            .send(body)
-            .map_err(|_| anyhow!("failed to enqueue cached raw subresource body"))?;
-    }
-    drop(body_tx);
-    let _ = completion_tx.send(Ok(()));
-    let cancel = FetchCancelHandle::new();
-    if let Some(sizes) = body_sizes {
-        cancel.set_response_body_sizes(sizes);
-    }
-    Ok(StreamingRawResponse::new_with_head(
-        head,
-        body_rx,
-        cancel,
-        completion_rx,
+    Ok(StreamingRawResponse::from_materialized_body(
+        head, body, body_sizes,
     ))
 }
 
