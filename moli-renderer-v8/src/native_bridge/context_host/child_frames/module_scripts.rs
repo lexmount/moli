@@ -865,6 +865,8 @@ impl PageScriptHost {
             url = %request.source_url(),
             "starting child module dependency fetch through owner module map"
         );
+        let fetch_context = request.fetch_context().cloned();
+        let callback_context = fetch_context.clone();
         let send_completion = move |result, _network_result| {
             let _ = completion_tx.send_child_module_dependency_fetch(
                 ChildModuleDependencyFetchCompletion::new(
@@ -872,6 +874,9 @@ impl PageScriptHost {
                     request_id,
                     completion_task,
                     result,
+                )
+                .with_performance_entry(
+                    callback_context.and_then(|context| context.take_performance_entry()),
                 ),
             );
         };
@@ -886,12 +891,17 @@ impl PageScriptHost {
             let message = error.to_string();
             let _ = self
                 .resource_completion_tx
-                .send_child_module_dependency_fetch(ChildModuleDependencyFetchCompletion::new(
-                    child_handle,
-                    request_id,
-                    task,
-                    Err(message.clone()),
-                ));
+                .send_child_module_dependency_fetch(
+                    ChildModuleDependencyFetchCompletion::new(
+                        child_handle,
+                        request_id,
+                        task,
+                        Err(message),
+                    )
+                    .with_performance_entry(
+                        fetch_context.and_then(|context| context.take_performance_entry()),
+                    ),
+                );
         }
     }
 
@@ -939,6 +949,8 @@ impl PageScriptHost {
             url = %request.source_url(),
             "starting child parser module root fetch through child document modulator reservation"
         );
+        let fetch_context = request.fetch_context().cloned();
+        let callback_context = fetch_context.clone();
         let send_completion = move |result, _network_result| {
             let _ = completion_tx.send_child_parser_module_root_fetch(
                 ChildParserModuleRootFetchCompletion::new(
@@ -947,7 +959,10 @@ impl PageScriptHost {
                     completion_request_key,
                     result,
                 )
-                .with_csp_context(completion_csp_context),
+                .with_csp_context(completion_csp_context)
+                .with_performance_entry(
+                    callback_context.and_then(|context| context.take_performance_entry()),
+                ),
             );
         };
         let start_result = if request.csp_context().is_some() {
@@ -966,9 +981,12 @@ impl PageScriptHost {
                         target,
                         request_id,
                         request_key,
-                        Err(message.clone()),
+                        Err(message),
                     )
-                    .with_csp_context(csp_context),
+                    .with_csp_context(csp_context)
+                    .with_performance_entry(
+                        fetch_context.and_then(|context| context.take_performance_entry()),
+                    ),
                 );
         }
     }
