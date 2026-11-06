@@ -580,8 +580,8 @@ pub(crate) use self::notification_runtime::{
 #[cfg(test)]
 pub(crate) use self::performance_runtime::bind_window_performance_seed;
 pub(crate) use self::performance_runtime::{
-    FetchResourceTiming, ResourcePerformanceEntry, bind_document_performance,
-    bind_window_document_performance, increment_performance_event_count,
+    FetchResourceTiming, ResourcePerformanceEntry, ResourceTimingInitiator,
+    bind_document_performance, bind_window_document_performance, increment_performance_event_count,
     project_document_lifecycle_timing, project_window_document_lifecycle_timing,
     record_resource_performance_entry, run_resource_timing_buffer_full_task,
 };
@@ -616,9 +616,9 @@ pub(crate) use self::shared::{
 pub(crate) use self::shared::{
     RuntimeMessageSourceSecurity, SharedMemoryAgentCluster, prepare_value_for_window_post_message,
     runtime_message_allowed_for_current_target, runtime_message_allowed_for_target,
-    shared_array_buffer_constructor_enabled_callback,
-    structured_clone_value, structured_clone_value_with_options,
-    structured_deserialize_value_for_message_event, structured_serialize_value_for_post_message,
+    shared_array_buffer_constructor_enabled_callback, structured_clone_value,
+    structured_clone_value_with_options, structured_deserialize_value_for_message_event,
+    structured_serialize_value_for_post_message,
 };
 pub(crate) use self::shared::{
     console_arg_remote_object_json, current_console_stack, forward_native_console_arguments,
@@ -688,8 +688,7 @@ use self::window_runtime::global_caches_getter_callback;
 pub(crate) use self::window_template::install_window_own_template_bindings;
 pub(crate) use self::worker_host::{
     dispatch_worker_error_event_with_kind, dispatch_worker_event,
-    flush_pending_worker_messages_for_listener,
-    worker_has_message_delivery_listener,
+    flush_pending_worker_messages_for_listener, worker_has_message_delivery_listener,
 };
 pub(crate) use self::worker_location_runtime::install_worker_location_runtime_state;
 pub(super) use super::{

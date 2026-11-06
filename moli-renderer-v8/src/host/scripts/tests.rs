@@ -59,6 +59,7 @@ fn take_main_document_runtime_work(
 fn preparation(url: &str, _document: NodeId) -> RuntimeScriptPreparationContext {
     let document_url = Url::parse(url).expect("test url should parse");
     RuntimeScriptPreparationContext {
+        resource_timing_initiator_url: None,
         document_referrer_policy: None,
         base_url: document_url.clone(),
         document_url,
@@ -767,6 +768,7 @@ fn runtime_owned_in_order_scripts_created_while_loading_do_not_wait_for_domconte
     scheduler
         .queue_dynamic_script(
             &RuntimeScriptPreparationContext {
+                resource_timing_initiator_url: None,
                 document_referrer_policy: None,
                 document_url: Url::parse("https://example.test/").expect("test url should parse"),
                 base_url: Url::parse("https://example.test/").expect("test url should parse"),
@@ -816,6 +818,7 @@ fn runtime_owned_module_scripts_created_while_loading_do_not_wait_for_domcontent
     scheduler
         .queue_dynamic_script(
             &RuntimeScriptPreparationContext {
+                resource_timing_initiator_url: None,
                 document_referrer_policy: None,
                 document_url: Url::parse("https://example.test/").expect("test url should parse"),
                 base_url: Url::parse("https://example.test/").expect("test url should parse"),
