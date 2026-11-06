@@ -199,6 +199,7 @@ impl ControlledResourceLoad {
             crate::network::ResourceLoadOutcome {
                 response,
                 source: self.response_source,
+                native_timing: None,
             },
             body,
         )
