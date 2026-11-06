@@ -39,6 +39,7 @@ struct NavigationResourceLoaderInner {
     id: u64,
     progress: Mutex<NavigationResourceLoaderProgress>,
     cancel: FetchCancelHandle,
+    timing: super::NavigationTiming,
 }
 
 struct NavigationResourceLoaderProgress {
@@ -125,6 +126,7 @@ impl NavigationResourceLoader {
                     state: NavigationResourceLoaderState::Created,
                     loaded_local_file: false,
                 }),
+                timing: super::NavigationTiming::new(cancel.clone()),
                 cancel,
             }),
         }
@@ -132,6 +134,16 @@ impl NavigationResourceLoader {
 
     pub fn loader_id_for_diagnostics(&self) -> u64 {
         self.inner.id
+    }
+
+    pub(crate) fn cancel_handle(&self) -> FetchCancelHandle {
+        self.inner.cancel.clone()
+    }
+
+    /// Records a materialized main-resource response, including SW responses
+    /// whose body does not come from an HTTP transfer.
+    pub fn observe_materialized_response(&self, head: moli_fetch::ResponseHead, body_size: usize) {
+        self.inner.timing.observe_response(head, Some(body_size));
     }
 
     pub fn state(&self) -> NavigationResourceLoaderState {
@@ -188,6 +200,7 @@ impl NavigationResourceLoader {
             .await
         {
             Ok(response) => {
+                self.inner.timing.observe_response(response.head(), None);
                 self.finish_response_ready(Some(&response.final_url))?;
                 Ok(response)
             }
@@ -212,6 +225,9 @@ impl NavigationResourceLoader {
             .await
         {
             Ok(response) => {
+                self.inner
+                    .timing
+                    .observe_response(response.response().head(), None);
                 self.finish_response_ready(Some(&response.response().final_url))?;
                 Ok(response)
             }
@@ -270,6 +286,7 @@ impl NavigationResourceLoader {
                         response_cancel.response_timing(),
                     ));
                 }
+                response.share_response_progress(&self.inner.cancel);
                 while let Some(chunk) = response.next_chunk().await {
                     body.extend_from_slice(&chunk);
                 }
@@ -278,12 +295,12 @@ impl NavigationResourceLoader {
                     return Err(error);
                 }
                 self.finish_response_ready(Some(&head.final_url))?;
-                if single_hop {
-                    self.inner.cancel.adopt_response_progress(&response_cancel);
-                }
+                self.inner
+                    .timing
+                    .observe_response(head.clone(), Some(body.len()));
                 Ok((
                     RawResponse::from_head_and_body(head, body),
-                    response_cancel.response_timing(),
+                    self.inner.cancel.response_timing(),
                 ))
             }
             Err(error) => {
@@ -362,8 +379,11 @@ impl NavigationResourceLoader {
                         .iter()
                         .any(|(name, _)| name.eq_ignore_ascii_case("location"))
                 {
-                    self.inner.cancel.adopt_response_progress(&cancellation);
+                    response.response().share_response_progress(&self.inner.cancel);
                 }
+                self.inner
+                    .timing
+                    .observe_response(response.response().head(), None);
                 Ok(response)
             }
             Err(error) => {
@@ -399,8 +419,9 @@ impl NavigationResourceLoader {
             self.request_client.page_network_policy(),
             self.committed_document_browser_site_context.clone(),
             self.task_runner.clone(),
-            loaded_local_file,
-        ))
+            self.inner.timing.clone(),
+        )
+        .with_loaded_local_file(loaded_local_file))
     }
 
     fn begin_fetch_request(&self, request: &Request) -> Result<()> {
