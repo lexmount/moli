@@ -792,6 +792,7 @@ impl BufferedDocumentPreloadState {
                         source,
                         outcome.source_bytes,
                         outcome.muted_errors,
+                        outcome.fetch_timing,
                     );
                     Some(AppliedPreloadedScriptSource {
                         network_result: script_preload_network_result(outcome.network_result),
@@ -1199,6 +1200,7 @@ impl BufferedScriptPreloadRequest {
         let mut fetch_metadata = self.fetch_metadata.clone();
         fetch_metadata.parser_inserted = true;
         PreparedScript {
+            source_fetch_timing: None,
             resource_timing_initiator_url: None,
             position: 0,
             node_id: crate::dom::NodeId::new(0),
