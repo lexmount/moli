@@ -20,6 +20,7 @@ pub struct DocumentFetchContextSeed {
     page_network_policy: PageNetworkPolicy,
     browser_site_context: Option<Arc<BrowserCookieFacadeContext>>,
     resource_task_runner: RendererResourceTaskRunner,
+    timing: super::NavigationTiming,
 }
 
 impl DocumentFetchContextSeed {
@@ -30,21 +31,31 @@ impl DocumentFetchContextSeed {
         page_network_policy: PageNetworkPolicy,
         browser_site_context: Option<Arc<BrowserCookieFacadeContext>>,
         resource_task_runner: RendererResourceTaskRunner,
-        loaded_local_file: bool,
+        timing: super::NavigationTiming,
     ) -> Self {
         Self {
             requested_url,
             final_url,
-            loaded_local_file,
+            loaded_local_file: false,
             resource_runtime,
             page_network_policy,
             browser_site_context,
             resource_task_runner,
+            timing,
         }
+    }
+
+    pub(super) fn with_loaded_local_file(mut self, loaded: bool) -> Self {
+        self.loaded_local_file = loaded;
+        self
     }
 
     pub fn requested_url(&self) -> &Url {
         &self.requested_url
+    }
+
+    pub(crate) fn navigation_timing(&self) -> super::NavigationTiming {
+        self.timing.clone()
     }
 
     pub fn final_url(&self) -> &Url {
