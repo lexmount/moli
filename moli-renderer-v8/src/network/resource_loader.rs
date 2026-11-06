@@ -15,6 +15,7 @@ use crate::types::{
 pub(crate) struct ResourceLoadOutcome {
     pub(crate) response: Result<Response>,
     pub(crate) source: ResourceResponseSource,
+    pub(crate) native_timing: Option<moli_fetch::FetchResponseTiming>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -144,6 +145,7 @@ impl ResourceRequestClient {
                     return ResourceLoadOutcome {
                         response: Err(error),
                         source: ResourceResponseSource::Network,
+                        native_timing: None,
                     };
                 }
             }
@@ -200,6 +202,7 @@ impl ResourceRequestClient {
                             "resource interception has no Document output owner"
                         )),
                         source: ResourceResponseSource::Network,
+                        native_timing: None,
                     },
                     None,
                 );
@@ -210,6 +213,7 @@ impl ResourceRequestClient {
                     ResourceLoadOutcome {
                         response: Err(anyhow!("net::ERR_ABORTED")),
                         source: ResourceResponseSource::Network,
+                        native_timing: None,
                     },
                     None,
                 );
@@ -244,7 +248,7 @@ impl ResourceRequestClient {
                     request,
                     info,
                     load,
-                    cancel,
+                    cancel.clone(),
                     request_initiator_type,
                 );
             if let Some(context) = service_worker
@@ -255,7 +259,9 @@ impl ResourceRequestClient {
                 controlled = controlled
                     .with_service_worker_from_request(Some(runtime), Some(context.client_id), context.destination);
             }
-            return controlled.run_document_resource().await;
+            let (mut outcome, body) = controlled.run_document_resource().await;
+            outcome.native_timing = Some(cancel.response_timing());
+            return (outcome, body);
         }
         if let Some(context) = service_worker {
             let task_runner = resource_load.as_ref().map_or_else(
@@ -283,6 +289,7 @@ impl ResourceRequestClient {
                     return (
                         ResourceLoadOutcome {
                             response: Ok((*response.response).into()),
+                            native_timing: None,
                             source: if response.from_network_fallback {
                                 ResourceResponseSource::Network
                             } else {
@@ -301,12 +308,14 @@ impl ResourceRequestClient {
                         ResourceLoadOutcome {
                             response: Err(error),
                             source: ResourceResponseSource::Network,
+                            native_timing: None,
                         },
                         None,
                     );
                 }
             }
         }
+        let cancel = FetchCancelHandle::new();
         let response = if resource_type == SubresourceResourceType::Script {
             // The shared script cache returns raw responses. Each consumer
             // applies its own CORS check before publishing the load result.
@@ -317,10 +326,10 @@ impl ResourceRequestClient {
             let credentials = request.credentials_mode;
             let response = match resource_load {
                 Some(load) => {
-                    self.fetch_cacheable_script_text_stream_with_load(request, load)
+                    self.fetch_cacheable_script_text_stream_with_load(request, load, cancel.clone())
                         .await
                 }
-                None => self.fetch_cacheable_script_text_stream(request).await,
+                None => self.fetch_cacheable_script_text_stream_with_cancel(request, cancel.clone()).await,
             };
             response.and_then(|response| {
                 if let Some(origin) = cors_origin {
@@ -335,17 +344,16 @@ impl ResourceRequestClient {
                 Ok(response)
             })
         } else {
-            let cancel = resource_load.map(|load| {
-                let cancel = FetchCancelHandle::new();
+            if let Some(load) = resource_load {
                 load.attach_cancel_handle(cancel.clone());
-                cancel
-            });
-            self.fetch_browser_resource_text(request, cancel).await
+            }
+            self.fetch_browser_resource_text(request, Some(cancel.clone())).await
         };
         (
             ResourceLoadOutcome {
                 response,
                 source: ResourceResponseSource::Network,
+                native_timing: Some(cancel.response_timing()),
             },
             None,
         )
