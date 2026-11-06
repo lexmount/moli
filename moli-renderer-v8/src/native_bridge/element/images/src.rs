@@ -741,6 +741,7 @@ pub(crate) enum ImageAttributeMutationPlan {
     None,
     Reload(Vec<DomHandle>),
     LoadingBecameEager(DomHandle),
+    InputImage { element: DomHandle, source_was_set: bool },
 }
 
 pub(crate) fn plan_image_attribute_mutation(
@@ -757,6 +758,7 @@ pub(crate) fn plan_image_attribute_mutation(
             element.is_html_element("img")
                 || element.is_svg_element("image")
                 || element.is_html_element("source")
+                || element.is_html_input()
         })
     else {
         return ImageAttributeMutationPlan::default();
@@ -805,6 +807,12 @@ pub(crate) fn plan_image_attribute_ns_mutation(
     }
     if !namespace.is_empty() {
         return ImageAttributeMutationPlan::default();
+    }
+    if element.is_html_input() && matches!(local_name, "src" | "type") {
+        return ImageAttributeMutationPlan::InputImage {
+            element: handle,
+            source_was_set: local_name == "src",
+        };
     }
     if element.is_html_element("img") {
         if local_name == "loading"
@@ -866,6 +874,16 @@ pub(crate) fn apply_image_attribute_mutation_plan(
             );
             return;
         }
+        ImageAttributeMutationPlan::InputImage { element, source_was_set } => {
+            crate::network_host::update_input_image(
+                scope,
+                runtime_ptr,
+                element,
+                source_was_set,
+                SubresourceRequestInitiatorType::Script,
+            );
+            return;
+        }
     };
     apply_image_relevant_mutations(
         scope,
@@ -873,6 +891,7 @@ pub(crate) fn apply_image_attribute_mutation_plan(
         &targets,
         SubresourceRequestInitiatorType::Script,
     );
+
 }
 
 pub(crate) fn apply_image_relevant_mutations(
