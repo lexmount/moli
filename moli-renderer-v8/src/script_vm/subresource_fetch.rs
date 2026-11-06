@@ -320,21 +320,27 @@ fn apply_image_subresource_terminal(
     request_url: &url::Url,
     terminal: ImageSubresourceTerminal<'_>,
 ) {
-    let initiator_type = context_host
+    let timing_initiator = context_host
         .borrow()
         .pending_image_load_event(image_handle)
         .filter(|pending| pending.id() == sequence)
-        .map(|pending| pending.resource_timing_initiator_type());
+        .map(|pending| {
+            (
+                pending.resource_timing_initiator_type(),
+                pending.resource_timing_initiator().clone(),
+            )
+        });
     let response = match &terminal {
         ImageSubresourceTerminal::Response {
             response,
             encoded,
             origin_clean,
         } => crate::network_host::image_response_descriptor_from_parkable(
-            response, encoded, *origin_clean,
-        ).map(|descriptor| (descriptor,
-            (*encoded).clone()
-        )),
+            response,
+            encoded,
+            *origin_clean,
+        )
+        .map(|descriptor| (descriptor, (*encoded).clone())),
         ImageSubresourceTerminal::Failure | ImageSubresourceTerminal::PreloadFailure => None,
     };
     let completion = context_host
@@ -347,12 +353,18 @@ fn apply_image_subresource_terminal(
         );
     if completion.accepted()
         && !matches!(terminal, ImageSubresourceTerminal::PreloadFailure)
-        && let Some(initiator_type) = initiator_type
+        && let Some((initiator_type, initiator)) = timing_initiator
     {
-        crate::context_bootstrap::record_resource_performance_entry(
-            scope,
-            terminal.resource_performance_entry(request_url, initiator_type),
-        );
+        let mut entry = terminal.resource_performance_entry(request_url, initiator_type);
+        if let ImageSubresourceTerminal::Response {
+            response,
+            origin_clean,
+            ..
+        } = &terminal
+        {
+            initiator.apply(&mut entry, &response.head(), *origin_clean);
+        }
+        crate::context_bootstrap::record_resource_performance_entry(scope, entry);
     }
     let host_ptr: *mut PageScriptHost = context_host.as_ref().as_ptr();
     crate::native_bridge::element::queue_image_load_network_terminal_followup(

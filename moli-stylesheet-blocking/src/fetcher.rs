@@ -546,6 +546,7 @@ struct StylesheetFetchRequest {
     start_unix_millis: f64,
     transport_finished: AtomicBool,
     terminal: OnceLock<Arc<StylesheetFetchTerminal>>,
+    resource_timing_initiator_url: OnceLock<String>,
     physical_observation_emitted: AtomicBool,
 }
 
@@ -566,6 +567,7 @@ impl StylesheetFetch {
             start_unix_millis,
             transport_finished: AtomicBool::new(false),
             terminal: OnceLock::new(),
+            resource_timing_initiator_url: OnceLock::new(),
             physical_observation_emitted: AtomicBool::new(false),
         }))
     }
@@ -598,6 +600,19 @@ impl StylesheetFetch {
 
     pub(crate) fn transport_is_finished(&self) -> bool {
         self.0.transport_finished.load(Ordering::Acquire)
+    }
+
+    /// Attribution belongs to the original fetch, independently of its later
+    /// link clients and without changing the resource reuse key.
+    pub fn set_resource_timing_initiator_url(&self, url: String) {
+        let _ = self.0.resource_timing_initiator_url.set(url);
+    }
+
+    pub fn resource_timing_initiator_url(&self) -> Option<&str> {
+        self.0
+            .resource_timing_initiator_url
+            .get()
+            .map(String::as_str)
     }
 
     pub(crate) fn request_url(&self) -> &Url {

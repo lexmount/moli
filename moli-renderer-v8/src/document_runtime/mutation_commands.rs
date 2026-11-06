@@ -1563,17 +1563,23 @@ impl DocumentRuntime {
             );
         }
 
-        if namespace.is_none() {
-            if name.eq_ignore_ascii_case("multiple")
-                && old_value.is_some()
-                && new_value.is_none()
-                && self.dom_host.is_html_element_named(handle, "select")
-            {
-                self.normalize_single_select_selectedness(scope, host_ptr, handle);
-            }
-            native_bridge::element::invalidate_event_handler_content_attribute(
-                scope, host_ptr, handle, name,
-            );
+        if namespace.is_none()
+            && name.eq_ignore_ascii_case("multiple")
+            && old_value.is_some()
+            && new_value.is_none()
+            && self.dom_host.is_html_element_named(handle, "select")
+        {
+            self.normalize_single_select_selectedness(scope, host_ptr, handle);
+        }
+        if let Some(previous) = self.sync_event_handler_content_attribute(
+            scope,
+            host_ptr,
+            handle,
+            name,
+            namespace,
+            new_value.clone(),
+        ) {
+            unsafe { &mut *host_ptr }.release_event_callback(previous);
         }
         match policy {
             AttributeChangedReactionPolicy::DispatchNow => {
@@ -2411,6 +2417,13 @@ fn start_connected_child_document_script(
         ),
     )
     .into_parts();
+    let resource_initiator = crate::context_bootstrap::ResourceTimingInitiator::capture_window(
+        scope,
+        unsafe { &mut *host_ptr },
+        None,
+    );
+    let preparation =
+        preparation.with_resource_timing_initiator(resource_initiator.as_str().to_owned());
     match decision {
         RuntimeScriptStartDecision::Skip { commit_start, .. } => {
             if commit_start {

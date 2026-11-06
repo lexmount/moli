@@ -196,8 +196,12 @@ impl PageScriptHost {
             credentialless_storage_nonce,
         );
         let browser_context_runtime = self.browser_context_runtime();
-        let frame_owner_resource_timing =
-            self.pending_frame_owner_resource_timing(handle, &target_url, initiator);
+        let frame_owner_resource_timing = self.pending_frame_owner_resource_timing(
+            handle,
+            &target_url,
+            initiator,
+            target_snapshot.resource_timing_initiator().clone(),
+        );
         let initiator_url =
             initiator_url.unwrap_or_else(|| self.document_url_for_child_context(handle));
         let browser_context = self.cookie_browser_context();

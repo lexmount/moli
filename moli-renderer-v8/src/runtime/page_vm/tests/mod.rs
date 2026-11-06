@@ -803,6 +803,7 @@ fn prepared_external_module_for_page_vm_test_with_node(
     url: Url,
 ) -> PreparedScript {
     PreparedScript {
+        resource_timing_initiator_url: None,
         document_referrer_policy: None,
         position: node as usize,
         node_id: NodeId::new(node as usize),
@@ -1033,6 +1034,7 @@ fn prepared_inline_module_for_page_vm_test(
     source: &str,
 ) -> PreparedScript {
     PreparedScript {
+        resource_timing_initiator_url: None,
         document_referrer_policy: None,
         position: node as usize,
         node_id: NodeId::new(node as usize),
@@ -1054,6 +1056,7 @@ fn prepared_loaded_classic_for_page_vm_test(
     source: &str,
 ) -> PreparedScript {
     PreparedScript {
+        resource_timing_initiator_url: None,
         document_referrer_policy: None,
         position: node as usize,
         node_id: NodeId::new(node as usize),
@@ -1107,6 +1110,7 @@ fn append_parser_owned_external_classic_defer_for_page_vm_test(
         .document_runtime
         .bind_parser_owned_script_handle_for_node(script_node);
     PreparedScript {
+        resource_timing_initiator_url: None,
         document_referrer_policy: None,
         position,
         node_id: NodeId::new(script_node.index()),
