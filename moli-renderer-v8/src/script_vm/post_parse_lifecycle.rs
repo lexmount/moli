@@ -2057,6 +2057,7 @@ impl ScriptVm {
     #[cfg(test)]
     pub(super) fn test_pending_runtime_source_load_script(&self) -> PreparedScript {
         PreparedScript {
+            resource_timing_initiator_url: None,
             document_referrer_policy: None,
             position: 0,
             node_id: NodeId::new(1),
@@ -2108,6 +2109,7 @@ impl ScriptVm {
         self.document_runtime
             .bind_runtime_owned_script_handle_for_node(node_id, &host_script_handle);
         let script = PreparedScript {
+            resource_timing_initiator_url: None,
             document_referrer_policy: None,
             position: node_id.index(),
             node_id,
@@ -2430,6 +2432,25 @@ impl ScriptVm {
         request_initiator_type: SubresourceRequestInitiatorType,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
     ) {
+        self.record_script_resource_timing_with_attribution(
+            document_url,
+            request_url,
+            request_initiator_type,
+            None,
+            None,
+            result,
+        );
+    }
+
+    pub(crate) fn record_script_resource_timing_with_attribution(
+        &mut self,
+        document_url: Url,
+        request_url: Url,
+        _request_initiator_type: SubresourceRequestInitiatorType,
+        fetch_metadata: Option<&crate::planning::ScriptFetchMetadata>,
+        resource_timing_initiator_url: Option<&str>,
+        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
+    ) {
         let mut performance_entry =
             crate::context_bootstrap::ResourcePerformanceEntry::from_network_result(
                 request_url.as_str(),
@@ -2437,19 +2458,40 @@ impl ScriptVm {
                 None,
                 result,
             );
-        if request_initiator_type == SubresourceRequestInitiatorType::Parser
-            && let Ok(response) = result
-            && let Some(loader) = self.current_main_document_resource_loader()
-        {
-            let origin = loader.fetch_context().request_origin();
-            if origin.same_origin_url(&document_url) {
-                performance_entry =
-                    performance_entry.with_initiator_url(crate::resource_initiator::response_url(
-                        document_url.as_str().to_owned(),
+        if let Ok(response) = result {
+            let origin = self
+                ._context_host
+                .borrow()
+                .document_resource_loader_for_dispatch_scope(
+                    crate::native_bridge::OwnerDispatchScope::Top,
+                )
+                .map(|loader| (
+                    loader.fetch_context().request_origin(),
+                    loader.request_client().web_security_disabled(),
+                ));
+            if let Some((origin, web_security_disabled)) = origin {
+                let head = response.head();
+                let readable = if let Some(metadata) =
+                    fetch_metadata.filter(|metadata| metadata.cross_origin.is_some())
+                {
+                    crate::network_host::validate_cors_response_chain(
                         &origin,
-                        &response.final_url,
-                        response.cache_state,
-                    ));
+                        &head,
+                        crate::planning::external_script_credentials_mode(
+                            crate::types::ScriptKind::Classic,
+                            metadata,
+                        ),
+                        web_security_disabled,
+                    )
+                    .is_ok()
+                } else {
+                    !head.url_list().has_cross_origin_url(&origin)
+                };
+                let source = resource_timing_initiator_url.unwrap_or(document_url.as_str());
+                crate::context_bootstrap::ResourceTimingInitiator::from_captured_url(
+                    source.to_owned(),
+                )
+                .apply(&mut performance_entry, &head, readable);
             }
         }
         self.record_resource_performance_entries(vec![performance_entry]);
