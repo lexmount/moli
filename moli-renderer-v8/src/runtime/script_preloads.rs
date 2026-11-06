@@ -1167,6 +1167,7 @@ impl BufferedScriptPreloadRequest {
         let mut fetch_metadata = self.fetch_metadata.clone();
         fetch_metadata.parser_inserted = true;
         PreparedScript {
+            resource_timing_initiator_url: None,
             position: 0,
             node_id: crate::dom::NodeId::new(0),
             kind: self.kind_hint,
