@@ -112,6 +112,8 @@ mod image_decodes;
 mod image_documents;
 pub(crate) use image_documents::{NavigationImageDocumentCompletion, NavigationImageDocumentLoad};
 mod image_loads;
+mod input_images;
+pub(crate) use input_images::InputImageRequestId;
 mod image_resources;
 mod script_preparation_errors;
 pub(crate) use image_resources::{
@@ -1156,6 +1158,7 @@ pub(crate) struct PageScriptHost {
     canvas_resources: canvas_resources::CanvasResourceStore,
     image_resources: image_resources::ImageResourceStore,
     svg_use_resources: svg_use::SvgUseResources,
+    input_images: input_images::InputImageStateStore,
     next_image_decode_id: u64,
     pending_image_decode_requests: HashMap<ImageDecodeRequestId, PendingImageDecodeRequest>,
     retired_image_decode_requests: HashMap<ImageDecodeRequestId, PendingImageDecodeRequest>,
