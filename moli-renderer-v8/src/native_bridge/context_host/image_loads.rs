@@ -135,6 +135,38 @@ impl PageScriptHost {
         request_initiator_type: crate::types::SubresourceRequestInitiatorType,
         delays_load: bool,
     ) -> Option<PendingImageLoadEvent> {
+        let initiator = self
+            .dom_host()
+            .owner_document_handle(image_handle)
+            .filter(|_| {
+                matches!(
+                    request_initiator_type,
+                    crate::types::SubresourceRequestInitiatorType::Parser
+                )
+            })
+            .map(|document| {
+                crate::context_bootstrap::ResourceTimingInitiator::from_document(
+                    &self.document_url_for_handle(document),
+                )
+            })
+            .unwrap_or_default();
+        self.register_pending_image_load_event_with_initiator(
+            image_handle,
+            target,
+            request_initiator_type,
+            initiator,
+            delays_load,
+        )
+    }
+
+    pub(crate) fn register_pending_image_load_event_with_initiator(
+        &mut self,
+        image_handle: DomHandle,
+        target: WindowDocumentTaskTarget,
+        request_initiator_type: crate::types::SubresourceRequestInitiatorType,
+        initiator: crate::context_bootstrap::ResourceTimingInitiator,
+        delays_load: bool,
+    ) -> Option<PendingImageLoadEvent> {
         let node = self.dom_host().node(image_handle)?;
         let element = node
             .as_element()
@@ -176,7 +208,7 @@ impl PageScriptHost {
             owner,
             request_initiator_type,
             resource_timing_initiator_type,
-        );
+        ).with_resource_timing_initiator(initiator);
         self.image_loaders
             .insert(image_handle, ImageLoader::Admitted(pending.clone()));
         match pending.owner() {
