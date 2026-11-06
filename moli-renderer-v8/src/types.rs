@@ -1851,6 +1851,7 @@ pub(super) struct ChildParserModuleRootFetchCompletion {
     request_key: crate::module_runtime::ModuleMapKey,
     result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
     csp_context: Option<crate::content_security_policy::ModuleFetchCspContext>,
+    performance_entry: Option<crate::context_bootstrap::ResourcePerformanceEntry>,
 }
 
 impl ChildParserModuleRootFetchCompletion {
@@ -1866,6 +1867,7 @@ impl ChildParserModuleRootFetchCompletion {
             request_key,
             result,
             csp_context: None,
+            performance_entry: None,
         }
     }
 
@@ -1881,6 +1883,20 @@ impl ChildParserModuleRootFetchCompletion {
         &self,
     ) -> Option<&crate::content_security_policy::ModuleFetchCspContext> {
         self.csp_context.as_ref()
+    }
+
+    pub(super) fn with_performance_entry(
+        mut self,
+        entry: Option<crate::context_bootstrap::ResourcePerformanceEntry>,
+    ) -> Self {
+        self.performance_entry = entry;
+        self
+    }
+
+    pub(super) fn take_performance_entry(
+        &mut self,
+    ) -> Option<crate::context_bootstrap::ResourcePerformanceEntry> {
+        self.performance_entry.take()
     }
 
     pub(super) fn target(&self) -> crate::frame_owner_model::ChildDocumentModuleFetchTarget {
@@ -1908,6 +1924,7 @@ pub(super) struct ChildModuleDependencyFetchCompletion {
     request_id: crate::frame_owner_model::FrameRequestId,
     task: crate::frame_owner_model::FrameDocumentModuleDependencyFetchTask,
     result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
+    performance_entry: Option<crate::context_bootstrap::ResourcePerformanceEntry>,
 }
 
 impl ChildModuleDependencyFetchCompletion {
@@ -1927,7 +1944,22 @@ impl ChildModuleDependencyFetchCompletion {
             request_id,
             task,
             result,
+            performance_entry: None,
         }
+    }
+
+    pub(super) fn with_performance_entry(
+        mut self,
+        entry: Option<crate::context_bootstrap::ResourcePerformanceEntry>,
+    ) -> Self {
+        self.performance_entry = entry;
+        self
+    }
+
+    pub(super) fn take_performance_entry(
+        &mut self,
+    ) -> Option<crate::context_bootstrap::ResourcePerformanceEntry> {
+        self.performance_entry.take()
     }
 
     pub(super) fn target(&self) -> crate::frame_owner_model::ChildDocumentModuleFetchTarget {

@@ -33,13 +33,16 @@ impl PageVm {
         &mut self,
         source: RendererOwnerResourceActivitySource,
         owner: RendererPageResourceCompletionOwner,
-        completion: ChildParserModuleRootFetchCompletion,
+        mut completion: ChildParserModuleRootFetchCompletion,
     ) -> Result<PageResourceCompletionTurnAction> {
         let current_owner = self.current_page_resource_completion_owner(owner);
         if current_owner != Some(owner) {
             return Ok(self.discard_stale_child_module_terminal(source, owner, current_owner));
         }
 
+        if let Some(entry) = completion.take_performance_entry() {
+            self.vm_mut().record_child_module_performance_entry(completion.target(), entry);
+        }
         let _followup = self
             .vm_mut()
             .apply_current_child_parser_module_root_fetch_completion(
@@ -56,13 +59,16 @@ impl PageVm {
         &mut self,
         source: RendererOwnerResourceActivitySource,
         owner: RendererPageResourceCompletionOwner,
-        completion: ChildModuleDependencyFetchCompletion,
+        mut completion: ChildModuleDependencyFetchCompletion,
     ) -> Result<PageResourceCompletionTurnAction> {
         let current_owner = self.current_page_resource_completion_owner(owner);
         if current_owner != Some(owner) {
             return Ok(self.discard_stale_child_module_terminal(source, owner, current_owner));
         }
 
+        if let Some(entry) = completion.take_performance_entry() {
+            self.vm_mut().record_child_module_performance_entry(completion.target(), entry);
+        }
         let _followup = self
             .vm_mut()
             .apply_current_child_module_dependency_fetch_completion(
