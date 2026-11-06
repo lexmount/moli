@@ -122,6 +122,7 @@ impl ResolvedDeferPhaseScript {
 
     fn set_classic_source(&mut self, outcome: PreparedScriptSourceLoadOutcome) {
         let PreparedScriptSourceLoadOutcome {
+            response_provenance: _,
             source_result,
             source_bytes,
             network_result,
