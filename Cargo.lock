@@ -5607,6 +5607,7 @@ dependencies = [
  "html5ever",
  "markup5ever",
  "moli-dom",
+ "moli-fetch",
  "moli-fetch-types",
  "moli-page-types",
  "moli-script",

@@ -171,6 +171,7 @@ impl SharedScriptSourceLoad {
     pub(crate) fn ready_ok(source: impl Into<String>) -> Self {
         let load = Self::pending();
         load.finish(PreparedScriptSourceLoadOutcome {
+            fetch_timing: None,
             source_result: Ok(source.into()),
             source_bytes: None,
             network_result: None,
@@ -183,6 +184,7 @@ impl SharedScriptSourceLoad {
     pub(crate) fn ready_err(error: impl Into<String>) -> Self {
         let load = Self::pending();
         load.finish(PreparedScriptSourceLoadOutcome {
+            fetch_timing: None,
             source_result: Err(error.into()),
             source_bytes: None,
             network_result: None,
@@ -199,6 +201,7 @@ impl SharedScriptSourceLoad {
         let load = Self::pending();
         load.finish(PreparedScriptSourceLoadOutcome {
             source_result,
+            fetch_timing: None,
             source_bytes: None,
             network_result,
             muted_errors: false,
@@ -215,6 +218,7 @@ impl SharedScriptSourceLoad {
         let load_for_task = load.clone();
         tokio::spawn(async move {
             load_for_task.finish(PreparedScriptSourceLoadOutcome {
+                fetch_timing: None,
                 source_result: task.await,
                 source_bytes: None,
                 network_result: None,
@@ -230,7 +234,9 @@ pub(crate) fn prepared_script_with_loaded_source(
     source: String,
     source_bytes: Option<Vec<u8>>,
     muted_errors: bool,
+    fetch_timing: Option<Arc<moli_parser::ScriptSourceFetchTiming>>,
 ) -> PreparedScript {
+    script.source_fetch_timing = fetch_timing;
     debug_assert!(
         !muted_errors
             || (script.kind == ScriptKind::Classic
@@ -260,6 +266,7 @@ pub(crate) struct PreparedScriptSourceLoadOutcome {
     pub(crate) source_bytes: Option<Vec<u8>>,
     pub(crate) network_result: Option<SharedNavigationResponseResult>,
     pub(crate) muted_errors: bool,
+    pub(crate) fetch_timing: Option<Arc<moli_parser::ScriptSourceFetchTiming>>,
 }
 
 pub(crate) fn script_preload_network_result(
@@ -300,6 +307,7 @@ async fn load_prepared_script_source_outcome_with_request(
     match &script.source {
         ScriptSource::Inline(source) | ScriptSource::Loaded(source) => {
             PreparedScriptSourceLoadOutcome {
+                fetch_timing: None,
                 source_result: Ok(source.clone()),
                 source_bytes: None,
                 network_result: None,
@@ -307,6 +315,7 @@ async fn load_prepared_script_source_outcome_with_request(
             }
         }
         ScriptSource::LoadedBinary { source, bytes } => PreparedScriptSourceLoadOutcome {
+            fetch_timing: None,
             source_result: Ok(source.clone()),
             source_bytes: Some(bytes.clone()),
             network_result: None,
@@ -340,6 +349,8 @@ pub(crate) async fn load_external_script_source_outcome(
     if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(script) {
         return outcome;
     }
+    let started = std::time::Instant::now();
+    let start_unix_millis = moli_time::unix_epoch_millis();
     // Box the streaming fetch future so parser/script planning does not
     // inherit the chunk collector's larger state machine across awaits.
     let response = Box::pin(loader.fetch_resource_text(
@@ -353,13 +364,21 @@ pub(crate) async fn load_external_script_source_outcome(
         resource_load,
     ))
     .await;
-    external_script_source_load_outcome_from_resource(
+    let native = response.native_timing;
+    let mut outcome = external_script_source_load_outcome_from_resource(
         script,
         request_origin,
         response,
         document_character_set,
         loader.web_security_disabled(),
-    )
+    );
+    outcome.fetch_timing = Some(Arc::new(moli_parser::ScriptSourceFetchTiming {
+        started,
+        start_unix_millis,
+        completed: std::time::Instant::now(),
+        native,
+    }));
+    outcome
 }
 
 fn external_script_source_load_outcome_from_resource(
@@ -468,6 +487,8 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome_wit
     service_worker: crate::network::ResourceServiceWorkerContext,
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
 ) -> PreparedScriptSourceLoadOutcome {
+    let started = std::time::Instant::now();
+    let start_unix_millis = moli_time::unix_epoch_millis();
     if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(script) {
         return outcome;
     }
@@ -483,13 +504,21 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome_wit
         Some(service_worker),
     ))
     .await;
-    external_script_source_load_outcome_from_resource(
+    let native = response.native_timing;
+    let mut outcome = external_script_source_load_outcome_from_resource(
         script,
         request_origin,
         response,
         document_character_set,
         loader.web_security_disabled(),
-    )
+    );
+    outcome.fetch_timing = Some(Arc::new(moli_parser::ScriptSourceFetchTiming {
+        started,
+        start_unix_millis,
+        completed: std::time::Instant::now(),
+        native,
+    }));
+    outcome
 }
 
 pub(crate) async fn load_captured_blob_script_source_outcome(
@@ -523,6 +552,7 @@ fn local_or_unsupported_external_script_source_load_outcome(
 ) -> Option<PreparedScriptSourceLoadOutcome> {
     match script.url.scheme() {
         "data" => Some(PreparedScriptSourceLoadOutcome {
+            fetch_timing: None,
             source_result: decode_data_url_script_source(&script.url)
                 .map_err(|error| error.to_string()),
             source_bytes: None,
@@ -548,6 +578,7 @@ pub(crate) fn immediate_external_script_source_load_outcome(
 
 fn failed_external_script_source_load_outcome(message: String) -> PreparedScriptSourceLoadOutcome {
     PreparedScriptSourceLoadOutcome {
+        fetch_timing: None,
         source_result: Err(message.clone()),
         source_bytes: None,
         network_result: Some(Arc::new(Err(message))),
@@ -607,13 +638,9 @@ fn classic_script_errors_are_muted(
         ClassicScriptResponseProvenance::Network => {
             !classic_script_response_url_chain_is_same_origin(script, response)
         }
-        ClassicScriptResponseProvenance::ServiceWorker { filter } => filter.is_some_and(|filter| {
-            matches!(
-                filter.response_type(),
-                moli_fetch_types::FetchResponseType::Opaque
-                    | moli_fetch_types::FetchResponseType::OpaqueRedirect
-            )
-        }),
+        ClassicScriptResponseProvenance::ServiceWorker { filter } => {
+            filter.is_some_and(|filter| !filter.is_readable())
+        }
     }
 }
 
@@ -731,6 +758,7 @@ fn external_script_source_load_outcome_from_response_inner(
     };
     PreparedScriptSourceLoadOutcome {
         source_result,
+        fetch_timing: None,
         source_bytes: Some(response_bytes),
         network_result: Some(Arc::new(Ok(response))),
         muted_errors,
@@ -888,6 +916,7 @@ mod tests {
         let load = SharedScriptSourceLoad::spawn_outcome_with_owner_wake(
             async {
                 PreparedScriptSourceLoadOutcome {
+                    fetch_timing: None,
                     source_result: Ok("window.ready = true;".to_owned()),
                     source_bytes: None,
                     network_result: None,
@@ -940,6 +969,7 @@ mod tests {
     fn prepared_external_classic_with_mode(mode: ScriptMode) -> PreparedScript {
         let url = url::Url::parse("https://example.test/app.js").unwrap();
         PreparedScript {
+            source_fetch_timing: None,
             resource_timing_initiator_url: None,
             document_referrer_policy: None,
             position: 0,
@@ -1006,6 +1036,7 @@ mod tests {
             cookie_set_reports: Vec::new(),
             from_cache: false,
             negotiated_http_version: None,
+
             dispatched_request: None,
         }
     }
@@ -1021,6 +1052,7 @@ mod tests {
         initiator_url: url::Url,
     ) -> PreparedScript {
         PreparedScript {
+            source_fetch_timing: None,
             resource_timing_initiator_url: None,
             document_referrer_policy: None,
             position: 0,
@@ -1411,6 +1443,7 @@ mod tests {
             "throw new Error('secret')".to_owned(),
             None,
             true,
+            None,
         );
 
         assert!(loaded.fetch_metadata.muted_errors);
