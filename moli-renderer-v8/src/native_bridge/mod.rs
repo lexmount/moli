@@ -16,9 +16,9 @@ pub(crate) use context_host::{
 };
 pub(crate) use context_host::{
     ChildDocumentFetch, CssImagePaintSnapshot, DecodedImageContent, DocumentDomainState,
-    LayoutPublicationRequest, NavigationImageDocumentCompletion, NavigationImageDocumentLoad,
-    PageScriptHost, PageScriptHostTaskCapabilities, PendingScrollObservableEffects,
-    PostParseAutofocusAdmission, RenderingEventPhase,
+    InputImageRequestId, LayoutPublicationRequest, NavigationImageDocumentCompletion,
+    NavigationImageDocumentLoad, PageScriptHost, PageScriptHostTaskCapabilities,
+    PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase,
     ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry, WindowAccessOrigin,
     WindowDocumentTaskTarget, WindowOriginKey, caller_can_access_window,
     inspector_window_context_id,
