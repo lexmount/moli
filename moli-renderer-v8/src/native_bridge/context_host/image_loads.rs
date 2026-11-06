@@ -152,11 +152,11 @@ impl PageScriptHost {
                 delays_load && *document != owner_document_handle
             }
             Some(ImageLoader::Admitted(previous)) => {
-                let previous = *previous;
+                let previous = previous.clone();
                 let is_main_document = owner_document_handle == self.document_handle();
                 if is_main_document
                     == matches!(previous.owner(), PendingImageLoadEventOwner::Main(_))
-                    && self.pending_image_load_event_is_current(image_handle, previous)
+                    && self.pending_image_load_event_is_current(image_handle, &previous)
                 {
                     return None;
                 }
@@ -199,7 +199,7 @@ impl PageScriptHost {
         Some(pending)
     }
 
-    fn accept_image_load_delay(
+    pub(super) fn accept_image_load_delay(
         &mut self,
         image_handle: DomHandle,
         owner_document_handle: DomHandle,
@@ -524,7 +524,7 @@ impl PageScriptHost {
         self.settle_pending_image_load_owner(pending.owner(), queue_lifecycle_followup)
     }
 
-    fn settle_pending_image_load_owner(
+    pub(super) fn settle_pending_image_load_owner(
         &mut self,
         owner: PendingImageLoadEventOwner,
         queue_lifecycle_followup: bool,
@@ -580,6 +580,7 @@ impl PageScriptHost {
         &mut self,
         document_handle: DomHandle,
     ) -> usize {
+        self.retire_input_images_for_document(document_handle);
         let admitted = self
             .image_loaders
             .extract_if(|_, loader| loader.owner_document_handle() == document_handle)
@@ -588,12 +589,13 @@ impl PageScriptHost {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        for pending in &admitted {
-            let _ = self.settle_pending_image_load_event(*pending, false);
+        let retired = admitted.len();
+        for pending in admitted {
+            let _ = self.settle_pending_image_load_event(pending, false);
         }
         let _ = self.retire_image_resources_for_document(document_handle);
         let _ = self.retire_canvas_resources_for_document(document_handle);
-        admitted.len()
+        retired
     }
 }
 

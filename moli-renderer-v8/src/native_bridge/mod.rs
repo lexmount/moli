@@ -12,8 +12,8 @@ mod current_input;
 pub use context_host::RendererScreencastPaintSession;
 pub(crate) use context_host::{
     ChildDocumentFetch, CssImagePaintSnapshot, DecodedImageContent, DocumentDomainState,
-    LayoutPublicationRequest, NavigationImageDocumentCompletion, NavigationImageDocumentLoad,
-    PageScriptHost, PageScriptHostTaskCapabilities,
+    InputImageRequestId, LayoutPublicationRequest, NavigationImageDocumentCompletion,
+    NavigationImageDocumentLoad, PageScriptHost, PageScriptHostTaskCapabilities,
     PendingScrollObservableEffects, PostParseAutofocusAdmission, ServiceWorkerWindowOwner,
     ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry, WindowAccessOrigin,
     WindowOriginKey, caller_can_access_window, inspector_window_context_id,
