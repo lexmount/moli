@@ -251,9 +251,17 @@ impl DomHost {
             document,
             &[
                 (HTML_NAMESPACE_URI, "img"),
+                (HTML_NAMESPACE_URI, "input"),
                 (moli_svg::SVG_NAMESPACE, "image"),
             ],
-            |_| true,
+            |handle| {
+                self.node(handle)
+                    .and_then(Node::as_element)
+                    .is_some_and(|element| {
+                        !element.is_html_input()
+                            || element.input_type() == crate::forms::InputType::Image
+                    })
+            },
         )
     }
 
@@ -871,6 +879,15 @@ mod tests {
         assert!(host.append_child(other, detached));
         assert_eq!(host.document_image_load_candidates(document), [image, img]);
         assert_eq!(host.document_image_load_candidates(other), [detached]);
+
+        let button = host.create_element("input");
+        assert!(host.set_attribute(button, "type", "IMAGE"));
+        assert_eq!(
+            host.document_image_load_candidates(document),
+            [image, img, button]
+        );
+        assert!(host.set_attribute(button, "type", "text"));
+        assert_eq!(host.document_image_load_candidates(document), [image, img]);
 
         let video = host.create_element("video");
         let track = host.create_element("track");
