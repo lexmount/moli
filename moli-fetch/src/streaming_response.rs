@@ -236,30 +236,35 @@ impl StreamingRawResponse {
         let body = body
             .try_into_materialized_bytes()
             .map_err(|_| anyhow::anyhow!("navigation response body must be materialized"))?;
-        Ok(Self::from_materialized(head, body)
-            .with_body_sizes(body_sizes)
+        Ok(Self::from_materialized_body(head, body, body_sizes)
             .with_network_request_extra_info(network_request_extra_info))
     }
 
     /// Adapts a complete body without a forwarding task or another copy.
     pub fn from_materialized(head: ResponseHead, body: Vec<u8>) -> Self {
-        let (body_tx, body_rx) = mpsc::channel(1);
-        if !body.is_empty() {
-            body_tx
-                .try_send(body)
-                .expect("new body channel has capacity");
-        }
-        drop(body_tx);
-        let (completion_tx, completion_rx) = oneshot::channel();
-        let _ = completion_tx.send(Ok(()));
-        Self::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
+        Self::from_materialized_body(head, body, None)
     }
 
-    pub fn with_body_sizes(self, sizes: Option<crate::FetchResponseBodySizes>) -> Self {
-        if let Some(sizes) = sizes {
-            self.cancel_handle.set_response_body_sizes(sizes);
+    /// Exposes an already materialized body as a completed local stream.
+    /// Encoded sizes, when known, belong to the retained representation; this
+    /// does not record a network request or receipt of new transport bytes.
+    pub fn from_materialized_body(
+        head: ResponseHead,
+        body: Vec<u8>,
+        body_sizes: Option<crate::FetchResponseBodySizes>,
+    ) -> Self {
+        let (body_tx, body_rx) = mpsc::channel(1);
+        if !body.is_empty() {
+            body_tx.try_send(body).expect("new body channel has capacity");
         }
-        self
+        drop(body_tx);
+        let cancel_handle = FetchCancelHandle::new();
+        cancel_handle
+            .response_progress()
+            .mark_materialized_response_available(body_sizes);
+        let (completion_tx, completion_rx) = oneshot::channel();
+        let _ = completion_tx.send(Ok(()));
+        Self::new_with_head(head, body_rx, cancel_handle, completion_rx)
     }
 
     pub fn response_timing(&self) -> crate::FetchResponseTiming {
@@ -661,6 +666,44 @@ mod tests {
             cache_state: Default::default(),
             preload_state: Default::default(),
             negotiated_http_version: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn materialized_raw_response_records_local_completion_and_retained_sizes() {
+        for (body, sizes) in [
+            (
+                b"decoded body".to_vec(),
+                Some(crate::FetchResponseBodySizes {
+                    encoded: 7,
+                    decoded: 12,
+                }),
+            ),
+            (b"unknown encoded size".to_vec(), None),
+            (Vec::new(), Some(crate::FetchResponseBodySizes::default())),
+        ] {
+            let before = std::time::Instant::now();
+            let response = StreamingRawResponse::from_materialized_body(
+                sample_response_head(),
+                body.clone(),
+                sizes,
+            );
+            let after = std::time::Instant::now();
+            let cancel = response.cancellation_handle();
+            let timing = response.response_timing();
+            let start = timing
+                .response_started_at()
+                .expect("local response available");
+            let end = timing.response_end_at().expect("local body complete");
+            assert!(before <= start && start <= end && end <= after);
+            assert_eq!(timing.body_sizes(), sizes);
+            assert_eq!(timing.request_started_at(), None);
+            assert!(!timing.body_bytes_received());
+            assert!(!cancel.cancel_if_response_pending());
+            let materialized = response.into_materialized_raw_response().await.unwrap();
+            assert_eq!(materialized.body_bytes(), body);
+            assert_eq!(materialized.body_sizes(), sizes);
+            assert!(!cancel.is_cancelled());
         }
     }
 

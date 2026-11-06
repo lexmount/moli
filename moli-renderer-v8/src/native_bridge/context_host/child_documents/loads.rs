@@ -1370,8 +1370,7 @@ impl ChildDocumentFetch {
                             .fetch_service_worker_child_main_resource_for_reserved_client(
                                 client_id,
                                 &request,
-                                loader.request_client(),
-                                loader.task_runner(),
+                                &loader,
                                 completion_tx,
                             )
                             .await
