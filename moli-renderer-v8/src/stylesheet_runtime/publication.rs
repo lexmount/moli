@@ -5,7 +5,9 @@ use super::{
     blocking_import_graph::ReadyBlockingStyleImportGraph,
 };
 use crate::{
-    context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
+    context_bootstrap::{
+        ResourcePerformanceEntry, ResourceTimingInitiator, record_resource_performance_entry,
+    },
     document_runtime::{ConnectedLoadNetworkResult, ConnectedStyleImportRoot},
     live_stylesheet::LiveStylesheetImportResponse,
     native_bridge::OwnerDispatchScope,
@@ -53,12 +55,23 @@ impl ReadyStylesheetPublication {
 impl ConnectedLoadNetworkResult {
     fn resource_performance_entry(&self) -> Option<ResourcePerformanceEntry> {
         (!self.consumed_preload_error).then(|| {
-            ResourcePerformanceEntry::from_network_result(
+            let mut entry = ResourcePerformanceEntry::from_network_result(
                 self.request_url.as_str(),
                 self.resource_timing_initiator_type,
                 self.start_unix_millis,
                 &self.result,
-            )
+            );
+            if let (Some(fetch), Ok(response)) = (self.stylesheet_fetch.as_ref(), &self.result) {
+                let source = fetch
+                    .resource_timing_initiator_url()
+                    .unwrap_or(self.document_url.as_str());
+                ResourceTimingInitiator::from_captured_url(source.to_owned()).apply(
+                    &mut entry,
+                    &response.head(),
+                    self.origin_clean,
+                );
+            }
+            entry
         })
     }
 }
