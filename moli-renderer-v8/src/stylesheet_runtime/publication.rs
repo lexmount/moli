@@ -61,15 +61,30 @@ impl ConnectedLoadNetworkResult {
                 self.start_unix_millis,
                 &self.result,
             );
-            if let (Some(fetch), Ok(response)) = (self.stylesheet_fetch.as_ref(), &self.result) {
-                let source = fetch
-                    .resource_timing_initiator_url()
-                    .unwrap_or(self.document_url.as_str());
-                ResourceTimingInitiator::from_captured_url(source.to_owned()).apply(
-                    &mut entry,
-                    &response.head(),
-                    self.origin_clean,
-                );
+            if let Some(timing) = &self.resource_timing {
+                entry.set_response_end_unix_millis(timing.end_unix_millis);
+                if let Ok(response) = &self.result {
+                    timing
+                        .initiator
+                        .apply(&mut entry, &response.head(), self.origin_clean);
+                }
+            } else if let (Some(fetch), Ok(response)) = (&self.stylesheet_fetch, &self.result) {
+                if let Some(end) = fetch.end_unix_millis() {
+                    entry.set_response_end_unix_millis(end);
+                }
+                if !fetch
+                    .terminal()
+                    .is_some_and(|terminal| terminal.from_service_worker())
+                {
+                    let source = fetch
+                        .resource_timing_initiator_url()
+                        .unwrap_or(self.document_url.as_str());
+                    ResourceTimingInitiator::from_captured_url(source.to_owned()).apply(
+                        &mut entry,
+                        &response.head(),
+                        self.origin_clean,
+                    );
+                }
             }
             entry
         })

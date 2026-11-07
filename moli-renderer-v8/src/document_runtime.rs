@@ -435,6 +435,7 @@ impl ConnectedStyleImportRoot {
 pub(crate) struct ConnectedLoadNetworkResult {
     /// Request provenance survives clearing the stylesheet installation owner.
     pub(crate) resource_timing_initiator_type: &'static str,
+    pub(crate) resource_timing: Option<ConnectedResourceTiming>,
     pub(crate) import_options: Option<crate::stylesheet_blocking::StylesheetFetchOptions>,
     pub(crate) consumed_preload_error: bool,
     /// Exact request Document, independent of an element's current location.
@@ -450,6 +451,14 @@ pub(crate) struct ConnectedLoadNetworkResult {
     pub(crate) start_unix_millis: Option<f64>,
     pub(crate) origin_clean: bool,
     pub(crate) result: std::result::Result<crate::protocol_types::NavigationResponse, String>,
+}
+
+/// Attribution and terminal observation of the physical connected-link request.
+/// Neither depends on a link's later location or on callback execution.
+#[derive(Debug, Clone)]
+pub(crate) struct ConnectedResourceTiming {
+    pub(crate) initiator: crate::context_bootstrap::ResourceTimingInitiator,
+    pub(crate) end_unix_millis: f64,
 }
 
 #[derive(Debug)]
@@ -2762,6 +2771,7 @@ mod tests {
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "link",
+                resource_timing: None,
                 import_options: None,
                 consumed_preload_error: false,
                 document_owner: None,
@@ -2813,6 +2823,7 @@ mod tests {
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "link",
+                resource_timing: None,
                 import_options: None,
                 consumed_preload_error: false,
                 document_owner: None,
@@ -2869,6 +2880,7 @@ mod tests {
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "link",
+                resource_timing: None,
                 import_options: None,
                 consumed_preload_error: false,
                 document_owner: None,
@@ -2925,6 +2937,7 @@ mod tests {
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "link",
+                resource_timing: None,
                 import_options: None,
                 consumed_preload_error: false,
                 document_owner: None,
@@ -3535,6 +3548,7 @@ mod tests {
             successful: false,
             network_results: vec![ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "link",
+                resource_timing: None,
                 import_options: None,
                 consumed_preload_error: false,
                 document_owner: None,
@@ -3633,6 +3647,7 @@ mod tests {
                 successful: true,
                 network_results: vec![ConnectedLoadNetworkResult {
                     resource_timing_initiator_type: "css",
+                    resource_timing: None,
                     import_options: None,
                     consumed_preload_error: false,
                     document_owner: None,
@@ -3709,6 +3724,7 @@ mod tests {
             successful: true,
             network_results: vec![ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "css",
+                resource_timing: None,
                 import_options: None,
                 consumed_preload_error: false,
                 document_owner: None,
@@ -3773,6 +3789,7 @@ mod tests {
             successful: true,
             network_results: vec![ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "css",
+                resource_timing: None,
                 import_options: None,
                 consumed_preload_error: false,
                 document_owner: None,
@@ -3916,6 +3933,7 @@ mod tests {
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
                 resource_timing_initiator_type: "link",
+                resource_timing: None,
                 import_options: None,
                 consumed_preload_error: false,
                 document_owner: None,
