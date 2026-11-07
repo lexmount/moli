@@ -69,7 +69,14 @@ impl StylesheetLoadBlockingResource {
     /// resource, and the first request's referrer wins (as with HTTP caching).
     pub(crate) fn with_stylesheet_url(mut self, url: Url) -> Self {
         if let Self::Font { font, .. } = &mut self {
-            font.stylesheet_url = StylesheetReferrer(Some(url));
+            font.stylesheet_url = StylesheetReferrer(Some(Arc::new(url)));
+        }
+        self
+    }
+
+    pub(crate) fn with_resource_timing_initiator(mut self, source: Option<String>) -> Self {
+        if let Self::Font { font, .. } = &mut self {
+            font.resource_timing_initiator = source;
         }
         self
     }
@@ -98,6 +105,15 @@ pub(crate) enum StylesheetSubresourceTarget {
 }
 
 impl StylesheetSubresourceRequest {
+    pub(crate) fn resource_timing_initiator(&self) -> Option<&str> {
+        match &self.target {
+            StylesheetSubresourceTarget::Font(font) => {
+                font.font.resource_timing_initiator.as_deref()
+            }
+            StylesheetSubresourceTarget::Image(_) => None,
+        }
+    }
+
     pub(crate) fn image(
         url: Url,
         identity: Option<crate::native_bridge::CssImageResourceRequestIdentity>,
@@ -131,6 +147,7 @@ impl StylesheetSubresourceRequest {
 /// Parsed declaration metadata, before any network source is selected.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StylesheetWebFont {
+    resource_timing_initiator: Option<String>,
     resource_key: String,
     registration_slot: String,
     face: Arc<WebFontFace>,
@@ -142,7 +159,7 @@ pub(crate) struct StylesheetWebFont {
 /// Request metadata, not declaration identity: always compares equal so
 /// projection and resource equality are unchanged by where a rule was read.
 #[derive(Clone, Debug, Default)]
-struct StylesheetReferrer(Option<Url>);
+struct StylesheetReferrer(Option<Arc<Url>>);
 
 impl PartialEq for StylesheetReferrer {
     fn eq(&self, _: &Self) -> bool {
@@ -152,7 +169,7 @@ impl PartialEq for StylesheetReferrer {
 
 impl StylesheetWebFont {
     pub(crate) fn stylesheet_url(&self) -> Option<&Url> {
-        self.stylesheet_url.0.as_ref()
+        self.stylesheet_url.0.as_deref()
     }
 
     pub(crate) fn bind_request(self, request_id: u64) -> BoundStylesheetWebFont {
@@ -326,6 +343,7 @@ fn stylesheet_web_font_resource_with_descriptor(
     StylesheetLoadBlockingResource::font(
         request_url,
         StylesheetWebFont {
+            resource_timing_initiator: None,
             resource_key: slot,
             registration_slot: format!(
                 "stylesheet-font-face:anonymous:{}",
