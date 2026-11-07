@@ -1,7 +1,8 @@
 //! Worker-side message types and parent-facing handle.
 
 use crate::service_worker_request_ids::{
-    ServiceWorkerClientQueryRequestId, ServiceWorkerSkipWaitingRequestId,
+    ServiceWorkerClientQueryRequestId, ServiceWorkerContainerUpdateRequestId,
+    ServiceWorkerSkipWaitingRequestId, ServiceWorkerUnregisterRequestId,
 };
 
 use crate::diagnostics::{ErrorReportOutcome, WorkerExceptionDiagnostic};
@@ -140,6 +141,20 @@ pub(crate) enum WorkerMessage {
     ServiceWorkerRegistrationTask(
         Box<crate::service_worker_runtime::ServiceWorkerRegistrationTask>,
     ),
+    ServiceWorkerUnregisterResult {
+        request_id: ServiceWorkerUnregisterRequestId,
+        result: bool,
+    },
+    /// Settle a register/update promise on the requesting worker loop.
+    ServiceWorkerUpdateResult {
+        request_id: ServiceWorkerContainerUpdateRequestId,
+        result: Box<
+            Result<
+                crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
+                crate::service_worker_runtime::ServiceWorkerRegistrationError,
+            >,
+        >,
+    },
     /// Resolve a Service Worker `SyncManager.register()` request in the worker.
     ServiceWorkerSyncRegistrationResult(ServiceWorkerSyncRegistrationResult),
     /// Resolve a Service Worker `SyncManager.getTags()` request in the worker.

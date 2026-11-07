@@ -144,32 +144,127 @@ impl ServiceWorkerRuntimeService {
                 .lock()
                 .document_subscription(client_id, &register_completion_tx)
         });
-        let queued_job = ServiceWorkerQueuedRegisterJob {
+        self.start_registration_job(
+            crate::service_worker_runtime::ServiceWorkerRegistrationRequest {
+                script_url,
+                scope_url,
+                document_url,
+                storage_key,
+                script_kind,
+                update_via_cache,
+                request_client,
+                network_policy,
+                worker_context_runtime: browser_context_runtime.worker_context_runtime(),
+                broadcast_channel_top_level_site,
+                indexed_db_manager,
+                storage_bucket_store,
+                completion: ServiceWorkerRegisterJob::window(
+                    register_request_id,
+                    register_document_owner,
+                    register_completion_tx,
+                    subscription,
+                ),
+            },
+        );
+    }
+
+    pub(crate) fn start_registration_job(
+        &self,
+        request: crate::service_worker_runtime::ServiceWorkerRegistrationRequest,
+    ) {
+        self.start_queued_register_job(ServiceWorkerQueuedRegisterJob {
             job_kind: ServiceWorkerRegistrationJobKind::Register,
+            script_url: request.script_url,
+            scope_url: request.scope_url,
+            document_url: request.document_url,
+            storage_key: request.storage_key,
+            script_kind: request.script_kind,
+            update_via_cache: request.update_via_cache,
+            force_bypass_cache: false,
+            skip_script_comparison: false,
+            skip_waiting_after_install: false,
+            force_update_page_load_waiter_ids: Vec::new(),
+            request_client: request.request_client,
+            network_policy: request.network_policy,
+            worker_context_runtime: request.worker_context_runtime,
+            broadcast_channel_top_level_site: request.broadcast_channel_top_level_site,
+            indexed_db_manager: request.indexed_db_manager,
+            storage_bucket_store: request.storage_bucket_store,
+            callbacks: vec![request.completion],
+        });
+    }
+
+    pub(crate) fn start_registration_update(
+        &self,
+        request: crate::service_worker_runtime::ServiceWorkerContainerUpdate,
+    ) {
+        let newest = {
+            let state = self.inner.state.lock();
+            (|| {
+                let registration = state
+                    .registrations
+                    .get(&request.registration_id)
+                    .filter(|registration| registration.storage_key == request.storage_key)
+                    .ok_or_else(|| {
+                        ServiceWorkerRegistrationError::new(
+                            ServiceWorkerRegistrationErrorKind::InvalidState,
+                            "The ServiceWorker registration has no worker.",
+                        )
+                    })?;
+                let newest = newest_worker_for_update_locked(&state, registration)
+                    .ok_or_else(|| {
+                        ServiceWorkerRegistrationError::new(
+                            ServiceWorkerRegistrationErrorKind::InvalidState,
+                            "The ServiceWorker registration has no worker.",
+                        )
+                    })?;
+                if request
+                    .caller_version_id
+                    .and_then(|id| state.versions.get(&id))
+                    .is_some_and(|caller| {
+                        caller.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
+                    })
+                {
+                    return Err(ServiceWorkerRegistrationError::new(
+                        ServiceWorkerRegistrationErrorKind::InvalidState,
+                        "An installing ServiceWorker cannot call update().",
+                    ));
+                }
+                Ok((
+                    registration.scope_url.clone(),
+                    newest.script_url.clone(),
+                    newest.script_kind,
+                    registration.update_via_cache,
+                ))
+            })()
+        };
+        let (scope_url, script_url, script_kind, update_via_cache) = match newest {
+            Ok(newest) => newest,
+            Err(error) => {
+                request.completion.send(Err(error));
+                return;
+            }
+        };
+        self.start_queued_register_job(ServiceWorkerQueuedRegisterJob {
+            job_kind: ServiceWorkerRegistrationJobKind::Update(request.registration_id),
             script_url,
             scope_url,
-            document_url,
-            storage_key,
+            document_url: request.document_url,
+            storage_key: request.storage_key,
             script_kind,
             update_via_cache,
             force_bypass_cache: false,
             skip_script_comparison: false,
             skip_waiting_after_install: false,
             force_update_page_load_waiter_ids: Vec::new(),
-            request_client,
-            network_policy,
-            worker_context_runtime: browser_context_runtime.worker_context_runtime(),
-            broadcast_channel_top_level_site,
-            indexed_db_manager,
-            storage_bucket_store,
-            callbacks: vec![ServiceWorkerRegisterJob::window(
-                register_request_id,
-                register_document_owner,
-                register_completion_tx,
-                subscription,
-            )],
-        };
-        self.start_queued_register_job(queued_job);
+            request_client: request.request_client,
+            network_policy: request.network_policy,
+            worker_context_runtime: request.worker_context_runtime,
+            broadcast_channel_top_level_site: request.broadcast_channel_top_level_site,
+            indexed_db_manager: request.indexed_db_manager,
+            storage_bucket_store: request.storage_bucket_store,
+            callbacks: vec![request.completion],
+        });
     }
 
     pub(crate) fn start_update_registration_with_storage_key(
@@ -483,12 +578,29 @@ impl ServiceWorkerRuntimeService {
         self.start_unregistration_job(
             scope_url,
             storage_key,
-            Some(ServiceWorkerUnregisterJob {
+            Some(ServiceWorkerUnregisterJob::Page {
                 request_id,
                 document_owner,
                 completion_tx,
             }),
         )
+    }
+
+    pub(crate) fn start_unregistration_from_worker(
+        &self,
+        scope_url: &Url,
+        storage_key: String,
+        request_id: ServiceWorkerUnregisterRequestId,
+        completion_tx: tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>,
+    ) {
+        self.start_unregistration_job(
+            scope_url,
+            storage_key,
+            Some(ServiceWorkerUnregisterJob::Worker {
+                request_id,
+                completion_tx,
+            }),
+        );
     }
 
     pub(super) fn start_unregistration_job(
