@@ -20,36 +20,6 @@ use crate::stylesheet_blocking::{
 use crate::types::{AsyncSubresourceFetchResponseFilter, SubresourceResourceType};
 use moli_fetch::{FetchPriorityHint, RequestCredentialsMode, RequestResourceType};
 
-fn pending_style_import_urls(stylesheet: &LiveStylesheetRef) -> Vec<Url> {
-    stylesheet
-        .pending_import_requests_in_graph()
-        .into_iter()
-        .map(|request| request.url)
-        .collect()
-}
-
-fn preload_like_resource_initiator_type(resource_type: SubresourceResourceType) -> &'static str {
-    match resource_type {
-        SubresourceResourceType::Script => "link",
-        SubresourceResourceType::Image => "img",
-        SubresourceResourceType::Audio => "audio",
-        SubresourceResourceType::Media => "video",
-        SubresourceResourceType::Video => "video",
-        SubresourceResourceType::TextTrack => "track",
-        SubresourceResourceType::Document
-        | SubresourceResourceType::Fetch
-        | SubresourceResourceType::EventSource
-        | SubresourceResourceType::Font
-        | SubresourceResourceType::Ping
-        | SubresourceResourceType::CspReport
-        | SubresourceResourceType::Dictionary
-        | SubresourceResourceType::Manifest
-        | SubresourceResourceType::Xhr
-        | SubresourceResourceType::WebSocket
-        | SubresourceResourceType::Stylesheet => "link",
-    }
-}
-
 struct ConnectedLinkReadinessFetchResponse {
     response: crate::protocol_types::NavigationResponse,
     origin_clean: bool,
@@ -1496,9 +1466,16 @@ impl DocumentRuntime {
                     .clone();
                 let fetch = self.stylesheet_lifecycle.fetches.preload_stylesheet(
                     &fetcher,
-                    document_url,
+                    document_url.clone(),
                     request.url().clone(),
                     request.options().clone(),
+                );
+                fetch.set_resource_timing_initiator_url(
+                    resource_timing_initiator
+                        .as_ref()
+                        .map(|source| source.as_str())
+                        .unwrap_or(document_url.as_str())
+                        .to_owned(),
                 );
                 let load = StylesheetLinkClient::new_preload_with_event_admission(
                     handle,
@@ -1622,6 +1599,10 @@ impl DocumentRuntime {
                 ))
             };
             let document_url = resource_loader.fetch_context().document_url().clone();
+            let resource_initiator = resource_timing_initiator.unwrap_or_else(|| {
+                crate::context_bootstrap::ResourceTimingInitiator::from_document(&document_url)
+            });
+            let started = std::time::Instant::now();
             let start_unix_millis = moli_time::unix_epoch_millis();
             let request_origin = resource_loader.fetch_context().request_origin();
             let request = connected_link_readiness_request(
@@ -1654,6 +1635,17 @@ impl DocumentRuntime {
                     }
                     Err(error) => Err(error.to_string()),
                 };
+                let resource_timing = crate::document_runtime::ConnectedResourceTiming {
+                    initiator: if result
+                        .as_ref()
+                        .is_ok_and(|response| response.from_service_worker)
+                    {
+                        crate::context_bootstrap::ResourceTimingInitiator::default()
+                    } else {
+                        resource_initiator
+                    },
+                    end_unix_millis: start_unix_millis + started.elapsed().as_secs_f64() * 1000.0,
+                };
                 let preload = preload.map(|producer| {
                     let response = result
                         .as_ref()
@@ -1667,9 +1659,8 @@ impl DocumentRuntime {
                         .as_ref()
                         .is_ok_and(|response| response.load_event_successful),
                     network_results: vec![ConnectedLoadNetworkResult {
-                        resource_timing_initiator_type: preload_like_resource_initiator_type(
-                            resource_type,
-                        ),
+                        resource_timing_initiator_type: "link",
+                        resource_timing: Some(resource_timing),
                         import_options: None,
                         consumed_preload_error: false,
                         stylesheet_fetch: None,
