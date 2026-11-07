@@ -68,11 +68,13 @@ impl ConcurrentParseTimeRuntime {
         html: String,
         started: Instant,
     ) -> Result<ParseTimePageVmCreationOutcome> {
+        let mut env = env.clone();
+        runtime_hooks.apply_auxiliary_sandbox(&mut env);
         let mut state = ParseTimeDriverState::new_with_scripting_enabled(
             final_url.clone(),
-            main_document_parser_scripting_enabled(env),
+            main_document_parser_scripting_enabled(&env),
         );
-        let service_worker_preload_context = state.bind_preload_runtime(env, &runtime_hooks);
+        let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
         state
             .buffered_document_preloads
             .append_to_main_document_scan_with_service_worker_context(
@@ -88,7 +90,7 @@ impl ConcurrentParseTimeRuntime {
                 page_id,
                 local_executor.clone(),
                 loader.clone(),
-                env.clone(),
+                env,
                 runtime_hooks,
                 state,
                 started,
