@@ -165,6 +165,8 @@ pub(crate) struct WorkerGlobalState {
     /// Registration state last applied by this worker's task queue.
     pub(in crate::worker) service_worker_registration:
         Option<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>,
+    pub(in crate::worker) service_worker_registrations:
+        HashMap<ServiceWorkerRegistrationId, WorkerServiceWorkerRegistration>,
     /// One wrapper per service worker version in this realm.
     pub(in crate::worker) service_worker_objects:
         HashMap<ServiceWorkerVersionId, v8::Global<v8::Object>>,

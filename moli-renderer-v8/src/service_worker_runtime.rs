@@ -71,7 +71,10 @@ pub(crate) use ids::{
     ServiceWorkerClientId, ServiceWorkerClientIdAllocator, ServiceWorkerEventId,
     ServiceWorkerRegistrationId, ServiceWorkerVersionId,
 };
-pub(crate) use jobs::ServiceWorkerUnregisterStart;
+pub(crate) use jobs::{
+    ServiceWorkerContainerUpdate, ServiceWorkerRegisterJob, ServiceWorkerRegistrationRequest,
+    ServiceWorkerUnregisterStart,
+};
 pub(crate) use object_info::{
     ServiceWorkerObjectInfo, ServiceWorkerObjectObservation, ServiceWorkerRegistrationObjectInfo,
 };
