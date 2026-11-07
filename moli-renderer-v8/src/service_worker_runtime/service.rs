@@ -664,16 +664,14 @@ fn registration_notifications_locked(
     registration_id: ServiceWorkerRegistrationId,
     events: Vec<ServiceWorkerLifecycleClientEvent>,
 ) -> Vec<ServiceWorkerLifecycleNotificationDelivery> {
-    if state.worker_lifecycle_watchers.is_empty() {
+    if state.worker_lifecycle_watchers.is_empty() && state.worker_client_lifecycle_watchers.is_empty() {
         return Vec::new();
     }
     let Some(registration) = state.registrations.get(&registration_id) else {
         return Vec::new();
     };
     let snapshot = service_worker_registration_snapshot_for_worker(state, registration);
-    state
-        .worker_lifecycle_watchers
-        .iter()
+    let mut deliveries = state.worker_lifecycle_watchers.iter()
         .filter_map(|(version_id, watcher)| {
             let version = state.versions.get(version_id)?;
             if version.registration_id != registration_id
@@ -694,7 +692,34 @@ fn registration_notifications_locked(
                 },
             })
         })
-        .collect()
+        .collect::<Vec<_>>();
+    for watcher in &state.worker_client_lifecycle_watchers {
+        if watcher.scope_url != registration.scope_url
+            || watcher.storage_key != registration.storage_key
+        {
+            continue;
+        }
+        let Some(completion_tx) = watcher
+            .completion_tx
+            .upgrade()
+            .filter(|sender| !sender.is_closed())
+        else {
+            continue;
+        };
+        // The service worker's own registration already has an exact-run
+        // subscription. A container lookup must not duplicate its events.
+        if deliveries.iter().any(|delivery| delivery.completion_tx.same_channel(&completion_tx)) {
+            continue;
+        }
+        deliveries.push(ServiceWorkerLifecycleNotificationDelivery {
+            completion_tx,
+            task: super::snapshots::ServiceWorkerRegistrationTask {
+                registration: snapshot.clone(),
+                events: events.clone(),
+            },
+        });
+    }
+    deliveries
 }
 
 #[cfg(test)]

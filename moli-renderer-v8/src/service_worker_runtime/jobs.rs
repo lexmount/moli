@@ -1,5 +1,6 @@
 use crate::service_worker_request_ids::{
-    ServiceWorkerRegistrationRequestId, ServiceWorkerRegistrationUpdateRequestId,
+    ServiceWorkerContainerUpdateRequestId, ServiceWorkerRegistrationRequestId,
+    ServiceWorkerRegistrationUpdateRequestId,
     ServiceWorkerUnregisterRequestId,
 };
 
@@ -60,7 +61,7 @@ pub(crate) struct ServiceWorkerLaunchParams {
 }
 
 #[derive(Clone)]
-pub(super) enum ServiceWorkerRegisterJob {
+pub(crate) enum ServiceWorkerRegisterJob {
     Window {
         request_id: ServiceWorkerRegistrationRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
@@ -70,6 +71,10 @@ pub(super) enum ServiceWorkerRegisterJob {
     Worker {
         request_id: ServiceWorkerRegistrationUpdateRequestId,
         host: SharedRendererServiceWorkerHost,
+    },
+    WorkerContainer {
+        request_id: ServiceWorkerContainerUpdateRequestId,
+        completion_tx: tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>,
     },
 }
 
@@ -89,6 +94,10 @@ impl std::fmt::Debug for ServiceWorkerRegisterJob {
                 .debug_struct("ServiceWorkerRegisterJob::Worker")
                 .field("request_id", request_id)
                 .field("owner", &host.run_owner())
+                .finish_non_exhaustive(),
+            Self::WorkerContainer { request_id, .. } => f
+                .debug_struct("ServiceWorkerRegisterJob::WorkerContainer")
+                .field("request_id", request_id)
                 .finish_non_exhaustive(),
         }
     }
@@ -144,6 +153,12 @@ impl ServiceWorkerRegisterJob {
                     result: result.map(|_| ()),
                 });
             }
+            Self::WorkerContainer { request_id, completion_tx } => {
+                let _ = completion_tx.send(crate::worker::WorkerMessage::ServiceWorkerUpdateResult {
+                    request_id,
+                    result: Box::new(result.map(|info| (*info.snapshot).clone())),
+                });
+            }
         }
     }
 
@@ -174,6 +189,7 @@ impl ServiceWorkerRegisterJob {
                     );
                     continue;
                 }
+                Self::WorkerContainer { .. } => state.export_registration(snapshot.clone(), None),
             };
             job.send(Ok(result));
         }
@@ -190,6 +206,36 @@ impl ServiceWorkerRegisterJob {
             job.send(result.clone());
         }
     }
+}
+
+pub(crate) struct ServiceWorkerContainerUpdate {
+    pub(crate) registration_id: ServiceWorkerRegistrationId,
+    pub(crate) caller_version_id: Option<ServiceWorkerVersionId>,
+    pub(crate) storage_key: String,
+    pub(crate) document_url: Url,
+    pub(crate) request_client: ResourceRequestClient,
+    pub(crate) network_policy: WorkerNetworkPolicy,
+    pub(crate) worker_context_runtime: RendererWorkerContextRuntime,
+    pub(crate) broadcast_channel_top_level_site: Option<String>,
+    pub(crate) indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
+    pub(crate) storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
+    pub(crate) completion: ServiceWorkerRegisterJob,
+}
+
+pub(crate) struct ServiceWorkerRegistrationRequest {
+    pub(crate) script_url: Url,
+    pub(crate) scope_url: Url,
+    pub(crate) document_url: Url,
+    pub(crate) storage_key: String,
+    pub(crate) script_kind: WorkerScriptKind,
+    pub(crate) update_via_cache: ServiceWorkerUpdateViaCache,
+    pub(crate) request_client: ResourceRequestClient,
+    pub(crate) network_policy: WorkerNetworkPolicy,
+    pub(crate) worker_context_runtime: RendererWorkerContextRuntime,
+    pub(crate) broadcast_channel_top_level_site: Option<String>,
+    pub(crate) indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
+    pub(crate) storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
+    pub(crate) completion: ServiceWorkerRegisterJob,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -279,21 +325,46 @@ impl ServiceWorkerPendingRegisterJob {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct ServiceWorkerUnregisterJob {
-    pub(super) request_id: ServiceWorkerUnregisterRequestId,
-    pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
-    pub(super) completion_tx: RendererPageServiceWorkerTaskSender,
+pub(super) enum ServiceWorkerUnregisterJob {
+    Page {
+        request_id: ServiceWorkerUnregisterRequestId,
+        document_owner: crate::window_document_identity::WindowDocumentOwner,
+        completion_tx: RendererPageServiceWorkerTaskSender,
+    },
+    Worker {
+        request_id: ServiceWorkerUnregisterRequestId,
+        completion_tx: tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>,
+    },
 }
 
 impl ServiceWorkerUnregisterJob {
     pub(super) fn send(self, result: bool) {
-        let _ =
-            self.completion_tx
-                .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
-                    request_id: self.request_id,
-                    document_owner: self.document_owner,
-                    result,
-                });
+        match self {
+            Self::Page {
+                request_id,
+                document_owner,
+                completion_tx,
+            } => {
+                let _ = completion_tx.send_service_worker_unregister(
+                    ServiceWorkerUnregisterCompletion {
+                        request_id,
+                        document_owner,
+                        result,
+                    },
+                );
+            }
+            Self::Worker {
+                request_id,
+                completion_tx,
+            } => {
+                let _ = completion_tx.send(
+                    crate::worker::WorkerMessage::ServiceWorkerUnregisterResult {
+                        request_id,
+                        result,
+                    },
+                );
+            }
+        }
     }
 }
 

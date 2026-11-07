@@ -4,13 +4,14 @@ use crate::pending_ledger::PendingRequests;
 use crate::service_worker_request_ids::{
     ServiceWorkerClientFocusRequestId, ServiceWorkerClientNavigateRequestId,
     ServiceWorkerClientQueryRequestId, ServiceWorkerClientsOpenWindowRequestId,
+    ServiceWorkerContainerUpdateRequestId,
     ServiceWorkerGetNotificationsRequestId, ServiceWorkerPeriodicSyncGetTagsRequestId,
     ServiceWorkerPeriodicSyncRegistrationRequestId,
     ServiceWorkerPeriodicSyncUnregistrationRequestId, ServiceWorkerPushGetSubscriptionRequestId,
     ServiceWorkerPushSubscribeRequestId, ServiceWorkerPushUnsubscribeRequestId,
     ServiceWorkerRegistrationUpdateRequestId, ServiceWorkerShowNotificationRequestId,
     ServiceWorkerSkipWaitingRequestId, ServiceWorkerSyncGetTagsRequestId,
-    ServiceWorkerSyncRegistrationRequestId,
+    ServiceWorkerSyncRegistrationRequestId, ServiceWorkerUnregisterRequestId,
 };
 
 use super::*;
@@ -36,6 +37,9 @@ type PendingPromises<I> = PendingRequests<I, v8::Global<v8::PromiseResolver>>;
 #[derive(Default)]
 pub(in crate::worker) struct PendingServiceWorkerRequests {
     pub(in crate::worker) skip_waiting: PendingPromises<ServiceWorkerSkipWaitingRequestId>,
+    pub(in crate::worker) container_updates:
+        PendingRequests<ServiceWorkerContainerUpdateRequestId, PendingServiceWorkerUpdate>,
+    pub(in crate::worker) unregistrations: PendingPromises<ServiceWorkerUnregisterRequestId>,
     pub(in crate::worker) client_claims: PendingPromises<ServiceWorkerClientQueryRequestId>,
     pub(in crate::worker) client_queries:
         PendingRequests<ServiceWorkerClientQueryRequestId, PendingServiceWorkerClientQuery>,
@@ -69,6 +73,8 @@ pub(in crate::worker) struct PendingServiceWorkerRequests {
 impl PendingServiceWorkerRequests {
     fn has_pending(&self) -> bool {
         !self.skip_waiting.is_empty()
+            || !self.container_updates.is_empty()
+            || !self.unregistrations.is_empty()
             || !self.client_claims.is_empty()
             || !self.client_queries.is_empty()
             || !self.client_navigations.is_empty()
@@ -684,4 +690,69 @@ pub(in crate::worker) fn drain_service_worker_push_unsubscribe_result(
             let _ = resolver.reject(scope, error);
         }
     }
+}
+
+pub(in crate::worker) struct PendingServiceWorkerUpdate {
+    pub(in crate::worker) resolver: v8::Global<v8::PromiseResolver>,
+    pub(in crate::worker) registration: Option<v8::Global<v8::Object>>,
+}
+
+pub(in crate::worker) fn drain_service_worker_update_result(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    request_id: ServiceWorkerContainerUpdateRequestId,
+    result: Result<
+        crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
+        crate::service_worker_runtime::ServiceWorkerRegistrationError,
+    >,
+) {
+    let Some(pending) = state
+        .borrow_mut()
+        .take_service_worker_request(request_id, |requests| &mut requests.container_updates)
+    else {
+        return;
+    };
+    let resolver = v8::Local::new(scope, &pending.resolver);
+    match result {
+        Ok(snapshot) => {
+            let registration = pending
+                .registration
+                .as_ref()
+                .map(|object| v8::Local::new(scope, object))
+                .or_else(|| build_worker_service_worker_registration(scope, &snapshot).ok());
+            if let Some(registration) = registration {
+                let _ = resolver.resolve(scope, registration.into());
+            }
+        }
+        Err(error) => {
+            let exception = if error.kind.rejects_as_type_error_for_update() {
+                let message = v8_string(scope, &error.message)
+                    .unwrap_or_else(|| v8str(scope, "ServiceWorker update failed"));
+                v8::Exception::type_error(scope, message)
+            } else {
+                crate::context_bootstrap::new_dom_exception_value(
+                    scope,
+                    &error.message,
+                    error.kind.dom_exception_name(),
+                )
+            };
+            let _ = resolver.reject(scope, exception);
+        }
+    }
+}
+
+pub(in crate::worker) fn drain_service_worker_unregister_result(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    request_id: ServiceWorkerUnregisterRequestId,
+    result: bool,
+) {
+    let Some(pending) = state
+        .borrow_mut()
+        .take_service_worker_request(request_id, |requests| &mut requests.unregistrations)
+    else {
+        return;
+    };
+    let resolver = v8::Local::new(scope, &pending);
+    let _ = resolver.resolve(scope, v8::Boolean::new(scope, result).into());
 }
