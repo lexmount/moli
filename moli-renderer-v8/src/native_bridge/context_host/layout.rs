@@ -183,13 +183,13 @@ impl PageScriptHost {
         // The scheduler and its ticket survive configuration. Leaving
         // Realtime still requires its layout and font consumers to be idle.
         assert!(
-            self.realtime_layout_state.as_ref().is_none_or(|state| self
+            self.realtime_layout_state.as_ref().is_none_or(|_| self
                 .rendering
                 .frame
                 .borrow()
                 .is_idle()
                 && self.rendering.animation_frames.borrow().is_empty()
-                && state.font_readiness.borrow().is_idle()),
+                && self.realtime_font_readiness_is_idle()),
             "layout policy can change only at an idle realtime boundary"
         );
         if !policy.uses_real_layout() {

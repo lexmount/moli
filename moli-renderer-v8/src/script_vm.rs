@@ -720,7 +720,7 @@ mod canvas_blob_serialization;
 mod device_sensor;
 pub(crate) use inspector::{dispatch_inspector_io_owner_wake, page_close_termination_active};
 mod document_context_transition;
-mod font_loading;
+mod font_loading_tasks;
 mod initial_window_document;
 mod intersection_observer;
 mod isolated_worlds;
