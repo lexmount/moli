@@ -1935,9 +1935,8 @@ fn document_storage_access_resolver<'s>(
         return None;
     };
     let secure = runtime
-        .secure_context_url_for_window_execution_context_identity(identity)
-        .as_ref()
-        .is_some_and(moli_url::is_potentially_trustworthy_url);
+        .secure_context_available_for_window_execution_context_identity(identity)
+        .unwrap_or(false);
     Some(DocumentStorageAccess {
         resolver,
         identity,
