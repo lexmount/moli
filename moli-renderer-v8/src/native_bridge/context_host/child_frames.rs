@@ -198,11 +198,11 @@ pub(in crate::native_bridge::context_host) enum ChildAncestorOriginsReferrerPoli
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ChildPerformanceTimeOrigin(DocumentTiming, std::time::Instant);
+pub(super) struct ChildPerformanceTimeOrigin(DocumentTiming);
 
 impl ChildPerformanceTimeOrigin {
     pub(super) fn now() -> Self {
-        Self(DocumentTiming::default(), std::time::Instant::now())
+        Self(DocumentTiming::default())
     }
 }
 
@@ -241,7 +241,8 @@ impl PageScriptHost {
             self.child_browsing_contexts
                 .get(&frame)?
                 .performance_time_origin
-                .1,
+                .0
+                .started_at(),
         )
     }
 }
@@ -1077,6 +1078,22 @@ impl ChildBrowsingContextEntry {
 
     pub(super) fn reset_performance_time_origin(&mut self) {
         self.performance_time_origin = ChildPerformanceTimeOrigin::now();
+    }
+
+    pub(super) fn set_performance_navigation_start(
+        &mut self,
+        start: (std::time::Instant, std::time::SystemTime),
+    ) {
+        self.performance_time_origin =
+            ChildPerformanceTimeOrigin(DocumentTiming::from_navigation_start(start.0));
+    }
+
+    pub(super) fn set_performance_navigation_timing(
+        &mut self,
+        navigation: &crate::network::navigation::NavigationTiming,
+    ) {
+        self.performance_time_origin =
+            ChildPerformanceTimeOrigin(DocumentTiming::from_navigation(navigation));
     }
 
     pub(super) fn clear_script_execution_state(&mut self) {
