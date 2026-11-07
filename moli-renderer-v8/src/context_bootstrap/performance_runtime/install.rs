@@ -626,6 +626,12 @@ pub(super) fn performance_timing_snapshot<'s>(
 ) -> PerformanceTimingSnapshot {
     let time_origin = performance_clock(scope, performance).origin_epoch_millis();
     let mut snapshot = PerformanceTimingSnapshot::new(time_origin);
+    if let Some((start, end)) =
+        super::navigation_timing::previous_document_unload_times(scope, performance)
+    {
+        snapshot.unload_event_start = legacy_timing_epoch_millis(start);
+        snapshot.unload_event_end = legacy_timing_epoch_millis(end);
+    }
     if let Some(timestamp) =
         performance_lifecycle_timestamp(scope, performance, DOM_CONTENT_LOADED_START_INDEX)
     {
