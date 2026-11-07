@@ -28,6 +28,7 @@ pub(super) struct PageTurnScheduler<Entry> {
     scheduled_trigger: Option<PageTurnTrigger>,
     delayed_while_immediate_waited: usize,
     notifications_while_timer_waited: usize,
+    posted_messages_while_font_waited: usize,
     turn_class_arbitration: PageTurnClassArbitrationState,
 }
 
@@ -56,6 +57,7 @@ impl PageTurnTrigger {
 
 const MAX_DELAYED_TASKS_WHILE_IMMEDIATE_WAITS: usize = 3;
 const MAX_NETWORK_NOTIFICATIONS_BEFORE_DELAYED_TIMER: usize = 8;
+const MAX_POSTED_MESSAGES_BEFORE_FONT_TASK: usize = 8;
 const MAX_CONSECUTIVE_PAGE_TURNS_PER_CLASS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,6 +202,7 @@ impl<Entry> PageTurnScheduler<Entry> {
             scheduled_trigger: None,
             delayed_while_immediate_waited: 0,
             notifications_while_timer_waited: 0,
+            posted_messages_while_font_waited: 0,
             turn_class_arbitration: PageTurnClassArbitrationState::default(),
         }
     }
@@ -312,11 +315,15 @@ impl<Entry> PageTurnScheduler<Entry> {
         let mut immediate = None;
         let mut delayed = None;
         let mut notification = None;
+        let mut posted_message = None;
         for descriptor in descriptors {
             if matches!(descriptor, RendererPageReadyDescriptor::Networking { owner, .. }
                 if owner.precedes_delayed_timer())
             {
                 notification = Some(descriptor);
+            }
+            if matches!(descriptor, RendererPageReadyDescriptor::WindowMessage { .. }) {
+                posted_message = Some(descriptor);
             }
             let scheduling = descriptor.scheduling_info();
             let oldest = match scheduling.kind {
@@ -366,6 +373,14 @@ impl<Entry> PageTurnScheduler<Entry> {
                 immediate.or(delayed)?.1
             }
         };
+        if matches!(selected, RendererPageReadyDescriptor::FontLoading { .. })
+            && let Some(message) = posted_message
+            && self.posted_messages_while_font_waited < MAX_POSTED_MESSAGES_BEFORE_FONT_TASK
+        {
+            self.posted_messages_while_font_waited += 1;
+            return Some(message);
+        }
+        self.posted_messages_while_font_waited = 0;
         Some(selected)
     }
 
@@ -465,19 +480,19 @@ mod tests {
             RendererPageChildFrameTaskTarget, RendererPageChildModuleDependencyFetchStartOwner,
             RendererPageChildModuleScriptTerminalOwner,
             RendererPageChildRealmMaterializationTarget,
-            RendererPageDedicatedWorkerClientEventOwner, RendererPageDeviceSensorOwner, RendererPageDomManipulationOwner,
-            RendererPageFileReadingOwner, RendererPageFontLoadingOwner,
-            RendererPageHistoryTraversalOwner, RendererPageHistoryTraversalTaskId,
-            RendererPageHistoryTraversalTaskKind, RendererPageIndexedDbTaskOwner,
-            RendererPageIntersectionObserverOwner, RendererPageMediaElementEventOwner,
-            RendererPageMessagePortDeliveryOwner, RendererPageMiscPlatformApiOwner,
-            RendererPageNavigationAndTraversalHead, RendererPageNetworkingOwner,
-            RendererPageOpfsTaskId, RendererPageOpfsTaskOwner, RendererPageRenderingUpdateHead,
-            RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateTaskId,
-            RendererPageRenderingUpdateTaskKind, RendererPageSharedWorkerClientEventOwner,
-            RendererPageUserInteractionOwner, RendererPageWebCryptoTaskId,
-            RendererPageWebCryptoTaskOwner, RendererPageWebLocksTaskId,
-            RendererPageWebLocksTaskOwner, RendererPageWebSocketOwner,
+            RendererPageDedicatedWorkerClientEventOwner, RendererPageDeviceSensorOwner,
+            RendererPageDomManipulationOwner, RendererPageFileReadingOwner,
+            RendererPageFontLoadingOwner, RendererPageHistoryTraversalOwner,
+            RendererPageHistoryTraversalTaskId, RendererPageHistoryTraversalTaskKind,
+            RendererPageIndexedDbTaskOwner, RendererPageIntersectionObserverOwner,
+            RendererPageMediaElementEventOwner, RendererPageMessagePortDeliveryOwner,
+            RendererPageMiscPlatformApiOwner, RendererPageNavigationAndTraversalHead,
+            RendererPageNetworkingOwner, RendererPageOpfsTaskId, RendererPageOpfsTaskOwner,
+            RendererPageRenderingUpdateHead, RendererPageRenderingUpdateOwner,
+            RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind,
+            RendererPageSharedWorkerClientEventOwner, RendererPageUserInteractionOwner,
+            RendererPageWebCryptoTaskId, RendererPageWebCryptoTaskOwner,
+            RendererPageWebLocksTaskId, RendererPageWebLocksTaskOwner, RendererPageWebSocketOwner,
             RendererPageWebSocketReadiness, RendererPageWindowMessageOwner,
             RendererPageWindowMessageTaskId,
         },
@@ -1505,10 +1520,31 @@ mod tests {
             });
             assert_eq!(
                 PageTurnScheduler::new(()).select_ready_descriptor(descriptors),
-                Some(expected),
-                "the oldest runnable head must be selectable"
+                if matches!(expected, RendererPageReadyDescriptor::FontLoading { .. }) {
+                    factories.iter().enumerate().find_map(|(index, make)| {
+                        let head = make(base, index as u64 + 2);
+                        matches!(head, RendererPageReadyDescriptor::WindowMessage { .. }).then_some(head)
+                    })
+                } else {
+                    Some(expected)
+                },
+                "the oldest runnable head must respect task source ordering"
             );
         }
+    }
+
+    #[test]
+    fn posted_messages_precede_font_work_with_bounded_fairness() {
+        let mut scheduler = PageTurnScheduler::new(());
+        let base = Instant::now();
+        let font = font_loading_descriptor(base, 1);
+        let message = window_message_descriptor(base, 2);
+        for _ in 0..MAX_POSTED_MESSAGES_BEFORE_FONT_TASK {
+            assert_eq!(scheduler.select_ready_descriptor([font, message]), Some(message));
+        }
+        assert_eq!(scheduler.select_ready_descriptor([font, message]), Some(font));
+        assert_eq!(scheduler.select_ready_descriptor([font]), Some(font));
+        assert_eq!(scheduler.select_ready_descriptor([font, message]), Some(message));
     }
 
     #[test]
