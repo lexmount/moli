@@ -131,13 +131,15 @@ fn font_face_set_document_context<'s>(
     Some((host_ptr, handle))
 }
 
-pub(super) fn document_font_face_set_has_pending_requests<'s>(
+pub(super) fn document_font_face_set_is_pending<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     fonts: v8::Local<'s, v8::Object>,
 ) -> bool {
     font_face_set_document_context(scope, fonts).is_some_and(|(host_ptr, document)| {
         let host = unsafe { &*host_ptr };
-        host.document_web_fonts_have_pending_requests(document)
+        host.document_ready_state_for_handle(document) != "complete"
+            || host.document_is_completely_loaded(document) == Some(false)
+            || host.document_web_fonts_have_pending_requests(document)
             || host.realtime_document_fonts_ready(document) == Some(false)
     })
 }
@@ -193,15 +195,14 @@ pub(crate) fn settle_document_font_face_set_ready(
         unsafe { &*host_ptr }.queue_realtime_font_readiness(document);
         return;
     }
-    if unsafe { &*host_ptr }.document_web_fonts_have_pending_requests(document) {
-        return;
-    }
+    // A load notification must not materialize a lazy Document in the caller's
+    // realm. Only an existing FontFaceSet can have a promise to wake.
     crate::util::with_cached_node_wrapper_realm(
         scope,
         unsafe { &*host_ptr },
         document,
-        |scope, wrapper| {
-            if let Some(fonts) = cached_document_font_face_set(scope, wrapper) {
+        |scope, document| {
+            if let Some(fonts) = cached_document_font_face_set(scope, document) {
                 super::events::finish_font_set_if_idle(scope, fonts);
             }
         },
@@ -260,6 +261,7 @@ pub(crate) fn sync_realtime_document_font_face_set(
     if host.realtime_document_fonts_ready(document) != Some(false) {
         return;
     }
+    // Readiness can advance before script exposes the Document in its own realm.
     crate::util::with_cached_node_wrapper_realm(scope, host, document, |scope, wrapper| {
         let Some(fonts) = cached_document_font_face_set(scope, wrapper) else {
             return;
@@ -267,7 +269,7 @@ pub(crate) fn sync_realtime_document_font_face_set(
         if host.document_web_fonts_have_pending_requests(document) {
             super::events::font_face_set_loading_started(scope, fonts);
         }
-        super::events::ensure_pending_font_face_set_ready(scope, fonts);
+        super::events::ensure_font_face_set_ready_is_pending(scope, fonts);
     });
 }
 
@@ -317,6 +319,9 @@ pub(crate) fn new_font_face_set<'s>(
     replace_font_face_set_ready_promise(scope, object);
     if let Some(document) = document {
         set_private_value(scope, object, DOCUMENT_FONT_FACE_SET_OWNER, document.into());
+        if document_font_face_set_is_pending(scope, object) {
+            super::events::ensure_font_face_set_ready_is_pending(scope, object);
+        }
     }
     Some(object)
 }
