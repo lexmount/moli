@@ -158,7 +158,7 @@ pub(super) enum PendingSubresourceContinuation {
     StylesheetSubresource {
         binding: crate::frame_owner_model::StylesheetSubresourceLoadDelayBinding,
         target: crate::css_resource_urls::StylesheetSubresourceTarget,
-        start_unix_millis: f64,
+        timing: Option<Box<crate::context_bootstrap::FetchResourceTiming>>,
     },
     Xhr {
         xhr: v8::Global<v8::Object>,
@@ -2435,6 +2435,7 @@ mod tests {
             sequence: crate::native_bridge::TextTrackLoadSequenceId::new(3),
         };
         let stylesheet_subresource = PendingSubresourceContinuation::StylesheetSubresource {
+            timing: None,
             binding: crate::frame_owner_model::StylesheetSubresourceLoadDelayBinding::Main {
                 owner: crate::frame_owner_model::FrameDocumentTaskOwner::new(
                     crate::frame_owner_model::FrameSchedulerLaneId(4),
@@ -2444,7 +2445,6 @@ mod tests {
                 load_delay_token: None,
             },
             target: crate::css_resource_urls::StylesheetSubresourceTarget::Image(None),
-            start_unix_millis: 0.0,
         };
 
         assert!(image.delays_document_load_event());
