@@ -1394,9 +1394,9 @@ impl PageScriptHost {
         }
         let popup_id = document_owner.popup_id();
         let storage_key = self
-            .storage_context_for_lightweight_popup(popup_id)
-            .map(|context| context.storage_key().serialized_storage_key())
-            .unwrap_or_else(|| service_worker_first_party_storage_key(&document_url));
+            .storage_context_for_lightweight_popup(popup_id)?
+            .storage_key()
+            .serialized_storage_key();
         let owner = Some(WindowDocumentOwner::LightweightPopup(document_owner));
         if let Some(client_id) = reserved_client.map(RendererReservedServiceWorkerClient::release)
             && self
@@ -1456,10 +1456,10 @@ impl PageScriptHost {
         let Some(document_owner) = self.current_lightweight_popup_document_owner(popup_id) else {
             return false;
         };
-        let storage_key = self
-            .storage_context_for_lightweight_popup(popup_id)
-            .map(|context| context.storage_key().serialized_storage_key())
-            .unwrap_or_else(|| service_worker_first_party_storage_key(&document_url));
+        let Some(context) = self.storage_context_for_lightweight_popup(popup_id) else {
+            return false;
+        };
+        let storage_key = context.storage_key().serialized_storage_key();
         self.browser_context_runtime
             .update_service_worker_client_document(
                 client_id,
@@ -1484,9 +1484,9 @@ impl PageScriptHost {
         }
         let document_url = self.child_browsing_context_current_url(handle)?;
         let storage_key = self
-            .storage_context_for_child_browsing_context(handle)
-            .map(|context| context.storage_key().serialized_storage_key())
-            .unwrap_or_else(|| service_worker_first_party_storage_key(&document_url));
+            .storage_context_for_child_browsing_context(handle)?
+            .storage_key()
+            .serialized_storage_key();
         let document_owner = self
             .frame_owner_store
             .current_child_document_task_owner(handle)

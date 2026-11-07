@@ -1131,6 +1131,10 @@ impl PageScriptHost {
         if fetch.reserved_service_worker_client.is_none()
             && matches!(&result, Ok(Some(ChildDocumentLoadOutcome::Loaded(_))))
             && let Some(url) = requested_url
+            && let Some(storage_key) = fetch
+                .request()
+                .and_then(moli_fetch::Request::network_partition_key)
+                .map(str::to_owned)
         {
             // A request-stage fulfillment still commits a client in this
             // scope, even though no Service Worker fetch event is dispatched.
@@ -1143,7 +1147,7 @@ impl PageScriptHost {
                         return;
                     }
                     client = fetch.browser_context_runtime.reserve_service_worker_navigation_client(
-                        &url, ServiceWorkerClientFrameType::Nested, fetch.resource_loader.request_client().bypass_service_worker(),
+                        &url, storage_key, ServiceWorkerClientFrameType::Nested, fetch.resource_loader.request_client().bypass_service_worker(),
                     ) => client,
                 };
                 fetch.complete_hop(result);
@@ -1354,12 +1358,14 @@ impl ChildDocumentFetch {
                 {
                     return response.map(Into::into).map_err(|error| error.to_string());
                 }
-                }
                 if let Some(request) = service_worker_request {
-                    if existing_client_id.is_none() {
+                    if existing_client_id.is_none()
+                        && let Some(storage_key) = request.network_partition_key()
+                    {
                         reserved_client = runtime
                             .reserve_service_worker_navigation_client(
                                 &request.url,
+                                storage_key.to_owned(),
                                 ServiceWorkerClientFrameType::Nested,
                                 loader.request_client().bypass_service_worker(),
                             )
