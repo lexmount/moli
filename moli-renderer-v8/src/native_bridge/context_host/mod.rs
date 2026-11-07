@@ -123,9 +123,10 @@ pub(crate) use image_resources::{
 mod indexed_db_tasks;
 mod interaction_batch;
 pub(crate) use interaction_batch::PendingScrollObservableEffects;
-mod font_loading;
 mod canvas_blob_serialization_tasks;
 mod device_sensor_tasks;
+mod font_loading;
+mod font_loading_tasks;
 mod intersection_observer_tasks;
 mod layout;
 pub(crate) use layout::LayoutQueryMode;
@@ -1135,6 +1136,7 @@ pub(crate) struct PageScriptHost {
     misc_platform_api_tasks: misc_platform_api_tasks::MiscPlatformApiTaskState,
     intersection_observer_tasks:
         Option<Box<intersection_observer_tasks::IntersectionObserverTaskState>>,
+    font_loading_tasks: std::cell::RefCell<font_loading_tasks::FontLoadingTaskState>,
     device_sensor_tasks: device_sensor_tasks::DeviceSensorTaskState,
     canvas_blob_serialization_tasks:
         canvas_blob_serialization_tasks::CanvasBlobSerializationTaskState,
