@@ -239,7 +239,7 @@ impl DocumentRuntime {
                     let mut response = LiveStylesheetImportResponse {
                         import_options: import_options.clone(),
                         request_url: request_url.clone(),
-                        response_url: stylesheet_base_url,
+                        response_url: stylesheet_base_url.clone(),
                         css_text: stylesheet_text,
                         parsed_stylesheet,
                         successful: validated_response.is_some(),
@@ -308,6 +308,8 @@ impl DocumentRuntime {
                             );
                             continue;
                         };
+                        let resource = resource
+                            .with_resource_timing_initiator(Some(stylesheet_base_url.to_string()));
                         css_subresources.push((binding, resource));
                     }
                 }
@@ -374,6 +376,9 @@ impl DocumentRuntime {
                         else {
                             continue;
                         };
+                        let resource = resource.with_resource_timing_initiator(Some(
+                            response.response_url.to_string(),
+                        ));
                         css_subresources.push((binding, resource));
                     }
                 }

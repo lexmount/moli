@@ -247,7 +247,7 @@ impl DocumentRuntime {
                 host.prepare_linked_stylesheet_resource(
                     load.owner(),
                     stylesheet_text,
-                    stylesheet_base_url,
+                    stylesheet_base_url.clone(),
                     request_url.clone(),
                     terminal.origin_clean().unwrap_or(false),
                     None,
@@ -320,6 +320,8 @@ impl DocumentRuntime {
                     );
                     continue;
                 };
+                let resource =
+                    resource.with_resource_timing_initiator(Some(stylesheet_base_url.to_string()));
                 css_subresources.push((binding, resource));
             }
         }

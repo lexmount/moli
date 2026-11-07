@@ -1652,6 +1652,7 @@ impl LiveStylesheet {
                             self.id.get()
                         ))
                         .with_stylesheet_url(native_rule.stylesheet_url)
+                        .with_resource_timing_initiator(native_rule.source_url)
                 });
             projection
                 .all_rules

@@ -56,16 +56,6 @@ impl FetchResourceTiming {
         }
     }
 
-    pub(crate) fn stylesheet_image(start_monotonic_millis: f64) -> Self {
-        Self {
-            start_monotonic_millis,
-            initiator_type: "css",
-            started: std::time::Instant::now(),
-            response_timing: Default::default(),
-            initiator_url: String::new(),
-        }
-    }
-
     pub(crate) fn clear_initiator(&mut self) {
         self.initiator_url.clear();
     }
@@ -78,7 +68,7 @@ impl FetchResourceTiming {
     }
 
     fn now(&self) -> f64 {
-        moli_time::monotonic_epoch_millis().max(self.start_monotonic_millis)
+        self.start_monotonic_millis + self.started.elapsed().as_secs_f64() * 1000.0
     }
 
     pub(crate) fn response_started(&self) {
@@ -287,12 +277,12 @@ impl FetchResourceTiming {
     pub(crate) fn from_start(
         initiator_type: &'static str,
         started: Instant,
-        start_unix_millis: f64,
+        start_monotonic_millis: f64,
     ) -> Self {
         Self {
             initiator_type,
             started,
-            start_unix_millis,
+            start_monotonic_millis,
             response_timing: Default::default(),
             initiator_url: String::new(),
         }
@@ -323,14 +313,14 @@ impl FetchResourceTiming {
             self.started
         };
         let start = self.unix_millis(fetch_start);
-        entry.fetch_start_unix_millis = Some(start);
+        entry.fetch_start_monotonic_millis = Some(start);
         if redirected
             && native
                 .and_then(|timing| timing.fetch_started_at())
                 .is_some()
         {
-            entry.redirect_start_unix_millis = Some(self.start_unix_millis);
-            entry.redirect_end_unix_millis = Some(start);
+            entry.redirect_start_monotonic_millis = Some(self.start_monotonic_millis);
+            entry.redirect_end_monotonic_millis = Some(start);
         }
         if cache_state == ResponseCacheState::Local {
             entry.connection_timing = Some(ResourceConnectionTiming::at(start, secure));
@@ -383,7 +373,7 @@ impl FetchResourceTiming {
         let timing_allowed = expose_document_response && network.resource_timing_allowed;
         // Cross-origin timing failures use the enclosing frame's actual load
         // boundary, rather than leaking when its response body finished.
-        entry.end_unix_millis = Some(if timing_allowed {
+        entry.end_monotonic_millis = Some(if timing_allowed {
             self.end()
         } else {
             self.now()
@@ -421,16 +411,16 @@ impl FetchResourceTiming {
             network.cache_state,
         );
         if let Some(timing) = self.response_timing.borrow().as_ref() {
-            entry.request_start_unix_millis = timing.request_start.or_else(|| {
+            entry.request_start_monotonic_millis = timing.request_start.or_else(|| {
                 (network.cache_state == ResponseCacheState::Local).then_some(
                     entry
-                        .fetch_start_unix_millis
-                        .unwrap_or(self.start_unix_millis),
+                        .fetch_start_monotonic_millis
+                        .unwrap_or(self.start_monotonic_millis),
                 )
             });
-            entry.final_response_headers_start_unix_millis = timing.final_headers_start;
-            entry.first_interim_response_start_unix_millis = timing.first_interim_start;
-            entry.response_start_unix_millis =
+            entry.final_response_headers_start_monotonic_millis = timing.final_headers_start;
+            entry.first_interim_response_start_monotonic_millis = timing.first_interim_start;
+            entry.response_start_monotonic_millis =
                 timing.first_interim_start.or(timing.final_headers_start);
         }
         entry.next_hop_protocol = network

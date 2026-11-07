@@ -91,11 +91,21 @@ pub(super) fn install_active_stylesheet(
                     &rule.descriptors,
                     rule.sources,
                 )?;
+            let source_url = rule.source_url.or_else(|| {
+                source.source_id().and_then(|id| {
+                    matches!(
+                        id.kind,
+                        super::source_id::StyleSourceKind::LinkedStyleSheet { .. }
+                    )
+                    .then(|| source.base_url().to_string())
+                })
+            });
             Some(ActiveWebFontResource::new(
                 rule.rule,
                 resource
                     .with_registration_slot(slot)
-                    .with_stylesheet_url(rule.stylesheet_url),
+                    .with_stylesheet_url(rule.stylesheet_url)
+                    .with_resource_timing_initiator(source_url),
             ))
         })
         .collect::<Vec<_>>();
@@ -162,6 +172,8 @@ pub(crate) struct StylesheetFontFaceProjection {
 
 #[derive(Clone, Debug)]
 pub(crate) struct NativeStylesheetFontFaceRuleProjection {
+    /// None denotes a rule in the root sheet; the owner supplies its source.
+    pub(crate) source_url: Option<String>,
     pub(crate) rule: ServoArc<Locked<FontFaceRule>>,
     pub(crate) descriptor_importance: u64,
     pub(crate) descriptors: StdArc<style::font_face::Descriptors>,
@@ -201,6 +213,7 @@ pub(crate) fn native_font_face_projection_for_stylesheet(
         contents.rules(&guard),
         &contents.url_data.0,
         &guard,
+        None,
         &mut projection.all_rules,
     );
 
@@ -252,6 +265,7 @@ pub(crate) fn native_font_face_rules_for_stylesheet(
         contents.rules(&guard),
         &contents.url_data.0,
         &guard,
+        None,
         &mut rules,
     );
     rules
@@ -261,6 +275,7 @@ fn collect_font_face_rule_projections(
     rules: &[CssRule],
     stylesheet_url: &url::Url,
     guard: &style::shared_lock::SharedRwLockReadGuard<'_>,
+    source_url: Option<&str>,
     projections: &mut Vec<NativeStylesheetFontFaceRuleProjection>,
 ) {
     for rule in rules {
@@ -271,6 +286,7 @@ fn collect_font_face_rule_projections(
                 continue;
             };
             projections.push(NativeStylesheetFontFaceRuleProjection {
+                source_url: source_url.map(str::to_owned),
                 rule: rule.clone(),
                 descriptor_importance: locked_rule.descriptor_importance,
                 descriptors: StdArc::new(descriptors.clone()),
@@ -290,7 +306,12 @@ fn collect_font_face_rule_projections(
             }
             _ => (rule.children(guard), stylesheet_url),
         };
-        collect_font_face_rule_projections(children, base, guard, projections);
+        let source = if matches!(rule, CssRule::Import(_)) {
+            Some(base.as_str())
+        } else {
+            source_url
+        };
+        collect_font_face_rule_projections(children, base, guard, source, projections);
     }
 }
 
