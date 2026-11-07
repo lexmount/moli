@@ -282,6 +282,7 @@ impl ConcurrentParseTimeRuntime {
     ) -> Result<StreamingNavigationPageCreationResult> {
         let mut env = env.clone();
         env.apply_navigation_response_metadata(&final_url, response_status, &response_headers);
+        runtime_hooks.apply_auxiliary_sandbox(&mut env);
 
         let content_type = content_type.or_else(|| {
             moli_web_mime::navigation_response_mime_type_from_headers(&response_headers)
