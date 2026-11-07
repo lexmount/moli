@@ -314,10 +314,11 @@ pub(crate) use events::{construct_element_focus_event, construct_window_focus_ev
 pub(crate) use focus::focus_live_element_for_inspector;
 pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
+#[cfg(feature = "devtools")]
+pub(crate) use focus::perform_mouse_focus_default_action;
 pub(crate) use focus::{
-    apply_document_focus_fixup,
-    clear_focused_element_if_unavailable, contenteditable_editing_host, focus_element,
-    focus_element_preserving_selection, focused_target_remains_focusable,
+    apply_document_focus_fixup, clear_focused_element_if_unavailable, contenteditable_editing_host,
+    focus_element, focus_element_preserving_selection, focused_target_remains_focusable,
     perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
@@ -326,8 +327,6 @@ pub(crate) use focus::{
     schedule_focused_element_check, update_focus,
 };
 pub(super) use focus::{node_blur_callback, node_focus_callback};
-#[cfg(feature = "devtools")]
-pub(crate) use focus::perform_mouse_focus_default_action;
 #[cfg(feature = "devtools")]
 pub(crate) use forms::cache_input_files_from_selected_files;
 #[cfg(feature = "devtools")]
@@ -390,7 +389,7 @@ pub(super) use forms::{
     input_value_setter_function, input_webkitdirectory_getter_function,
     input_webkitdirectory_setter_function, input_width_getter_function,
     input_width_setter_function, interest_for_element_getter_function,
-    interest_for_element_setter_function, label_activation_control_handle,
+    interest_for_element_setter_function, label_activation_control_handle, label_activation_label_handle,
     label_control_getter_function, label_control_handle, label_form_getter_function,
     label_html_for_getter_function, label_html_for_setter_function,
     label_receives_programmatic_focus, legend_form_getter_function, meter_high_getter_function,
