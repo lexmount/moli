@@ -452,8 +452,12 @@ impl RendererBrowserContextRuntime {
         document_url: &Url,
         bypass_service_worker: bool,
     ) -> Option<RendererReservedServiceWorkerClient> {
+        let storage_key =
+            moli_storage_key::MoliStorageKey::first_party_from_url(document_url, None)
+                .serialized_storage_key();
         self.reserve_service_worker_navigation_client(
             document_url,
+            storage_key,
             ServiceWorkerClientFrameType::TopLevel,
             bypass_service_worker,
         )
@@ -463,15 +467,13 @@ impl RendererBrowserContextRuntime {
     pub(crate) async fn reserve_service_worker_navigation_client(
         &self,
         document_url: &Url,
+        storage_key: String,
         frame_type: ServiceWorkerClientFrameType,
         bypass_service_worker: bool,
     ) -> Option<RendererReservedServiceWorkerClient> {
         if !matches!(document_url.scheme(), "http" | "https") {
             return None;
         }
-        let storage_key =
-            moli_storage_key::MoliStorageKey::first_party_from_url(document_url, None)
-                .serialized_storage_key();
         let service = self
             .inner
             .service_worker_runtime
