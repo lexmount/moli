@@ -195,12 +195,16 @@ pub(crate) fn settle_document_font_face_set_ready(
     if unsafe { &*host_ptr }.document_web_fonts_have_pending_requests(document) {
         return;
     }
-    let Some(document_wrapper) = crate::util::node_wrapper_from_handle(scope, document) else {
-        return;
-    };
-    if let Some(fonts) = cached_document_font_face_set(scope, document_wrapper) {
-        super::events::finish_font_set_if_idle(scope, fonts);
-    }
+    crate::util::with_cached_node_wrapper_realm(
+        scope,
+        unsafe { &*host_ptr },
+        document,
+        |scope, wrapper| {
+            if let Some(fonts) = cached_document_font_face_set(scope, wrapper) {
+                super::events::finish_font_set_if_idle(scope, fonts);
+            }
+        },
+    );
 }
 
 fn cached_document_font_face_set<'s>(
@@ -253,16 +257,15 @@ pub(crate) fn sync_realtime_document_font_face_set(
     if host.realtime_document_fonts_ready(document) != Some(false) {
         return;
     }
-    let Some(wrapper) = crate::util::node_wrapper_from_handle(scope, document) else {
-        return;
-    };
-    let Some(fonts) = cached_document_font_face_set(scope, wrapper) else {
-        return;
-    };
-    if host.document_web_fonts_have_pending_requests(document) {
-        super::events::font_face_set_loading_started(scope, fonts);
-    }
-    super::events::ensure_pending_font_face_set_ready(scope, fonts);
+    crate::util::with_cached_node_wrapper_realm(scope, host, document, |scope, wrapper| {
+        let Some(fonts) = cached_document_font_face_set(scope, wrapper) else {
+            return;
+        };
+        if host.document_web_fonts_have_pending_requests(document) {
+            super::events::font_face_set_loading_started(scope, fonts);
+        }
+        super::events::ensure_pending_font_face_set_ready(scope, fonts);
+    });
 }
 
 /// The font task may discover new loads while updating style and layout.
