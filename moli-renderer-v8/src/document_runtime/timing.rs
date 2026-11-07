@@ -1,4 +1,5 @@
 use super::DocumentRuntime;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DocumentLifecycleTiming {
@@ -19,16 +20,14 @@ pub(crate) struct DocumentTimingSnapshot {
 /// must neither restart the clock nor record/replay a lifecycle event.
 #[derive(Debug, Clone)]
 pub(crate) struct DocumentTiming {
+    started: Instant,
     time_origin: f64,
     lifecycle: [Option<f64>; 4],
 }
 
 impl Default for DocumentTiming {
     fn default() -> Self {
-        Self {
-            time_origin: moli_time::monotonic_epoch_millis(),
-            lifecycle: [None; 4],
-        }
+        Self::from_navigation_start(Instant::now())
     }
 }
 
@@ -38,6 +37,7 @@ impl DocumentRuntime {
     /// Document's lifecycle slots empty.
     pub(crate) fn retain_performance_clock_from_initial_document(&mut self, initial: &Self) {
         self.timing.time_origin = initial.timing.time_origin;
+        self.timing.started = initial.timing.started;
     }
 
     pub(crate) fn document_timing_snapshot(&self) -> DocumentTimingSnapshot {
@@ -53,6 +53,27 @@ impl DocumentRuntime {
 }
 
 impl DocumentTiming {
+    pub(crate) fn started_at(&self) -> Instant {
+        self.started
+    }
+
+    pub(crate) fn from_navigation(
+        navigation: &crate::network::navigation::NavigationTiming,
+    ) -> Self {
+        Self {
+            time_origin: navigation.time_origin(),
+            started: navigation.started_at(),
+            lifecycle: [None; 4],
+        }
+    }
+
+    pub(crate) fn from_navigation_start(started: Instant) -> Self {
+        Self {
+            time_origin: moli_time::monotonic_epoch_millis_at(started),
+            started,
+            lifecycle: [None; 4],
+        }
+    }
     pub(crate) fn snapshot(&self) -> DocumentTimingSnapshot {
         DocumentTimingSnapshot {
             time_origin: self.time_origin,
