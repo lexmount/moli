@@ -1076,22 +1076,52 @@ impl ScriptVm {
                         PendingSubresourceContinuation::StylesheetSubresource {
                             binding,
                             target,
-                            start_unix_millis,
+                            timing,
                         } => {
+                            if !consumed_preload && let Some(mut timing) = timing {
+                                if skip_fetch_security_validation {
+                                    timing.clear_initiator();
+                                }
+                                if let Some(native) = pending.load.response_timing() {
+                                    timing.observe_native_timing(native);
+                                }
+                                let filter = response_filter.clone().unwrap_or_else(|| {
+                                    crate::network_host::FetchResponseRequest {
+                                        method: &response_request_method,
+                                        mode: pending.request_mode,
+                                        redirect_mode: moli_fetch::RequestRedirectMode::Follow,
+                                    }.network_response_filter(
+                                        &pending.request_origin,
+                                        &observable_response.head(),
+                                        pending.credentials_mode,
+                                    )
+                                });
+                                let body_size = parkable_image.as_ref().map_or_else(
+                                    || observable_response.body_bytes().len(),
+                                    |image| image.len(),
+                                );
+                                let entry = timing.completed(
+                                    &pending.info.url,
+                                    &pending.request_origin,
+                                    pending.request_mode,
+                                    &observable_response.head(),
+                                    body_size,
+                                    Some(&filter),
+                                );
+                                let target = crate::native_bridge::WindowDocumentTaskTarget::new(
+                                    crate::native_bridge::WindowDocumentOwner::Frame(binding.owner()),
+                                    binding.child_handle().map_or(
+                                        crate::native_bridge::OwnerDispatchScope::Top,
+                                        crate::native_bridge::OwnerDispatchScope::Child,
+                                    ),
+                                );
+                                context_host.borrow_mut().record_document_resource_timing(scope, target, entry);
+                            }
                             completed_web_font = match target {
                                 StylesheetSubresourceTarget::Image(identity) => {
                                     let encoded = parkable_image
                                         .as_ref()
                                         .expect("a CSS image response must be parkable");
-                                    let timing = crate::context_bootstrap::FetchResourceTiming::stylesheet_image(start_unix_millis);
-                                    let entry = timing.completed(
-                                        &pending.info.url,
-                                        &response_head,
-                                        encoded.len(),
-                                        &metadata,
-                                        response_filter.as_ref(),
-                                    );
-                                    crate::context_bootstrap::record_resource_performance_entry(scope, entry);
                                     if let Some(identity) = identity {
                                         let descriptor = crate::network_host::image_response_descriptor_from_parkable(
                                             &observable_response, encoded,
@@ -1252,8 +1282,25 @@ impl ScriptVm {
                         PendingSubresourceContinuation::StylesheetSubresource {
                             binding,
                             target,
-                            ..
+                            timing,
                         } => {
+                            if !consumed_preload && let Some(mut timing) = timing {
+                                if skip_fetch_security_validation {
+                                    timing.clear_initiator();
+                                }
+                                if let Some(native) = pending.load.response_timing() {
+                                    timing.observe_native_timing(native);
+                                }
+                                let entry = timing.failed(&pending.info.url);
+                                let document_target = crate::native_bridge::WindowDocumentTaskTarget::new(
+                                    crate::native_bridge::WindowDocumentOwner::Frame(binding.owner()),
+                                    binding.child_handle().map_or(
+                                        crate::native_bridge::OwnerDispatchScope::Top,
+                                        crate::native_bridge::OwnerDispatchScope::Child,
+                                    ),
+                                );
+                                context_host.borrow_mut().record_document_resource_timing(scope, document_target, entry);
+                            }
                             completed_web_font = match target {
                                 StylesheetSubresourceTarget::Image(identity) => {
                                     if let Some(identity) = identity {

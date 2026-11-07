@@ -56,16 +56,6 @@ impl FetchResourceTiming {
         }
     }
 
-    pub(crate) fn stylesheet_image(start_unix_millis: f64) -> Self {
-        Self {
-            started: std::time::Instant::now(),
-            start_unix_millis,
-            initiator_type: "css",
-            response_timing: Default::default(),
-            initiator_url: String::new(),
-        }
-    }
-
     pub(crate) fn clear_initiator(&mut self) {
         self.initiator_url.clear();
     }
@@ -78,9 +68,6 @@ impl FetchResourceTiming {
     }
 
     fn now(&self) -> f64 {
-        if self.initiator_type == "css" {
-            return crate::context_bootstrap::unix_epoch_millis().max(self.start_unix_millis);
-        }
         self.start_unix_millis + self.started.elapsed().as_secs_f64() * 1000.0
     }
 
