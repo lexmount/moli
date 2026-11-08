@@ -691,6 +691,7 @@ impl PageScriptHost {
             focused_window: PendingWindowMessageEndpoint::TopWindow,
             focused_window_notified: true,
             document_focus_changes: HashMap::new(),
+            window_focus_history: HashMap::new(),
             focused_viewport_document: None,
             page_network_policy,
             active_subresource_requests: 0,
