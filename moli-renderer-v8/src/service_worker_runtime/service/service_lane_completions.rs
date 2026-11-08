@@ -302,6 +302,16 @@ impl ServiceWorkerRuntimeService {
         });
     }
 
+    pub(in crate::service_worker_runtime) fn enqueue_client_query_completed(
+        &self,
+        owner: ServiceWorkerRunOwner,
+        result: ServiceWorkerClientQueryResult,
+    ) {
+        self.enqueue_service_lane_completion(move |service| {
+            service.finish_client_query(owner.version_id(), owner.cloned_run_identity(), result);
+        });
+    }
+
     pub(crate) fn enqueue_client_navigate(
         &self,
         navigate: ServiceWorkerClientNavigate,
@@ -392,13 +402,19 @@ impl ServiceWorkerRuntimeService {
 }
 
 impl WeakServiceWorkerRuntimeService {
+    pub(in crate::service_worker_runtime) fn upgrade(&self) -> Option<ServiceWorkerRuntimeService> {
+        self.inner
+            .upgrade()
+            .map(|inner| ServiceWorkerRuntimeService { inner })
+    }
+
     // Timers and database replies may arrive after the runtime has gone away.
     pub(super) fn enqueue_service_lane_completion(
         self,
         completion: impl FnOnce(&ServiceWorkerRuntimeService) + Send + 'static,
     ) {
-        if let Some(inner) = self.inner.upgrade() {
-            ServiceWorkerRuntimeService { inner }.enqueue_service_lane_completion(completion);
+        if let Some(service) = self.upgrade() {
+            service.enqueue_service_lane_completion(completion);
         }
     }
 }

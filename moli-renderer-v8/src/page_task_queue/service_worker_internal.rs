@@ -10,6 +10,7 @@ use crate::{
         ServiceWorkerLifecycleNotification,
         ServiceWorkerNotificationActionNavigateRequestCompletion, ServiceWorkerReadyCompletion,
         ServiceWorkerRegistrationCompletion, ServiceWorkerUnregisterCompletion,
+        ServiceWorkerWindowClientStateRequest,
     },
 };
 
@@ -30,6 +31,7 @@ pub(crate) enum RendererServiceWorkerInternalTask {
     ClientMessagePublication(Box<ServiceWorkerClientMessagePublication>),
     ClientNavigateRequest(ServiceWorkerClientNavigateRequestCompletion),
     ClientFocusRequest(ServiceWorkerClientFocusRequestCompletion),
+    WindowClientStateRequest(ServiceWorkerWindowClientStateRequest),
     ClientsOpenWindowRequest(ServiceWorkerClientsOpenWindowRequestCompletion),
     NotificationActionNavigateRequest(ServiceWorkerNotificationActionNavigateRequestCompletion),
 }
@@ -44,6 +46,7 @@ pub(crate) enum RendererServiceWorkerInternalTaskKind {
     ClientMessagePublication,
     ClientNavigateRequest,
     ClientFocusRequest,
+    WindowClientStateRequest,
     ClientsOpenWindowRequest,
     NotificationActionNavigateRequest,
 }
@@ -64,6 +67,9 @@ impl RendererServiceWorkerInternalTask {
             }
             Self::ClientFocusRequest(_) => {
                 RendererServiceWorkerInternalTaskKind::ClientFocusRequest
+            }
+            Self::WindowClientStateRequest(_) => {
+                RendererServiceWorkerInternalTaskKind::WindowClientStateRequest
             }
             Self::ClientsOpenWindowRequest(_) => {
                 RendererServiceWorkerInternalTaskKind::ClientsOpenWindowRequest
