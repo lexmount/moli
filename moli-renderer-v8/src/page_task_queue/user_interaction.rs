@@ -53,6 +53,7 @@ pub(crate) enum RendererPageUserInteractionTaskKind {
     DataTransferGetAsString,
     FocusCheck,
     InputImage,
+    ServiceWorkerWindowClientState,
 }
 
 pub(crate) type RendererPageUserInteractionOwner = RendererPageWindowDocumentTaskOwner;
