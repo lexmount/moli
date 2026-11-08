@@ -11,6 +11,14 @@ impl ProtocolWorkflowState<'_> {
         crate::domains::target::activation::activation_result_plan(self.connection, output)
     }
 
+    pub(crate) fn complete_window_client_focus(
+        self,
+        guard: crate::domains::page::window_client_focus::WindowClientFocusActivationGuard,
+        result: Result<crate::domains::target::activation::TargetActivationOutput>,
+    ) -> Vec<crate::conn::BackgroundProtocolEvent> {
+        guard.complete(self.connection, result)
+    }
+
     pub(crate) fn finish_target_surface_update(
         self,
         browser_context_id: String,
