@@ -760,6 +760,42 @@ pub(crate) fn update_focus(
     update_focus_with_selection(scope, runtime_ptr, next, SelectionBehaviorOnFocus::Restore)
 }
 
+/// Focus the exact Window Document after its browser has activated the tab.
+/// Preserve a local focused control, while a viewport remains an explicit
+/// Document instead of being confused with another Window's empty focus.
+pub(crate) fn focus_window_client_document(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let local_area = runtime.document_focused_area(document).filter(|element| {
+        runtime.dom_host().owner_document_handle(*element) == Some(document)
+            && !runtime.dom_host().is_html_element_named(*element, "iframe")
+            && !runtime.dom_host().is_html_element_named(*element, "frame")
+            && is_focusable(runtime, *element)
+    });
+    let Some(window) = runtime.window_endpoint_for_document(document) else {
+        return;
+    };
+    let previous = runtime.active_element_handle();
+    if local_area.is_none() {
+        runtime.note_document_focused_area(document, None);
+    }
+    transition_focus(
+        scope,
+        runtime_ptr,
+        previous,
+        FocusDestination { element: local_area, window, frame_owner: None },
+        SelectionBehaviorOnFocus::Preserve,
+    );
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime.is_focused_window(window) && runtime.active_element_handle().is_none() {
+        runtime.set_focused_viewport_document(Some(document));
+    }
+    runtime.note_window_focus_changes();
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SelectionBehaviorOnFocus {
     Restore,
@@ -849,7 +885,9 @@ fn transition_focus(
     let window_before_blur =
         destination.frame_owner.is_some() && previous == destination.frame_owner;
     let previous_document = previous.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
-    if destination_handle.is_none() || previous_document == destination_document {
+    if (destination_handle.is_none() && source_window == destination.window)
+        || previous_document == destination_document
+    {
         runtime.mark_focus_changed(previous, None);
     }
     if window_before_blur {
@@ -894,6 +932,10 @@ fn transition_focus(
             && (previous.is_none() || is_focusable(runtime, handle))
     }) else {
         runtime.clear_element_focus(None);
+        if destination.element.is_none() && source_window != destination.window {
+            PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
+            return unsafe { &*runtime_ptr }.is_focused_window(destination.window);
+        }
         return false;
     };
     let window_callbacks = PageScriptHost::focus_window(scope, runtime_ptr, destination.window);

@@ -266,6 +266,13 @@ impl PreparedProtocolOutputs {
     ) -> Self {
         let mut prepared = Self::empty();
         match action {
+            RendererOwnerAction::FocusWindowClient(request) => {
+                crate::domains::page::window_client_focus::WindowClientFocusOutput::publish(
+                    conn,
+                    page_source,
+                    request,
+                );
+            }
             RendererOwnerAction::FileChooser(activation) => {
                 crate::domains::input::InputPreparedOutputs::from_renderer_file_chooser_activation(
                     conn,
