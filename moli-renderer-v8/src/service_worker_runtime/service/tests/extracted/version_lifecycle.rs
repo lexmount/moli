@@ -2021,6 +2021,15 @@ async fn activation_commit_survives_worker_restart() {
         activating_version_id,
         client,
         Some("https://example.test".into()),
+        Some(
+            crate::service_worker_runtime::ServiceWorkerWindowClientState {
+                frame_type: ServiceWorkerClientFrameType::TopLevel,
+                visibility_state: ServiceWorkerClientVisibilityState::Visible,
+                focused: false,
+                last_focus_order: None,
+                ancestor_origins: Vec::new(),
+            }
+        ),
         serialize_test_string("ping")
     ));
     assert_ne!(
