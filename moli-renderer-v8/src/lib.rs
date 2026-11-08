@@ -256,6 +256,7 @@ pub use native_bridge::element::ClientRect as RendererClientRect;
 pub use raster_worker::RendererRasterStream;
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime::JsRuntimeOwner;
+pub use runtime::RendererPendingWindowClientFocus;
 pub use runtime::RendererPopupActivationParts;
 #[cfg(feature = "devtools")]
 pub use runtime::RendererScreencastPaintSession;
