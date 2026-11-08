@@ -318,8 +318,8 @@ use focus::is_focusable;
 pub(crate) use focus::perform_mouse_focus_default_action;
 pub(crate) use focus::{
     apply_document_focus_fixup, clear_focused_element_if_unavailable, contenteditable_editing_host,
-    focus_element, focus_element_preserving_selection, focused_target_remains_focusable,
-    perform_access_key_default_action_for_dispatched_event,
+    focus_element, focus_element_preserving_selection, focus_window_client_document,
+    focused_target_remains_focusable, perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
     process_post_parse_autofocus, reset_document_navigation_focus,
