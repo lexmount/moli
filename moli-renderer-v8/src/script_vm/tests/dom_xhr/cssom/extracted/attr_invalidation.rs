@@ -225,3 +225,59 @@ fn cssom_style_attribute_updates_value_selectors_after_retained_resolution() {
         "rgb(255, 0, 0)/rgb(0, 128, 0)/rgb(255, 0, 0)",
     );
 }
+
+#[test]
+fn attr_resolves_html_case_and_native_namespaces() {
+    let mut vm = new_storage_html_test_vm("https://attr-namespace.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const ordinary = document.createElement('div'); document.body.appendChild(ordinary);
+  ordinary.setAttribute('data-length', '5px');
+  ordinary.style.marginLeft = 'attr(DATA-LENGTH type(<length>), 0px)';
+  const property = (element, name) => getComputedStyle(element).getPropertyValue(name);
+  equal(property(ordinary, 'margin-left'), '5px', 'HTML attribute names fold ASCII case');
+  ordinary.setAttribute('data-length', '20px');
+  equal(property(ordinary, 'margin-left'), '20px', 'HTML folded attribute dependency invalidates');
+  ordinary.setAttributeNS('urn:container-attr', 'ns:data-length', '30px');
+  equal(property(ordinary, 'margin-left'), '20px', 'null namespace keeps the unnamespaced value');
+  ordinary.removeAttribute('data-length');
+  equal(property(ordinary, 'margin-left'), '0px', 'null namespace does not select a namespaced attribute');
+  ordinary.style.marginLeft = 'attr(data-length type(<length>), 0px)';
+  equal(property(ordinary, 'margin-left'), '0px', 'lowercase null namespace also stays exact');
+  const namespaced = document.createElement('style');
+  namespaced.textContent = '@namespace ns url(urn:container-attr); #namespace-target { margin-left: attr(ns|data-length type(<length>), 0px); }';
+  document.head.appendChild(namespaced); ordinary.style.marginLeft = ''; ordinary.id = 'namespace-target';
+  equal(property(ordinary, 'margin-left'), '30px', 'explicit namespace value');
+  ordinary.setAttributeNS('urn:container-attr', 'ns:data-length', '40px');
+  equal(property(ordinary, 'margin-left'), '40px', 'qualified attribute dependency invalidates');
+  ordinary.removeAttributeNS('urn:container-attr', 'data-length');
+  equal(property(ordinary, 'margin-left'), '0px', 'explicit namespace removal');
+  ordinary.remove(); namespaced.remove();
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); document.body.appendChild(svg);
+  svg.setAttribute('DATA-NUM', '0.5'); svg.style.opacity = 'attr(data-num number, 0)';
+  equal(property(svg, 'opacity'), '0', 'SVG attribute names remain case sensitive');
+  svg.setAttribute('data-num', '0.7');
+  equal(property(svg, 'opacity'), '0.7', 'SVG lowercase attribute added');
+  svg.setAttribute('DATA-NUM', '0.9');
+  equal(property(svg, 'opacity'), '0.7', 'SVG uppercase attribute stays distinct');
+  svg.style.opacity = 'attr(DATA-NUM number, 0)';
+  equal(property(svg, 'opacity'), '0.9', 'SVG uppercase name selected explicitly');
+  svg.setAttribute('DATA-NUM', '0.4');
+  equal(property(svg, 'opacity'), '0.4', 'SVG exact dependency invalidates');
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("attr namespace probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 13, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
