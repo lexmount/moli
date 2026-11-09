@@ -1,6 +1,7 @@
 mod attr_invalidation;
 use super::*;
 
+mod attr_arguments;
 mod attr_fallback;
 mod attr_security;
 mod css_text_and_detached;
@@ -24,4 +25,3 @@ mod mask_axis_contract;
 
 mod container_conditions;
 
-mod attr_arguments;
