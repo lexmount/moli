@@ -186,14 +186,6 @@ impl PreparedStylesheetOwnerRuntimeChange {
 }
 
 impl PreparedConnectedStyleLoad {
-    pub(in crate::document_runtime) fn set_request_source(
-        &mut self,
-        source: ConnectedStyleRequestSource,
-    ) {
-        self.csp_source_location = source.csp_source_location;
-        self.resource_timing_initiator = source.resource_timing_initiator;
-    }
-
     fn new(
         owner: DomHandle,
         csp_blocked: bool,
@@ -440,43 +432,6 @@ impl DocumentRuntime {
         self.pending_connected_style_load_prime_result
             .extend(result);
         self.publish_ready_stylesheet_results_in_current_scope(scope, host_ptr);
-    }
-
-    pub(in crate::document_runtime) fn capture_connected_style_request_source(
-        &self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host: &mut PageScriptHost,
-        owner: DomHandle,
-    ) -> ConnectedStyleRequestSource {
-        let document_url = self
-            .dom_host
-            .owner_document_handle(owner)
-            .and_then(|document| self.dom_host.document_url_for_handle(document))
-            .cloned();
-        let resource_timing_initiator = Some(
-            crate::context_bootstrap::ResourceTimingInitiator::capture_window(
-                scope,
-                host,
-                document_url.as_ref(),
-            ),
-        );
-        let modulepreload = self
-            .dom_host
-            .node(owner)
-            .and_then(Node::as_element)
-            .filter(|element| element.is_html_element("link"))
-            .and_then(|element| element.attribute("rel"))
-            .is_some_and(|rel| link_rel_includes_token(rel, "modulepreload"));
-        let csp_source_location = (modulepreload
-            && host
-                .owner_dispatch_scope_for_node(owner)
-                .and_then(|owner| host.document_connect_policy_snapshot_for_owner(owner))
-                .is_some_and(|policy| policy.has_policies()))
-        .then(|| ContentSecurityPolicySourceLocation::capture(scope));
-        ConnectedStyleRequestSource {
-            csp_source_location,
-            resource_timing_initiator,
-        }
     }
 
     pub(crate) fn start_connected_modulepreloads_in_current_scope(
@@ -1741,7 +1696,12 @@ impl DocumentRuntime {
                 unsafe { &*host_ptr }.owner_dispatch_scope_for_node(handle),
                 Some(crate::native_bridge::OwnerDispatchScope::Child(_)),
             );
-        let urls = match super::import_graph::stylesheet_import_readiness(check_csp, urls) {
+        let environment = self
+            .dom_host
+            .owner_document_handle(handle)
+            .and_then(|document| self.dom_host.document_character_set_for_handle(document))
+            .map(str::to_owned);
+        let urls = match super::import_graph::stylesheet_import_readiness(check_csp, urls, environment.as_deref()) {
             ConnectedStyleImportReadiness::Ready(mut successful) => {
                 if had_pending_imports && !host_ptr.is_null() {
                     for root in &roots {
@@ -1833,9 +1793,19 @@ impl DocumentRuntime {
         });
         let root = ConnectedStyleImportRoot::new(owner, &stylesheet, root_resource_url);
         let stylesheet_fetcher = self.stylesheet_fetcher_for_owner(owner, host_ptr);
+        let options = stylesheet.import_options();
+        let environment = options
+            .as_ref()
+            .and_then(StylesheetFetchOptions::environment_encoding)
+            .or_else(|| {
+                self.dom_host
+                    .owner_document_handle(owner)
+                    .and_then(|document| self.dom_host.document_character_set_for_handle(document))
+            });
         match super::import_graph::stylesheet_import_readiness(
             stylesheet_fetcher.csp_context().is_some(),
             urls,
+            environment,
         ) {
             ConnectedStyleImportReadiness::Ready(_) => {
                 let _ = unsafe { &mut *host_ptr }
@@ -4112,7 +4082,7 @@ mod tests {
         let stylesheet_url = Url::parse("data:/,@import url('x/');").unwrap();
 
         assert_eq!(
-            data_stylesheet_import_readiness(&stylesheet_url),
+            data_stylesheet_import_readiness(&stylesheet_url, None),
             DataStylesheetImportReadiness::Imports(vec![
                 Url::parse("data:/,@import%20url('x/x/").unwrap()
             ])
