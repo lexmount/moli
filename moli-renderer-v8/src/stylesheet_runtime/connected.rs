@@ -2175,40 +2175,17 @@ impl DocumentRuntime {
     ) -> bool {
         self.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
         let handle = ready.owner();
-        let link_load = match ready.operation() {
-            ReadyConnectedStyleLoadOperation::StylesheetLink(load) => Some(Arc::clone(load)),
-            _ => None,
-        };
         let had_pending_blocker = !self.parser_blocking_stylesheet_release_is_ready();
-        let document_owner = ready
-            .load_event_binding()
-            .map(|binding| binding.owner())
-            .or_else(|| {
-                if host_ptr.is_null() {
-                    None
-                } else {
-                    unsafe { &*host_ptr }.current_main_document_task_owner()
-                }
-            });
-        let load_succeeded = if link_load.is_some() {
-            ready.successful()
-        } else {
-            self.consume_pending_style_load(host_ptr, &ready)
-        };
+        let document_owner = ready.document_owner().or_else(|| {
+            if host_ptr.is_null() {
+                None
+            } else {
+                unsafe { &*host_ptr }.current_main_document_task_owner()
+            }
+        });
+        let load_succeeded = self.consume_pending_style_load(host_ptr, &ready);
         self.dispatch_style_or_link_load_event(scope, host_ptr, handle, load_succeeded);
-        if let Some(load) = link_load
-            && self
-                .stylesheet_lifecycle
-                .owner_states
-                .consume_link_event(&load)
-            && !host_ptr.is_null()
-            && document_owner.is_some_and(|owner| {
-                unsafe { &*host_ptr }.current_main_document_task_owner() == Some(owner)
-            })
-        {
-            // Callback replacement or a successor load must retain its own gate.
-            self.request_parser_if_stylesheet_blockers_released(had_pending_blocker);
-        }
+        self.finish_pending_style_load(host_ptr, &ready, document_owner, had_pending_blocker);
         true
     }
 
@@ -2225,18 +2202,7 @@ impl DocumentRuntime {
                     .consume_operation_event(operation);
                 None
             }
-            ReadyConnectedStyleLoadOperation::StylesheetLink(load) => {
-                // The no-realm path still finishes the selected event body.
-                let had_pending_blocker = !self.parser_blocking_stylesheet_release_is_ready();
-                if self
-                    .stylesheet_lifecycle
-                    .owner_states
-                    .consume_link_event(load)
-                {
-                    self.request_parser_if_stylesheet_blockers_released(had_pending_blocker);
-                }
-                None
-            }
+            ReadyConnectedStyleLoadOperation::StylesheetLink(_) => None,
             ReadyConnectedStyleLoadOperation::NativeModulepreload(client) => {
                 self.stylesheet_lifecycle
                     .owner_states
@@ -2247,6 +2213,30 @@ impl DocumentRuntime {
         native_modulepreload
             .and_then(|client| self.native_modulepreload_style_result(host_ptr, client))
             .unwrap_or_else(|| ready.successful())
+    }
+
+    /// Release only the exact link client whose event has finished. This also
+    /// settles the native no-Realm path when no handler needs dispatch.
+    pub(crate) fn finish_pending_style_load(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        ready: &ReadyConnectedStyleLoad,
+        document_owner: Option<crate::frame_owner_model::FrameDocumentTaskOwner>,
+        had_pending_blocker: bool,
+    ) {
+        if let ReadyConnectedStyleLoadOperation::StylesheetLink(load) = ready.operation()
+            && self
+                .stylesheet_lifecycle
+                .owner_states
+                .consume_link_event(load)
+            && !host_ptr.is_null()
+            && document_owner.is_some_and(|owner| {
+                unsafe { &*host_ptr }.connected_style_document_owner_is_current(owner)
+            })
+        {
+            // Listeners may replace the Document or start a successor load.
+            self.request_parser_if_stylesheet_blockers_released(had_pending_blocker);
+        }
     }
 
     pub(crate) fn dispatch_preload_like_link_error_event(
