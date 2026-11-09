@@ -4,7 +4,10 @@ use dom::ElementState as StyloElementState;
 use indexmap::IndexSet;
 use moli_selector::{CssDirection, html_auto_directionality_root, html_directionality};
 use smallvec::SmallVec;
-use style::invalidation::element::restyle_hints::RestyleHint;
+use style::{
+    LocalName, invalidation::element::restyle_hints::RestyleHint,
+    stylesheets::container_rule::ContainerAttributeDependencyKind,
+};
 
 #[cfg(test)]
 use crate::protocol_types::EmulatedMediaOverrides;
@@ -60,7 +63,7 @@ impl MoliStyleEngine {
                 continue;
             }
             world.document_state.note_style_input_change();
-            self.invalidate_auto_direction_subtrees(&world, host, &effects);
+            self.invalidate_mutation_dependent_subtrees(&world, host, &effects);
             let defer_cleanup = should_defer_structural_cleanup(&effects);
             if !defer_cleanup {
                 let detached_roots = effects
@@ -80,13 +83,13 @@ impl MoliStyleEngine {
         }
     }
 
-    fn invalidate_auto_direction_subtrees(
+    fn invalidate_mutation_dependent_subtrees(
         &self,
         world: &DocumentStyleWorld,
         host: &DomHost,
         effects: &[StyleMutationEffect],
     ) {
-        let roots = html_auto_directionality_roots_for_mutations(host, effects);
+        let mut roots = html_auto_directionality_roots_for_mutations(host, effects);
         let direction_bits = StyloElementState::LTR | StyloElementState::RTL;
         for &element in &roots {
             // Mutation effects do not carry the previous direction. Invalidate
@@ -107,8 +110,47 @@ impl MoliStyleEngine {
             }
         }
 
+        roots.extend(effects.iter().filter_map(|effect| {
+            let StyleMutationEffect::Attribute { element, name, .. } = effect else {
+                return None;
+            };
+            let invalidates_subtree = world
+                    .document_state
+                    .try_with_retained_style_system(|retained| {
+                        let mut names = SmallVec::<[LocalName; 4]>::new();
+                        for candidate in [
+                            Some(name.as_str()),
+                            name.rsplit_once(':').map(|(_, local)| local),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            names.push(LocalName::from(candidate));
+                            if candidate.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                                names.push(LocalName::from(
+                                    candidate.to_ascii_lowercase().as_str(),
+                                ));
+                            }
+                        }
+                        let references_attribute = |data: &style::stylist::CascadeData| {
+                            names.iter().any(|name| {
+                                data.might_have_attribute_dependency_in_container(name)
+                                    != ContainerAttributeDependencyKind::None
+                            })
+                        };
+                        retained
+                            .stylist
+                            .iter_origins()
+                            .any(|(data, _)| references_attribute(data))
+                            || retained
+                                .shadow_cascade_data
+                                .iter()
+                                .any(|(_, data)| references_attribute(data))
+                    })
+                    .unwrap_or(false);
+            invalidates_subtree.then_some(*element)
+        }));
         if !roots.is_empty() {
-            // The direction of an ancestor can depend on this text or dir boundary.
             self.invalidation_cleanup_for_world(world)
                 .invalidate_subtrees(host, roots);
         }
