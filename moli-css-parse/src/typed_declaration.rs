@@ -122,7 +122,7 @@ impl CssDeclarationBlock {
 
     /// A compatibility declaration stored alongside this block can override
     /// its longhands without replacing the block itself.
-    pub fn invalidate_typed_numeric_for_property(&mut self, name: &str) -> bool {
+    pub fn invalidate_typed_numeric_values_for_property(&mut self, name: &str) -> bool {
         let before = self.typed_numeric.len();
         if before != 0
             && let Some(affected) = Self::affected_names_for_property(name)
