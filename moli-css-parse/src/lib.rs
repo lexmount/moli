@@ -79,11 +79,11 @@ pub use stylesheet_imports::{
 pub use stylo_prefs::ensure_stylo_browser_compat_prefs;
 pub use stylo_stylesheet::parse_stylesheet_without_import_loader;
 pub use stylo_stylesheet::{
-    CssConditionRuleView, CssDetachedRuleListMutation, CssFontFaceDescriptorEntryView,
-    CssFontFaceRuleView, CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView,
-    CssImportRuleView, CssKeyframesRuleView, CssLayerRuleView, CssMarginRuleView,
-    CssNamespaceRuleView, CssNativeStylesheet, CssPageDescriptorEntryView, CssPageRuleView,
-    CssParsedRuleText, CssPropertyRuleView, CssRuleInsertError, CssRuleSnapshot,
+    CssConditionRuleView, CssContainerConditionView, CssDetachedRuleListMutation,
+    CssFontFaceDescriptorEntryView, CssFontFaceRuleView, CssFontFeatureValueEntryView,
+    CssFontFeatureValuesRuleView, CssImportRuleView, CssKeyframesRuleView, CssLayerRuleView,
+    CssMarginRuleView, CssNamespaceRuleView, CssNativeStylesheet, CssPageDescriptorEntryView,
+    CssPageRuleView, CssParsedRuleText, CssPropertyRuleView, CssRuleInsertError, CssRuleSnapshot,
     css_rule_snapshot_from_native_with_stylo, delete_detached_keyframe_rule_with_stylo,
     delete_detached_nested_rule_with_stylo, font_face_descriptor_property_names_with_stylo,
     insert_detached_keyframe_rule_with_stylo, insert_detached_nested_rule_with_stylo,
@@ -166,8 +166,8 @@ pub use util::style_sheet_text_end_position;
 pub use util::functional_pseudo_name;
 
 pub use stylo_stylesheet::{
-    CssContainerConditionView, container_conditions_from_native,
-    parse_container_conditions_with_stylo, parse_container_rule_condition_snapshot_with_stylo,
+    container_conditions_from_native, parse_container_conditions_with_stylo,
+    parse_container_rule_condition_snapshot_with_stylo,
 };
 
 /// The common browser user-agent style sheet for HTML and SVG Documents.
