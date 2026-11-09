@@ -152,6 +152,7 @@ impl DocumentRuntime {
                 .unwrap_or(style::context::QuirksMode::NoQuirks),
         )
         .with_document_referrer_policy(self.current_document_referrer_policy())
+        .with_document_character_set(Some(self.document_character_set().to_owned()))
     }
 
     pub(super) fn stylesheet_fetcher_for_owner(
@@ -203,6 +204,12 @@ impl DocumentRuntime {
                         )
                     }),
             )
+            .with_document_character_set(
+                host.dom_host()
+                    .owner_document_handle(owner)
+                    .and_then(|document| host.dom_host().document_character_set_for_handle(document))
+                    .map(str::to_owned),
+            )
     }
 
     pub(super) fn speculative_stylesheet_fetcher(
@@ -220,6 +227,7 @@ impl DocumentRuntime {
             link_preload,
         )
         .with_document_referrer_policy(self.current_document_referrer_policy())
+        .with_document_character_set(Some(self.document_character_set().to_owned()))
     }
 
     fn stylesheet_service_worker_fetch_context(
