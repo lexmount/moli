@@ -488,17 +488,21 @@ impl LiveStylesheetRegistry {
                     Cow::Borrowed(*response)
                 } else if request.url.scheme() == "data" {
                     *data_expansions = data_expansions.saturating_add(1);
+                    let environment_encoding = request.import_options.as_ref().and_then(
+                    crate::stylesheet_blocking::StylesheetFetchOptions::environment_encoding,
+                );
                     let decoded = (*data_expansions <= MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS)
-                        .then(|| decode_data_stylesheet(&request.url))
+                        .then(|| decode_data_stylesheet(&request.url, environment_encoding))
                         .flatten();
                     Cow::Owned(match decoded {
-                        Some(css_text) => LiveStylesheetImportResponse {
+                        Some((css_text, encoding)) => LiveStylesheetImportResponse {
                             request_url: request.url.clone(),
                             response_url: request.url.clone(),
                             css_text,
                             parsed_stylesheet: None,
                             successful: true,
                             origin_clean: true,
+
                             import_options: Some(
                                 crate::stylesheet_blocking::StylesheetFetchOptions::for_import(
                                     request.url.clone(),
@@ -506,6 +510,8 @@ impl LiveStylesheetRegistry {
                                 )
                                 .with_document_referrer_policy(
                                     document_referrer_policy.map(str::to_owned),
+                                )
+                                .with_environment_encoding(Some(encoding.to_owned())),
                                 ),
                             ),
                         },

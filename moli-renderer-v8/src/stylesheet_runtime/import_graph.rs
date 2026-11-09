@@ -14,6 +14,8 @@ use crate::stylesheet_blocking::{
 };
 use futures_util::future::{BoxFuture, Either, join_all};
 use moli_css_parse::stylesheet_import_url_identity as import_url_identity;
+use moli_encoding::decode_text_for_legacy_web;
+use moli_web_mime::{data_url_body_and_mime_type, mime_charset};
 use style::context::QuirksMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +79,10 @@ impl ConnectedNetworkStyleImportGraph {
         };
         let response_identity = import_url_identity(&response.final_url);
         let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
-            response.body_text(),
+            result
+                .terminal()
+                .stylesheet_text()
+                .expect("ready CSS has decoded text"),
             &response.final_url,
             quirks_mode,
         );
@@ -123,7 +128,8 @@ pub(crate) fn stylesheet_import_options(
                 document_options
                     .document_referrer_policy()
                     .map(str::to_owned),
-            ),
+            )
+            .with_environment_encoding(terminal.stylesheet_encoding().map(str::to_owned)),
     )
 }
 
@@ -138,21 +144,13 @@ pub(crate) fn fetch_complete_stylesheet_import_graph(
 pub(super) fn stylesheet_import_readiness(
     check_csp: bool,
     urls: Vec<Url>,
+    environment_encoding: Option<&str>,
 ) -> ConnectedStyleImportReadiness {
-    stylesheet_import_readiness_with_budget(check_csp, urls, &mut 0)
-}
-
-fn stylesheet_import_readiness_with_budget(
-    check_csp: bool,
-    urls: Vec<Url>,
-    data_expansions: &mut usize,
-) -> ConnectedStyleImportReadiness {
-    // A policy-bearing graph must admit data: imports through CSP before
-    // decoding them. Preserve refusals so CSSOM cannot reconstruct the body.
+    // Defer data imports until the fetch graph can apply the Document policy.
     if check_csp && !urls.is_empty() {
         ConnectedStyleImportReadiness::Pending(urls)
     } else {
-        connected_style_import_readiness(urls, data_expansions)
+        connected_style_import_readiness(urls, environment_encoding)
     }
 }
 
@@ -249,7 +247,7 @@ fn prepare_import_requests(
                 let started = moli_time::unix_epoch_millis();
                 let terminal: BoxFuture<'static, _> = if let Some(expansion) = expansion {
                     Box::pin(std::future::ready(fetch_data_stylesheet_import(
-                        fetcher, &url, expansion,
+                        fetcher, &url, &options, expansion,
                     )))
                 } else {
                     fetcher
@@ -288,6 +286,7 @@ fn prepare_import_requests(
 fn fetch_data_stylesheet_import(
     fetcher: &crate::stylesheet_blocking::RendererStylesheetFetcher,
     url: &Url,
+    options: &StylesheetFetchOptions,
     expansion: usize,
 ) -> crate::stylesheet_blocking::StylesheetFetchTerminal {
     use crate::stylesheet_blocking::StylesheetFetchTerminal;
@@ -301,80 +300,95 @@ fn fetch_data_stylesheet_import(
     {
         return StylesheetFetchTerminal::network_error("data stylesheet import expansion limit");
     }
-    let Some(css_text) = decode_data_stylesheet(url) else {
+    let Some((body, mime_type)) = data_url_body_and_mime_type(url.as_str()) else {
         return StylesheetFetchTerminal::network_error("invalid data stylesheet import");
     };
+    let text = decode_text_for_legacy_web(&body, mime_charset(&mime_type).as_deref());
+    let head = crate::protocol_types::NavigationResponse::from_text_body(
+        url.clone(),
+        200,
+        vec![("Content-Type".to_owned(), mime_type.as_bytes().to_vec())],
+        String::new(),
+    )
+    .head();
     StylesheetFetchTerminal::ready(
-        crate::protocol_types::NavigationResponse::from_text_body(
-            url.clone(),
-            200,
-            vec![("Content-Type".to_owned(), b"text/css".to_vec())],
-            css_text,
-        ),
+        crate::protocol_types::NavigationResponse::from_head_and_body(head, text, body),
         true,
     )
+    .with_environment_encoding(options.environment_encoding().map(str::to_owned))
 }
 
 pub(in crate::document_runtime) fn data_stylesheet_import_readiness(
     stylesheet_url: &Url,
+    environment_encoding: Option<&str>,
 ) -> DataStylesheetImportReadiness {
     if stylesheet_url.scheme() != "data" {
         return DataStylesheetImportReadiness::NoImports;
     }
-    let Some(css_text) = decode_data_stylesheet(stylesheet_url) else {
-        return DataStylesheetImportReadiness::Failed;
-    };
+    match decoded_data_stylesheet_imports(stylesheet_url, environment_encoding) {
+        None => DataStylesheetImportReadiness::Failed,
+        Some((urls, _)) if urls.is_empty() => DataStylesheetImportReadiness::NoImports,
+        Some((urls, _)) => DataStylesheetImportReadiness::Imports(urls),
+    }
+}
+
+fn decoded_data_stylesheet_imports(
+    stylesheet_url: &Url,
+    environment_encoding: Option<&str>,
+) -> Option<(Vec<Url>, &'static str)> {
+    let (css_text, encoding) = decode_data_stylesheet(stylesheet_url, environment_encoding)?;
     let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
         &css_text,
         stylesheet_url,
         QuirksMode::NoQuirks,
     );
     let imports = moli_css_parse::stylesheet_imports_from_native_with_stylo(&stylesheet);
-    if imports.has_invalid_url {
-        return DataStylesheetImportReadiness::Failed;
-    }
-    if imports.urls.is_empty() {
-        DataStylesheetImportReadiness::NoImports
-    } else {
-        DataStylesheetImportReadiness::Imports(imports.urls)
-    }
+    (!imports.has_invalid_url).then_some((imports.urls, encoding))
 }
 
 fn connected_style_import_readiness(
-    urls: Vec<Url>,
-    data_expansions: &mut usize,
+    mut urls: Vec<Url>,
+    environment_encoding: Option<&str>,
 ) -> ConnectedStyleImportReadiness {
-    let mut pending = Vec::new();
-    let mut stack = VecDeque::from(urls);
+    let mut roots = HashSet::new();
+    urls.retain(|url| roots.insert(import_url_identity(url)));
+    let mut has_network_imports = false;
+    let mut stack = urls
+        .iter()
+        .cloned()
+        .map(|url| (url, environment_encoding))
+        .collect::<VecDeque<_>>();
     let mut seen = HashSet::new();
-    while let Some(url) = stack.pop_front() {
+    let mut data_expansions = 0;
+    while let Some((url, environment_encoding)) = stack.pop_front() {
         if !seen.insert(import_url_identity(&url)) {
             continue;
         }
         if url.scheme() != "data" {
-            pending.push(url);
+            has_network_imports = true;
             continue;
         }
-        *data_expansions += 1;
-        if *data_expansions > MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS {
+        data_expansions += 1;
+        if data_expansions > MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS {
             return ConnectedStyleImportReadiness::Ready(false);
         }
-        match data_stylesheet_import_readiness(&url) {
-            DataStylesheetImportReadiness::NoImports => {}
-            DataStylesheetImportReadiness::Failed => {
+        match decoded_data_stylesheet_imports(&url, environment_encoding) {
+            None => {
                 return ConnectedStyleImportReadiness::Ready(false);
             }
-            DataStylesheetImportReadiness::Imports(imports) => {
+            Some((imports, encoding)) => {
                 for import in imports.into_iter().rev() {
-                    stack.push_front(import);
+                    stack.push_front((import, Some(encoding)));
                 }
             }
         }
     }
-    if pending.is_empty() {
-        ConnectedStyleImportReadiness::Ready(true)
+    if has_network_imports {
+        // Preserve local parents so fetching can retain each sheet's referrer
+        // state instead of treating its descendants as direct imports.
+        ConnectedStyleImportReadiness::Pending(urls)
     } else {
-        ConnectedStyleImportReadiness::Pending(pending)
+        ConnectedStyleImportReadiness::Ready(true)
     }
 }
 
@@ -383,12 +397,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connected_style_import_readiness_preserves_local_parent_sheets() {
+        let local =
+            Url::parse("data:text/css,@import 'https://example.test/imported.css';").unwrap();
+        let direct = Url::parse("https://example.test/direct.css").unwrap();
+        let ConnectedStyleImportReadiness::Pending(pending) =
+            connected_style_import_readiness(vec![local.clone(), direct.clone()], None)
+        else {
+            panic!("local sheets with external imports must remain pending");
+        };
+
+        assert_eq!(pending, vec![local, direct]);
+    }
+
+    #[test]
     fn data_stylesheet_import_readiness_tracks_top_level_imports() {
         let stylesheet_url =
             Url::parse("data:/,@import url('https://example.test/imported.css');").unwrap();
 
         assert_eq!(
-            data_stylesheet_import_readiness(&stylesheet_url),
+            data_stylesheet_import_readiness(&stylesheet_url, None),
             DataStylesheetImportReadiness::Imports(vec![
                 Url::parse("https://example.test/imported.css").unwrap()
             ])
@@ -406,7 +434,7 @@ mod tests {
             ))
             .unwrap();
             assert_eq!(
-                data_stylesheet_import_readiness(&stylesheet),
+                data_stylesheet_import_readiness(&stylesheet, None),
                 DataStylesheetImportReadiness::Imports(vec![
                     Url::parse(&format!("https://example.test/{expected}")).unwrap()
                 ])
@@ -420,7 +448,7 @@ mod tests {
         let second = Url::parse("https://example.test/second.css").unwrap();
 
         let ConnectedStyleImportReadiness::Pending(pending) =
-            connected_style_import_readiness(vec![first.clone(), second.clone()], &mut 0)
+            connected_style_import_readiness(vec![first.clone(), second.clone()], None)
         else {
             panic!("external imports must remain pending");
         };
@@ -434,7 +462,7 @@ mod tests {
         let duplicate = Url::parse("https://example.test/shared.css#second").unwrap();
 
         let ConnectedStyleImportReadiness::Pending(pending) =
-            connected_style_import_readiness(vec![first.clone(), duplicate], &mut 0)
+            connected_style_import_readiness(vec![first.clone(), duplicate], None)
         else {
             panic!("external import must remain pending");
         };

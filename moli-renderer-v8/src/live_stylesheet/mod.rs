@@ -891,7 +891,10 @@ fn font_feature_values_rule_has_entry(
 pub(crate) const MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS: usize = 16;
 pub(crate) const MAX_DATA_STYLESHEET_IMPORT_URL_BYTES: usize = 16 * 1024;
 
-pub(crate) fn decode_data_stylesheet(url: &url::Url) -> Option<String> {
+pub(crate) fn decode_data_stylesheet(
+    url: &url::Url,
+    environment_encoding: Option<&str>,
+) -> Option<(String, &'static str)> {
     if url.as_str().len() > MAX_DATA_STYLESHEET_IMPORT_URL_BYTES {
         return None;
     }
@@ -899,12 +902,11 @@ pub(crate) fn decode_data_stylesheet(url: &url::Url) -> Option<String> {
     // A data: URL selected by a stylesheet request is parsed as CSS by
     // Chromium regardless of its declared media type. Network stylesheet MIME
     // validation is intentionally kept out of this local-scheme decoder.
-    let (text, _) = moli_encoding::decode_css_stylesheet(
+    Some(moli_encoding::decode_css_stylesheet(
         &body,
         moli_web_mime::mime_charset(&mime_type).as_deref(),
-        None,
-    );
-    Some(text)
+        environment_encoding,
+    ))
 }
 
 pub(crate) fn parse_keyframe_selectors(
