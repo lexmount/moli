@@ -92,9 +92,7 @@ pub(crate) fn live_stylesheet_import_responses(
                                 _,
                             ) => result.request_url().clone(),
                         },
-                        css_text: ready_response
-                            .map(|response| response.body_text().to_owned())
-                            .unwrap_or_default(),
+                        css_text: terminal.stylesheet_text().map(str::to_owned).unwrap_or_default(),
                         parsed_stylesheet: result.parsed_stylesheet().cloned(),
                         successful: ready_response.is_some(),
                         origin_clean: terminal.origin_clean().unwrap_or(false),
