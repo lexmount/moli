@@ -18,8 +18,7 @@ pub(crate) use moli_dom::native::inline_style::{
     serialize_css_style_entries, serialize_css_style_entries_with_pdb_block,
     serialize_text_decoration_shorthand_value, stylo_declaration_block_property_names,
     stylo_mask_property_name, system_color_rgb, top_level_comma_separated_component_sources,
-    top_level_comma_separated_component_values,
-    webkit_transform_origin_compat_property_name,
+    top_level_comma_separated_component_values, webkit_transform_origin_compat_property_name,
     webkit_transform_origin_compat_value_is_supported,
 };
 
@@ -132,6 +131,47 @@ pub(crate) fn parse_css_font_faces(css_text: &str) -> Vec<CssFontFaceEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cssom_mask_axis_metadata_preserves_native_nodes_and_typed_units() {
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        let names = ["-webkit-mask-position-x", "-webkit-mask-position-y"];
+        let mut block = moli_css_parse::CssDeclarationBlock::default();
+        let projection = block.set_property_with_projection("mask-position", "10px 20px", true);
+        assert_eq!(
+            projection.affected_names,
+            ["mask-position", names[0], names[1]]
+        );
+        assert_eq!(
+            projection
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            names
+        );
+        assert_eq!(stylo_declaration_block_property_names(&block), names);
+        let typed_values = vec![Some(moli_css_parse::CssDeclaredNumericValue::Unit(
+            moli_css_parse::CssDeclaredUnitValue {
+                value: 10.0,
+                unit: "px".to_owned(),
+            },
+        ))];
+        assert!(block.retain_typed_numeric_values(names[0], typed_values.clone()));
+        let selected = block.select_properties([names[0]]).unwrap();
+        assert_eq!(
+            selected.css_text(),
+            "-webkit-mask-position-x: 10px !important;"
+        );
+        assert_eq!(selected.typed_numeric_values(names[0]), Some(&typed_values));
+        block.set_property("mask-position", "1px 2px", false);
+        assert!(block.typed_numeric_values(names[0]).is_none());
+        block.set_property("mask-position", "var(--pending)", true);
+        let selected = block.select_properties([names[0]]).unwrap();
+        assert!(selected.property_has_unparsed_value(names[0]));
+        assert!(selected.property_priority(names[0]));
+        assert_eq!(selected.property_value(names[0]).as_deref(), Some(""));
+    }
 
     #[test]
     fn css_font_face_parser_uses_cssparser_rule_boundaries() {

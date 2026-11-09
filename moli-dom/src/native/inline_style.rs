@@ -331,7 +331,6 @@ pub fn mask_compat_property_name(property: &str) -> bool {
             | "-webkit-mask-clip"
             | "-webkit-mask-origin"
             | "-webkit-mask-composite"
-            | "-webkit-mask-position"
             | "-webkit-mask-repeat"
     )
 }
@@ -339,10 +338,8 @@ pub fn mask_compat_property_name(property: &str) -> bool {
 /// Standard mask properties parsed and cascaded by the pinned Stylo world
 /// once the same `layout.unimplemented` gate used by Blitz is enabled.
 ///
-/// Keep the legacy `-webkit-mask-*` CSSOM surface on its existing narrow
-/// compatibility path. Stylo accepts some of those names as stylesheet
-/// aliases, but our CSSOM alias contract is not backed by the same declaration
-/// metadata and must not be opened implicitly.
+/// The public position axes are the prefixed names, sharing these native
+/// declarations. Other legacy mask properties retain their compatibility path.
 pub fn stylo_mask_property_name(property: &str) -> bool {
     matches!(
         canonical_style_property_name(property).as_str(),
@@ -356,6 +353,8 @@ pub fn stylo_mask_property_name(property: &str) -> bool {
             | "mask-position"
             | "mask-position-x"
             | "mask-position-y"
+            | "-webkit-mask-position-x"
+            | "-webkit-mask-position-y"
             | "mask-size"
     )
 }
@@ -383,7 +382,6 @@ pub fn mask_compat_value_is_supported(property: &str, value: &str) -> bool {
         "-webkit-mask-box-image-width" | "-webkit-mask-size" => value == "auto",
         "-webkit-mask-clip" | "-webkit-mask-origin" => value == "border-box",
         "-webkit-mask-composite" => value == "source-over",
-        "-webkit-mask-position" => value == "0% 0%",
         "-webkit-mask-repeat" => value == "repeat",
         _ => false,
     }

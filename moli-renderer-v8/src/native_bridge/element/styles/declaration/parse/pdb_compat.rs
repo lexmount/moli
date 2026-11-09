@@ -5,7 +5,7 @@ use super::declaration_parser::{
 };
 use super::inline_state::style_entries_equal;
 use super::*;
-use moli_css_parse::ParsedCssomProperty;
+use moli_css_parse::{ParsedCssomProperty, project_cssom_name};
 
 pub(super) fn style_entry_is_pdb_safe(entry: &StyleEntry) -> bool {
     let name = canonical_style_property_name(&entry.name);
@@ -102,7 +102,9 @@ pub(super) fn prefixed_style_entry_is_independent_of_unprefixed_property(
     entry_name: &str,
     property: &str,
 ) -> bool {
-    entry_name.starts_with("-webkit-") && !property.starts_with("-webkit-")
+    entry_name.starts_with("-webkit-")
+        && !stylo_mask_property_name(entry_name)
+        && !property.starts_with("-webkit-")
 }
 
 /// Build a block after the caller has classified native and compatibility entries.
@@ -649,7 +651,8 @@ fn stylo_pdb_style_property(
         .then(|| canonical_unresolved_legacy_color_function(value))
         .flatten();
     let mut entries = Vec::with_capacity(block_entries.len());
-    for entry in block_entries {
+    for mut entry in block_entries {
+        project_cssom_name(&mut entry.name);
         let entry_name = canonical_style_property_name(&entry.name);
         let mut entry_value = entry.value;
         let is_declared_empty_custom_property =
@@ -673,10 +676,12 @@ fn stylo_pdb_style_property(
             priority: entry.priority,
         });
     }
+    let mut affected_names = native.affected_names();
+    affected_names.iter_mut().for_each(project_cssom_name);
     Some((
         ParsedStylePropertyEntries {
             entries,
-            affected_names: native.affected_names(),
+            affected_names,
         },
         (name != "all" && !unresolved).then_some(native),
     ))
