@@ -1156,7 +1156,7 @@ fn set_style_entry<'s>(
         return;
     }
     let name = canonical_style_property_name(name);
-    if name.is_empty() {
+    if name.is_empty() || matches!(name.as_str(), "mask-position-x" | "mask-position-y") {
         return;
     }
     if style_interface(scope, style) == "CSSFontFaceDescriptors" {

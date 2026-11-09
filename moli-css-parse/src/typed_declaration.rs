@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use style::properties::PropertyId;
+use style::{moli_declaration_block::CssDeclarationBlock as NativeBlock, properties::PropertyId};
 
 use crate::CssDeclarationBlock;
 
@@ -108,7 +108,7 @@ impl CssDeclarationBlock {
         if previous.typed_numeric.is_empty() {
             return;
         }
-        let affected = Self::affected_names_for_property(changed_property).unwrap_or_default();
+        let affected = NativeBlock::affected_names_for_property(changed_property).unwrap_or_default();
         for (&name, value) in &previous.typed_numeric {
             if name != changed_property
                 && !affected.iter().any(|affected| affected == name)
@@ -125,7 +125,7 @@ impl CssDeclarationBlock {
     pub fn invalidate_typed_numeric_values_for_property(&mut self, name: &str) -> bool {
         let before = self.typed_numeric.len();
         if before != 0
-            && let Some(affected) = Self::affected_names_for_property(name)
+            && let Some(affected) = NativeBlock::affected_names_for_property(name)
         {
             self.forget_typed_numeric_values(&affected);
         }
@@ -174,6 +174,53 @@ mod tests {
             return None;
         };
         Some(unit)
+    }
+
+    #[test]
+    fn selecting_declarations_preserves_pending_values_and_typed_numeric() {
+        let mut block = parse_declaration_block(
+            "border: var(--edge) !important; color: blue; opacity: 0.25; --empty: ;",
+        );
+        retain_unit(
+            &mut block,
+            "opacity",
+            CssDeclaredUnitValue {
+                value: 25.0,
+                unit: "percent".to_owned(),
+            },
+        );
+        let names = block
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.name != "color")
+            .map(|entry| entry.name)
+            .collect::<Vec<_>>();
+        let selected = block
+            .select_properties(names.iter().map(String::as_str))
+            .expect("declared longhands and custom properties can be selected");
+        assert_eq!(
+            selected.property_value("border").as_deref(),
+            Some("var(--edge)")
+        );
+        assert_eq!(selected.property_value("border-color").as_deref(), Some(""));
+        assert!(selected.property_priority("border"));
+        assert!(selected.property_has_unparsed_value("border"));
+        assert!(selected.property_has_unparsed_value("border-top-color"));
+        assert!(!selected.property_has_unparsed_value("opacity"));
+        assert!(!selected.property_is_declared("color"));
+        assert!(selected.property_is_declared("--empty"));
+        assert_eq!(
+            typed_unit(&selected, "opacity"),
+            typed_unit(&block, "opacity")
+        );
+        assert!(
+            selected
+                .css_text()
+                .contains("border: var(--edge) !important;")
+        );
+        assert!(block.property_is_declared("color"));
+        assert!(block.select_properties(["border"]).is_none());
+        assert!(block.select_properties(["outline-width"]).is_none());
     }
 
     #[test]
