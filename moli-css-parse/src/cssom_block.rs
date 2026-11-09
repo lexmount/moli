@@ -131,7 +131,14 @@ impl CssDeclarationBlock {
     }
 
     pub fn css_text(&self) -> String {
-        self.with_declarations(declaration_block_css_text)
+        let text = self.with_declarations(declaration_block_css_text);
+        if self.property_is_declared("mask-position-x")
+            || self.property_is_declared("mask-position-y")
+        {
+            project_cssom_declaration_names(text)
+        } else {
+            text
+        }
     }
 
     pub fn item(&self, index: usize) -> Option<String> {
@@ -143,6 +150,10 @@ impl CssDeclarationBlock {
             block
                 .declaration_importance_iter()
                 .filter_map(|(declaration, importance)| declaration_entry(declaration, importance))
+                .map(|mut entry| {
+                    project_cssom_name(&mut entry.name);
+                    entry
+                })
                 .collect()
         })
     }
@@ -260,6 +271,45 @@ impl CssDeclarationBlock {
             old_value: Some(old_value),
         }
     }
+}
+
+/// Replace a native property name with its public CSSOM spelling when needed.
+pub fn project_cssom_name(name: &mut String) {
+    let public = crate::stylo_cssom_property_name(name);
+    if public != name.as_str() {
+        *name = public.to_owned();
+    }
+}
+
+/// Change only declaration-name token ranges in native serialization. Values
+/// stay byte-for-byte intact, including custom tokens and pending substitution.
+fn project_cssom_declaration_names(mut text: String) -> String {
+    let mut parser = cssparser::Parser::new(&text);
+    let mut declaration_start = true;
+    let mut replacements = Vec::new();
+    loop {
+        let start = parser.position().byte_index();
+        let Ok(token) = parser.next_including_whitespace_and_comments().cloned() else {
+            break;
+        };
+        match token {
+            cssparser::Token::WhiteSpace(_) | cssparser::Token::Comment(_) => {}
+            cssparser::Token::Semicolon => declaration_start = true,
+            cssparser::Token::Ident(name) if declaration_start => {
+                let public = crate::stylo_cssom_property_name(&name);
+                if public != name.as_ref() {
+                    replacements.push((start..parser.position().byte_index(), public.to_owned()));
+                }
+                declaration_start = false;
+            }
+            _ => declaration_start = false,
+        }
+    }
+    drop(parser);
+    for (range, name) in replacements.into_iter().rev() {
+        text.replace_range(range, &name);
+    }
+    text
 }
 
 pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {
