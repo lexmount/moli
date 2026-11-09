@@ -243,7 +243,7 @@ impl CssDeclarationBlock {
             return CssRemoveResult::default();
         };
         let change = self.remove_property_by_id(&property);
-        self.invalidate_typed_numeric_for_property(name);
+        self.invalidate_typed_numeric_values_for_property(name);
         change
     }
 
