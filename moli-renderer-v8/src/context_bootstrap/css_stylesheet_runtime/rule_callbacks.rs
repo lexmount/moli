@@ -700,7 +700,7 @@ pub(crate) fn css_condition_rule_read_from_object<'s>(
         |view| crate::live_stylesheet::LiveStylesheetConditionRuleRead {
             rule_type: view.rule_type,
             condition_text: view.condition_text,
-            container_conditions: Vec::new(),
+            container_conditions: view.container_conditions,
             scope_start: view.scope_start,
             scope_end: view.scope_end,
         },
