@@ -7,7 +7,7 @@ use super::*;
 use crate::live_stylesheet::import_url_identity;
 use crate::stylesheet_blocking::{StylesheetFetchOptions, StylesheetFetcher};
 use futures_util::future::{BoxFuture, join_all};
-use moli_encoding::decode_text_for_legacy_web;
+use moli_encoding::decode_css_stylesheet;
 use moli_web_mime::{data_url_body_and_mime_type, mime_charset};
 use style::context::QuirksMode;
 
@@ -229,7 +229,7 @@ fn fetch_data_stylesheet_import(
     let Some((body, mime_type)) = data_url_body_and_mime_type(url.as_str()) else {
         return StylesheetFetchTerminal::network_error("invalid data stylesheet import");
     };
-    let css_text = decode_text_for_legacy_web(&body, mime_charset(&mime_type).as_deref());
+    let (css_text, _) = decode_css_stylesheet(&body, mime_charset(&mime_type).as_deref(), None);
     StylesheetFetchTerminal::ready(
         crate::protocol_types::NavigationResponse::from_text_body(
             url.clone(),
@@ -257,7 +257,7 @@ pub(in crate::document_runtime) fn data_stylesheet_import_readiness(
     // when its media type is omitted or is not text/css. HTTP response MIME
     // enforcement belongs to the network stylesheet response validator and
     // must not be reused for this local-scheme path.
-    let css_text = decode_text_for_legacy_web(&body, mime_charset(&mime_type).as_deref());
+    let (css_text, _) = decode_css_stylesheet(&body, mime_charset(&mime_type).as_deref(), None);
     let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
         &css_text,
         stylesheet_url,
@@ -330,6 +330,25 @@ mod tests {
                 Url::parse("https://example.test/imported.css").unwrap()
             ])
         );
+    }
+
+    #[test]
+    fn data_stylesheet_import_readiness_uses_css_encoding_precedence() {
+        for (mime, expected) in [
+            ("text/css", "caf%C3%A9.css"),
+            ("text/css;charset=UTF-8", "caf%EF%BF%BD.css"),
+        ] {
+            let stylesheet = Url::parse(&format!(
+                "data:{mime},%40charset%20%22windows-1252%22%3B%40import%20%22https%3A%2F%2Fexample.test%2Fcaf%E9.css%22%3B"
+            ))
+            .unwrap();
+            assert_eq!(
+                data_stylesheet_import_readiness(&stylesheet),
+                DataStylesheetImportReadiness::Imports(vec![
+                    Url::parse(&format!("https://example.test/{expected}")).unwrap()
+                ])
+            );
+        }
     }
 
     #[test]
