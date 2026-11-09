@@ -108,13 +108,21 @@ impl CssDeclarationBlock {
     }
 
     pub fn css_text(&self) -> String {
-        self.with_declarations(declaration_block_css_text)
+        let text = self.with_declarations(declaration_block_css_text);
+        if self.property_is_declared("mask-position-x")
+            || self.property_is_declared("mask-position-y")
+        {
+            project_cssom_declaration_names(text)
+        } else {
+            text
+        }
     }
 
     pub fn item(&self, index: usize) -> Option<String> {
         self.with_declarations(|block| {
             let (declaration, _) = block.declaration_importance_iter().nth(index)?;
-            Some(property_declaration_name(declaration.id()).into_owned())
+            let name = property_declaration_name(declaration.id());
+            Some(crate::stylo_cssom_property_name(&name).to_owned())
         })
     }
 
@@ -123,6 +131,10 @@ impl CssDeclarationBlock {
             block
                 .declaration_importance_iter()
                 .filter_map(|(declaration, importance)| declaration_entry(declaration, importance))
+                .map(|mut entry| {
+                    project_cssom_name(&mut entry.name);
+                    entry
+                })
                 .collect()
         })
     }
@@ -187,7 +199,9 @@ impl CssDeclarationBlock {
     }
 
     pub fn affected_names_for_property(name: &str) -> Option<Vec<String>> {
-        NativeBlock::affected_names_for_property(name)
+        let mut names = NativeBlock::affected_names_for_property(name)?;
+        names.iter_mut().for_each(project_cssom_name);
+        Some(names)
     }
 
     pub fn set_property(&mut self, name: &str, value: &str, priority: bool) -> CssSetResult {
@@ -206,7 +220,7 @@ impl CssDeclarationBlock {
         }) else {
             return CssMutationProjection::parse_error();
         };
-        let change = if parsed.is_removal()
+        let mut change = if parsed.is_removal()
             && !self.with_declarations(|block| {
                 block
                     .first_declaration_to_remove(parsed.property())
@@ -217,6 +231,10 @@ impl CssDeclarationBlock {
             self.mutate(|block| parsed.replace_with_projection(block))
         };
         self.forget_typed_numeric_values(&change.affected_names);
+        for entry in &mut change.entries {
+            project_cssom_name(&mut entry.name);
+        }
+        change.affected_names.iter_mut().for_each(project_cssom_name);
         change
     }
 
@@ -264,6 +282,45 @@ impl CssDeclarationBlock {
             old_value: Some(old_value),
         }
     }
+}
+
+/// Replace a native property name with its public CSSOM spelling when needed.
+pub fn project_cssom_name(name: &mut String) {
+    let public = crate::stylo_cssom_property_name(name);
+    if public != name.as_str() {
+        *name = public.to_owned();
+    }
+}
+
+/// Change only declaration-name token ranges in native serialization. Values
+/// stay byte-for-byte intact, including custom tokens and pending substitution.
+fn project_cssom_declaration_names(mut text: String) -> String {
+    let mut parser = cssparser::Parser::new(&text);
+    let mut declaration_start = true;
+    let mut replacements = Vec::new();
+    loop {
+        let start = parser.position().byte_index();
+        let Ok(token) = parser.next_including_whitespace_and_comments().cloned() else {
+            break;
+        };
+        match token {
+            cssparser::Token::WhiteSpace(_) | cssparser::Token::Comment(_) => {}
+            cssparser::Token::Semicolon => declaration_start = true,
+            cssparser::Token::Ident(name) if declaration_start => {
+                let public = crate::stylo_cssom_property_name(&name);
+                if public != name.as_ref() {
+                    replacements.push((start..parser.position().byte_index(), public.to_owned()));
+                }
+                declaration_start = false;
+            }
+            _ => declaration_start = false,
+        }
+    }
+    drop(parser);
+    for (range, name) in replacements.into_iter().rev() {
+        text.replace_range(range, &name);
+    }
+    text
 }
 
 pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {
@@ -314,15 +371,39 @@ mod tests {
             let mut block = parse_declaration_block(source);
             let mut oracle = style::moli_declaration_block::parse_declaration_block(source);
             block.publish();
+            let mut expected = oracle.set_property_with_projection(name, value, important);
+            for entry in &mut expected.entries {
+                project_cssom_name(&mut entry.name);
+            }
+            expected
+                .affected_names
+                .iter_mut()
+                .for_each(project_cssom_name);
             assert_eq!(
                 block.set_property_with_projection(name, value, important),
-                oracle.set_property_with_projection(name, value, important),
+                expected,
                 "{source:?} with {name}: {value:?}",
             );
-            assert_eq!(block.css_text(), oracle.css_text(), "{name}: {value:?}");
+            assert_eq!(
+                block.css_text(),
+                project_cssom_declaration_names(oracle.css_text()),
+                "{name}: {value:?}"
+            );
             assert_eq!(block.remove_property(name), oracle.remove_property(name));
-            assert_eq!(block.css_text(), oracle.css_text());
+            assert_eq!(
+                block.css_text(),
+                project_cssom_declaration_names(oracle.css_text())
+            );
         }
+    }
+
+    #[test]
+    fn cssom_mask_axis_names_leave_value_tokens_intact() {
+        let text = "mask-position-x: 10px !important; --tokens: \"mask-position-y: keep; mask-position-x: keep\"; mask-position-y: var(--y); --nested: fn(mask-position-x; mask-position-y);";
+        assert_eq!(
+            project_cssom_declaration_names(text.to_owned()),
+            "-webkit-mask-position-x: 10px !important; --tokens: \"mask-position-y: keep; mask-position-x: keep\"; -webkit-mask-position-y: var(--y); --nested: fn(mask-position-x; mask-position-y);"
+        );
     }
 
     #[test]
