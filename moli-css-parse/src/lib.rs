@@ -111,8 +111,8 @@ pub use typed_declaration::{
     CssMathOperator,
 };
 pub use typed_om::{
-    ParsedTypedStyleValue, TypedImageValue, TypedStyleValueList, computed_typed_style_value_list,
-    parse_typed_style_value, reify_unparsed_style_value,
+    ParsedTypedStyleValue, TypedEasingValue, TypedImageValue, TypedStyleValueList,
+    computed_typed_style_value_list, parse_typed_style_value, reify_unparsed_style_value,
 };
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
