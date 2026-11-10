@@ -161,6 +161,8 @@ pub(crate) fn to_backend_blend_mode(
         PaintBlendMode::Luminosity => Mix::Luminosity,
     };
     let compose = match composite {
+        PaintCompositeMode::Clear => Compose::Clear,
+        PaintCompositeMode::Copy => Compose::Copy,
         PaintCompositeMode::SrcOver => Compose::SrcOver,
         PaintCompositeMode::Clear => Compose::Clear,
         PaintCompositeMode::Copy => Compose::Copy,
