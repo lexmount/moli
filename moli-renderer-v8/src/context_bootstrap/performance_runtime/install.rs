@@ -487,7 +487,7 @@ fn update_legacy_timing<'s>(
     name: &'static str,
     high_res_timestamp: f64,
 ) {
-    let time_origin = performance_clock(scope, performance).origin_epoch_millis();
+    let time_origin = performance_clock(scope, performance).time_origin_millis();
     if let Some(timing) = performance_slot_object(scope, performance, PERFORMANCE_TIMING_SLOT) {
         set_performance_timing_value(
             scope,
@@ -626,7 +626,7 @@ fn performance_timing_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     performance: v8::Local<'s, v8::Object>,
 ) -> PerformanceTimingSnapshot {
-    let time_origin = performance_clock(scope, performance).origin_epoch_millis();
+    let time_origin = performance_clock(scope, performance).time_origin_millis();
     let mut snapshot = PerformanceTimingSnapshot::new(time_origin);
     if let Some((start, end)) =
         super::navigation_timing::previous_document_unload_times(scope, performance)
@@ -834,7 +834,8 @@ pub(in crate::context_bootstrap) fn performance_to_json_callback<'s>(
     }
     // Default toJSON uses IDL attribute values. Object-valued attributes retain
     // their native identity; JSON.stringify invokes their own toJSON later.
-    let time_origin = get_private_value(scope, performance, PERFORMANCE_TIME_ORIGIN_SLOT);
+    let origin = performance_clock(scope, performance).time_origin_millis();
+    let time_origin = Some(v8::Number::new(scope, origin).into());
     let output = new_performance_json_snapshot(scope, time_origin, timing, navigation);
     rv.set(output.into());
 }
