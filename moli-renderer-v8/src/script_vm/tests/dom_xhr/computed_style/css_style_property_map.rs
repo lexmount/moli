@@ -374,7 +374,7 @@ fn step_easings_distinguish_specified_keywords_from_computed_functions() {
     let result = vm.eval(include_str!("css_typed_easings.js")).unwrap();
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]));
-    assert_eq!(result["checks"], 1047);
+    assert_eq!(result["checks"], 1385);
 }
 
 #[test]
