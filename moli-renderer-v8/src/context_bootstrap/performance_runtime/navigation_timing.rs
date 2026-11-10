@@ -14,7 +14,8 @@ pub(super) fn previous_document_unload_times<'s>(
     let loader = host.document_resource_loader_for_dispatch_scope(dispatch)?;
     if let Some(timing) = loader.navigation_timing() {
         let snapshot = timing.snapshot()?;
-        let origin = moli_url::WebOrigin::from_url(&snapshot.head.final_url);
+        let Some(clock) = moli_webapi::performance::clock::current(scope) else { return; };
+    let origin = moli_url::WebOrigin::from_url(&snapshot.head.final_url);
         if snapshot.head.url_list().has_cross_origin_url(&origin) {
             return None;
         }
@@ -36,20 +37,14 @@ pub(super) fn refresh_navigation_unload_timing<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(time_origin) = super::window_state::current_window_performance_time_origin_seed(scope)
-    else {
+    let Some(clock) = moli_webapi::performance::clock::current(scope) else {
         return;
     };
     for (slot, absolute) in [
         (install::NAV_UNLOAD_EVENT_START_SLOT, start),
         (install::NAV_UNLOAD_EVENT_END_SLOT, end),
     ] {
-        set_performance_entry_slot_number(
-            scope,
-            entry,
-            slot,
-            moli_time::coarsened_dom_time_millis((absolute - time_origin).max(0.0)),
-        );
+        set_performance_entry_slot_number(scope, entry, slot, clock.relative_millis(absolute));
     }
 }
 
@@ -89,6 +84,7 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
     else {
         return;
     };
+    let Some(clock) = moli_webapi::performance::clock::current(scope) else { return; };
     let origin = moli_url::WebOrigin::from_url(&snapshot.head.final_url);
     let expose_redirects = !snapshot.head.url_list().has_cross_origin_url(&origin);
     // A navigation exposes the final Document's response. Cross-origin hops
@@ -129,8 +125,8 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
             .unwrap_or_else(|| epoch(snapshot.fetch_started))
     };
     if expose_redirects && snapshot.head.redirected {
-        data.redirect_start_unix_millis = Some(snapshot.time_origin);
-        data.redirect_end_unix_millis = Some(fetch_start);
+        data.redirect_start_monotonic_millis = Some(snapshot.time_origin);
+        data.redirect_end_monotonic_millis = Some(fetch_start);
     }
     if let Some(connection) = &mut data.connection_timing {
         connection.domain_lookup_start = connection.domain_lookup_start.max(fetch_start);
@@ -141,7 +137,7 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
             .secure_connection_start
             .map(|start| start.max(fetch_start));
     }
-    data.request_start_unix_millis = data.request_start_unix_millis.or(Some(fetch_start));
+    data.request_start_monotonic_millis = data.request_start_monotonic_millis.or(Some(fetch_start));
     let response_end = snapshot.native.response_end_at().map(epoch).or_else(|| {
         snapshot
             .materialized_body_size
@@ -149,9 +145,9 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
     });
     if synthetic {
         data.connection_timing = Some(ResourceConnectionTiming::at(fetch_start, false));
-        data.request_start_unix_millis = Some(fetch_start);
-        data.response_start_unix_millis = Some(epoch(snapshot.headers_received));
-        data.final_response_headers_start_unix_millis = data.response_start_unix_millis;
+        data.request_start_monotonic_millis = Some(fetch_start);
+        data.response_start_monotonic_millis = Some(epoch(snapshot.headers_received));
+        data.final_response_headers_start_monotonic_millis = data.response_start_monotonic_millis;
         data.transfer_size = 0.0;
     }
     // A streaming document's terminal fields stay zero until the selected
@@ -183,11 +179,11 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
         (PERFORMANCE_RESOURCE_FETCH_START_SLOT, Some(fetch_start)),
         (
             PERFORMANCE_RESOURCE_REDIRECT_START_SLOT,
-            data.redirect_start_unix_millis,
+            data.redirect_start_monotonic_millis,
         ),
         (
             PERFORMANCE_RESOURCE_REDIRECT_END_SLOT,
-            data.redirect_end_unix_millis,
+            data.redirect_end_monotonic_millis,
         ),
         (
             PERFORMANCE_RESOURCE_DOMAIN_LOOKUP_START_SLOT,
@@ -212,26 +208,24 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
         ),
         (
             PERFORMANCE_RESOURCE_REQUEST_START_SLOT,
-            data.request_start_unix_millis,
+            data.request_start_monotonic_millis,
         ),
         (
             PERFORMANCE_RESOURCE_RESPONSE_START_SLOT,
-            data.response_start_unix_millis,
+            data.response_start_monotonic_millis,
         ),
         (
             PERFORMANCE_RESOURCE_FINAL_RESPONSE_HEADERS_START_SLOT,
-            data.final_response_headers_start_unix_millis,
+            data.final_response_headers_start_monotonic_millis,
         ),
         (
             PERFORMANCE_RESOURCE_FIRST_INTERIM_RESPONSE_START_SLOT,
-            data.first_interim_response_start_unix_millis,
+            data.first_interim_response_start_monotonic_millis,
         ),
         (PERFORMANCE_RESOURCE_RESPONSE_END_SLOT, response_end),
     ] {
         let value = value
-            .map(|value| {
-                moli_time::coarsened_dom_time_millis((value - snapshot.time_origin).max(0.0))
-            })
+            .map(|value| clock.relative_millis(value))
             .unwrap_or(0.0);
         set_performance_entry_slot_number(scope, entry, slot, value);
     }
