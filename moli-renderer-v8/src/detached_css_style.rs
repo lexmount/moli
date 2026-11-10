@@ -1827,6 +1827,26 @@ pub(crate) fn css_declaration_typed_numeric_values<'s>(
     with_rule_style_declarations(scope, rule, |block| block.typed_numeric_values(name).cloned())?
 }
 
+pub(crate) fn css_declaration_typed_easing_values<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    name: &str,
+) -> Option<Vec<moli_css_parse::TypedEasingValue>> {
+    if !matches!(
+        name,
+        "animation-timing-function" | "transition-timing-function"
+    ) {
+        return None;
+    }
+    if crate::native_bridge::element::is_live_style_declaration_object(scope, style) {
+        return crate::native_bridge::element::style_typed_easing_values_from_object(
+            scope, style, name,
+        );
+    }
+    let rule = style_rule_owner(scope, style)?;
+    with_rule_style_declarations(scope, rule, |block| block.typed_easing_values(name))?
+}
+
 pub(crate) fn set_typed_css_declaration_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,

@@ -29,6 +29,52 @@ fn style_rule_declaration_text(stylesheet: &LiveStylesheet, path: &[usize]) -> S
 }
 
 #[test]
+fn style_rule_easing_nodes_survive_native_declaration_replacement() {
+    let registry = LiveStylesheetRegistry::default();
+    let sheet = registry.create(
+        ".target { animation-timing-function: step-start; transition-timing-function: step-end !important; color: red; }",
+        url::Url::parse("https://example.test/styles/easing.css").unwrap(),
+        QuirksMode::NoQuirks,
+        AllowImportRules::Yes,
+        SharedRwLock::new(),
+    );
+    let read_block = || {
+        let shared_lock = &sheet.stylesheet.shared_lock;
+        let block = sheet.native_rule_at_path(&[0]).unwrap().declaration_block(shared_lock).unwrap();
+        moli_css_parse::CssDeclarationBlock::from_shared(block, shared_lock.clone())
+    };
+    let mut declared = read_block();
+    for phase in ["parsed", "mutated"] {
+        for (property, keyword) in [
+            ("animation-timing-function", "step-start"),
+            ("transition-timing-function", "step-end"),
+        ] {
+            assert!(
+                matches!(
+                    declared.typed_easing_values(property).unwrap().as_slice(),
+                    [moli_css_parse::TypedEasingValue::Keyword(value)] if value == keyword
+                ),
+                "{phase}: {property}"
+            );
+        }
+        assert!(declared.property_priority("transition-timing-function"));
+        declared.set_property("color", "blue", false);
+        sheet
+            .set_declarations(&[0], CssRuleType::Style, declared.into_inner())
+            .unwrap();
+        declared = read_block();
+    }
+    declared.set_property("animation-timing-function", "steps(1, start)", false);
+    sheet
+        .set_declarations(&[0], CssRuleType::Style, declared.into_inner())
+        .unwrap();
+    assert!(matches!(
+        read_block().typed_easing_values("animation-timing-function").unwrap().as_slice(),
+        [moli_css_parse::TypedEasingValue::Function(value)] if value == "steps(1, start)"
+    ));
+}
+
+#[test]
 fn eof_open_var_cssom_override_is_shared_and_cleared_by_native_mutation() {
     let registry = LiveStylesheetRegistry::default();
     let shared_lock = SharedRwLock::new();
