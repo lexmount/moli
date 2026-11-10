@@ -78,6 +78,18 @@ fn css_style_property_map_uses_the_backup_reaction_queue() {
 }
 
 #[test]
+fn css_style_property_maps_reify_numeric_column_count_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-column-count.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_column_count.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(325));
+}
+
+#[test]
 fn css_style_property_maps_retain_precise_unit_inputs_until_replacement() {
     let mut vm = new_parsed_test_vm(
         "https://declared-units.test/",
