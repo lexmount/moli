@@ -11,12 +11,14 @@ use style::{
     },
     stylesheets::{CssRuleType, CssRuleTypes, Origin, UrlExtraData},
     typed_om::{KeywordValue, ToTyped, TypedValue, TypedValueList, UnparsedValue},
-    values::specified::{AlignmentBaseline, BaselineSource},
+    values::specified::{AlignmentBaseline, BaselineSource, WillChange},
 };
 use style_traits::ParsingMode;
 
 pub(crate) mod easings;
 mod images;
+#[cfg(test)]
+mod keyword_defaults;
 mod tokens;
 
 pub use easings::TypedEasingValue;
@@ -128,6 +130,10 @@ pub fn parse_typed_style_value(
     } else if let Some(keyword) = css_wide_keyword(&block) {
         // Shorthand expansion stores the same CSS-wide keyword on each longhand.
         keyword.to_typed_value_list()
+    } else if id.longhand_id() == Some(LonghandId::WillChange) {
+        let (declaration, _) =
+            block.get(PropertyDeclarationId::Longhand(LonghandId::WillChange))?;
+        will_change_typed_values(declaration)
     } else if matches!(id.as_shorthand(), Ok(ShorthandId::VerticalAlign)) {
         // CSS Inline expands vertical-align into baseline longhands, but
         // Typed OM explicitly exposes its scalar numeric/keyword forms.
@@ -148,6 +154,18 @@ pub fn parse_typed_style_value(
         css_text: serialized,
         values,
     })
+}
+
+fn will_change_typed_values(declaration: &PropertyDeclaration) -> Option<TypedValueList> {
+    let PropertyDeclaration::WillChange(value) = declaration else {
+        return None;
+    };
+    // The feature list is one opaque value, even when it has only one item.
+    if *value == WillChange::auto() {
+        value.to_typed_value_list()
+    } else {
+        None
+    }
 }
 
 fn specified_two_axis_values(
