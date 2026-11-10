@@ -32,6 +32,35 @@ fn native_values(parsed: Projection) -> Vec<TypedValue> {
 }
 
 #[test]
+fn native_scoped_names_preserve_decoded_identifiers_and_opaque_lists() {
+    use style::typed_om::TypedValue;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for property in ["anchor-scope", "timeline-scope"] {
+        for (source, expected) in [
+            ("none", "none"),
+            ("ALL", "all"),
+            ("--a", "--a"),
+            ("--A", "--A"),
+            ("--é", "--é"),
+            ("--foo\\2e bar", "--foo.bar"),
+            ("--foo\\20 bar", "--foo bar"),
+            ("--foo\\5c bar", "--foo\\bar"),
+        ] {
+            let parsed = parse(property, source).unwrap();
+            assert!(matches!(
+                parsed.values.unwrap().as_slice(),
+                [TypedValue::Keyword(value)] if value.0 == expected
+            ));
+        }
+        for source in ["--a, --b", "--a, --a", "--A, --a", "--foo\\2e bar, --é"] {
+            let parsed = parse(property, source).unwrap();
+            assert!(parsed.values.is_none(), "{property}: {source}");
+        }
+    }
+}
+
+#[test]
 fn native_font_alternates_reify_keywords_without_exposing_function_arguments() {
     use style::typed_om::TypedValue;
 
