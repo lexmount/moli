@@ -227,7 +227,6 @@ pub fn mask_compat_property_name(property: &str) -> bool {
             | "-webkit-mask-size"
             | "-webkit-mask-clip"
             | "-webkit-mask-origin"
-            | "-webkit-mask-composite"
             | "-webkit-mask-repeat"
     )
 }
@@ -247,6 +246,7 @@ pub fn stylo_mask_property_name(property: &str) -> bool {
             | "mask-clip"
             | "mask-origin"
             | "mask-composite"
+            | "-webkit-mask-composite"
             | "mask-position"
             | "mask-position-x"
             | "mask-position-y"
