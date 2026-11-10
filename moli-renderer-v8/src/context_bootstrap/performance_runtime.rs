@@ -259,8 +259,8 @@ impl ResourcePerformanceEntry {
         }
     }
 
-    pub(crate) fn set_response_end_unix_millis(&mut self, end: f64) {
-        self.end_unix_millis = Some(end);
+    pub(crate) fn set_response_end_monotonic_millis(&mut self, end: f64) {
+        self.end_monotonic_millis = Some(end);
     }
 
     pub(crate) fn clear_initiator(&mut self) {

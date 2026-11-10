@@ -215,6 +215,50 @@ mod tests {
     }
 
     #[test]
+    fn shared_clock_coarsening_preserves_event_order_across_different_origins() {
+        // Independently flooring relative durations used to put the later
+        // event 80 microseconds before the earlier event on the shared clock.
+        let worker = HighResolutionClock::new(1000.09, false);
+        let window = HighResolutionClock::new(1200.01, false);
+        let activation_end = 10000.199;
+        let fetch_start = 10000.200;
+        let worker_epoch = worker.time_origin_millis() + worker.relative_millis(activation_end);
+        let window_epoch = window.time_origin_millis() + window.relative_millis(fetch_start);
+        assert_eq!(
+            worker_epoch,
+            HighResolutionClock::new(activation_end, false).time_origin_millis()
+        );
+        assert_eq!(
+            window_epoch,
+            HighResolutionClock::new(fetch_start, false).time_origin_millis()
+        );
+        assert!(worker_epoch <= window_epoch);
+    }
+
+    #[test]
+    fn relative_times_reconstruct_the_same_epoch_bucket_for_every_realm() {
+        let epoch = 1_794_283_799_000.0;
+        for fraction in [0.001, 0.049, 0.099, 0.101, 0.199] {
+            let timestamp = epoch + 1000.0 + fraction;
+            for origin in [epoch + 0.013, epoch + 50.089, epoch + 701.031] {
+                let clock = HighResolutionClock::new(origin, false);
+                assert_eq!(
+                    clock.time_origin_millis() + clock.relative_millis(timestamp),
+                    HighResolutionClock::new(timestamp, false).time_origin_millis()
+                );
+            }
+        }
+        assert_eq!(
+            HighResolutionClock::new(20.09, false).relative_millis(20.01),
+            0.0
+        );
+        assert_eq!(
+            HighResolutionClock::new(20.0, false).relative_millis(19.0),
+            0.0
+        );
+    }
+
+    #[test]
     fn remaining_dom_time_uses_the_same_clock_buckets_as_performance_now() {
         for isolated in [false, true] {
             let clock = HighResolutionClock::new(10.032, isolated);
