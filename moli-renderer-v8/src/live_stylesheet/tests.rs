@@ -27,6 +27,75 @@ fn style_rule_declaration_text(stylesheet: &LiveStylesheet, path: &[usize]) -> S
 }
 
 #[test]
+fn style_rule_easing_nodes_survive_native_declaration_replacement() {
+    let registry = LiveStylesheetRegistry::default();
+    let sheet = registry.create(
+        ".target { animation-timing-function: step-start; transition-timing-function: step-end !important; color: red; }",
+        url::Url::parse("https://example.test/styles/easing.css").unwrap(),
+        QuirksMode::NoQuirks,
+        AllowImportRules::Yes,
+        SharedRwLock::new(),
+    );
+    let read_block = || {
+        let shared_lock = &sheet.stylesheet.shared_lock;
+        let block = sheet
+            .native_rule_at_path(&[0])
+            .unwrap()
+            .declaration_block(shared_lock)
+            .unwrap();
+        moli_css_parse::CssDeclarationBlock::from_shared(block, shared_lock.clone())
+    };
+    let easing = |block: &moli_css_parse::CssDeclarationBlock, property: &str| {
+        let id = style::properties::PropertyId::parse_enabled_for_all_content(property).unwrap();
+        block.with_declarations(|decls| {
+            let mut values = vec![];
+            let _ = decls
+                .cssom_declaration(&id)
+                .unwrap()
+                .visit_specified_items(&mut |item| {
+                    values.push((item.reify(), item.css_text()));
+                    std::ops::ControlFlow::Continue(())
+                });
+            values
+        })
+    };
+    let parsed = |name: &str, value: &str| {
+        style::moli_declaration_block::with_detached_style_context(|context| {
+            moli_css_parse::ParsedCssomProperty::parse(name, value, false, context).unwrap()
+        })
+    };
+    let mut declared = read_block();
+    for phase in ["parsed", "mutated"] {
+        for (property, keyword) in [
+            ("animation-timing-function", "step-start"),
+            ("transition-timing-function", "step-end"),
+        ] {
+            assert!(
+                matches!(
+                    easing(&declared, property).as_slice(),
+                    [(Some(style::typed_om::TypedValue::Keyword(value)), _)] if value.0 == keyword
+                ),
+                "{phase}: {property}"
+            );
+        }
+        assert!(declared.property_priority("transition-timing-function"));
+        declared.set_parsed_property(parsed("color", "blue"));
+        sheet
+            .set_declarations(&[0], CssRuleType::Style, declared.into_inner())
+            .unwrap();
+        declared = read_block();
+    }
+    declared.set_parsed_property(parsed("animation-timing-function", "steps(1, start)"));
+    sheet
+        .set_declarations(&[0], CssRuleType::Style, declared.into_inner())
+        .unwrap();
+    assert!(matches!(
+        easing(&read_block(), "animation-timing-function").as_slice(),
+        [(None, value)] if value == "steps(1, start)"
+    ));
+}
+
+#[test]
 fn eof_open_var_cssom_override_is_shared_and_cleared_by_native_mutation() {
     let registry = LiveStylesheetRegistry::default();
     let shared_lock = SharedRwLock::new();
