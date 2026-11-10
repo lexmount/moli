@@ -32,6 +32,96 @@ fn native_values(parsed: Projection) -> Vec<TypedValue> {
 }
 
 #[test]
+fn native_text_size_adjust_reifies_specified_and_computed_percentages() {
+    use style::moli_declaration_block::parse_declaration_block;
+    use style::properties::{LonghandId, PropertyDeclaration, PropertyDeclarationId};
+    use style::servo_arc::Arc;
+    use style::typed_om::{NumericValue, ToTyped, TypedValue, TypedValueList};
+    use style::values::specified::text::TextSizeAdjust;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    let percent = |values: TypedValueList, expected: f32| {
+        assert!(matches!(values.values.as_slice(),
+            [TypedValue::Numeric(NumericValue::Unit(value))]
+                if value.unit_str() == "percent" && (value.value - expected).abs() < 0.0001));
+    };
+    for (source, expected) in [
+        ("0%", 0.0),
+        ("3.14%", 314.0 / 100.0),
+        ("100%", 100.0),
+        ("calc(-3.14%)", 0.0),
+        ("calc(50% + 50%)", 100.0),
+        ("min(20%, 40%)", 20.0),
+        ("max(20%, 40%)", 40.0),
+        ("clamp(10%, 50%, 40%)", 40.0),
+    ] {
+        let block = parse_declaration_block(&format!("text-size-adjust: {source}"));
+        let css_text = block.css_text();
+        let block = block.into_inner();
+        let (declaration, _) = block
+            .get(PropertyDeclarationId::Longhand(LonghandId::TextSizeAdjust))
+            .unwrap();
+        let PropertyDeclaration::TextSizeAdjust(value) = declaration else {
+            panic!("expected text-size-adjust");
+        };
+        assert!(matches!(
+            declaration.to_typed_value_list().unwrap().values.as_slice(),
+            [TypedValue::Numeric(_)]
+        ));
+        let TextSizeAdjust::Percentage(percentage) = value else {
+            panic!("expected percentage for {source}");
+        };
+        let computed = percentage.compute().unwrap();
+        percent(computed.to_typed_value_list().unwrap(), expected);
+        percent(ToTyped::to_typed_value_list(&&computed).unwrap(), expected);
+        percent(Box::new(computed).to_typed_value_list().unwrap(), expected);
+        percent(Arc::new(computed).to_typed_value_list().unwrap(), expected);
+        assert_eq!(
+            style::moli_declaration_block::CssDeclarationBlock::new(block).css_text(),
+            css_text
+        );
+    }
+    for (source, expected) in [("AUTO", "auto"), ("n\\6fne", "none")] {
+        let parsed = parse("text-size-adjust", source).unwrap();
+        assert!(matches!(parsed.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == expected));
+    }
+    for source in ["-3.14%", "10px", "10", "none auto", "10%, 20%"] {
+        assert!(parse("text-size-adjust", source).is_none());
+    }
+    for source in ["calc(10% * sibling-index())", "calc(10% * sibling-count())"] {
+        let parsed = parse("text-size-adjust", source).unwrap();
+        assert!(parsed.values.is_none(), "{source}");
+        let block = parse_declaration_block(&format!("text-size-adjust: {source}")).into_inner();
+        let (PropertyDeclaration::TextSizeAdjust(value), _) = block
+            .get(PropertyDeclarationId::Longhand(LonghandId::TextSizeAdjust))
+            .unwrap()
+        else {
+            panic!("expected a deferred percentage for {source}");
+        };
+        assert!(value.to_typed_value_list().is_none());
+        let TextSizeAdjust::Percentage(percentage) = value else {
+            panic!("expected percentage for {source}");
+        };
+        assert!(percentage.compute().is_none());
+    }
+    for (value, expected) in [
+        (TextSizeAdjust::Auto, "auto"),
+        (TextSizeAdjust::None, "none"),
+    ] {
+        assert!(
+            matches!(value.to_typed_value_list().unwrap().values.as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == expected)
+        );
+    }
+    assert!(
+        matches!(1.0f32.to_typed_value_list().unwrap().values.as_slice(),
+        [TypedValue::Numeric(NumericValue::Unit(value))]
+            if value.unit_str() == "number" && value.value == 1.0)
+    );
+}
+
+#[test]
 fn native_column_count_numbers_reify_without_changing_range_validation() {
     use style::typed_om::{NumericValue, TypedValue};
 
