@@ -518,6 +518,8 @@ pub enum PaintBlendMode {
 /// Porter-Duff operator for an isolated owned layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PaintCompositeMode {
+    Clear,
+    Copy,
     #[default]
     SrcOver,
     Clear,
