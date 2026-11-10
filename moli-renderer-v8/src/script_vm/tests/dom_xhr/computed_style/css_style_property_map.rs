@@ -37,6 +37,19 @@ fn image_rendering_keywords_survive_typed_om_and_inheritance() {
 }
 
 #[test]
+fn computed_vertical_align_preserves_zero_and_compound_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-vertical-align.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_vertical_align.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
 fn css_style_property_maps_reify_builtin_font_palettes() {
     let mut vm = new_parsed_test_vm(
         "https://css-font-palette.test/",
