@@ -50,6 +50,20 @@ fn css_style_property_maps_share_declarations_and_validate_native_types() {
 }
 
 #[test]
+fn css_style_property_maps_reify_text_size_adjust_percentages() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-text-size-adjust.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_text_size_adjust.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(325));
+}
+
+#[test]
 fn css_style_property_map_uses_the_backup_reaction_queue() {
     let mut vm = new_parsed_test_vm("https://css-typed-reactions.test/", "<!doctype html><body>");
     assert_eq!(
