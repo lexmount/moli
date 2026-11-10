@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use style::{moli_declaration_block::CssDeclarationBlock as NativeBlock, properties::PropertyId};
+use style::{
+    moli_declaration_block::CssDeclarationBlock as NativeBlock,
+    properties::PropertyId,
+};
 
 use crate::CssDeclarationBlock;
 
@@ -76,6 +79,18 @@ impl CssDeclarationBlock {
         self.typed_numeric.get(key)
     }
 
+    /// Read the declaration's easing AST before CSSOM serialization expands
+    /// step keywords, including in mixed lists containing opaque functions.
+    pub fn typed_easing_values(&self, name: &str) -> Option<Vec<crate::TypedEasingValue>> {
+        if !matches!(
+            name,
+            "animation-timing-function" | "transition-timing-function"
+        ) {
+            return None;
+        }
+        self.with_declarations(|block| crate::typed_om::easings::from_block(block, name))
+    }
+
     /// Attach already-validated values without changing the native declaration.
     pub fn retain_typed_numeric_values(
         &mut self,
@@ -108,7 +123,8 @@ impl CssDeclarationBlock {
         if previous.typed_numeric.is_empty() {
             return;
         }
-        let affected = NativeBlock::affected_names_for_property(changed_property).unwrap_or_default();
+        let affected =
+            NativeBlock::affected_names_for_property(changed_property).unwrap_or_default();
         for (&name, value) in &previous.typed_numeric {
             if name != changed_property
                 && !typed_numeric_is_affected(name, &affected)
