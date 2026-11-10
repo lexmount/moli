@@ -371,7 +371,8 @@ fn typed_default_keywords_and_compound_values_retain_their_category() {
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]));
-    assert_eq!(result["checks"], 3788);
+    assert_eq!(result["checks"], 4206);
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(750));
 }
 
 #[test]
