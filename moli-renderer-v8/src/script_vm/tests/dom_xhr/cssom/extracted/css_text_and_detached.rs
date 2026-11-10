@@ -69,6 +69,98 @@ fn authored_all_orders_important_declarations_using_the_parsed_count() {
 }
 
 #[test]
+fn mask_composite_alias_preserves_extended_operators_across_declaration_edits() {
+    let mut vm = new_storage_html_test_vm("https://mask-composite-contract.test/");
+    let result = vm.eval(r#"
+(() => {
+  let checks = 0; const failures = [];
+  const eq = (actual, expected, label) => { checks++; if (actual !== expected) failures.push({label, actual, expected}); };
+  const standard = 'mask-composite', alias = '-webkit-mask-composite';
+  const extended = ['clear', 'copy', 'source-over', 'source-in', 'source-out', 'source-atop', 'destination-over', 'destination-in', 'destination-out', 'destination-atop', 'xor', 'plus-lighter'];
+  const make = source => {
+    const doc = source === 'detached' ? document.implementation.createHTMLDocument('') : document;
+    const element = doc.createElement('div');
+    const sheet = new CSSStyleSheet(); sheet.replaceSync('div {}');
+    const style = source === 'rule' ? sheet.cssRules[0].style : element.style;
+    return {style, seed(property, value, priority) {
+      const text = property + ':' + value + (priority ? ' !important' : '') + ';';
+      if (source === 'attribute') element.setAttribute('style', text);
+      else if (source === 'cssText' || source === 'rule') style.cssText = text;
+      else style.setProperty(alias, value, priority);
+    }};
+  };
+  for (const source of ['method', 'cssText', 'attribute', 'detached', 'rule']) {
+    for (const priority of ['', 'important']) {
+      for (const value of extended) {
+        const base = make(source); base.seed(alias, value, priority);
+        const style = base.style, label = [source, priority, alias, value].join(':');
+        eq(style.getPropertyValue(standard), value, label + ': standard value');
+        eq(style.getPropertyValue(alias), value, label + ': alias value');
+        eq(style.getPropertyPriority(standard), priority, label + ': standard priority');
+        eq(style.getPropertyPriority(alias), priority, label + ': alias priority');
+        eq(style.item(0), standard, label + ': canonical name');
+        eq(style.length, 1, label + ': single declaration');
+        eq(style.cssText, standard + ': ' + value + (priority ? ' !important' : '') + ';', label + ': canonical cssText');
+        const before = style.cssText;
+        style.setProperty(alias, 'lighter', priority);
+        eq(style.cssText, before, label + ': invalid write atomic');
+        style.setProperty(standard, 'source-over');
+        eq(style.cssText, before, label + ': standard grammar rejects extended operator');
+        style.setProperty(standard, 'exclude');
+        eq(style.getPropertyValue(alias), 'exclude', label + ': standard replaces alias');
+        eq(style.getPropertyPriority(alias), '', label + ': priority replaced');
+        eq(style.removeProperty(alias), 'exclude', label + ': alias removes standard');
+        eq(style.length, 0, label + ': shared removal');
+      }
+    }
+    for (const value of ['initial', 'inherit', 'unset', 'revert', 'revert-layer', 'var(--operation)', 'env(test, xor)', 'source-over, xor']) {
+      const base = make(source); base.seed(alias, value, 'important');
+      const style = base.style, label = source + ': deferred/wide/list:' + value;
+      eq(style.getPropertyValue(standard), value, label + ': shared value');
+      eq(style.getPropertyValue(alias), value, label + ': alias value');
+      eq(style.item(0), standard, label + ': shared name');
+      style.setProperty('--tokens', '"mask-composite: untouched;"');
+      style.setProperty('border', 'var(--edge)');
+      eq(style.getPropertyValue(alias), value, label + ': unrelated mutations preserve node');
+      eq(style.getPropertyPriority(alias), 'important', label + ': retained priority');
+      eq(style.getPropertyValue('--tokens'), '"mask-composite: untouched;"', label + ': custom tokens');
+    }
+    const base = make(source); base.seed(alias, 'source-over', '');
+    const copy = make(source).style; copy.cssText = base.style.cssText;
+    eq(copy.getPropertyValue(standard), '', source + ': standard serialized grammar remains strict');
+  }
+  for (const keyframes of [false, true]) {
+    const sheet = new CSSStyleSheet();
+    const body = alias + ': var(--operation, destination-out); --tokens: "mask-composite: untouched;";';
+    sheet.replaceSync(keyframes ? '@keyframes spin { from {' + body + '}}' : 'div {' + body + '}');
+    const rule = keyframes ? sheet.cssRules[0].cssRules[0] : sheet.cssRules[0];
+    eq(rule.cssText.includes('mask-composite: var(--operation, destination-out)'), true, 'unmaterialized rule cssText:' + keyframes);
+    eq(rule.style.getPropertyValue(standard), 'var(--operation, destination-out)', 'rule shared variable:' + keyframes);
+    eq(rule.style.getPropertyValue('--tokens'), '"mask-composite: untouched;"', 'rule tokens:' + keyframes);
+    rule.style.setProperty('color', 'blue');
+    eq(rule.style.getPropertyValue(alias), 'var(--operation, destination-out)', 'rule retains native node:' + keyframes);
+  }
+  for (const source of ['attribute', 'cssText', 'rule']) {
+    const element = document.createElement('div');
+    const sheet = new CSSStyleSheet(); sheet.replaceSync('div {}');
+    const style = source === 'rule' ? sheet.cssRules[0].style : element.style;
+    const text = alias + ': source-out !important; border: var(--edge); --tokens: "mask-composite: untouched;";';
+    if (source === 'attribute') element.setAttribute('style', text); else style.cssText = text;
+    eq(style.getPropertyValue(standard), 'source-out', source + ': raw mixed standard value');
+    eq(style.getPropertyValue(alias), 'source-out', source + ': raw mixed alias value');
+    eq(style.getPropertyPriority(alias), 'important', source + ': raw mixed priority');
+    style.setProperty('--changed', 'yes');
+    eq(style.getPropertyValue(alias), 'source-out', source + ': raw mixed mutation');
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#).expect("mask composite contract should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 1825, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
 fn cssom_url_equality_keeps_unresolved_urls_and_local_references_distinct() {
     let mut vm = new_storage_html_test_vm("https://cssom-url-identity.test/page");
     let result = vm
