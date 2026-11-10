@@ -8,7 +8,7 @@ use super::declaration::{
 use super::public_layout::live_style_read_context;
 use super::{style_object_forces_empty_computed, style_object_property_count_with_context};
 use crate::{
-    css_style::{CssStyleDeclarationCssTextArgs, serialize_css_style_entries},
+    css_style::{CssStyleDeclarationCssTextArgs, CssomStyleAttribute, serialize_css_style_entries},
     webidl,
 };
 
@@ -71,11 +71,10 @@ fn set_style_css_text<'s>(
         ))
     } else {
         let runtime = unsafe { &*runtime_ptr };
-        if let Some(attribute) = runtime
-            .dom_host()
-            .dom()
-            .find_attribute_ns(handle, None, "style")
-            && attribute.cssom_style().is_some()
+        if let Some(attribute) = runtime.dom_host().dom().find_attribute_ns(handle, None, "style")
+            && attribute
+                .cssom_style()
+                .is_some_and(CssomStyleAttribute::is_cssom_authored)
         {
             std::borrow::Cow::Borrowed(attribute.value())
         } else if let Some(state) = runtime.element_inline_style_declaration_state(handle) {
