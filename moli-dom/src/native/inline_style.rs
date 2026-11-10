@@ -228,7 +228,6 @@ pub fn mask_compat_property_name(property: &str) -> bool {
             | "-webkit-mask-size"
             | "-webkit-mask-clip"
             | "-webkit-mask-origin"
-            | "-webkit-mask-composite"
             | "-webkit-mask-position"
             | "-webkit-mask-repeat"
     )

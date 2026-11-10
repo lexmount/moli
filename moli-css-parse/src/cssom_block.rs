@@ -134,6 +134,21 @@ impl CssDeclarationBlock {
         self.with_declarations(|block| block.first_declaration_to_remove(&property).is_some())
     }
 
+    /// Copy declarations in the requested order, preserving native values.
+    /// A missing property or a shorthand makes the entire selection fail.
+    pub fn select_properties<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        self.with_declarations(|source| {
+            let mut selected = PropertyDeclarationBlock::new();
+            for name in names {
+                let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
+                let id = property.as_shorthand().err()?;
+                let (declaration, importance) = source.get(id)?;
+                selected.push(declaration.clone(), importance);
+            }
+            Some(Self::new(selected))
+        })
+    }
+
     pub fn set_parsed_property(&mut self, mut parsed: ParsedCssomProperty) -> CssSetResult {
         if parsed.is_removal() {
             return if self.remove_property_by_id(parsed.property()).changed {
