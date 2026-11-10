@@ -1206,8 +1206,11 @@ fn populate_inline_style_attribute_for_resolution(
     let text = cssom
         .and_then(crate::css_style::CssomStyleAttribute::resolution_text)
         .unwrap_or_else(|| source.as_str());
-    let declarations =
+    let mut declarations =
         parse_style_attribute(text, &url_data, None, quirks_mode, CssRuleType::Style);
+    if let Some(pending) = cssom.and_then(|source| source.read().block.pending_substitutions()) {
+        pending.restore_pending_substitutions(&mut declarations, &url_data);
+    }
     engine.dom_adapter.set_inline_style_attribute(
         node,
         InlineStyleSnapshot {
