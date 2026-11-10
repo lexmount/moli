@@ -21,6 +21,8 @@ mod stylesheet_imports;
 mod stylo_prefs;
 mod stylo_stylesheet;
 mod transform;
+#[cfg(test)]
+mod typed_om_tests;
 mod util;
 
 pub use color::{
