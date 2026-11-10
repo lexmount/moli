@@ -1,4 +1,4 @@
-use super::cssom_mutation::{parse_inline_css_text_with_base, parse_inline_declaration_entries};
+use super::cssom_mutation::parse_inline_declaration_entries;
 use super::declaration_parser::parse_style_property_entries_with_base;
 use super::pdb_compat::{
     css_value_uses_unresolved_cssom_storage, cssom_empty_specified_placeholder_property,
@@ -15,6 +15,7 @@ use super::property_access::{
     text_decoration_property_query_uses_pdb_supplemental_side_entries,
 };
 use super::*;
+use crate::css_style::scan_inline_css_text;
 
 pub(super) fn inline_style_declaration_state_from_entries(
     entries: &[StyleEntry],
@@ -95,8 +96,71 @@ pub(super) fn inline_style_declaration_state_from_css_text(
     css_text: &str,
     base_url: Option<&url::Url>,
 ) -> CssInlineStyleDeclarationState {
-    let entries = parse_inline_css_text_with_base(css_text, base_url);
-    inline_style_declaration_state_from_entries(&entries)
+    let (declarations, source_preserved) = scan_inline_css_text(css_text);
+    if let Some(state) =
+        inline_css_text_pdb_storage_state(css_text, &declarations, source_preserved)
+    {
+        return state;
+    }
+    let entries = parse_inline_declaration_entries(&declarations, base_url);
+    preserve_mask_composite_grammar(
+        inline_style_declaration_state_from_entries(&entries),
+        css_text,
+    )
+}
+
+// A canonical CSSOM name cannot reconstruct the prefixed value grammar. Keep
+// this declaration as a native node when compatibility entries share its block.
+fn preserve_mask_composite_grammar(
+    mut state: CssInlineStyleDeclarationState,
+    css_text: &str,
+) -> CssInlineStyleDeclarationState {
+    let source = moli_css_parse::parse_declaration_block(css_text);
+    let Some(selected) = source.select_properties(["mask-composite"]) else {
+        return state;
+    };
+    if selected.style_resolution_text() == selected.css_text() {
+        return state;
+    }
+    let selected = selected.into_inner();
+    let mut block = std::mem::take(&mut state.block).into_inner();
+    for (declaration, importance) in selected.declaration_importance_iter() {
+        block.push(declaration.clone(), importance);
+    }
+    state.block = moli_css_parse::CssDeclarationBlock::new(block);
+    if let Some(compatibility) = &mut state.compatibility {
+        for entry in &mut compatibility.entries {
+            if entry.name == "-webkit-mask-composite" {
+                entry.name = "mask-composite".to_owned();
+            }
+        }
+        compatibility.side_entries.retain(|entry| {
+            !matches!(
+                entry.name.as_str(),
+                "mask-composite" | "-webkit-mask-composite"
+            )
+        });
+    }
+    state
+}
+
+pub(in crate::native_bridge::element::styles) fn inline_style_declaration_state_for_handle(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    base_url: Option<&url::Url>,
+) -> CssInlineStyleDeclarationState {
+    if runtime.element_inline_style_csp_state(handle)
+        == crate::style_engine::InlineStyleCspState::BlockedAttribute
+    {
+        return CssInlineStyleDeclarationState::default();
+    }
+    runtime
+        .element_inline_style_declaration_state(handle)
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| {
+            inline_style_declaration_state_from_css_text(&style_string(runtime, handle), base_url)
+        })
 }
 
 pub(super) fn inline_css_text_pdb_storage_state(
@@ -111,7 +175,7 @@ pub(super) fn inline_css_text_pdb_storage_state(
         let entries = inline_css_text_all_adapter_entries(declarations)?;
         let mut state = inline_style_declaration_state_from_entries(&entries);
         state.refresh_pdb_entries();
-        return Some(state);
+        return Some(preserve_mask_composite_grammar(state, css_text));
     }
     let mut block = style::properties::PropertyDeclarationBlock::new();
     // Escapes and compatibility normalization can change the token stream.
@@ -152,7 +216,10 @@ pub(super) fn inline_css_text_pdb_storage_state(
     }
     if project_entries {
         let entries = parse_inline_declaration_entries(declarations, None);
-        return Some(inline_style_declaration_state_from_entries(&entries));
+        return Some(preserve_mask_composite_grammar(
+            inline_style_declaration_state_from_entries(&entries),
+            css_text,
+        ));
     }
     let block = if use_original_text {
         moli_css_parse::parse_declaration_block(css_text)
@@ -393,7 +460,7 @@ pub(super) fn inline_state_pdb_property_query_candidate(
             } else {
                 InlineStatePdbQueryCandidate::Side
             }
-        } else if entry.value.is_empty() && inline_state_block_contains_entry(state, entry)
+        } else if inline_state_block_contains_entry(state, entry)
             || inline_style_entry_is_pdb_storage_candidate(entry)
         {
             InlineStatePdbQueryCandidate::Pdb

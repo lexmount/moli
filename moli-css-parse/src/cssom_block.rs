@@ -126,6 +126,27 @@ impl CssDeclarationBlock {
         })
     }
 
+    /// Preserve the native grammar when CSSOM text is reused as style input.
+    pub fn project_style_resolution_names(&self, text: String) -> String {
+        let legacy = self.with_declarations(|block| {
+            let (declaration, importance) = block.get(PropertyDeclarationId::Longhand(
+                style::properties::LonghandId::MaskComposite,
+            ))?;
+            let mut selected = PropertyDeclarationBlock::new();
+            selected.push(declaration.clone(), importance);
+            Some(NativeBlock::new(selected))
+        });
+        if let Some(block) = legacy {
+            block.project_style_resolution_names(text)
+        } else {
+            text
+        }
+    }
+
+    pub fn style_resolution_text(&self) -> String {
+        self.project_style_resolution_names(self.css_text())
+    }
+
     pub fn entries(&self) -> Vec<CssDeclarationEntry> {
         self.with_declarations(|block| {
             block

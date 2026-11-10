@@ -218,9 +218,20 @@ impl CssInlineStyleDeclarationState {
 
     pub fn css_text_and_style_resolution_override(&self) -> (String, Option<String>) {
         let css_text = self.css_text();
-        let Some(compatibility) = &self.compatibility else {
-            return (css_text, None);
-        };
+        let override_text = self
+            .compatibility_resolution_text()
+            .or_else(|| {
+                self.block
+                    .property_is_declared("mask-composite")
+                    .then(|| css_text.clone())
+            })
+            .map(|text| self.block.project_style_resolution_names(text))
+            .filter(|text| text != &css_text);
+        (css_text, override_text)
+    }
+
+    fn compatibility_resolution_text(&self) -> Option<String> {
+        let compatibility = self.compatibility.as_ref()?;
         let has_projection =
             css_style_entries_have_renderer_projection(&compatibility.entries, &self.block);
         if (!has_projection && compatibility.side_entries.is_empty())
@@ -229,9 +240,9 @@ impl CssInlineStyleDeclarationState {
                 .iter()
                 .any(|entry| entry.name == "all")
         {
-            return (css_text, None);
+            return None;
         }
-        let resolution_text = if has_projection {
+        Some(if has_projection {
             let mut entries = compatibility.entries.clone();
             for entry in &mut entries {
                 if entry.value.is_empty()
@@ -267,9 +278,7 @@ impl CssInlineStyleDeclarationState {
                     )
                 })
                 .unwrap_or_else(|| serialize_css_style_entries(&entries))
-        };
-        let override_text = (resolution_text != css_text).then_some(resolution_text);
-        (css_text, override_text)
+        })
     }
 
     pub fn refresh_pdb_entries(&mut self) {
@@ -330,7 +339,6 @@ pub fn mask_compat_property_name(property: &str) -> bool {
             | "-webkit-mask-size"
             | "-webkit-mask-clip"
             | "-webkit-mask-origin"
-            | "-webkit-mask-composite"
             | "-webkit-mask-repeat"
     )
 }
@@ -350,6 +358,7 @@ pub fn stylo_mask_property_name(property: &str) -> bool {
             | "mask-clip"
             | "mask-origin"
             | "mask-composite"
+            | "-webkit-mask-composite"
             | "mask-position"
             | "mask-position-x"
             | "mask-position-y"
@@ -381,7 +390,6 @@ pub fn mask_compat_value_is_supported(property: &str, value: &str) -> bool {
         "-webkit-mask-box-image-repeat" => value == "stretch",
         "-webkit-mask-box-image-width" | "-webkit-mask-size" => value == "auto",
         "-webkit-mask-clip" | "-webkit-mask-origin" => value == "border-box",
-        "-webkit-mask-composite" => value == "source-over",
         "-webkit-mask-repeat" => value == "repeat",
         _ => false,
     }
