@@ -43,6 +43,8 @@ JSON.stringify((() => {
     ['\\73 tep-end', [['keyword', 'step-end']]],
     ['steps(1, start)', [['function', 'steps(1, start)']]],
     ['steps(1, end)', [['function', 'steps(1)']]],
+    ['step-start, ease', [['keyword', 'step-start'], ['keyword', 'ease']]],
+    ['step-start, steps(4, end), step-end', [['function', null]]]
   ];
   for (const property of ['animation-timing-function', 'transition-timing-function']) {
     const initialOwner = document.createElement('style');
@@ -95,6 +97,9 @@ JSON.stringify((() => {
       const label = property + ': ' + kind;
       try {
         map.set(property, new CSSKeywordValue('step-start'));
+        map.append(property, CSSStyleValue.parse(property, 'steps(4, end)'));
+        map.append(property, new CSSKeywordValue('step-end'));
+        same(snapshot(map.getAll(property)), [['function', style.getPropertyValue(property)]], label + ': append');
         const before = style.cssText;
         throws(() => map.set(property, new CSSKeywordValue('step-middle')), label + ': invalid keyword');
         check(style.cssText === before, label + ': invalid write atomicity');
