@@ -200,6 +200,29 @@ impl CssDeclarationBlock {
         Some(selected)
     }
 
+    /// Retain only native nodes whose pending substitutions cannot survive a
+    /// CSSOM text round trip after another longhand replaces part of a shorthand.
+    pub fn pending_substitutions(&self) -> Option<Self> {
+        self.with_declarations(|source| {
+            let mut pending = PropertyDeclarationBlock::new();
+            for (declaration, importance) in source.declaration_importance_iter() {
+                if matches!(declaration, PropertyDeclaration::WithVariables(..)) {
+                    pending.push(declaration.clone(), importance);
+                }
+            }
+            (!pending.is_empty()).then(|| Self::new(pending))
+        })
+    }
+
+    pub fn restore_pending_substitutions(
+        &self,
+        block: &mut PropertyDeclarationBlock,
+        url_data: &style::stylesheets::UrlExtraData,
+    ) {
+        let pending = NativeBlock::new(self.with_declarations(Clone::clone));
+        pending.restore_pending_substitutions(block, url_data);
+    }
+
     pub fn property_has_unparsed_value(&self, name: &str) -> bool {
         let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
             return false;
