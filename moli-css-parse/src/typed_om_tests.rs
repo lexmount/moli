@@ -32,6 +32,40 @@ fn native_values(parsed: Projection) -> Vec<TypedValue> {
 }
 
 #[test]
+fn native_font_alternates_reify_keywords_without_exposing_function_arguments() {
+    use style::typed_om::TypedValue;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for (source, expected) in [
+        ("normal", "normal"),
+        ("historical-forms", "historical-forms"),
+        ("HISTORICAL-FORMS", "historical-forms"),
+        ("h\\69storical-forms", "historical-forms"),
+    ] {
+        let parsed = parse("font-variant-alternates", source).unwrap();
+        assert_eq!(parsed.css_text, expected);
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == expected
+        ));
+    }
+    for source in [
+        "stylistic(foo)",
+        "styleset(foo, bar)",
+        "character-variant(foo, bar)",
+        "swash(foo)",
+        "ornaments(foo)",
+        "annotation(foo)",
+        "historical-forms swash(foo)",
+        "swash(foo) historical-forms",
+        "swash(foo) annotation(bar)",
+    ] {
+        let parsed = parse("font-variant-alternates", source).unwrap();
+        assert!(parsed.values.is_none(), "{source}");
+    }
+}
+
+#[test]
 fn native_default_keywords_reify_while_compound_values_remain_opaque() {
     use style::typed_om::TypedValue;
 

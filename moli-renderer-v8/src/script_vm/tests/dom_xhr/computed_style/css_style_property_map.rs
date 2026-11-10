@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn css_style_property_maps_reify_font_alternates_and_preserve_functional_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-font-alternates.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_font_alternates.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(150));
+}
+
+#[test]
 fn css_style_property_maps_reify_native_default_keywords_and_preserve_opaque_values() {
     let mut vm = new_parsed_test_vm(
         "https://css-default-keywords.test/",
