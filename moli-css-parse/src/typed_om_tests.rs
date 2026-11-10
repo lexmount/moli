@@ -32,6 +32,39 @@ fn native_values(parsed: Projection) -> Vec<TypedValue> {
 }
 
 #[test]
+fn native_font_palette_builtin_keywords_leave_named_palettes_opaque() {
+    use style::typed_om::TypedValue;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for (source, expected) in [
+        ("normal", "normal"),
+        ("NORMAL", "normal"),
+        ("light", "light"),
+        ("LIGHT", "light"),
+        ("dark", "dark"),
+        ("d\\61rk", "dark"),
+    ] {
+        let parsed = parse("font-palette", source).unwrap();
+        assert_eq!(parsed.css_text, expected);
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == expected
+        ));
+    }
+    for source in [
+        "--foo",
+        "--Fóo",
+        "--normal",
+        "--foo\\2e bar",
+        "--foo\\20 bar",
+    ] {
+        let parsed = parse("font-palette", source).unwrap();
+        assert!(parsed.values.is_none(), "{source}");
+    }
+    assert!(parse("font-palette", "Augusta").is_none());
+}
+
+#[test]
 fn native_font_style_keywords_preserve_angular_and_calculated_values() {
     use style::typed_om::{ToTyped, TypedValue};
     use style::values::computed::font::FontStyle as ComputedFontStyle;
