@@ -899,7 +899,7 @@ impl PageScriptHost {
                     creation_kind,
                     Some(loader_id),
                 )
-                .with_document_network(document_network);
+                .with_navigation_resources(document_network, reserved_client);
             let Some(install) = self.install_child_browsing_context_current_document_from_snapshot(
                 scope,
                 handle,
@@ -929,9 +929,6 @@ impl PageScriptHost {
                     .map(|(timing, network)| timing.complete(current_owner, network));
                 entry.bind_completed_frame_owner_resource_timing(frame_owner_resource_timing);
             }
-            if let Some(client) = reserved_client {
-                self.adopt_service_worker_child_navigation_client(handle, client);
-            }
         } else {
             if replaces_existing_document {
                 self.disconnect_shared_worker_clients_for_child_context(handle);
@@ -939,8 +936,8 @@ impl PageScriptHost {
             self.clear_child_window_event_listeners(handle);
             self.replace_child_custom_elements_registry_for_document_commit(scope, handle);
             self.clear_child_browsing_context_current_document(handle);
+            self.register_or_update_service_worker_child_client(handle);
         }
-        self.register_or_update_service_worker_child_client(handle);
         self.complete_pending_service_worker_child_client_navigation(handle);
         self.sync_existing_child_browsing_context_window_state(scope, handle);
         if let Some(current_owner) = owner_transition

@@ -28,7 +28,6 @@ pub(in crate::native_bridge::context_host) struct ChildDocumentWindowCommitPrefl
     current_access_origin: Option<WindowAccessOrigin>,
 }
 
-#[derive(Clone, Debug)]
 pub(in crate::native_bridge::context_host) struct ChildDocumentWindowCommit {
     expected_current_owner: Option<crate::frame_owner_model::FrameDocumentTaskOwner>,
     expected_current_document_handle: Option<DomHandle>,
@@ -37,14 +36,17 @@ pub(in crate::native_bridge::context_host) struct ChildDocumentWindowCommit {
     creation_kind: DocumentCreationKind,
     local_window_transition: FrameDocumentLocalWindowTransition,
     document_network: Option<crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot>,
+    reserved_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
 }
 
 impl ChildDocumentWindowCommit {
-    pub(super) fn with_document_network(
+    pub(super) fn with_navigation_resources(
         mut self,
         network: Option<crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot>,
+        reserved_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
     ) -> Self {
         self.document_network = network;
+        self.reserved_client = reserved_client;
         self
     }
 }
@@ -129,6 +131,7 @@ impl PageScriptHost {
             creation_kind,
             local_window_transition,
             document_network: None,
+            reserved_client: None,
         }
     }
 
@@ -239,6 +242,7 @@ impl PageScriptHost {
             .child_browsing_context_referrer_policy_for_document_handle(document_handle)
             .map(str::to_owned);
         let document_network = window_commit.document_network.take();
+        let reserved_client = window_commit.reserved_client.take();
         let owner_transition = self.commit_child_document_owner(
             scope,
             handle,
@@ -269,6 +273,11 @@ impl PageScriptHost {
             owner_local_window_id,
             owner_document_id,
         );
+        // Parser-discovered subresources use the committed Document's client.
+        if let Some(client) = reserved_client {
+            self.adopt_service_worker_child_navigation_client(handle, client);
+        }
+        self.register_or_update_service_worker_child_client(handle);
         // Parsing can attach descendant Frames. Their client identities must
         // belong to this committed Document, rather than the one it replaces.
         self.publish_child_frame_navigation_commit(handle, document_network);
@@ -312,7 +321,7 @@ impl PageScriptHost {
             origin,
             creation_kind,
             local_window_transition,
-            document_network: _,
+            ..
         } = window_commit;
         let resource_context_origin = origin.clone();
         let current_document_handle = self

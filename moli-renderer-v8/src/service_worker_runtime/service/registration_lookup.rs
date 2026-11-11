@@ -506,16 +506,8 @@ impl ServiceWorkerRuntimeService {
     ) -> Option<ServiceWorkerControlState> {
         let state = self.inner.state.lock();
         let client = state.live_clients.get(&client_id)?;
-        state
-            .registrations
-            .values()
-            .filter(|registration| registration.active_version_id.is_some())
-            .filter(|registration| registration.controlled_client_ids.contains(&client_id))
-            .filter(|registration| service_worker_registration_matches_client(registration, client))
-            .max_by_key(|registration| registration.scope_url.as_str().len())
-            .and_then(|registration| {
-                service_worker_control_state_from_registration_active_version(&state, registration)
-            })
+        let registration = controller_registration_for_client_locked(&state, client)?;
+        service_worker_control_state_from_registration_active_version(&state, registration)
     }
 
     pub(crate) fn matching_controller_for_client_fetch(
@@ -523,21 +515,7 @@ impl ServiceWorkerRuntimeService {
         client_id: ServiceWorkerClientId,
         _request_url: &Url,
     ) -> Option<ServiceWorkerControlState> {
-        let state = self.inner.state.lock();
-        let client = state.live_clients.get(&client_id)?;
-        let registration_id = state
-            .registrations
-            .values()
-            .filter(|registration| registration.active_version_id.is_some())
-            .filter(|registration| registration.controlled_client_ids.contains(&client_id))
-            .filter(|registration| service_worker_registration_matches_client(registration, client))
-            .max_by_key(|registration| registration.scope_url.as_str().len())
-            .map(|registration| registration.id)?;
-        let registration = state.registrations.get(&registration_id)?;
-        registration.active_version_id?;
-        let control_state =
-            service_worker_control_state_from_registration_active_version(&state, registration)?;
-        Some(control_state)
+        self.matching_controller_for_client(client_id)
     }
 
     #[cfg(test)]
@@ -625,6 +603,19 @@ fn registration_snapshots_for_storage_key_locked(
         .into_iter()
         .map(|registration| service_worker_registration_snapshot(state, registration))
         .collect()
+}
+
+pub(super) fn controller_registration_for_client_locked<'a>(
+    state: &'a ServiceWorkerRuntimeState,
+    client: &ServiceWorkerClient,
+) -> Option<&'a ServiceWorkerRegistration> {
+    state
+        .registrations
+        .values()
+        .filter(|registration| registration.active_version_id.is_some())
+        .filter(|registration| registration.controlled_client_ids.contains(&client.id))
+        .filter(|registration| service_worker_registration_matches_client(registration, client))
+        .max_by_key(|registration| registration.scope_url.as_str().len())
 }
 
 pub(super) fn service_worker_control_state_from_registration_active_version(
