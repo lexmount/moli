@@ -148,7 +148,19 @@ impl ScriptVm {
         let Some(event) = self.prepare_main_document_event(target, target, event_type) else {
             return Ok(());
         };
-        self.dispatch_native_event_body(event)
+        let document_owner = self.current_main_document_task_owner();
+        self.dispatch_native_event_body(event)?;
+        if event_type == "DOMContentLoaded"
+            && let Some(owner) = document_owner
+        {
+            self._context_host
+                .borrow_mut()
+                .enable_service_worker_client_message_queue_for_document(
+                    crate::native_bridge::OwnerDispatchScope::Top,
+                    crate::native_bridge::WindowDocumentOwner::Frame(owner),
+                );
+        }
+        Ok(())
     }
 
     /// Publish the event-end timing that is intentionally observable only

@@ -793,6 +793,10 @@ impl PageScriptHost {
             action.owner(),
             DocumentLifecycleTiming::DomContentLoadedEnd,
         );
+        self.enable_service_worker_client_message_queue_for_document(
+            super::super::OwnerDispatchScope::Child(child_handle),
+            crate::native_bridge::WindowDocumentOwner::Frame(action.owner()),
+        );
         if event_dispatched {
             FrameDocumentLifecycleTaskEffect::EventDispatched
         } else {
