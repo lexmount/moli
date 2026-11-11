@@ -2519,6 +2519,8 @@ mod rtc_data_channel_send;
 mod rtc_stats;
 mod rtp_transceivers;
 
+mod opaque_permissions_policy;
+
 #[test]
 fn module_error_prefix_preserves_failure_metadata() {
     let key = ModuleMapKey::java_script(Url::parse("https://modules.test/failure.js").unwrap());
