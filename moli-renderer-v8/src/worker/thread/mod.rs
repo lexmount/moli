@@ -20,7 +20,8 @@ use crate::broadcast_channel_runtime::{
     BroadcastChannelStorageKey, SharedBroadcastChannelRegistry,
 };
 use crate::content_security_policy::{
-    ContentSecurityPolicyDisposition, ContentSecurityPolicyReportingEndpoints,
+    ContentSecurityPolicyDisposition, ContentSecurityPolicyRedirectStatus,
+    ContentSecurityPolicyReportingEndpoints,
 };
 use crate::context_bootstrap::flush_one_pending_file_reading_task;
 use crate::exception_reporting::build_event_handler_exception_report;
@@ -144,6 +145,15 @@ pub(crate) enum WorkerScriptSource {
     Binary(Vec<u8>),
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct AudioWorkletFetchContext {
+    pub(crate) module_url: url::Url,
+    pub(crate) document_url: url::Url,
+    pub(crate) referrer_url: url::Url,
+    pub(crate) origin: moli_url::WebOrigin,
+    pub(crate) service_worker_client_id: ServiceWorkerClientId,
+}
+
 impl WorkerScriptSource {
     pub(crate) fn text(source: String) -> Self {
         Self::Text(source)
@@ -221,6 +231,7 @@ pub(crate) struct WorkerSpawnOptions {
     pub(crate) service_worker_updated_script_resources: crate::worker::WorkerScriptUpdateResources,
     pub(crate) service_worker_can_import_new_scripts: bool,
     pub(crate) reserved_service_worker_client_id: Option<ServiceWorkerClientId>,
+    pub(crate) audio_worklet_fetch_context: Option<AudioWorkletFetchContext>,
     pub(crate) indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
     pub(crate) storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
     pub(crate) bootstrap_completion_tx: Option<mpsc::UnboundedSender<WorkerBootstrapCompletion>>,
@@ -406,6 +417,7 @@ impl WorkerSpawnOptions {
             service_worker_updated_script_resources: Default::default(),
             service_worker_can_import_new_scripts: true,
             reserved_service_worker_client_id: None,
+            audio_worklet_fetch_context: None,
             indexed_db_manager: None,
             storage_bucket_store: None,
             bootstrap_completion_tx: None,
@@ -618,6 +630,14 @@ impl WorkerSpawnOptions {
         self
     }
 
+    pub(crate) fn with_audio_worklet_fetch_context(
+        mut self,
+        context: AudioWorkletFetchContext,
+    ) -> Self {
+        self.audio_worklet_fetch_context = Some(context);
+        self
+    }
+
     pub(crate) fn with_indexed_db_manager(
         mut self,
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
@@ -694,40 +714,28 @@ fn worker_has_pending_async(state: &Rc<RefCell<WorkerGlobalState>>) -> bool {
 
 fn start_worker_module_graph_fetch(
     request: WorkerModuleGraphFetchRequest,
-    loader: WorkerResourceLoader,
-    worker_destination: moli_fetch::BrowserRequestMetadata,
-    worker_origin: moli_url::WebOrigin,
-    outside_origin: Option<moli_url::WebOrigin>,
-    network_partition_key: Option<String>,
-    module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
-    worker_global_policy: crate::content_security_policy::InheritedContentSecurityPolicy,
+    state: &WorkerGlobalState,
     completion_tx: mpsc::UnboundedSender<WorkerModuleGraphFetchEvent>,
     installed: Option<(
         ServiceWorkerRuntimeService,
         crate::runtime::ServiceWorkerVersionId,
     )>,
+    module_request_origin: moli_url::WebOrigin,
 ) {
-    // Bootstrap module graphs use outside settings, including data: workers.
-    // Later dynamic imports belong to the Worker's own execution origin.
-    let request_origin = match request.csp_source() {
-        WorkerModuleGraphFetchCspSource::StaticModuleGraph => {
-            outside_origin.unwrap_or_else(|| moli_url::WebOrigin::from_url(request.initiator_url()))
-        }
-        WorkerModuleGraphFetchCspSource::DynamicImportGraph => worker_origin,
-    };
+    let loader = state.loader.clone();
     let fetch_id = request.fetch_id();
     let completion_key = request.module_key();
     let (policy, resource_kind) = match request.csp_source() {
         WorkerModuleGraphFetchCspSource::StaticModuleGraph => (
             crate::content_security_policy::InheritedContentSecurityPolicy {
                 self_url: Some(request.initiator_url().clone()),
-                header_policies: module_static_import_content_security_policies,
+                header_policies: state.module_static_import_content_security_policies.clone(),
                 ..Default::default()
             },
             crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerStaticModuleImport,
         ),
         WorkerModuleGraphFetchCspSource::DynamicImportGraph => (
-            worker_global_policy,
+            state.content_security_policy_snapshot_for_inheritance(),
             crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerDynamicModuleImport,
         ),
     };
@@ -796,14 +804,62 @@ fn start_worker_module_graph_fetch(
         return;
     }
     let browser_request_metadata = match request.browser_request_metadata() {
-        moli_fetch::BrowserRequestMetadata::Worker => worker_destination,
+        moli_fetch::BrowserRequestMetadata::Fetch | moli_fetch::BrowserRequestMetadata::Worker => {
+            match (request.csp_source(), &state.global_kind) {
+                (
+                    WorkerModuleGraphFetchCspSource::StaticModuleGraph,
+                    WorkerGlobalKind::Dedicated { .. },
+                ) => moli_fetch::BrowserRequestMetadata::Worker,
+                (
+                    WorkerModuleGraphFetchCspSource::StaticModuleGraph,
+                    WorkerGlobalKind::Shared { .. },
+                ) => moli_fetch::BrowserRequestMetadata::SharedWorker,
+                (
+                    WorkerModuleGraphFetchCspSource::StaticModuleGraph,
+                    WorkerGlobalKind::Service { .. },
+                ) => moli_fetch::BrowserRequestMetadata::ServiceWorker,
+                _ => moli_fetch::BrowserRequestMetadata::Script,
+            }
+        }
         metadata => metadata,
     };
+    let destination = match browser_request_metadata {
+        moli_fetch::BrowserRequestMetadata::AudioWorklet => {
+            crate::service_worker_runtime::ServiceWorkerRequestDestination::AudioWorklet
+        }
+        moli_fetch::BrowserRequestMetadata::Worker => {
+            crate::service_worker_runtime::ServiceWorkerRequestDestination::Worker
+        }
+        moli_fetch::BrowserRequestMetadata::SharedWorker => {
+            crate::service_worker_runtime::ServiceWorkerRequestDestination::SharedWorker
+        }
+        moli_fetch::BrowserRequestMetadata::JsonModule => {
+            crate::service_worker_runtime::ServiceWorkerRequestDestination::Json
+        }
+        moli_fetch::BrowserRequestMetadata::TextModule => {
+            crate::service_worker_runtime::ServiceWorkerRequestDestination::Text
+        }
+        _ => crate::service_worker_runtime::ServiceWorkerRequestDestination::Script,
+    };
+    let worklet_context = state.audio_worklet_fetch_context.as_ref();
+    let referrer_url = worklet_context
+        .filter(|_| state.current_script_url.as_ref() == Some(request.referrer_url()))
+        .map(|context| &context.referrer_url)
+        .unwrap_or_else(|| request.referrer_url());
+    let request_origin = worklet_context
+        .map(|context| context.origin.clone())
+        .unwrap_or_else(|| match request.csp_source() {
+            WorkerModuleGraphFetchCspSource::StaticModuleGraph => state
+                .module_static_import_origin
+                .clone()
+                .unwrap_or_else(|| module_request_origin.clone()),
+            WorkerModuleGraphFetchCspSource::DynamicImportGraph => state.request_origin(),
+        });
     let mut fetch_request =
         match moli_fetch::Request::new("GET", request.url().as_str(), None, vec![]) {
             Ok(request) => request
                 .with_page_network_policy()
-                .with_network_partition_key(network_partition_key)
+                .with_network_partition_key(state.network_partition_key.clone())
                 .with_browser_request_metadata(browser_request_metadata),
             Err(error) => {
                 let _ = completion_tx.send(WorkerModuleGraphFetchEvent::completed(
@@ -823,7 +879,7 @@ fn start_worker_module_graph_fetch(
     }
     fetch_request = csp_context.apply(
         fetch_request
-            .with_initiator_url(request.initiator_url())
+            .with_initiator_url(referrer_url)
             .with_request_origin(request_origin.clone())
             .with_credentials_mode(request.credentials_mode()),
     );
@@ -835,30 +891,45 @@ fn start_worker_module_graph_fetch(
     let completion_tx_for_callback = completion_tx.clone();
     let response_started_at = Instant::now();
     let retain_install_source = installed.is_some();
-    let send_completion = move |result: Result<moli_fetch::Response, anyhow::Error>,
+    let send_completion = move |result: anyhow::Result<(
+        crate::protocol_types::NavigationResponse,
+        Option<crate::types::AsyncSubresourceFetchResponseFilter>,
+        bool,
+    )>,
                                 from_installed: bool| {
         let result = result
             .map_err(|error| {
                 format!("failed to fetch module worker dependency `{requested_url}`: {error}")
             })
-            .and_then(|response| {
-                response_csp_context
-                    .check_response(&response)
-                    .map_err(|error| error.to_string())?;
+            .and_then(|(response, service_worker_filter, from_service_worker)| {
                 moli_fetch::ensure_http_status_success(
                     response.final_url.as_str(),
                     response.status,
                     false,
                 )
                 .map_err(|error| error.to_string())?;
-                crate::network_host::validate_fetch_response_security_policy(
-                    &request_origin,
-                    &response.head(),
-                    moli_fetch::RequestMode::Cors,
-                    request_credentials_mode,
-                    Default::default(),
-                    web_security_disabled,
-                )?;
+                response_csp_context
+                    .check_response_head(&response.head())
+                    .map_err(|error| error.to_string())?;
+                if from_service_worker {
+                    if service_worker_filter
+                        .as_ref()
+                        .is_some_and(|filter| !filter.is_readable())
+                    {
+                        return Err(
+                            "Service Worker returned an unreadable module response".to_owned()
+                        );
+                    }
+                } else {
+                    crate::network_host::validate_fetch_response_security_policy(
+                        &request_origin,
+                        &response.head(),
+                        moli_fetch::RequestMode::Cors,
+                        request_credentials_mode,
+                        Default::default(),
+                        web_security_disabled,
+                    )?;
+                }
                 let response_kind = requested_module_type.response_kind(
                     &response.final_url,
                     &response.headers,
@@ -881,21 +952,36 @@ fn start_worker_module_graph_fetch(
                 if retain_install_source && !from_installed {
                     resource.stage_body(bytes::Bytes::copy_from_slice(&body_bytes));
                 }
+                let final_url = head.final_url.clone();
                 let source = WorkerModuleSource::from_bytes(response_kind, body_bytes);
-                Ok(WorkerModuleFetchedSource::new(head.final_url, source)
+                Ok(WorkerModuleFetchedSource::new(final_url, source)
                     .with_resource(resource)
                     .with_response_referrer_policy(response_referrer_policy))
             });
-        let completion = WorkerModuleGraphFetchEvent::completed(fetch_id, completion_key, result);
-        let _ = completion_tx_for_callback.send(completion);
+        let _ = completion_tx_for_callback.send(WorkerModuleGraphFetchEvent::completed(
+            fetch_id,
+            completion_key,
+            result,
+        ));
     };
+    let client_id = worklet_context
+        .map(|context| context.service_worker_client_id)
+        .or(state.service_worker_client_id);
+    let runtime = state.service_worker_runtime.clone().zip(client_id);
+    let document_url = worklet_context
+        .map(|context| context.document_url.clone())
+        .or_else(|| state.current_script_url.clone());
+    let policy_context = state.policy_context;
     let installed_url = request.url().clone();
     let start_error_key = request.module_key();
     let start_error_tx = completion_tx.clone();
     let dispatch = move |cached: Result<Option<InstalledScript>, String>| {
         match cached {
             Ok(Some((resource, bytes))) => {
-                send_completion(Ok(resource.into_installed_response(bytes)), true);
+                send_completion(
+                    Ok((resource.into_installed_response(bytes).into(), None, false)),
+                    true,
+                );
                 return;
             }
             Ok(None) => {}
@@ -904,6 +990,7 @@ fn start_worker_module_graph_fetch(
                 return;
             }
         }
+        let send_completion = move |result| send_completion(result, false);
         let Some(load) = loader.register_load(
             ResourceLoadKind::Script,
             ResourceLoadDisposition::Ordinary,
@@ -916,28 +1003,62 @@ fn start_worker_module_graph_fetch(
             ));
             return;
         };
-        let completion_load = load.clone();
-        if let Err(error) = loader
-            .request_client()
-            .fetch_cacheable_script_text_callback_with_load(
-                fetch_request,
-                load.clone(),
-                move |result| {
-                    completion_load.finish();
-                    send_completion(result, false);
-                },
-            )
-        {
+        if moli_fetch::should_request_be_blocked_due_to_bad_port(&fetch_request.url) {
             load.finish();
-            let _ = completion_tx.send(WorkerModuleGraphFetchEvent::completed(
-                fetch_id,
-                request.module_key(),
-                Err(format!(
-                    "failed to start module worker dependency fetch `{}`: {error}",
-                    request.url()
-                )),
-            ));
+            send_completion(Err(anyhow::anyhow!(
+                "module request blocked by bad port: {}",
+                fetch_request.url
+            )));
+            return;
         }
+        if load.blocks_url(&fetch_request.url) {
+            load.finish();
+            send_completion(Err(anyhow::anyhow!(
+                crate::network_host::BLOCKED_BY_CLIENT_ERROR_TEXT
+            )));
+            return;
+        }
+        let Some(document_url) = document_url else {
+            load.finish();
+            send_completion(Err(anyhow::anyhow!("Worker settings are unavailable")));
+            return;
+        };
+        let runner = load.task_runner();
+        let request_client = load.request_client();
+        let cancel = moli_fetch::FetchCancelHandle::new();
+        load.attach_cancel_handle(cancel.clone());
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        load.attach_consumer_cancel(move || {
+            let _ = cancel_tx.send(());
+        });
+        runner.clone().spawn(async move {
+        let result = tokio::select! {
+            result = async {
+                if let Some((runtime, client_id)) = runtime
+                    && let Some(response) = runtime.fetch_subresource_for_client(
+                        client_id, document_url, &fetch_request, &request_client, runner,
+                        destination, crate::types::SubresourceResourceType::Script,
+                        policy_context, cancel.clone(),
+                    ).await.map_err(anyhow::Error::msg)?
+                {
+                    return Ok((*response.response, response.response_filter, !response.from_network_fallback));
+                }
+                load.release_consumer_cancel();
+                let (response_tx, response_rx) = tokio::sync::oneshot::channel();
+                request_client.fetch_cacheable_script_text_callback_with_load(fetch_request, load.clone(), move |result| {
+                    let _ = response_tx.send(result);
+                })?;
+                let response = response_rx.await.map_err(|_| anyhow::anyhow!("worker module response channel closed"))??;
+                Ok((response.into(), None, false))
+            } => result,
+            Ok(()) = cancel_rx => {
+                cancel.cancel();
+                Err(anyhow::anyhow!("module fetch cancelled when its Worker retired"))
+            }
+        };
+        load.finish();
+        send_completion(result);
+    });
     };
     if let Some((runtime, version)) = installed {
         if let Err(error) =
@@ -1018,28 +1139,14 @@ fn flush_worker_module_fetches(
         }
     };
     for request in take_worker_module_graph_fetches(scope) {
+        let module_request_origin = crate::worker::global_scope::worker_global_origin(scope)
+            .unwrap_or(moli_url::WebOrigin::Opaque);
         start_worker_module_graph_fetch(
             request,
-            state.borrow().loader.clone(),
-            match state.borrow().global_kind {
-                WorkerGlobalKind::Dedicated { .. } => moli_fetch::BrowserRequestMetadata::Worker,
-                WorkerGlobalKind::Shared { .. } => moli_fetch::BrowserRequestMetadata::SharedWorker,
-                WorkerGlobalKind::Service { .. } => {
-                    moli_fetch::BrowserRequestMetadata::ServiceWorker
-                }
-            },
-            state.borrow().request_origin(),
-            state.borrow().module_static_import_origin.clone(),
-            state.borrow().network_partition_key.clone(),
-            state
-                .borrow()
-                .module_static_import_content_security_policies
-                .clone(),
-            state.borrow().content_security_policies.clone(),
-            state.borrow().content_security_report_only_policies.clone(),
-            state.borrow().content_security_reporting_endpoints.clone(),
+            &state.borrow(),
             module_graph_fetch_tx.clone(),
             installed.clone(),
+            module_request_origin,
         );
     }
 }
@@ -1551,6 +1658,7 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
         service_worker_updated_script_resources,
         service_worker_can_import_new_scripts,
         reserved_service_worker_client_id,
+        audio_worklet_fetch_context,
         indexed_db_manager,
         storage_bucket_store,
         bootstrap_completion_tx,
@@ -1628,6 +1736,7 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
                 service_worker_updated_script_resources,
                 service_worker_can_import_new_scripts,
                 reserved_service_worker_client_id,
+                audio_worklet_fetch_context,
                 indexed_db_manager,
                 storage_bucket_store,
                 bootstrap_completion_tx,
@@ -1772,6 +1881,7 @@ async fn worker_main(
     service_worker_updated_script_resources: crate::worker::WorkerScriptUpdateResources,
     service_worker_can_import_new_scripts: bool,
     reserved_service_worker_client_id: Option<ServiceWorkerClientId>,
+    audio_worklet_fetch_context: Option<AudioWorkletFetchContext>,
     indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
     storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
     bootstrap_completion_tx: Option<mpsc::UnboundedSender<WorkerBootstrapCompletion>>,
@@ -1906,15 +2016,19 @@ async fn worker_main(
         &storage_key,
         &global_kind,
     );
-    let service_worker_worker_client = register_service_worker_worker_client(
-        service_worker_runtime.clone(),
-        reserved_service_worker_client_id,
-        current_script_url.as_ref(),
-        &storage_key,
-        &global_kind,
-        secure_context,
-        worker_wake_tx.clone(),
-    );
+    let service_worker_worker_client = if audio_worklet_fetch_context.is_some() {
+        None
+    } else {
+        register_service_worker_worker_client(
+            service_worker_runtime.clone(),
+            reserved_service_worker_client_id,
+            current_script_url.as_ref(),
+            &storage_key,
+            &global_kind,
+            secure_context,
+            worker_wake_tx.clone(),
+        )
+    };
     let service_worker_client_id = service_worker_worker_client
         .as_ref()
         .map(|client| client.client_id);
@@ -2000,6 +2114,7 @@ async fn worker_main(
         service_worker_objects: std::collections::HashMap::new(),
         service_worker_registrations: std::collections::HashMap::new(),
         service_worker_client_id,
+        audio_worklet_fetch_context,
         message_port_registry,
         message_port_wrappers: std::collections::HashMap::new(),
         message_port_delivery_tasks: Default::default(),
@@ -3381,6 +3496,7 @@ async fn worker_main(
                         super::global_scope::WorkerXhrCompletion {
                             csp_violations: Vec::new(),
                             local_request: Some(local_request),
+
                             xhr_id,
                             result: Err(error_text),
                         },
