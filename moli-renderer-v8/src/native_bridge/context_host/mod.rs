@@ -1101,6 +1101,8 @@ pub(crate) struct PageScriptHost {
         crate::window_document_identity::WindowIdentity,
         service_workers::ServiceWorkerWindowEnvironment,
     >,
+    service_worker_client_message_queues:
+        HashMap<WindowDocumentOwner, service_workers::ServiceWorkerClientMessageQueue>,
     service_worker_popup_clients: HashMap<u64, ServiceWorkerClientId>,
     pending_service_worker_clients_open_window_popups:
         HashMap<u64, service_workers::PendingServiceWorkerClientsOpenWindowPopup>,

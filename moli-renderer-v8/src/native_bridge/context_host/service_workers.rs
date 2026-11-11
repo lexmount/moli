@@ -32,6 +32,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use url::Url;
 
+mod client_messages;
+pub(super) use client_messages::ServiceWorkerClientMessageQueue;
+
 pub(super) fn service_worker_first_party_storage_key(document_url: &Url) -> String {
     moli_storage_key::MoliStorageKey::first_party_from_url(document_url, None)
         .serialized_storage_key()
@@ -423,6 +426,7 @@ impl PageScriptHost {
 
     fn retire_service_worker_document_requests(&mut self, retired_owner: WindowDocumentOwner) {
         self.retire_web_mcp_document(retired_owner);
+        self.service_worker_client_message_queues.remove(&retired_owner);
         let registration_count = self.pending_service_worker_registrations.len();
         let unregister_count = self.pending_service_worker_unregisters.len();
         let ready_count = self.pending_service_worker_ready.len();
