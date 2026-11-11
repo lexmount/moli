@@ -714,6 +714,7 @@ impl ControlledResourceLoad {
                 super::response_hop::network_response_extra_info(&response.head, &observations);
             let mut response = response;
             if handle_auth_requests
+                && self.response_filter.as_ref().is_none_or(|filter| filter.service_worker_metadata().is_none())
                 && matches!(response.head.status, 401 | 407)
                 && let Some(challenge) = crate::protocol_types::extract_subresource_auth_challenge(
                     &response.head.headers,
