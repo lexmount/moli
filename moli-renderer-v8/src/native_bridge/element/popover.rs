@@ -4,7 +4,7 @@ use crate::native_bridge::callback_value_dom_handle;
 use crate::page_task_queue::{
     RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
 };
-use crate::util::{node_wrapper_from_handle, throw_type_error, v8_string, v8str};
+use crate::util::{throw_type_error, v8_string, v8str};
 
 use super::super::node::{
     node_is_element, node_runtime_and_handle_from_args_or_detached,
@@ -12,7 +12,9 @@ use super::super::node::{
 };
 use super::super::throw_dom_exception;
 use super::focus::{focus_element, is_focusable, update_focus};
-use super::toggle_event::{cancel_element_toggle_event, queue_element_toggle_event};
+use super::toggle_event::{
+    cancel_element_toggle_event, construct_toggle_event_with_source, queue_element_toggle_event,
+};
 use super::{
     PageScriptHost, dispatch_public_event, remove_reflected_attribute, set_reflected_attribute,
 };
@@ -91,22 +93,6 @@ fn ensure_popover_connected_to_document(
     false
 }
 
-fn construct_popover_toggle_event<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event_type: &str,
-    old_state: &str,
-    new_state: &str,
-    cancelable: bool,
-    source: Option<DomHandle>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let source = source
-        .and_then(|handle| node_wrapper_from_handle(scope, handle).map(Into::into))
-        .unwrap_or_else(|| v8::null(scope).into());
-    super::events::construct_toggle_event(
-        scope, event_type, old_state, new_state, cancelable, source,
-    )
-}
-
 pub(crate) fn dispatch_popover_show_events(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -170,7 +156,7 @@ fn transition_single_popover(
     let owner_document = runtime.dom_host().owner_document_handle(handle);
     let old_style_state = runtime.retained_current_element_state(handle);
     let (old_state, new_state) = RendererPageElementToggleEventState::transition(open);
-    if let Some(event) = construct_popover_toggle_event(
+    if let Some(event) = construct_toggle_event_with_source(
         scope,
         "beforetoggle",
         old_state.as_str(),
