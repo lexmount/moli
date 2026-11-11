@@ -500,6 +500,7 @@ impl PageScriptHost {
             pending_service_worker_unregisters: Default::default(),
             pending_service_worker_ready: Default::default(),
             service_worker_window_environments: HashMap::new(),
+            service_worker_client_message_queues: HashMap::new(),
             service_worker_popup_clients: HashMap::new(),
             pending_service_worker_clients_open_window_popups: HashMap::new(),
             pending_window_messages: VecDeque::new(),
