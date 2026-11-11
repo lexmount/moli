@@ -36,9 +36,9 @@ use super::{
     },
     diagnostics::ServiceWorkerMainScriptUpdateCheckDiagnostics,
     events::{
-        ServiceWorkerDirectFetchResult, ServiceWorkerFetchCompletion,
-        ServiceWorkerFetchRequestMetadata, ServiceWorkerLifecycleEvent, ServiceWorkerMessageEvent,
-        ServiceWorkerNotificationEvent, ServiceWorkerPeriodicSyncEvent, ServiceWorkerPushEvent,
+        ServiceWorkerFetchCompletion, ServiceWorkerFetchRequestMetadata,
+        ServiceWorkerLifecycleEvent, ServiceWorkerMessageEvent, ServiceWorkerNotificationEvent,
+        ServiceWorkerPeriodicSyncEvent, ServiceWorkerPushEvent,
         ServiceWorkerPushSubscriptionSnapshot, ServiceWorkerRequestDestination,
         ServiceWorkerSyncEvent,
     },
@@ -839,8 +839,7 @@ pub(super) struct ServiceWorkerFetchJob {
     pub(super) cancel_handle: moli_fetch::FetchCancelHandle,
     pub(super) navigation_preload_cancel_handle: Option<moli_fetch::FetchCancelHandle>,
     pub(super) body_transfer: Option<ServiceWorkerFetchBodyTransfer>,
-    pub(super) direct_completion_tx:
-        Option<tokio::sync::oneshot::Sender<ServiceWorkerDirectFetchResult>>,
+    pub(super) direct_completion_tx: Option<super::events::ServiceWorkerDirectFetchCompletion>,
 }
 
 pub(super) struct ServiceWorkerFetchBodyTransfer {
