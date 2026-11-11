@@ -28,6 +28,7 @@ use crate::{
 use moli_page_types::NavigationHistoryMutation;
 
 use super::super::super::PageScriptHost;
+use super::super::details_dialog::run_dialog_command_steps;
 use super::super::forms::{
     FormAssociatedResetCallbackTiming, dispatch_form_reset_event, normalized_button_command, reset_form_default_action,
 };
@@ -1458,20 +1459,26 @@ fn perform_button_command_default_action(
         return true;
     }
     let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_connected(target)
-        || super::super::popover::effective_popover_state(runtime, target).is_none()
-    {
+    if !runtime.dom_host().is_connected(target) {
         return true;
     }
-    let action = match command.as_str() {
-        "show-popover" => "show",
-        "hide-popover" => "hide",
-        "toggle-popover" => "toggle",
-        _ => return true,
-    };
-    super::super::popover::apply_popover_invoker_action(
-        scope, runtime_ptr, handle, target, action,
-    );
+    if matches!(command.as_str(), "show-modal" | "close" | "request-close") {
+        run_dialog_command_steps(scope, runtime_ptr, target, handle, &command);
+    } else if super::super::popover::effective_popover_state(runtime, target).is_some() {
+        let action = match command.as_str() {
+            "show-popover" => "show",
+            "hide-popover" => "hide",
+            "toggle-popover" => "toggle",
+            _ => return true,
+        };
+        super::super::popover::apply_popover_invoker_action(
+            scope,
+            runtime_ptr,
+            handle,
+            target,
+            action,
+        );
+    }
     true
 }
 
