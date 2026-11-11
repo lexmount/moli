@@ -53,6 +53,11 @@ impl ControlledResourceLoad {
         self
     }
 
+    pub(crate) fn with_service_worker_policy(mut self, policy: crate::types::SubresourcePolicyContext) -> Self {
+        self.policy_context = policy;
+        self
+    }
+
     pub(crate) fn with_service_worker_request_body(mut self, body_stream: Option<crate::context_bootstrap::ReadableStreamClonePayload>, request_body_owner: Option<crate::context_bootstrap::RequestBodyOwner>) -> Self {
         if let Some(source) = &mut self.service_worker {
             source.body_stream = body_stream;
@@ -117,7 +122,7 @@ impl ControlledResourceLoad {
             request_client: self.load.request_client(),
             resource_task_runner: self.load.task_runner(),
             cancel_handle: self.cancel.clone(),
-            direct_completion_tx: Some(tx),
+            direct_completion_tx: Some(crate::service_worker_runtime::ServiceWorkerDirectFetchCompletion::streaming(tx)),
         };
         if !source
             .runtime
@@ -132,6 +137,11 @@ impl ControlledResourceLoad {
         };
         match result {
             ServiceWorkerDirectFetchResult::Fallback => Ok(None),
+            ServiceWorkerDirectFetchResult::NetworkFallback { request, preflight_headers } => {
+                self.request = *request;
+                self.preflight_headers = preflight_headers;
+                Ok(None)
+            }
             ServiceWorkerDirectFetchResult::FallbackStream(body) => {
                 self.request = self.request.clone().with_upload_body(body);
                 Ok(None)
