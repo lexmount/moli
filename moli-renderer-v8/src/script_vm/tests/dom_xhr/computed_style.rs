@@ -1,6 +1,7 @@
 use super::*;
 
 mod child_list;
+mod image_presentation_hints;
 
 #[cfg(feature = "devtools")]
 fn inspector_active_child_window_scope_callback<'s>(
