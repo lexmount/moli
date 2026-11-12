@@ -17,7 +17,14 @@ async fn retired_announced_child_classic_completion_does_not_replay_network() {
                 load_id: 7,
                 handle: NodeId::new(401),
                 script_handle: NodeId::new(402),
-                result: Ok("globalThis.__retiredScriptRan = true".to_owned()),
+                outcome: crate::planning::PreparedScriptSourceLoadOutcome {
+                    response_provenance: crate::planning::ClassicScriptResponseProvenance::Network,
+                    source_result: Ok("globalThis.__retiredScriptRan = true".to_owned()),
+                    source_bytes: None,
+                    network_result: Some(Arc::new(Err("late transport completion".to_owned()))),
+                    muted_errors: false,
+                    fetch_timing: None,
+                },
                 resource_timing: None,
             },
         ));
@@ -66,7 +73,17 @@ async fn stale_child_classic_completion_has_no_network_or_document_activity() {
                 load_id: 7,
                 handle: child_handle,
                 script_handle: crate::dom::native::NativeNodeId::new(402),
-                result: Ok("globalThis.__staleChildClassicRan = true".to_owned()),
+                outcome: crate::planning::PreparedScriptSourceLoadOutcome {
+                    response_provenance: crate::planning::ClassicScriptResponseProvenance::Network,
+                    source_result: Ok("globalThis.__staleChildClassicRan = true".to_owned()),
+                    source_bytes: None,
+                    fetch_timing: None,
+                    network_result: Some(Arc::new(Err(
+                        "stale child classic request failed".to_owned()
+                    ))),
+                    muted_errors: false,
+
+                },
                 resource_timing: None,
             },
         ));
@@ -127,7 +144,15 @@ async fn child_classic_completion_queue_runs_exactly_one_terminal_per_owner_turn
             load_id,
             handle: child_handle,
             script_handle: crate::dom::native::NativeNodeId::new(script_handle),
-            result: Ok(format!("globalThis.__staleChildClassic{load_id} = true")),
+            outcome: crate::planning::PreparedScriptSourceLoadOutcome {
+                response_provenance: crate::planning::ClassicScriptResponseProvenance::Network,
+                source_result: Ok(format!("globalThis.__staleChildClassic{load_id} = true")),
+                source_bytes: None,
+                fetch_timing: None,
+                network_result: None,
+                muted_errors: false,
+
+            },
             resource_timing: None,
         };
         let mut queue = RendererPageNetworkingSource::new_for_test();
