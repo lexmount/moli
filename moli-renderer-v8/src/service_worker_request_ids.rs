@@ -14,6 +14,7 @@ slotmap::new_key_type! {
     pub(crate) struct ServiceWorkerClientsOpenWindowRequestId;
     pub(crate) struct ServiceWorkerRegistrationUpdateRequestId;
     pub(crate) struct ServiceWorkerContainerUpdateRequestId;
+    pub(crate) struct ServiceWorkerRegistrationQueryRequestId;
     pub(crate) struct ServiceWorkerShowNotificationRequestId;
     pub(crate) struct ServiceWorkerGetNotificationsRequestId;
     pub(crate) struct ServiceWorkerSyncRegistrationRequestId;
