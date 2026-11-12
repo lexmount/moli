@@ -1844,6 +1844,7 @@ fn rejected_promotion_submission_settles_waiting_fetch_before_removing_version()
             event_id,
             owner: completion.owner.clone(),
             request: test_fetch_request(client, request_url),
+            client_ids: Default::default(),
             navigation_preload_sent: true,
         });
 
