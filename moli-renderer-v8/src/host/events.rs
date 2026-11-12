@@ -1020,9 +1020,8 @@ pub(crate) fn report_event_callback_exception<'s>(
         return;
     }
 
-    // CallbackInvoker has already restored the dispatcher's context. Create
-    // the ErrorEvent in the throwing callback's realm, even for primitive throws.
-    let scope = &mut v8::ContextScope::new(scope, relevant_context);
+    let exposed = report.for_error_event();
+    let report = exposed.as_ref();
     let child_handle = child_handle.or_else(|| {
         relevant_identity.and_then(|identity| match identity.dispatch_scope() {
             crate::native_bridge::OwnerDispatchScope::Child(handle) => Some(handle),

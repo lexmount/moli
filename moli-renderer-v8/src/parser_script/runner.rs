@@ -632,6 +632,7 @@ where
             if !owner.is_current_parser_script_owner(script.context()) {
                 return None;
             }
+            let source_script = script.runner_script().cloned();
             let network_record_urls = script
                 .runner_script()
                 .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
@@ -644,6 +645,7 @@ where
                 notification,
                 network_result.as_ref(),
                 network_record_urls,
+                source_script,
             );
             owner.parser_script_source_result_action(action)
         })
@@ -665,6 +667,7 @@ where
                 if !owner.is_current_parser_script_owner(script.context()) {
                     return None;
                 }
+                let source_script = script.runner_script().cloned();
                 let network_record_urls = script
                     .runner_script()
                     .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
@@ -678,6 +681,7 @@ where
                         notification,
                         network_result.as_ref(),
                         network_record_urls,
+                        source_script,
                     ),
                 )
             },
@@ -716,6 +720,7 @@ where
                 return Some(ParserClassicScriptSourceResultApplication::Waiting);
             };
             let source_result = source_identity.into_source_result(source_load_outcome);
+            let source_script = script.runner_script().cloned();
             let (notification, network_result) =
                 script.notify_runner_source_result_with_network_result(source_result)?;
             script
@@ -725,6 +730,7 @@ where
                 notification,
                 network_result.as_ref(),
                 network_record_urls,
+                source_script,
             );
             Some(ParserClassicScriptSourceResultApplication::Applied(
                 owner.parser_script_source_result_action(action),
