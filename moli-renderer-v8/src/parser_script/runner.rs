@@ -606,6 +606,7 @@ where
         if !owner.is_current_parser_script_owner(script.context()) {
             return None;
         }
+        let source_script = script.runner_script().cloned();
         let network_record_urls = script
             .runner_script()
             .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
@@ -618,6 +619,7 @@ where
             notification,
             network_result.as_ref(),
             network_record_urls,
+            source_script,
         ))
     }
 
@@ -650,6 +652,7 @@ where
             let Some(source_identity) = source_identity else {
                 return Some(ParserClassicScriptSourceResultApplication::Waiting);
             };
+            let source_script = script.runner_script().cloned();
             // The current slot owns this exact load. Release its reference first
             // so a one-shot fetch can move the decoded string into the script.
             script
@@ -663,6 +666,7 @@ where
                 notification,
                 network_result.as_ref(),
                 network_record_urls,
+                source_script,
             );
             Some(ParserClassicScriptSourceResultApplication::Applied(
                 owner.parser_script_source_result_action(action),
