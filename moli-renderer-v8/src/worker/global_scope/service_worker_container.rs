@@ -1,6 +1,7 @@
 //! Worker-owned ServiceWorkerContainer jobs and realm-local registration objects.
 
 use super::*;
+use crate::service_worker_request_ids::ServiceWorkerRegistrationQueryRequestId;
 use crate::service_worker_runtime::{
     ServiceWorkerClientUrlError, ServiceWorkerRegisterJob, ServiceWorkerRegistrationRequest,
     ServiceWorkerRegistrationSnapshot, ServiceWorkerUpdateViaCache,
@@ -279,11 +280,12 @@ pub(crate) fn try_worker_service_worker_get_registration<'s>(
             Some(snapshot)
         })
     };
-    let value = snapshot
-        .and_then(|snapshot| build_worker_service_worker_registration(scope, &snapshot).ok())
-        .map(Into::into)
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.resolve(scope, value);
+    queue_worker_service_worker_query(
+        scope,
+        &state,
+        resolver,
+        crate::types::ServiceWorkerRegistrationQueryResult::One(snapshot.map(Box::new)),
+    );
     true
 }
 
@@ -314,15 +316,66 @@ pub(crate) fn try_worker_service_worker_get_registrations<'s>(
             })
             .unwrap_or_default()
     };
-    let result = v8::Array::new(scope, snapshots.len() as i32);
-    for (index, snapshot) in snapshots.iter().enumerate() {
-        if let Ok(object) = build_worker_service_worker_registration(scope, snapshot) {
-            let _ = result.set_index(scope, index as u32, object.into());
-        }
-    }
-    let _ = result.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
-    let _ = resolver.resolve(scope, result.into());
+    queue_worker_service_worker_query(
+        scope,
+        &state,
+        resolver,
+        crate::types::ServiceWorkerRegistrationQueryResult::All(snapshots),
+    );
     true
+}
+
+fn queue_worker_service_worker_query(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    resolver: v8::Local<'_, v8::PromiseResolver>,
+    result: crate::types::ServiceWorkerRegistrationQueryResult,
+) {
+    let mut state = state.borrow_mut();
+    let completion_tx = state.worker_wake_tx.clone();
+    state.service_worker_requests().registration_queries.publish_request(
+        v8::Global::new(scope, resolver),
+        |request_id| {
+            completion_tx
+                .send(WorkerMessage::ServiceWorkerRegistrationQueryResult {
+                    request_id,
+                    result: Box::new(result),
+                })
+                .is_ok()
+        },
+    );
+}
+
+pub(in crate::worker) fn drain_service_worker_registration_query_result(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    request_id: ServiceWorkerRegistrationQueryRequestId,
+    result: crate::types::ServiceWorkerRegistrationQueryResult,
+) {
+    let Some(pending) = state
+        .borrow_mut()
+        .take_service_worker_request(request_id, |requests| &mut requests.registration_queries)
+    else {
+        return;
+    };
+    let resolver = v8::Local::new(scope, &pending);
+    let value = match result {
+        crate::types::ServiceWorkerRegistrationQueryResult::One(snapshot) => snapshot
+            .and_then(|snapshot| build_worker_service_worker_registration(scope, &snapshot).ok())
+            .map(Into::into)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
+        crate::types::ServiceWorkerRegistrationQueryResult::All(snapshots) => {
+            let array = v8::Array::new(scope, snapshots.len() as i32);
+            for (index, snapshot) in snapshots.iter().enumerate() {
+                if let Ok(object) = build_worker_service_worker_registration(scope, snapshot) {
+                    let _ = array.set_index(scope, index as u32, object.into());
+                }
+            }
+            let _ = array.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
+            array.into()
+        }
+    };
+    let _ = resolver.resolve(scope, value);
 }
 
 pub(super) fn build_worker_service_worker_registration<'s>(
