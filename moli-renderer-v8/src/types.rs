@@ -1392,6 +1392,15 @@ pub(super) struct ServiceWorkerClientMessagePublication {
     pub(super) payload: crate::structured_clone::V8StructuredClonePayload,
 }
 
+/// Message data for a Worker client destination.
+#[derive(Debug)]
+pub(super) struct ServiceWorkerClientMessageData {
+    pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
+    pub(super) source_script_url: url::Url,
+    pub(super) source_state: &'static str,
+    pub(super) payload: crate::structured_clone::V8StructuredClonePayload,
+}
+
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientNavigateRequestCompletion {
     pub(super) target: ServiceWorkerWindowClientTarget,

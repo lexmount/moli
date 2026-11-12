@@ -350,6 +350,7 @@ pub(crate) use window_runtime::{
     ServiceWorkerClientMessageDispatchEffect, ServiceWorkerInternalEventCallbackDispatchEffect,
     ServiceWorkerWindowObjects, dispatch_service_worker_client_message_body,
     dispatch_service_worker_controller_change, dispatch_service_worker_lifecycle_notification,
+    dispatch_worker_service_worker_client_message_body,
     dispatch_worker_service_worker_controller_change, publish_service_worker_client_message_source,
     rebind_service_worker_container, retire_service_worker_container,
     settle_service_worker_ready_completion, settle_service_worker_registration_completion,
