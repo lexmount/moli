@@ -23,8 +23,8 @@ use style::{
             transform::{GenericTransform, Matrix},
         },
         specified::{
-            LengthPercentage, NoCalcLength, NoCalcPercentage, Number, SVGPathData, font::FontSize,
-            svg::DProperty, transform::TransformOperation,
+            AspectRatio, LengthPercentage, NoCalcLength, NoCalcPercentage, Number, SVGPathData,
+            font::FontSize, svg::DProperty, transform::TransformOperation,
         },
     },
 };
@@ -227,7 +227,9 @@ impl QueryElement<'_> {
                     );
                 }
             }
-            if has_html_embedded_dimensions(element.local_name()) {
+            if element.local_name() == "img" {
+                append_html_image_size_declarations(element, &mut block);
+            } else if has_html_embedded_dimensions(element.local_name()) {
                 append_html_embedded_dimension_declarations(element, &mut block);
             } else {
                 append_html_table_presentation_declarations(*self, &mut block);
@@ -307,6 +309,45 @@ fn html_block_alignment(local_name: &str) -> Option<bool> {
         "div" | "p" => Some(true),
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Some(false),
         _ => None,
+    }
+}
+
+fn append_html_image_size_declarations(element: &Element, block: &mut PropertyDeclarationBlock) {
+    let dimensions = ["width", "height"].map(|attribute| {
+        element
+            .attribute_ns("", attribute)
+            .and_then(|value| parse_html_dimension(value, true, true))
+    });
+    // Both absolute dimension attributes also map to `aspect-ratio: auto w/h`.
+    // This survives an author width/height override, including height:auto,
+    // while an author aspect-ratio declaration can override the hint itself.
+    if let [
+        Some(LengthPercentage::Length(width)),
+        Some(LengthPercentage::Length(height)),
+    ] = &dimensions
+        && let Some(width) = width.to_px_if_absolute()
+        && let Some(height) = height.to_px_if_absolute()
+    {
+        block.push(
+            PropertyDeclaration::AspectRatio(Box::new(AspectRatio::from_mapped_ratio(
+                width, height,
+            ))),
+            Importance::Normal,
+        );
+    }
+    for (dimension, is_width) in dimensions.into_iter().zip([true, false]) {
+        let Some(size) = dimension else {
+            continue;
+        };
+        let size = style::values::generics::length::Size::LengthPercentage(NonNegative(size));
+        block.push(
+            if is_width {
+                PropertyDeclaration::Width(size)
+            } else {
+                PropertyDeclaration::Height(size)
+            },
+            Importance::Normal,
+        );
     }
 }
 
@@ -454,7 +495,7 @@ fn append_parsed_presentation_declaration(
     }
 }
 
-/// Parses the legacy HTML dimension grammar used by table attributes.
+/// Parses the legacy HTML dimension grammar used by HTML presentation attributes.
 ///
 /// Blink accepts an initial run of ASCII digits, an optional fractional part,
 /// and then either `%` or arbitrary trailing garbage. Blink classifies an
