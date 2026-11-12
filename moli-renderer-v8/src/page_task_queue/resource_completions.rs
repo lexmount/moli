@@ -1074,7 +1074,15 @@ mod tests {
             load_id: 17,
             handle: child_handle,
             script_handle: moli_dom::native::NativeNodeId::new(19),
-            result: Ok("globalThis.childClassic = true".to_owned()),
+            outcome: crate::planning::PreparedScriptSourceLoadOutcome {
+                response_provenance: crate::planning::ClassicScriptResponseProvenance::Network,
+                source_result: Ok("globalThis.childClassic = true".to_owned()),
+                source_bytes: None,
+                fetch_timing: None,
+                network_result: None,
+                muted_errors: false,
+
+            },
             resource_timing: None,
         }
     }
