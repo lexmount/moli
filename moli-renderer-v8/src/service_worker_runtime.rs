@@ -82,6 +82,7 @@ pub(crate) use events::{
     ServiceWorkerPushEvent,
     ServiceWorkerPushGetSubscription,
     ServiceWorkerDirectFetchCompletion,
+    ServiceWorkerFetchEventClientIds,
     ServiceWorkerPushGetSubscriptionResult, ServiceWorkerPushSubscribe,
     ServiceWorkerPushSubscribeResult, ServiceWorkerPushSubscriptionSnapshot,
     ServiceWorkerPushUnsubscribe, ServiceWorkerPushUnsubscribeResult,
