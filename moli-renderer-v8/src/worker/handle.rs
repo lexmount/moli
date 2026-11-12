@@ -2,7 +2,8 @@
 
 use crate::service_worker_request_ids::{
     ServiceWorkerClientQueryRequestId, ServiceWorkerContainerUpdateRequestId,
-    ServiceWorkerSkipWaitingRequestId, ServiceWorkerUnregisterRequestId,
+    ServiceWorkerRegistrationQueryRequestId, ServiceWorkerSkipWaitingRequestId,
+    ServiceWorkerUnregisterRequestId,
 };
 
 use crate::diagnostics::{ErrorReportOutcome, WorkerExceptionDiagnostic};
@@ -144,6 +145,11 @@ pub(crate) enum WorkerMessage {
     ServiceWorkerRegistrationTask(
         Box<crate::service_worker_runtime::ServiceWorkerRegistrationTask>,
     ),
+    /// Settle a successful container lookup in a later worker task.
+    ServiceWorkerRegistrationQueryResult {
+        request_id: ServiceWorkerRegistrationQueryRequestId,
+        result: Box<crate::types::ServiceWorkerRegistrationQueryResult>,
+    },
     ServiceWorkerUnregisterResult {
         request_id: ServiceWorkerUnregisterRequestId,
         result: bool,

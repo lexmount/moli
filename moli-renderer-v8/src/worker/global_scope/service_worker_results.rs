@@ -9,7 +9,8 @@ use crate::service_worker_request_ids::{
     ServiceWorkerPeriodicSyncRegistrationRequestId,
     ServiceWorkerPeriodicSyncUnregistrationRequestId, ServiceWorkerPushGetSubscriptionRequestId,
     ServiceWorkerPushSubscribeRequestId, ServiceWorkerPushUnsubscribeRequestId,
-    ServiceWorkerRegistrationUpdateRequestId, ServiceWorkerShowNotificationRequestId,
+    ServiceWorkerRegistrationQueryRequestId, ServiceWorkerRegistrationUpdateRequestId,
+    ServiceWorkerShowNotificationRequestId,
     ServiceWorkerSkipWaitingRequestId, ServiceWorkerSyncGetTagsRequestId,
     ServiceWorkerSyncRegistrationRequestId, ServiceWorkerUnregisterRequestId,
 };
@@ -40,6 +41,8 @@ pub(in crate::worker) struct PendingServiceWorkerRequests {
     pub(in crate::worker) container_updates:
         PendingRequests<ServiceWorkerContainerUpdateRequestId, PendingServiceWorkerUpdate>,
     pub(in crate::worker) unregistrations: PendingPromises<ServiceWorkerUnregisterRequestId>,
+    pub(in crate::worker) registration_queries:
+        PendingPromises<ServiceWorkerRegistrationQueryRequestId>,
     pub(in crate::worker) client_claims: PendingPromises<ServiceWorkerClientQueryRequestId>,
     pub(in crate::worker) client_queries:
         PendingRequests<ServiceWorkerClientQueryRequestId, PendingServiceWorkerClientQuery>,
@@ -75,6 +78,7 @@ impl PendingServiceWorkerRequests {
         !self.skip_waiting.is_empty()
             || !self.container_updates.is_empty()
             || !self.unregistrations.is_empty()
+            || !self.registration_queries.is_empty()
             || !self.client_claims.is_empty()
             || !self.client_queries.is_empty()
             || !self.client_navigations.is_empty()
@@ -108,7 +112,7 @@ impl WorkerGlobalState {
             .is_some_and(PendingServiceWorkerRequests::has_pending)
     }
 
-    fn take_service_worker_request<I: slotmap::Key, P>(
+    pub(super) fn take_service_worker_request<I: slotmap::Key, P>(
         &mut self,
         request_id: I,
         ledger: impl FnOnce(&mut PendingServiceWorkerRequests) -> &mut PendingRequests<I, P>,
