@@ -665,8 +665,19 @@ pub(crate) fn dispatch_service_worker_client_message_body(
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     let previous_owner_context = owner.enter(scope);
-    let effect =
-        dispatch_service_worker_client_message_in_owner_scope(scope, container, completion);
+    let source = completion.published_source.as_ref().and_then(|published| {
+        let objects = objects::container_objects(scope, container)?;
+        let worker = objects.worker(completion.source_version_id)?;
+        std::sync::Arc::ptr_eq(&worker.record, published).then_some(worker)
+    });
+    let effect = if let Some(record) = source {
+        let source = service_worker_view(scope, container, record);
+        dispatch_service_worker_client_message_in_owner_scope(
+            scope, container, source, &completion.source_script_url, &completion.payload,
+        )
+    } else {
+        ServiceWorkerClientMessageDispatchEffect::CurrentTargetProducedNoDispatchableEvent
+    };
     if effect.dispatched() {
         owner.defer_restore(scope, previous_owner_context);
     } else {
@@ -675,23 +686,36 @@ pub(crate) fn dispatch_service_worker_client_message_body(
     effect
 }
 
+pub(crate) fn dispatch_worker_service_worker_client_message_body(
+    scope: &mut v8::PinScope<'_, '_>,
+    message: crate::types::ServiceWorkerClientMessageData,
+) -> ServiceWorkerClientMessageDispatchEffect {
+    let Some(container) = crate::worker::worker_service_worker_container(scope) else {
+        return ServiceWorkerClientMessageDispatchEffect::CurrentTargetProducedNoDispatchableEvent;
+    };
+    let Some(source) = crate::worker::worker_service_worker_object(
+        scope,
+        message.source_version_id,
+        &message.source_script_url,
+        message.source_state,
+    ) else {
+        return ServiceWorkerClientMessageDispatchEffect::CurrentTargetProducedNoDispatchableEvent;
+    };
+    dispatch_service_worker_client_message_in_owner_scope(
+        scope, container, source, &message.source_script_url, &message.payload,
+    )
+}
+
 fn dispatch_service_worker_client_message_in_owner_scope<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     container: v8::Local<'s, v8::Object>,
-    completion: crate::types::ServiceWorkerClientMessageCompletion,
+    source: v8::Local<'s, v8::Object>,
+    source_script_url: &Url,
+    payload: &crate::structured_clone::V8StructuredClonePayload,
 ) -> ServiceWorkerClientMessageDispatchEffect {
-    let source = completion.published_source.as_ref().and_then(|published| {
-        let objects = objects::container_objects(scope, container)?;
-        let worker = objects.worker(completion.source_version_id)?;
-        std::sync::Arc::ptr_eq(&worker.record, published).then_some(worker)
-    });
-    let Some(source) = source else {
-        return ServiceWorkerClientMessageDispatchEffect::CurrentTargetProducedNoDispatchableEvent;
-    };
-    let source = service_worker_view(scope, container, source);
     if !crate::context_bootstrap::runtime_message_allowed_for_current_target(
         scope,
-        &completion.payload,
+        payload,
     ) {
         return if let Some(callback_effect) =
             dispatch_service_worker_client_messageerror(scope, container, source.into())
@@ -704,7 +728,7 @@ fn dispatch_service_worker_client_message_in_owner_scope<'s>(
     let Some((data, ports)) =
         crate::context_bootstrap::structured_deserialize_value_for_message_event(
             scope,
-            &completion.payload,
+            payload,
         )
     else {
         return if let Some(callback_effect) =
@@ -719,8 +743,7 @@ fn dispatch_service_worker_client_message_in_owner_scope<'s>(
         scope,
         "message",
         data,
-        completion
-            .source_script_url
+        source_script_url
             .origin()
             .ascii_serialization()
             .as_str(),
@@ -1098,20 +1121,19 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_controller_getter_c
         rv.set(v8::null(scope).into());
         return;
     };
-    let worker = if let Some(version_id) = state.active_version_id() {
-        let info = ServiceWorkerObjectInfo::new(ServiceWorkerVersionSnapshot::new(
+    let controller = state.active_version_id().and_then(|version_id| {
+        crate::worker::worker_service_worker_object(
+            scope,
             version_id,
-            state.script_url().clone(),
-            ServiceWorkerVersionLifecycleState::Activated,
-        ));
-        ensure_container_objects(scope, container).accept_worker_info(&info)
+            state.script_url(),
+            "activated",
+        )
+    });
+    if let Some(controller) = controller {
+        rv.set(controller.into());
     } else {
-        Rc::new(Worker::standalone(
-            state.script_url().as_str(),
-            ServiceWorkerVersionLifecycleState::Activated,
-        ))
-    };
-    rv.set(service_worker_view(scope, container, worker).into());
+        rv.set(v8::null(scope).into());
+    }
 }
 
 fn service_worker_container_owner_scope<'s>(
