@@ -1859,7 +1859,7 @@ pub(super) struct ChildClassicScriptLoadCompletion {
     pub(super) load_id: u64,
     pub(super) handle: NativeNodeId,
     pub(super) script_handle: NativeNodeId,
-    pub(super) result: std::result::Result<String, String>,
+    pub(super) outcome: crate::planning::PreparedScriptSourceLoadOutcome,
     pub(super) resource_timing: Option<crate::context_bootstrap::ResourcePerformanceEntry>,
 }
 
