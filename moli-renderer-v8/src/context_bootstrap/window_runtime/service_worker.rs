@@ -1126,7 +1126,7 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_controller_getter_c
             scope,
             version_id,
             state.script_url(),
-            "activated",
+            state.active_version_state(),
         )
     });
     if let Some(controller) = controller {
