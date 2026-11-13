@@ -2316,6 +2316,9 @@ impl ScriptVmPageRealmBootstrap {
         context_host
             .borrow_mut()
             .register_main_document_resource_loader(&initial_document_loader);
+        if let Some(navigation) = initial_document_loader.navigation_timing() {
+            document_runtime.initialize_navigation_clock(&navigation);
+        }
         assert_eq!(
             document_runtime.has_main_document_runtime_route(),
             page_runtime_wake_tx.has_main_document_runtime_route(),

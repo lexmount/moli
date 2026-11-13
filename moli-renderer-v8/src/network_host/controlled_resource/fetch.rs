@@ -46,11 +46,17 @@ struct StreamedFetchResponse {
 }
 
 impl ControlledFetchStream {
-    fn with_event_source_parser(mut self, parser: Option<crate::network_host::EventSourceParser>) -> Self {
+    fn with_event_source_parser(
+        mut self,
+        parser: Option<crate::network_host::EventSourceParser>,
+    ) -> Self {
         self.event_source_parser = parser;
         self
     }
-    pub(super) fn set_response_filter(&mut self, filter: Option<crate::types::AsyncSubresourceFetchResponseFilter>) {
+    pub(super) fn set_response_filter(
+        &mut self,
+        filter: Option<crate::types::AsyncSubresourceFetchResponseFilter>,
+    ) {
         self.response_filter = filter;
     }
     pub(super) fn policy_violations(
@@ -104,7 +110,10 @@ impl ControlledFetchStream {
         network_request_headers: Option<Vec<(String, String)>>,
         body: ResourceInterceptionBody,
     ) -> Result<(), String> {
-        let skip_fetch_security_validation = self.response_filter.as_ref().is_some_and(|filter| filter.service_worker_metadata().is_some());
+        let skip_fetch_security_validation = self
+            .response_filter
+            .as_ref()
+            .is_some_and(|filter| filter.service_worker_metadata().is_some());
         if skip_fetch_security_validation {
             self.timing.begin_synthetic_response();
         }
@@ -160,7 +169,7 @@ impl ControlledFetchStream {
             self.credentials,
             self.load.request_client().web_security_disabled(),
         );
-        let _ = self.completion.send(WorkerFetchEvent::StreamingStarted(
+        let _ = self.completion.send(WorkerFetchEvent::StreamingStarted(Box::new(
             WorkerFetchStreamingStarted {
                 response_filter: self.response_filter.clone(),
                 skip_fetch_security_validation,
@@ -169,7 +178,7 @@ impl ControlledFetchStream {
                 head: observable_head,
                 metadata: Arc::clone(&metadata),
             },
-        ));
+        )));
         self.response = Some(Box::new(StreamedFetchResponse {
             handle,
             head,
@@ -195,23 +204,32 @@ impl ControlledFetchStream {
         // resource lease, rather than this delivery channel, owns cancellation.
         if let Some(parser) = &mut self.event_source_parser {
             let messages = parser.push(&bytes);
-            let _ = self.completion.send(WorkerFetchEvent::EventSourceState { fetch_id: self.fetch_id, body_source_id: self.body_source_id.unwrap(), last_event_id: parser.last_event_id().to_owned(), reconnect_delay_ms: parser.reconnect_delay_ms() });
-            for message in messages {
-                let _ = self.completion.send(WorkerFetchEvent::EventSourceMessage { fetch_id: self.fetch_id, body_source_id: self.body_source_id.unwrap(), message });
-            }
-        } else {
-        let _ = self.completion.send(WorkerFetchEvent::StreamingChunk(
-            WorkerFetchStreamingChunk {
+            let _ = self.completion.send(WorkerFetchEvent::EventSourceState {
                 fetch_id: self.fetch_id,
                 body_source_id: self.body_source_id.unwrap(),
-                bytes,
-            },
-        ));
+                last_event_id: parser.last_event_id().to_owned(),
+                reconnect_delay_ms: parser.reconnect_delay_ms(),
+            });
+            for message in messages {
+                let _ = self.completion.send(WorkerFetchEvent::EventSourceMessage {
+                    fetch_id: self.fetch_id,
+                    body_source_id: self.body_source_id.unwrap(),
+                    message,
+                });
+            }
+        } else {
+            let _ = self.completion.send(WorkerFetchEvent::StreamingChunk(
+                WorkerFetchStreamingChunk {
+                    fetch_id: self.fetch_id,
+                    body_source_id: self.body_source_id.unwrap(),
+                    bytes,
+                },
+            ));
         }
         Ok(())
     }
 
-    pub(super) fn finish(&mut self, result: Result<(), String>) {
+    pub(super) fn finish(&mut self, mut result: Result<(), String>) {
         self.timing.complete();
         let response = *self
             .response
@@ -219,7 +237,33 @@ impl ControlledFetchStream {
             .expect("streamed response must have headers");
         let handle = response.handle;
         let body = response.body.finish_capture(self.delivered);
+        let mut opaque_response_blocked = false;
+        if !self.load.request_client().web_security_disabled() && result.is_ok()
+            && self
+                .response_filter
+                .as_ref()
+                .is_none_or(|filter| filter.service_worker_metadata().is_none())
+            && super::super::fetch_response_needs_orb_body_validation(
+                &self.request_origin,
+                &response.head.final_url,
+                &response.head.headers,
+                self.mode,
+            )
+        {
+            match super::super::validated_opaque_response_body(&response.head.headers, &body) {
+                Ok(_) => {}
+                Err(super::super::FetchResponseSecurityViolation::OpaqueResponseBlocked(_)) => {
+                    opaque_response_blocked = true;
+                }
+                Err(error) => result = Err(error.into_message()),
+            }
+        }
         let terminal = match &result {
+            Ok(()) if opaque_response_blocked => SubresourceBodyFinished::failed_with_partial_body(
+                handle,
+                super::super::ABORTED_ERROR_TEXT.to_owned(),
+                body.clone(),
+            ),
             Ok(()) => SubresourceBodyFinished::ready_after_streaming(handle, body.clone()),
             Err(error) => SubresourceBodyFinished::failed_with_partial_body(
                 handle,
@@ -235,6 +279,7 @@ impl ControlledFetchStream {
             WorkerFetchStreamingFinished {
                 fetch_id: self.fetch_id,
                 body_source_id: self.body_source_id.unwrap(),
+                opaque_response_blocked,
                 result: result.map(|()| {
                     self.resource_timing.completed(
                         &self.request_url,
@@ -277,10 +322,10 @@ impl super::ControlledResourceLoad {
             .expect("native Worker Fetch has a browser origin")
             .clone();
         let web_security_disabled = self.load.request_client().web_security_disabled();
-        let mut stream = super::ControlledResourceStream::WorkerFetch(ControlledFetchStream::new(
+        let mut stream = super::ControlledResourceStream::WorkerFetch(Box::new(ControlledFetchStream::new(
             completion.clone(),
             fetch_id,
-            self.interception.clone(),
+            self.native_interception().clone(),
             self.request.request_mode,
             self.effective_credentials_mode(),
             policy,
@@ -289,7 +334,7 @@ impl super::ControlledResourceLoad {
             self.load.clone(),
             resource_timing.clone(),
             timing.clone(),
-        ).with_event_source_parser(event_source_parser));
+        ).with_event_source_parser(event_source_parser)));
         let bundle_font_body =
             self.info.resource_type == crate::types::SubresourceResourceType::Font;
         let result = self
@@ -313,7 +358,7 @@ impl super::ControlledResourceLoad {
             Err(error) => (Err(error), None),
         };
         let mut blocked_opaque = false;
-        if self.response_source.filter().is_none()
+        if self.response_filter.as_ref().is_none()
             && let Ok(delivered) = &result
         {
             match super::super::validate_fetch_response_security_policy_with_body_classified(
@@ -332,9 +377,11 @@ impl super::ControlledResourceLoad {
                 Err(error) => result = Err(error.into_message()),
             }
         }
-        if !integrity.is_empty() && let Ok(delivered) = &result {
+        if !integrity.is_empty()
+            && let Ok(delivered) = &result
+        {
             let head = delivered.response.head();
-            let filter = self.response_source.filter().cloned().or_else(|| {
+            let filter = self.response_filter.clone().or_else(|| {
                 super::super::network_response_filter(
                     &request_origin,
                     &head,
@@ -357,7 +404,7 @@ impl super::ControlledResourceLoad {
             let head = delivered.response.head();
             timing.observe_head(&head);
             timing.observe_chunk(delivered.response.body_bytes().len());
-            if let Some(filter) = self.response_source.filter().cloned() {
+            if let Some(filter) = self.response_filter.clone() {
                 timing.select_response(&head, filter, delivered.response.body_bytes().len(), true);
             }
         } else {
@@ -372,12 +419,12 @@ impl super::ControlledResourceLoad {
                 failure_record(&self.info, super::super::ABORTED_ERROR_TEXT.to_owned());
         }
         self.load.finish();
-        self.interception
+        self.native_interception()
             .record_subresource_network(record.network_record);
         self.publish_completed();
         // A manual response remains an opaque redirect even if interception
         // removed Location. Select the delivery once before creating metadata.
-        let delivery = self.response_source.take_filter().or_else(|| {
+        let delivery = self.response_filter.take().or_else(|| {
             (self.request.redirect_mode() == moli_fetch::RequestRedirectMode::Manual
                 && record
                     .result
@@ -425,7 +472,7 @@ impl super::ControlledResourceLoad {
             }
         });
         let _ = completion.send(WorkerFetchEvent::Completion(Box::new(
-            crate::worker::WorkerFetchCompletion { fetch_id, result },
+            crate::worker::WorkerFetchCompletion { fetch_id, body_is_null: record.body_is_null, result },
         )));
         let _ = completion.send(WorkerFetchEvent::ResourceTiming { fetch_id, timing });
     }
