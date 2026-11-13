@@ -97,7 +97,7 @@ async fn service_worker_install_listeners_survive_worker_navigator_materializati
         r#"
         void navigator;
         addEventListener('install', event => {
-            if (Object.getPrototypeOf(event) !== Object.prototype) return;
+            if (Object.getPrototypeOf(event) !== InstallEvent.prototype) return;
             Event.prototype.preventDefault.call(event);
             ExtendableEvent.prototype.waitUntil.call(event, Promise.resolve());
             event.waitUntil(Promise.reject('install listener reached'));

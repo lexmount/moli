@@ -1,9 +1,13 @@
 //! Service Worker extendable events and their pending dispatch state.
 use moli_webapi::events::service_worker::{
     extendable_event_constructor_callback, extendable_message_event_constructor_callback,
+    InstallEventInit, install_event_constructor_callback, initialize_install_event_object,
 };
 
 use super::*;
+
+// Native dispatch uses the original template even if script replaces InstallEvent.
+struct InstallEventTemplate(v8::Global<v8::ObjectTemplate>);
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
@@ -15,6 +19,37 @@ use super::*;
 struct ExtendableEventTemplateDeclaration {
     #[webapi(method = "waitUntil", callback = super::super::thread::service_worker_wait_until_callback, length = 1)]
     wait_until: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(
+    interface = web_api_interfaces::InstallEvent,
+    constructor_callback = install_event_constructor_callback,
+    constructor_length = 1,
+    readonly_prototype,
+)]
+struct InstallEventTemplateDeclaration {}
+
+#[derive(WebApiObject)]
+#[webapi(plain)]
+struct InstallEventConstructorGlobalDeclaration<'scope> {
+    #[webapi(data_property = "InstallEvent")]
+    install_event: v8::Local<'scope, v8::Function>,
+}
+
+
+pub(in crate::worker) fn new_native_install_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Object> {
+    let cached = scope
+        .get_slot::<InstallEventTemplate>()
+        .expect("InstallEvent template");
+    let template = v8::Local::new(scope, &cached.0);
+    let event = template.new_instance(scope).expect("InstallEvent instance");
+    let event_type = v8str(scope, "install");
+    initialize_install_event_object(scope, event, event_type, InstallEventInit::default())
+        .expect("native InstallEvent state should initialize");
+    event
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -173,6 +208,22 @@ pub(super) fn install_service_worker_extendable_event_constructors<'s>(
     ExtendableEventConstructorGlobalDeclaration::new(extendable_ctor)
         .initialize(scope, global)
         .map_err(|error| anyhow!("failed to initialize ExtendableEvent global: {error}"))?;
+
+    let install_template = InstallEventTemplateDeclaration::build(scope);
+    install_template.inherit(extendable_template);
+    let install_ctor = install_template
+        .get_function(scope)
+        .ok_or_else(|| anyhow!("failed to build InstallEvent constructor"))?;
+    let install_proto = constructor_prototype(scope, install_ctor, "InstallEvent")?;
+    set_worker_to_string_tag(scope, install_proto, "InstallEvent");
+    let _ = install_ctor.set_prototype(scope, extendable_ctor.into());
+    let _ = install_proto.set_prototype(scope, extendable_proto.into());
+    let instance = install_template.instance_template(scope);
+    let cached = InstallEventTemplate(v8::Global::new(scope, instance));
+    scope.set_slot(cached);
+    InstallEventConstructorGlobalDeclaration::new(install_ctor)
+        .initialize(scope, global)
+        .map_err(|error| anyhow!("failed to initialize InstallEvent global: {error}"))?;
 
     let message_template = ExtendableMessageEventTemplateDeclaration::build(scope);
     message_template.inherit(extendable_template);

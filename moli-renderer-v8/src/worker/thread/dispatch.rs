@@ -1245,6 +1245,9 @@ fn new_service_worker_lifecycle_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: ServiceWorkerLifecycleEventKind,
 ) -> v8::Local<'s, v8::Object> {
+    if kind == ServiceWorkerLifecycleEventKind::Install {
+        return super::super::global_scope::new_native_install_event(scope);
+    }
     ServiceWorkerLifecycleEventDeclaration {
         r#type: v8::String::new(scope, kind.as_str()).unwrap(),
         default_prevented: false,
