@@ -1,9 +1,30 @@
 use super::*;
 use crate::custom_elements::CustomElementRegistryKey;
 
+mod inactive_document;
 mod insertion;
 mod parser;
+mod retired_iframe_wrappers;
 mod upgrade_reentry;
+
+fn inactive_document_test_vm(loaded_srcdoc: bool) -> StandaloneScriptVmHarness {
+    let mut vm = new_storage_test_vm("https://inactive-document-registry.test/");
+    vm.eval(
+        r#"
+        const root = document.documentElement || document.appendChild(document.createElement('html'));
+        const body = document.body || root.appendChild(document.createElement('body'));
+        globalThis.registryFrame = document.createElement('iframe');
+        body.appendChild(registryFrame);
+        "#,
+    )
+    .unwrap();
+    if loaded_srcdoc {
+        vm.eval("registryFrame.srcdoc = '<!doctype html><html><head></head><body></body></html>'")
+            .unwrap();
+        vm.drain_pending_child_frame_work_for_test();
+    }
+    vm
+}
 
 async fn assert_popup_custom_element_microtask_order(javascript_url: bool) {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
