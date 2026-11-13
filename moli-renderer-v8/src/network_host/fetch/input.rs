@@ -14,6 +14,10 @@ pub(crate) struct FetchInput<'s> {
 }
 
 impl<'s> FetchInput<'s> {
+    pub(crate) fn inherits_signal(&self) -> bool {
+        self.init.signal.is_none()
+    }
+
     pub(crate) fn convert(
         scope: &mut v8::PinScope<'s, '_>,
         args: &v8::FunctionCallbackArguments<'s>,

@@ -334,7 +334,7 @@ struct WindowMediaTemplateMethodsDeclaration {
 struct WindowIdentityAccessorsDeclaration {
     #[webapi(accessor_property, getter = window_closed_getter)]
     closed: (),
-    #[webapi(accessor_property, getter = window_window_getter)]
+    #[webapi(accessor_property, getter = window_window_getter, dont_delete)]
     window: (),
 
     #[webapi(accessor_property = "self", getter = window_self_getter)]
@@ -371,7 +371,8 @@ struct WindowIdentityAccessorsDeclaration {
     #[webapi(
         accessor_property,
         getter = window_event_getter,
-        setter = window_event_setter
+        setter = window_event_setter,
+        access_policy = require_same_origin_window_receiver
     )]
     event: (),
 }

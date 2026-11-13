@@ -31,6 +31,7 @@ impl<'s> RequestBody<'s> {
 
 pub(super) struct ConstructedRequest<'s> {
     pub(super) url: String,
+    pub(super) router_race_event_id: Option<crate::service_worker_runtime::ServiceWorkerEventId>,
     pub(super) request: RequestInputSnapshot,
     pub(super) body: Option<RequestBody<'s>>,
 }
@@ -44,6 +45,10 @@ pub(super) fn construct_request<'s>(
     let (mut request, source) = args.input.materialize(scope)?;
     let url = request.url.constructor_url(scope, child_handle, base_url)?;
     let has_init = args.init.has_any_member();
+    // A new abort source owns a different fetch lifetime.
+    let router_race_event_id = source
+        .filter(|_| args.init.signal.is_none())
+        .and_then(|input| request_static_router_race_id(scope, input));
     let duplex_present = args.init.duplex.is_some();
     let override_body = args.init.body.filter(|value| !value.is_null());
     request.apply_init(scope, args.init)?;
@@ -96,5 +101,10 @@ pub(super) fn construct_request<'s>(
             ))
         })
     };
-    Ok(ConstructedRequest { url, request, body })
+    Ok(ConstructedRequest {
+        url,
+        request,
+        body,
+        router_race_event_id,
+    })
 }

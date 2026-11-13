@@ -325,12 +325,16 @@ impl ServiceWorkerRuntimeService {
         &self,
         state: &mut ServiceWorkerRuntimeState,
         key: &ServiceWorkerRegistrationKey,
-        stored_versions: Vec<ServiceWorkerStoredRegistration>,
+        mut stored_versions: Vec<ServiceWorkerStoredRegistration>,
         launch_config: impl FnOnce() -> ServiceWorkerVersionLaunchConfig,
     ) -> Option<ServiceWorkerRegistrationId> {
         if let Some(id) = state.registration_id_for_key(key) {
             return Some(id);
         }
+        stored_versions.retain(|stored| {
+            super::super::static_router::within_registration_limit(&stored.router_rules)
+                && stored.router_rules.iter().all(|rule| rule.condition.verify())
+        });
         let stored = stored_versions.last()?;
         if !matches!(
             stored.lifecycle_state,
@@ -390,6 +394,7 @@ impl ServiceWorkerRuntimeService {
                     imported_script_resources: stored.imported_script_resources,
                     fetch_handler_existence: stored.fetch_handler_existence,
                     fetch_handler_type: stored.fetch_handler_type,
+                    router_rules: stored.router_rules,
                     ..ServiceWorkerVersion::new(
                         registration_id,
                         ServiceWorkerRunOwner::fresh(version_id),
@@ -546,6 +551,7 @@ pub(super) fn stored_registration_from_state_locked(
     let main_script_resource = version.main_script_resource.clone()?;
     Some(ServiceWorkerStoredRegistration {
         version_id,
+        router_rules: version.router_rules.clone(),
         registration_order: registration.registration_order,
         storage_key: registration.storage_key.clone(),
         scope_url: registration.scope_url.clone(),

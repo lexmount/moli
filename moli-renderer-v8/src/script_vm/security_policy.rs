@@ -45,9 +45,7 @@ impl ScriptVm {
     ) {
         let result = self.with_default_context_scope(|scope, host_ptr| {
             unsafe { &mut *host_ptr }
-                .dispatch_content_security_policy_violation_event_for_owner_best_effort(
-                    scope, host_ptr, owner, violation,
-                );
+                .queue_content_security_policy_violation_task(scope, owner, None, violation);
             Ok(())
         });
         if let Err(error) = result {
@@ -143,7 +141,7 @@ impl ScriptVm {
                     target,
                     task.target(),
                     task.violation(),
-                    true,
+                    false,
                 )
             });
             return ContentSecurityPolicyViolationBodyExecution::DispatchAttempted(result);

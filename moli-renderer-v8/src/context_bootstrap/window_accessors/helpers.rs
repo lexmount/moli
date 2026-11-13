@@ -7,6 +7,7 @@ pub(super) fn window_hidden_value<'s>(
     receiver: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    let receiver = moli_webapi_declare::web_api_object_target(scope, receiver)?;
     if let Some(value) =
         get_private_value(scope, receiver, slot).filter(|value| !value.is_undefined())
     {
@@ -189,16 +190,6 @@ pub(in crate::context_bootstrap) fn observable_window_scroll_axis<'s>(
     window_hidden_value(scope, window, slot)
         .and_then(|value| value.number_value(scope))
         .unwrap_or_default()
-}
-
-pub(in crate::context_bootstrap) fn window_has_discarded_child_browsing_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(handle) = window_child_context_handle(scope, receiver) else {
-        return false;
-    };
-    child_window_is_discarded(scope, receiver, handle)
 }
 
 pub(in crate::context_bootstrap) fn child_window_is_discarded<'s>(

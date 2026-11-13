@@ -606,7 +606,10 @@ where
         if !owner.is_current_parser_script_owner(script.context()) {
             return None;
         }
-        let source_script = script.runner_script().cloned();
+        let source_script = script.runner_script().cloned().map(|mut prepared| {
+            prepared.source_fetch_timing = source_result.fetch_timing().cloned();
+            prepared
+        });
         let network_record_urls = script
             .runner_script()
             .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
@@ -652,7 +655,6 @@ where
             let Some(source_identity) = source_identity else {
                 return Some(ParserClassicScriptSourceResultApplication::Waiting);
             };
-            let source_script = script.runner_script().cloned();
             // The current slot owns this exact load. Release its reference first
             // so a one-shot fetch can move the decoded string into the script.
             script
@@ -660,6 +662,10 @@ where
                 .clear_parser_classic_source_load_state();
             let source_result = source_identity
                 .into_source_result(std::sync::Arc::unwrap_or_clone(source_load_outcome));
+            let source_script = script.runner_script().cloned().map(|mut prepared| {
+                prepared.source_fetch_timing = source_result.fetch_timing().cloned();
+                prepared
+            });
             let (notification, network_result) =
                 script.notify_runner_source_result_with_network_result(source_result)?;
             let action = ParserPendingClassicScriptSourceResultAction::new(

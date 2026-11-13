@@ -107,6 +107,22 @@ pub(in crate::worker) fn record_worker_subresource_failure_with_handle(
     }
 }
 
+pub(super) fn worker_service_worker_controller(
+    state: &WorkerGlobalState,
+    url: &Url,
+) -> Option<(
+    crate::service_worker_runtime::ServiceWorkerRuntimeService,
+    crate::service_worker_runtime::ServiceWorkerClientId,
+)> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let runtime = state.service_worker_runtime.clone()?;
+    let client_id = state.service_worker_client_id?;
+    runtime.matching_controller_for_client_fetch(client_id, url)?;
+    Some((runtime, client_id))
+}
+
 fn worker_fetch_script_metadata(
     document_referrer_policy: Option<String>,
     request_metadata: &ServiceWorkerFetchRequestMetadata,
@@ -632,6 +648,9 @@ pub(in crate::worker) fn make_rejected_promise_with_value<'s>(
 }
 
 pub(in crate::worker) struct ResolvedWorkerFetchInput<'s> {
+    race_response:
+        Option<crate::service_worker_runtime::static_router::race::RouterRaceResponseReader>,
+    race_compatible: bool,
     resolved_url: Url,
     blob_url_entry: Option<CapturedBlobUrl>,
     method: String,
@@ -663,6 +682,8 @@ impl ResolvedWorkerFetchInput<'_> {
             priority: None,
             metadata: ServiceWorkerFetchRequestMetadata::default(),
             signal: None,
+            race_response: None,
+            race_compatible: false,
         }
     }
 }
@@ -672,14 +693,14 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     base_url: &Url,
 ) -> Result<ResolvedWorkerFetchInput<'s>, FetchArgumentError> {
-    let input = FetchInput::convert(scope, args)?.resolve(
-        scope,
-        base_url,
-        Some("DedicatedWorkerGlobalScope"),
-    )?;
+    let input = FetchInput::convert(scope, args)?;
+    let race_compatible = input.inherits_signal();
+    let input = input.resolve(scope, base_url, Some("DedicatedWorkerGlobalScope"))?;
     let (resolved_url, request, upload) = input.into_request(scope)?;
     let cache = request.cache_label().to_owned();
     Ok(ResolvedWorkerFetchInput {
+        race_response: None,
+        race_compatible,
         blob_url_entry: request
             .blob_url_entry
             .or_else(|| CapturedBlobUrl::capture(&resolved_url)),
@@ -721,7 +742,7 @@ pub(in crate::worker) fn worker_fetch_callback<'s>(
         rv.set(make_rejected_promise(scope, "fetch: worker script url is unavailable").into());
         return;
     };
-    let input = match convert_fetch_arguments(scope, |scope| {
+    let mut input = match convert_fetch_arguments(scope, |scope| {
         resolve_worker_fetch_input(scope, &args, &document_url)
     }) {
         Ok(input) => input,
@@ -730,6 +751,35 @@ pub(in crate::worker) fn worker_fetch_callback<'s>(
             return;
         }
     };
+    if input.race_compatible
+        && let Ok(request) = v8::Local::<v8::Object>::try_from(args.get(0))
+        && let Some(event_id) = crate::network_host::request_static_router_race_id(scope, request)
+        && let Some(state) = get_worker_state(scope)
+    {
+        let state = state.borrow();
+        if let Some(pending) = state.pending_service_worker_fetch_events.get(&event_id)
+            && let Some(runtime) = state.service_worker_runtime.as_ref()
+        {
+            let request = crate::service_worker_runtime::ServiceWorkerFetchRequest {
+                body_stream: None,
+                client_id: None,
+                resulting_client_id: None,
+                url: input.resolved_url.clone(),
+                method: input.method.clone(),
+                headers: input.headers.clone(),
+                body: input.body.clone(),
+                destination: crate::service_worker_runtime::ServiceWorkerRequestDestination::Empty,
+                request_mode: input.request_mode,
+                credentials_mode: input.credentials_mode,
+                redirect_mode: input.redirect_mode,
+                priority: input.priority,
+                is_reload: false,
+                metadata: input.metadata.clone(),
+            };
+            input.race_response =
+                runtime.lookup_router_race(event_id, &pending.completion.owner, &request);
+        }
+    }
     if let Some(promise) = start_worker_resource_fetch(scope, input, None) {
         rv.set(promise.into());
     }
@@ -791,6 +841,8 @@ pub(super) fn start_worker_resource_fetch<'s>(
     };
 
     let ResolvedWorkerFetchInput {
+        race_response,
+        race_compatible: _,
         resolved_url,
         blob_url_entry,
         method,
@@ -1016,6 +1068,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
                 body_stream,
                 body_stream_locked,
                 signal,
+                race_response,
                 event_source: None,
                 admission_error: None,
             },
@@ -1066,7 +1119,7 @@ pub(in crate::worker) fn reject_worker_fetches_for_signal<'s>(
             crate::network_host::abort_pending_network_body_stream(scope, body_source_id, reason);
         } else {
             let resolver = v8::Local::new(scope, pending.client.resolver());
-            let _ = resolver.reject(scope, reason);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         }
         if let Some(upload) = pending.upload {
             upload.stop(scope, reason);
@@ -1231,7 +1284,7 @@ pub(in crate::worker) fn drain_worker_fetch_completion(
             drain_worker_fetch_completion_result(scope, state, *completion)
         }
         WorkerFetchEvent::StreamingStarted(started) => {
-            start_worker_streaming_fetch(scope, state, started)
+            start_worker_streaming_fetch(scope, state, *started)
         }
         WorkerFetchEvent::BodyReady(body) => {
             crate::network_host::announce_pending_network_body_bytes(
@@ -1304,7 +1357,7 @@ pub(in crate::worker) fn finish_worker_streaming_fetch(
         return;
     };
     if pending.client.event_source().is_some() {
-        super::event_source::finish_response(scope, state, pending, finished);
+        super::event_source::finish_response(scope, pending, finished);
         return;
     }
     pending.load.finish();
@@ -1368,14 +1421,21 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
                 );
                 return;
             }
-            let response_obj =
+            let response_obj = if completion.body_is_null == Some(true) {
+                crate::network_host::build_null_body_fetch_response_object_with_metadata(
+                    scope,
+                    response.head,
+                    &response.metadata,
+                )
+            } else {
                 crate::network_host::build_fetch_response_object_from_body_source_with_metadata(
                     scope,
                     &pending.request_method,
                     response.head,
                     response.body,
                     &response.metadata,
-                );
+                )
+            };
             let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
             if let Some(upload) = pending.upload.as_ref() {
                 upload.finish(scope);

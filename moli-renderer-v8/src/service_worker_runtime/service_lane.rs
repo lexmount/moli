@@ -55,6 +55,18 @@ impl ServiceWorkerRuntimeService {
         Some(count)
     }
 
+    pub(super) fn enqueue_router_rules_registration(
+        &self,
+        host: super::host::SharedRendererServiceWorkerHost,
+        request_id: u64,
+        rules: Vec<super::static_router::RouterRule>,
+    ) {
+        self.enqueue_service_lane_completion(move |service| {
+            let result = service.register_router_rules(host.run_owner(), rules);
+            host.dispatch_router_rules_result(request_id, result);
+        });
+    }
+
     pub(crate) fn drain_service_lane(&self) -> usize {
         let Some(count) = self.drain_service_lane_batch() else {
             return 0;

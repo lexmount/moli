@@ -806,15 +806,14 @@ pub(crate) fn window_event_access<'s>(
             WindowEventAccess::Denied
         };
     }
-    let allowed = if target_host == accessing_host {
-        unsafe { &*target_host }
-            .window_execution_context_can_access(accessing_identity, target_identity)
-    } else {
-        // An initial about:blank can inherit its opener's opaque origin
-        // across Pages. Use the same token and origin checks as Window
-        // property access, after checking both contexts are still current.
-        crate::native_bridge::window_contexts_allow_access(scope, accessing, target_context)
-    };
+    // Currentness and listener-world admission above remain mandatory. Use
+    // the shared Window access algorithm, including its exact inherited
+    // opaque-origin security token, for the origin comparison.
+    let allowed = super::window_security_tokens::window_contexts_allow_access(
+        scope,
+        accessing,
+        target_context,
+    );
     if allowed {
         WindowEventAccess::Allowed
     } else {

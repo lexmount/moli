@@ -21,6 +21,7 @@ pub use sqlite::ServiceWorkerResourceStore;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ServiceWorkerStoredRegistration {
     pub(super) version_id: ServiceWorkerVersionId,
+    pub(super) router_rules: Vec<super::static_router::RouterRule>,
     pub(super) registration_order: u64,
     pub(super) storage_key: String,
     pub(super) scope_url: Url,
@@ -65,7 +66,6 @@ pub(super) enum InstalledScriptSource {
 
 pub(super) struct InstalledScriptLookup {
     pub(super) version_id: ServiceWorkerVersionId,
-    pub(super) registration_order: u64,
     pub(super) request_url: Url,
     pub(super) digest: String,
 }
@@ -920,6 +920,7 @@ mod tests {
         );
         ServiceWorkerStoredRegistration {
             version_id: ServiceWorkerVersionId(1),
+            router_rules: Vec::new(),
             registration_order: 1,
             storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
             scope_url,

@@ -450,6 +450,7 @@ fn register_pending_window_fetch_for_test(
             }
             PendingWindowFetchTestStage::Auth => {
                 host.record_pending_subresource_auth(crate::types::PendingSubresourceAuthState {
+                    body_is_null: None,
                     pending,
                     response: crate::types::PendingSubresourceAuthResponse {
                         request_url: url.clone(),
@@ -474,6 +475,7 @@ fn register_pending_window_fetch_for_test(
             PendingWindowFetchTestStage::Response => {
                 host.record_pending_subresource_response(
                     crate::types::PendingSubresourceResponseState {
+                        body_is_null: None,
                         pending,
                         request_url: url.clone(),
                         request_method: "GET".to_owned(),
@@ -2427,11 +2429,11 @@ mod canvas_gradients;
 mod canvas_hdr_pixels;
 mod canvas_image_color;
 mod canvas_paths;
-mod canvas_transfer_to_image_bitmap;
 mod canvas_patterns;
 mod canvas_pixel_geometry;
 mod canvas_pixel_settings;
 mod canvas_style_state;
+mod canvas_transfer_to_image_bitmap;
 mod canvas_transform_snapshots;
 
 mod canvas_factory_realms;

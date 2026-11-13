@@ -81,14 +81,18 @@ pub(crate) fn request_constructor_callback<'s>(
     let data = args.data();
     let child_handle = callback_child_handle(scope, data);
     let base_url = callback_base_url(scope, data);
-    let ConstructedRequest { url, request, body } =
-        match construct_request(scope, parsed, child_handle, base_url) {
-            Ok(request) => request,
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return;
-            }
-        };
+    let ConstructedRequest {
+        url,
+        request,
+        body,
+        router_race_event_id,
+    } = match construct_request(scope, parsed, child_handle, base_url) {
+        Ok(request) => request,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
     let cache = request.cache_label().to_owned();
     // Resolve new URLs after RequestInit conversion. Keep the entry of
     // an input Request even if a getter revoked the URL.
@@ -146,6 +150,9 @@ pub(crate) fn request_constructor_callback<'s>(
     .initialize(scope, obj)
     .expect("Request instance declaration should initialize");
     mark_request_object(scope, obj);
+    if let Some(event_id) = router_race_event_id {
+        set_request_static_router_race_id(scope, obj, event_id);
+    }
 
     rv.set(obj.into());
 }
@@ -270,7 +277,7 @@ pub(crate) fn build_service_worker_request_object<'s>(
         priority.to_owned(),
         signal,
         "half".to_owned(),
-        false,
+        source.metadata.is_history_navigation,
         source.is_reload,
         v8::null(scope).into(),
     )

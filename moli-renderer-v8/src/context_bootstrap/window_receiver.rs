@@ -61,7 +61,8 @@ pub(super) fn require_window_member_access<'s>(
         || deny_window_access(scope)
 }
 
-/// Apply Window access policy to the Window subtype of EventTarget receivers.
+/// Generic EventTargets retain their own native receiver checks; the Window
+/// subtype uses the same canonical Window access policy as other members.
 pub(crate) fn require_same_origin_event_target_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,

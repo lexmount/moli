@@ -813,6 +813,7 @@ fn partition_journal_policy_survives_cache_appends_and_errors() -> Result<()> {
                 headers: Vec::new(),
             };
             let head = FetchResponseHead {
+                body_is_null: false,
                 metadata: Default::default(),
                 status: 200,
                 status_text: "OK".into(),

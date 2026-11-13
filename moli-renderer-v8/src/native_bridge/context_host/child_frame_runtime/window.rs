@@ -13,9 +13,8 @@ use crate::{
     },
     util::{
         context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge,
-        get_private_object, get_private_value, new_null_prototype_object, serialize_v8_array,
-        serialize_v8_iter_array, set_null_prototype, set_private_value, throw_type_error,
-        v8_string, v8str,
+        get_private_object, get_private_value, serialize_v8_array, serialize_v8_iter_array,
+        set_null_prototype, set_private_value, throw_type_error, v8_string, v8str,
     },
     webidl, window_host,
 };
@@ -1773,7 +1772,8 @@ fn build_detached_cross_origin_window_index_proxy<'s>(
     top: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let location = build_detached_cross_origin_location_proxy(scope)?;
-    let window = new_null_prototype_object(scope);
+    let window = moli_webapi_declare::web_api_object(scope);
+    set_null_prototype(scope, window);
     set_private_value(
         scope,
         window,
@@ -1825,22 +1825,7 @@ fn cross_origin_proxy_storage_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    let value: v8::Local<'s, v8::Value> = object.into();
-    let Ok(proxy) = v8::Local::<v8::Proxy>::try_from(value) else {
-        return object;
-    };
-    let Ok(target) = v8::Local::<v8::Object>::try_from(proxy.get_target(scope)) else {
-        return object;
-    };
-    let is_moli_cross_origin_proxy =
-        get_private_value(scope, target, CROSS_ORIGIN_LOCATION_PROXY_SLOT).is_some()
-            || get_private_value(scope, target, DETACHED_CROSS_ORIGIN_WINDOW_PROXY_SLOT).is_some()
-            || get_private_value(scope, target, CROSS_ORIGIN_TOP_WINDOW_PROXY_SLOT).is_some();
-    if is_moli_cross_origin_proxy {
-        target
-    } else {
-        object
-    }
+    moli_webapi_declare::web_api_object_target(scope, object).unwrap_or(object)
 }
 
 fn get_cross_origin_proxy_private_value<'s>(
@@ -1904,7 +1889,6 @@ pub(crate) fn inspector_window_context_id<'s>(
     None
 }
 
-
 // The traps only use their arguments. Keep the functions in the realm
 // where they were created and all per-window state on the proxy target.
 fn cross_origin_proxy_handler<'s>(
@@ -1936,9 +1920,11 @@ fn wrap_cross_origin_window_with_has_trap<'s>(
                 .bind(scope)
                 .ok()
         })?;
-    let proxy = v8::Proxy::new(scope, target, handler)?;
-    let proxy: v8::Local<'s, v8::Value> = proxy.into();
-    v8::Local::<v8::Object>::try_from(proxy).ok()
+    crate::web_api_interfaces::Window::DESCRIPTOR
+        .initialize(scope, target)
+        .ok()?;
+    moli_webapi_declare::WebApiInstance::from_object(scope, target)?
+        .with_internal_methods(scope, handler)
 }
 
 fn install_cross_origin_window_methods<'s>(
@@ -2095,9 +2081,8 @@ fn wrap_cross_origin_location_proxy<'s>(
                 .bind(scope)
                 .ok()
         })?;
-    let proxy = v8::Proxy::new(scope, target, handler)?;
-    let proxy: v8::Local<'s, v8::Value> = proxy.into();
-    v8::Local::<v8::Object>::try_from(proxy).ok()
+    moli_webapi_declare::WebApiInstance::from_object(scope, target)?
+        .with_internal_methods(scope, handler)
 }
 
 fn install_cross_origin_location_keys<'s>(

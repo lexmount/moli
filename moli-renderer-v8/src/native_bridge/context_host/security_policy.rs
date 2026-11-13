@@ -1023,18 +1023,15 @@ impl PageScriptHost {
             .document_subresource_csp_check(request_url, kind)
             .into_violations();
         let host_ptr: *mut PageScriptHost = self;
-        if let Some(violation) = report_only_violation {
+        for violation in report_only_violation.iter().chain(&enforced_violation) {
             self.dispatch_content_security_policy_violation_event_best_effort(
-                scope, host_ptr, &violation,
+                scope, host_ptr, violation,
             );
         }
-        let Some(violation) = enforced_violation else {
-            return DocumentCspOutcome::Allowed;
-        };
-        self.dispatch_content_security_policy_violation_event_best_effort(
-            scope, host_ptr, &violation,
-        );
-        DocumentCspOutcome::Blocked(violation)
+        match enforced_violation.into_iter().next() {
+            Some(violation) => DocumentCspOutcome::Blocked(violation),
+            None => DocumentCspOutcome::Allowed,
+        }
     }
 
     pub(crate) fn check_element_subresource_csp<'s>(
@@ -1062,23 +1059,15 @@ impl PageScriptHost {
                 kind,
             )
             .into_violations();
-        let host_ptr: *mut PageScriptHost = self;
-        if let Some(violation) = report_only_violation {
-            self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-                scope, host_ptr, owner, &violation,
+        for violation in report_only_violation.iter().chain(&enforced_violation) {
+            self.queue_subresource_content_security_policy_violation_task(
+                scope, owner, element, violation,
             );
         }
-        let Some(violation) = enforced_violation else {
-            return DocumentCspOutcome::Allowed;
-        };
-        // A report-only event in a child can run script before this enforced
-        // violation is delivered. Keep the block even if that script was terminated.
-        if !moli_v8_util::js::is_stopping(scope) {
-            self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
+        match enforced_violation.into_iter().next() {
+            Some(violation) => DocumentCspOutcome::Blocked(violation),
+            None => DocumentCspOutcome::Allowed,
         }
-        DocumentCspOutcome::Blocked(violation)
     }
 
     pub(crate) fn allows_inline_event_handler_by_csp<'s>(
@@ -1588,19 +1577,11 @@ impl PageScriptHost {
                 violation.column_number = column_number;
             }
         }
-        let host_ptr: *mut PageScriptHost = self;
-        if let Some(violation) = report_only_violation {
-            self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
+        let allowed = enforced_violation.is_none();
+        for violation in report_only_violation.iter().chain(&enforced_violation) {
+            self.queue_content_security_policy_violation_task(scope, owner, None, violation);
         }
-        let Some(violation) = enforced_violation else {
-            return true;
-        };
-        self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-            scope, host_ptr, owner, &violation,
-        );
-        false
+        allowed
     }
 
     pub(crate) fn child_wasm_eval_csp_violation(
@@ -1683,7 +1664,7 @@ impl PageScriptHost {
                 violation.column_number = column_number;
             }
         }
-        let host_ptr: *mut PageScriptHost = self;
+
         let allowed = !violations
             .iter()
             .any(|violation| violation.disposition == ContentSecurityPolicyDisposition::Enforce);
@@ -1691,9 +1672,7 @@ impl PageScriptHost {
         // state is partitioned by disposition, with enforce policies modeled
         // before report-only policies, so preserve that order here.
         for violation in violations {
-            self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
+            self.queue_content_security_policy_violation_task(scope, owner, None, &violation);
         }
         allowed
     }
@@ -1741,13 +1720,11 @@ impl PageScriptHost {
     pub(crate) fn dispatch_content_security_policy_violation_event_best_effort<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
+        _host_ptr: *mut PageScriptHost,
         violation: &DocumentContentSecurityPolicyViolation,
     ) {
         let owner = policy_owner_dispatch_scope(scope);
-        self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-            scope, host_ptr, owner, violation,
-        );
+        self.queue_content_security_policy_violation_task(scope, owner, None, violation);
     }
 
     pub(crate) fn dispatch_trusted_types_sink_csp_violation_event_best_effort<'s>(
@@ -1798,22 +1775,20 @@ impl PageScriptHost {
     >(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
+        _host_ptr: *mut PageScriptHost,
         owner: OwnerDispatchScope,
         sink: &str,
         sample: &str,
     ) {
         for violation in self.trusted_types_sink_csp_violations_for_owner(owner, sink, sample) {
-            self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
+            self.queue_content_security_policy_violation_task(scope, owner, None, &violation);
         }
     }
 
     fn dispatch_trusted_types_sink_csp_violation_event_with_location_best_effort<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
+        _host_ptr: *mut PageScriptHost,
         owner: OwnerDispatchScope,
         sink: &str,
         sample: &str,
@@ -1828,9 +1803,7 @@ impl PageScriptHost {
                 violation.line_number = *line_number;
                 violation.column_number = *column_number;
             }
-            self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-                scope, host_ptr, owner, &violation,
-            );
+            self.queue_content_security_policy_violation_task(scope, owner, None, &violation);
         }
     }
 
@@ -1950,56 +1923,6 @@ impl PageScriptHost {
                     tracing::error!(%error, "securitypolicyviolation dispatch failed");
                 }
             }
-        }
-    }
-
-    pub(crate) fn dispatch_content_security_policy_violation_event_for_owner_best_effort<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
-        owner: OwnerDispatchScope,
-        violation: &DocumentContentSecurityPolicyViolation,
-    ) {
-        self.dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort(
-            scope, host_ptr, owner, None, violation,
-        );
-    }
-
-    fn dispatch_content_security_policy_violation_event_for_element_owner_best_effort<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
-        owner: OwnerDispatchScope,
-        target: DomHandle,
-        violation: &DocumentContentSecurityPolicyViolation,
-    ) {
-        self.dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort(
-            scope,
-            host_ptr,
-            owner,
-            Some(target),
-            violation,
-        );
-    }
-
-    fn dispatch_content_security_policy_violation_event_for_owner_with_target_best_effort<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        host_ptr: *mut PageScriptHost,
-        owner: OwnerDispatchScope,
-        target: Option<DomHandle>,
-        violation: &DocumentContentSecurityPolicyViolation,
-    ) {
-        match owner {
-            OwnerDispatchScope::Top => {
-                // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-                let runtime = unsafe { &mut *self.document_runtime };
-                runtime.queue_content_security_policy_violation_event_best_effort(
-                    scope, host_ptr, violation,
-                );
-            }
-            _ => self
-                .dispatch_window_csp_violation_best_effort(scope, owner, target, violation, true),
         }
     }
 
