@@ -74,7 +74,10 @@ fn resource_timing_default_buffer_is_finite_and_fires_event_handler() {
     vm.eval(
         r#"
         globalThis.__resourceBufferFullCount = 0;
-        performance.onresourcetimingbufferfull = () => ++__resourceBufferFullCount;
+        performance.onresourcetimingbufferfull = event => {
+          if (event.isTrusted && event.target === performance) ++__resourceBufferFullCount;
+        };
+        globalThis.Event = () => { throw Error("used the public Event constructor"); };
         "#,
     )
     .expect("resource buffer event handler should install");
