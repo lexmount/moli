@@ -1673,9 +1673,13 @@ fn expand_callback(
     if attrs.receiver.is_none() && access_policy.is_none() && !returns_promise {
         return quote!(#callback);
     }
-    let illegal_invocation = quote! {
-        ::moli_webapi_declare::__private::throw_illegal_invocation(scope);
-        return;
+    let illegal_invocation = if attrs.legacy_lenient_this {
+        quote!(return;)
+    } else {
+        quote! {
+            ::moli_webapi_declare::__private::throw_illegal_invocation(scope);
+            return;
+        }
     };
     let (receiver_check, receiver_arg) = match &attrs.receiver {
         Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {

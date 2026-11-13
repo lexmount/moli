@@ -32,7 +32,7 @@ impl ServiceWorkerRuntimeService {
                 FetchAbortTarget::Event(event_id) => event_id,
                 FetchAbortTarget::Handle(handle) => {
                     let Some(event_id) = state.pending_fetch_jobs.iter().find_map(|(id, job)| {
-                        job.cancel_handle
+                        job.request_cancel_handle()
                             .same_cancellation_authority(handle)
                             .then_some(*id)
                     }) else {
@@ -78,6 +78,7 @@ impl ServiceWorkerRuntimeService {
                 };
                 (host.run_owner() == *job.owner()).then_some((host.clone(), event_id))
             });
+            job.request_cancel_handle().cancel();
             job.cancel_handle.cancel();
             job.cancel_pending_navigation_preload();
             let progress = should_update_lifecycle
@@ -91,6 +92,7 @@ impl ServiceWorkerRuntimeService {
                 host.cancel_fetch_stream(event_id, transfer.source_id);
             }
         }
+        self.close_job_router_race(&job);
         if observe_network {
             let result = ServiceWorkerFetchResult::Failure(
                 crate::network_host::ABORTED_ERROR_TEXT.to_owned(),
@@ -136,6 +138,13 @@ impl ServiceWorkerRuntimeService {
                 state.target_network_enabled(version_id),
             )
         };
+        self.close_router_race(completion.event_id, job.owner());
+        if matches!(
+            result,
+            ServiceWorkerFetchResult::Response(_) | ServiceWorkerFetchResult::Failure(_)
+        ) {
+            self.mark_fetch_event_router_source(&job);
+        }
         if observe_network {
             self.enqueue_target_fetch_diagnostic(&job, &result);
         }

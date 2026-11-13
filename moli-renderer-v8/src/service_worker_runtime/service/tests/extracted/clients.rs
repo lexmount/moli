@@ -3337,6 +3337,7 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
     resource_store
         .store_installed_version(ServiceWorkerStoredRegistration {
             version_id: ServiceWorkerVersionId(1),
+            router_rules: Vec::new(),
             registration_order: 1,
             storage_key: "https://other-top-level.example".to_string(),
             scope_url: scope_url.clone(),
@@ -3355,6 +3356,7 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
     resource_store
         .store_installed_version(ServiceWorkerStoredRegistration {
             version_id: ServiceWorkerVersionId(2),
+            router_rules: Vec::new(),
             registration_order: 1,
             storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&document_url),
             scope_url: scope_url.clone(),
@@ -3433,6 +3435,7 @@ fn client_observation_uses_explicit_partitioned_storage_key() {
         resource_store
             .store_installed_version(ServiceWorkerStoredRegistration {
                 version_id: ServiceWorkerVersionId(check_time),
+                router_rules: Vec::new(),
                 registration_order: 1,
                 storage_key,
                 scope_url: scope_url.clone(),

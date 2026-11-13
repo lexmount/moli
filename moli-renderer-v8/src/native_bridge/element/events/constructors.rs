@@ -507,7 +507,7 @@ pub(crate) fn construct_submit_event<'s>(
     cancelable: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let context =
-        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
+        crate::native_bridge::node::node_target_relevant_context(scope, runtime_ptr, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     construct_native_submit_event(scope, submitter, bubbles, cancelable)
 }
@@ -522,7 +522,7 @@ pub(crate) fn construct_simple_event_for_target<'s>(
     composed: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let context =
-        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
+        crate::native_bridge::node::node_target_relevant_context(scope, runtime_ptr, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     construct_simple_event(scope, event_type, bubbles, cancelable, composed)
 }

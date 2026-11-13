@@ -48,6 +48,7 @@ impl Eq for ServiceWorkerIdleTimeoutToken {}
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerVersion {
+    pub(super) router_rules: Vec<super::static_router::RouterRule>,
     pub(super) id: ServiceWorkerVersionId,
     pub(super) registration_id: ServiceWorkerRegistrationId,
     pub(super) script_url: Url,
@@ -91,6 +92,7 @@ impl ServiceWorkerVersion {
             final_script_url: None,
             main_script_resource: None,
             imported_script_resources: BTreeMap::new(),
+            router_rules: Vec::new(),
             allow_identical_script_update: true,
             should_pause_on_start_for_devtools: false,
             script_kind,
