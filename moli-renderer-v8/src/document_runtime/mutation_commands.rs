@@ -2270,8 +2270,27 @@ pub(super) fn finish_runtime_mutation_effects(
         && !document_followups_deferred_to_parser_owner
         && !stylesheet_owner_changes.is_empty()
     {
-        let mut prime_result =
-            runtime.prime_stylesheet_owner_runtime_changes(Some(scope), host_ptr, &stylesheet_owner_changes);
+        // Capture script metadata at the actual DOM API boundary; native parser
+        // priming below can then remain independent of a Window realm.
+        let sources = stylesheet_owner_changes
+            .iter()
+            .map(|change| {
+                let owner = change.owner();
+                (
+                    owner,
+                    runtime.capture_connected_style_request_source(
+                        scope,
+                        unsafe { &mut *host_ptr },
+                        owner,
+                    ),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let mut prime_result = runtime.prime_stylesheet_owner_runtime_changes(
+            host_ptr,
+            &stylesheet_owner_changes,
+            &sources,
+        );
         crate::native_bridge::document::apply_stylesheet_owner_css_projections(
             scope,
             unsafe { &*host_ptr },
@@ -2296,9 +2315,9 @@ pub(super) fn finish_runtime_mutation_effects(
 impl DocumentRuntime {
     pub(super) fn prime_stylesheet_owner_runtime_changes(
         &mut self,
-        mut scope: Option<&mut v8::PinScope<'_, '_>>,
         host_ptr: *mut PageScriptHost,
         stylesheet_owner_changes: &[crate::dom::native::DomStylesheetOwnerChange],
+        sources: &HashMap<DomHandle, super::stylesheet_runtime::ConnectedStyleRequestSource>,
     ) -> ConnectedStyleLoadPrimeResult {
         let mut prime_result = ConnectedStyleLoadPrimeResult::default();
         let prepared_owner_changes =
@@ -2321,12 +2340,8 @@ impl DocumentRuntime {
             let prepared_loads = self.prepare_connected_style_loads(owner, false);
             for mut prepared_load in prepared_loads {
                 debug_assert_eq!(prepared_load.owner(), owner);
-                if let Some(scope) = scope.as_deref_mut() {
-                    self.capture_modulepreload_csp_source_location(
-                        scope,
-                        unsafe { &*host_ptr },
-                        &mut prepared_load,
-                    );
+                if let Some(source) = sources.get(&owner) {
+                    prepared_load.set_request_source(source.clone());
                 }
                 prime_result
                     .extend(self.commit_prepared_connected_style_load(host_ptr, prepared_load));

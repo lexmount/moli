@@ -142,6 +142,7 @@ fn metadata_updates_preserve_cache_payloads_and_handle_identity() {
             request: StorageBucketCachedRequest::default(),
             response: StorageBucketCachedResponse {
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
                     metadata: moli_fetch_types::FetchResponseMetadata {
                         request_include_credentials: false,
                         response_type: moli_fetch_types::FetchResponseType::Default,

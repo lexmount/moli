@@ -127,5 +127,4 @@ pub(crate) use handle::{
 pub(crate) use global_scope::{
     try_worker_service_worker_get_registration, try_worker_service_worker_get_registrations,
     try_worker_service_worker_register,
-
 };
