@@ -91,6 +91,20 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
+    pub(crate) fn bind_storage_bucket_store(
+        &self,
+        store: crate::context_bootstrap::SharedStorageBucketStore,
+    ) {
+        let mut state = self.inner.state.lock();
+        *self.inner.storage_bucket_store.lock() = Some(store.clone());
+        for version in state.versions.values_mut() {
+            version
+                .launch_config
+                .storage_bucket_store
+                .get_or_insert_with(|| store.clone());
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn restore_stored_registration_for_queued_job_locked(
         &self,
@@ -325,7 +339,10 @@ impl ServiceWorkerRuntimeService {
         ) {
             return None;
         }
-        let launch_config = launch_config();
+        let mut launch_config = launch_config();
+        if launch_config.storage_bucket_store.is_none() {
+            launch_config.storage_bucket_store = self.inner.storage_bucket_store.lock().clone();
+        }
         let registration_id = self.next_unused_registration_id_locked(state);
         state.registrations.insert(
             registration_id,
