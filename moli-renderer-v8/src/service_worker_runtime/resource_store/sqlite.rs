@@ -63,6 +63,8 @@ struct RegistrationOptions {
 
 #[derive(Serialize, Deserialize)]
 struct StoredVersion {
+    #[serde(default)]
+    router_rules: Vec<super::super::static_router::RouterRule>,
     script_url: Url,
     script_kind: String,
     fetch_handler_existence: ServiceWorkerFetchHandlerExistence,
@@ -773,6 +775,7 @@ fn write_registration(
         Some(registration.registration_order),
     )?;
     let version = serde_json::to_string(&StoredVersion {
+        router_rules: registration.router_rules.clone(),
         script_url: registration.script_url.clone(),
         script_kind: match registration.script_kind {
             WorkerScriptKind::Classic => "classic",
@@ -861,6 +864,7 @@ fn read_registration(
         }
     }
     Ok(ServiceWorkerStoredRegistration {
+        router_rules: version.router_rules,
         version_id: ServiceWorkerVersionId(u64::try_from(version_id)?),
         registration_order: options.registration_order.unwrap_or_default(),
         storage_key,

@@ -244,9 +244,13 @@ impl ServiceWorkerRuntimeService {
     pub(super) fn restore_stored_registration_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
-        stored_versions: Vec<ServiceWorkerStoredRegistration>,
+        mut stored_versions: Vec<ServiceWorkerStoredRegistration>,
         mut launch_config: ServiceWorkerVersionLaunchConfig,
     ) -> Option<ServiceWorkerRegistrationId> {
+        stored_versions.retain(|stored| {
+            super::super::static_router::within_registration_limit(&stored.router_rules)
+                && stored.router_rules.iter().all(|rule| rule.condition.verify())
+        });
         let stored = stored_versions.last()?;
         if launch_config.storage_bucket_store.is_none() {
             launch_config.storage_bucket_store = self.inner.storage_bucket_store.lock().clone();
@@ -321,6 +325,7 @@ impl ServiceWorkerRuntimeService {
                     fetch_handler_existence: stored.fetch_handler_existence,
                     fetch_handler_type: stored.fetch_handler_type,
                     launch_config: launch_config.clone(),
+                    router_rules: stored.router_rules,
                     lifecycle_state: stored.lifecycle_state,
                     running_state: ServiceWorkerVersionRunningState::Stopped,
                     pending_start_events: VecDeque::new(),
@@ -479,6 +484,7 @@ fn stored_registration_from_state_locked(
     let main_script_resource = version.main_script_resource.clone()?;
     Some(ServiceWorkerStoredRegistration {
         version_id,
+        router_rules: version.router_rules.clone(),
         registration_order: registration.registration_order,
         storage_key: registration.storage_key.clone(),
         scope_url: registration.scope_url.clone(),

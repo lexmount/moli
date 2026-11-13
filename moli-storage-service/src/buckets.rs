@@ -1951,8 +1951,13 @@ mod tests {
                 "request",
                 StorageBucketCachedResponse {
                     head: moli_fetch_types::FetchResponseHead {
+                        body_is_null: false,
+
                         metadata: moli_fetch_types::FetchResponseMetadata {
+                            cors_exposed_header_names: None,
+
                             request_include_credentials: false,
+
                             response_type: moli_fetch_types::FetchResponseType::Default,
                             timing_allow_passed: true,
                             url_list: vec![
@@ -1960,8 +1965,7 @@ mod tests {
                                     .parse()
                                     .expect("valid response URL")
                             ],
-                            redirected: false,
-                            cors_exposed_header_names: None,
+                            redirected: false
                         },
                         status: 200,
                         status_text: "OK".to_owned(),
@@ -2035,8 +2039,13 @@ mod tests {
                 "request",
                 StorageBucketCachedResponse {
                     head: moli_fetch_types::FetchResponseHead {
+                        body_is_null: false,
+
                         metadata: moli_fetch_types::FetchResponseMetadata {
+                            cors_exposed_header_names: None,
+
                             request_include_credentials: false,
+
                             response_type: moli_fetch_types::FetchResponseType::Default,
                             timing_allow_passed: true,
                             url_list: vec![
@@ -2044,8 +2053,7 @@ mod tests {
                                     .parse()
                                     .expect("valid response URL")
                             ],
-                            redirected: false,
-                            cors_exposed_header_names: None,
+                            redirected: false
                         },
                         status: 200,
                         status_text: "OK".to_owned(),
@@ -2278,13 +2286,17 @@ mod tests {
         assert!(store.open_cache_for_identity(&identity, "cache")?);
         let response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 201,
                 status_text: "Created".to_owned(),
@@ -2330,13 +2342,17 @@ mod tests {
         assert!(store.open_cache_for_identity(&identity, "cache")?);
         let first_response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -2393,13 +2409,17 @@ mod tests {
 
         let replacement_response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 201,
                 status_text: "Created".to_owned(),
@@ -2454,13 +2474,17 @@ mod tests {
         assert!(store.open_cache_for_identity(&identity, "cache")?);
         let response = |body: &str, headers: Vec<(String, Vec<u8>)>| StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -2747,13 +2771,17 @@ mod tests {
         assert!(store.open_cache_for_identity(&identity, "cache")?);
         let original = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -2763,13 +2791,17 @@ mod tests {
         };
         let oversized = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -3230,13 +3262,17 @@ mod tests {
                         "/cached.txt",
                         StorageBucketCachedResponse {
                             head: moli_fetch_types::FetchResponseHead {
+                                body_is_null: false,
+
                                 metadata: moli_fetch_types::FetchResponseMetadata {
+                                    cors_exposed_header_names: None,
+
                                     request_include_credentials: false,
+
                                     response_type: moli_fetch_types::FetchResponseType::Default,
                                     timing_allow_passed: true,
                                     url_list: Vec::new(),
-                                    redirected: false,
-                                    cors_exposed_header_names: None,
+                                    redirected: false
                                 },
                                 status: 200,
                                 status_text: "OK".to_owned(),
@@ -3326,12 +3362,13 @@ mod tests {
         let cache_root = temp.cache_root();
         let response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 202,
                 status_text: "Accepted".to_owned(),
@@ -3509,13 +3546,17 @@ mod tests {
         let storage_service = StorageService::on_disk(temp.opfs_root())?;
         let response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: Vec::new(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -3873,8 +3914,13 @@ mod tests {
         let bucket_id = StorageBucketId::new(17).unwrap();
         let response = StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: vec![
@@ -3883,7 +3929,6 @@ mod tests {
                             .expect("valid response URL"),
                     ],
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
