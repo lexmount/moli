@@ -27,6 +27,7 @@ struct ConnectedLinkReadinessFetchResponse {
     response_filter: Option<AsyncSubresourceFetchResponseFilter>,
     integrity_matches: bool,
     from_service_worker: bool,
+    native_timing: Option<moli_fetch::FetchResponseTiming>,
     service_worker_response_url: Option<Url>,
 }
 
@@ -60,6 +61,7 @@ impl ConnectedLinkReadinessFetchResponse {
             response_filter,
             integrity_matches,
             from_service_worker,
+            native_timing: None,
             service_worker_response_url,
         }
     }
@@ -1622,6 +1624,13 @@ impl DocumentRuntime {
                 .then(|| loader.register_document_preload(&request))
                 .flatten();
             resource_loader.spawn_resource_task(async move {
+                let timing = crate::context_bootstrap::FetchResourceTiming::from_start(
+                    "link",
+                    started,
+                    start_unix_millis,
+                );
+                let web_security_disabled = loader.web_security_disabled();
+                let request_mode = fetch_options.request_mode;
                 let result = match load {
                     Ok(load) => {
                         fetch_connected_link_readiness_resource(
@@ -1635,17 +1644,33 @@ impl DocumentRuntime {
                     }
                     Err(error) => Err(error.to_string()),
                 };
-                let resource_timing = crate::document_runtime::ConnectedResourceTiming {
-                    initiator: if result
-                        .as_ref()
-                        .is_ok_and(|response| response.from_service_worker)
-                    {
-                        crate::context_bootstrap::ResourceTimingInitiator::default()
-                    } else {
-                        resource_initiator
+                let completed = std::time::Instant::now();
+                let native = result.as_ref().ok()
+                    .and_then(|response| response.native_timing)
+                    .unwrap_or_default();
+                timing.observe_native_timing(native);
+                let mut entry = match &result {
+                    Ok(response) => {
+                        let head = response.response.head();
+                        let metadata = crate::network_host::fetch_response_metadata(&request_origin, &head, request_mode, response.response_filter.as_ref(), web_security_disabled);
+                        timing.completed(&url, &head, response.response.body_bytes().len(), &metadata, response.response_filter.as_ref())
                     },
-                    end_unix_millis: start_unix_millis + started.elapsed().as_secs_f64() * 1000.0,
+                    Err(_) => timing.failed(&url),
                 };
+                if let Ok(response) = &result
+                    && !response.from_service_worker
+                {
+                    resource_initiator.apply(
+                        &mut entry,
+                        &response.response.head(),
+                        response
+                            .response_filter
+                            .as_ref()
+                            .is_none_or(|filter| filter.is_readable()),
+                    );
+                }
+                let resource_timing =
+                    timing.completed_at(entry, native.response_end_at().unwrap_or(completed));
                 let preload = preload.map(|producer| {
                     let response = result
                         .as_ref()
@@ -1660,7 +1685,7 @@ impl DocumentRuntime {
                         .is_ok_and(|response| response.load_event_successful),
                     network_results: vec![ConnectedLoadNetworkResult {
                         resource_timing_initiator_type: "link",
-                        resource_timing: Some(resource_timing),
+                        resource_timing: Some(Box::new(resource_timing)),
                         import_options: None,
                         consumed_preload_error: false,
                         stylesheet_fetch: None,
@@ -2923,6 +2948,7 @@ async fn fetch_connected_link_readiness_resource(
             service_worker_context,
         )
         .await;
+    let native_timing = outcome.native_timing;
     let response: crate::protocol_types::NavigationResponse = outcome
         .response
         .map_err(|error| format!("failed to fetch preload-like link `{url}`: {error}"))?
@@ -2951,7 +2977,7 @@ async fn fetch_connected_link_readiness_resource(
         &response,
         response_filter.clone(),
     );
-    Ok(ConnectedLinkReadinessFetchResponse::from_response(
+    let mut readiness = ConnectedLinkReadinessFetchResponse::from_response(
         response,
         response_filter,
         successful,
@@ -2961,7 +2987,9 @@ async fn fetch_connected_link_readiness_resource(
             .flatten(),
         from_service_worker,
         response_url,
-    ))
+    );
+    readiness.native_timing = native_timing;
+    Ok(readiness)
 }
 
 fn connected_link_readiness_request(

@@ -813,7 +813,8 @@ impl ResourceRequestClient {
         }
 
         let response = if use_script_cache {
-            self.fetch_cacheable_script_text_stream(request).await?
+            self.fetch_cacheable_script_text_stream_with_cancel(request, cancel.unwrap_or_default())
+                .await?
         } else {
             self.fetch_text_stream_with_cancel(request, cancel.unwrap_or_default())
                 .await?
@@ -877,6 +878,7 @@ impl ResourceRequestClient {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn fetch_cacheable_script_text_stream(
         &self,
         request: Request,
