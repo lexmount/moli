@@ -1623,6 +1623,28 @@ impl DocumentRuntime {
                 .link_preload
                 .then(|| loader.register_document_preload(&request))
                 .flatten();
+            let prefetch_policy = if fetch_options.request_resource_type
+                == Some(RequestResourceType::LinkPrefetch)
+                && !host_ptr.is_null()
+            {
+                let host = unsafe { &*host_ptr };
+                let owner = host
+                    .owner_dispatch_scope_for_node(handle)
+                    .expect("prefetch owner scope");
+                let policy = host
+                    .document_connect_policy_snapshot_for_owner(owner)
+                    .expect("prefetch has a current Document policy owner");
+                policy.has_policies().then(|| {
+                    let context = crate::network_host::WindowCspRequestContext::capture_resource_for_owner(
+                        host,
+                        owner,
+                        crate::content_security_policy::ContentSecurityPolicyResourceKind::DocumentPrefetch,
+                    ).expect("prefetch has a current Document request owner");
+                    (context, host.resource_completion_sender())
+                })
+            } else {
+                None
+            };
             resource_loader.spawn_resource_task(async move {
                 let timing = crate::context_bootstrap::FetchResourceTiming::from_start(
                     "link",
@@ -1639,6 +1661,8 @@ impl DocumentRuntime {
                             &fetch_options,
                             Some(load),
                             service_worker_context,
+                            &document_url,
+                            prefetch_policy,
                         )
                         .await
                     }
@@ -2922,23 +2946,39 @@ async fn fetch_connected_link_readiness(
 ) -> Result<crate::protocol_types::NavigationResponse, String> {
     let request_origin = moli_url::WebOrigin::from_url(&document_url);
     let request = connected_link_readiness_request(&document_url, &request_origin, &url, &options);
-    fetch_connected_link_readiness_resource(loader, request, &options, None, None)
+    fetch_connected_link_readiness_resource(loader, request, &options, None, None, &document_url, None)
         .await
         .map(|response| response.response)
 }
 
 async fn fetch_connected_link_readiness_resource(
     loader: ResourceRequestClient,
-    request: moli_fetch::Request,
+    mut request: moli_fetch::Request,
     options: &ConnectedLinkReadinessFetchOptions,
     load: Option<crate::network::loads::ResourceLoadLease>,
     service_worker_context: Option<crate::network::ResourceServiceWorkerContext>,
+    document_url: &Url,
+    prefetch_policy: Option<(
+        crate::network_host::WindowCspRequestContext,
+        crate::page_task_queue::RendererResourceCompletionSender,
+    )>,
 ) -> Result<ConnectedLinkReadinessFetchResponse, String> {
     let request_origin = request
         .browser_origin()
         .map_err(|error| error.to_string())?
         .clone();
     let url = request.url.clone();
+    if let Some((context, completion)) = &prefetch_policy {
+        context.check_request(document_url, &url, completion.clone())?;
+        if let Some(check) = crate::network_host::window_csp_redirect_check(
+            &context.policy,
+            &context.redirect_state,
+            &context.report_context,
+            &url,
+        ) {
+            request = request.with_redirect_check(check);
+        }
+    }
     let outcome = loader
         .fetch_resource_text_with_service_worker(
             request,
@@ -2957,6 +2997,20 @@ async fn fetch_connected_link_readiness_resource(
         &outcome.source,
         crate::network::ResourceResponseSource::ServiceWorker { .. }
     );
+    if let Some((context, completion)) = &prefetch_policy {
+        context.check_response(
+            document_url,
+            &url,
+            &response.head(),
+            if from_service_worker {
+                moli_fetch::RedirectSource::ServiceWorker
+            } else {
+                moli_fetch::RedirectSource::Network
+            },
+            completion.clone(),
+            "prefetch",
+        )?;
+    }
     let (response_filter, response_url) = match outcome.source {
         crate::network::ResourceResponseSource::Network => (
             crate::network_host::network_response_filter(
