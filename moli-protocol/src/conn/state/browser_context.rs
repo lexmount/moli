@@ -497,6 +497,12 @@ impl BrowserContext {
                 debugger_enabled,
             );
         let storage_partition = BrowserContextStoragePartition::new(identity, partition);
+        let renderer_runtime_owner =
+            RendererBrowserContextRuntime::new_with_debugger_enabled(debugger_enabled);
+        renderer_runtime_owner
+            .owner_access()
+            .runtime()
+            .bind_storage_bucket_store(storage_partition.storage_bucket_store().clone());
 
         Self {
             id,
