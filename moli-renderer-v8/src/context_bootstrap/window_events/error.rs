@@ -193,7 +193,15 @@ pub(crate) fn dispatch_window_error_event<'s>(
     } else {
         None
     };
+
     let popup_id = crate::native_bridge::active_lightweight_popup_id(scope);
+    let error_value = error_value.unwrap_or_else(|| v8::null(scope).into());
+
+    let Some(event) =
+        construct_original_error_event(scope, message, filename, lineno, colno, error_value)
+    else {
+        return Ok(None);
+    };
     mark_event_trusted(scope, event);
 
     let runtime = unsafe { &mut *host_ptr };

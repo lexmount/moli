@@ -6003,6 +6003,7 @@ dependencies = [
  "precomputed-hash",
  "rcgen",
  "read-fonts",
+ "regex",
  "rusqlite",
  "selectors",
  "serde",

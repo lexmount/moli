@@ -131,6 +131,14 @@ fn service_worker_fetch_can_forward_stream(
     job: &ServiceWorkerFetchJob,
     response_head: &MaterializedServiceWorkerFetchResponseHead,
 ) -> Result<bool, String> {
+    if let Some(message) = service_worker_fetch_response_head_rejection(job, response_head) {
+        return Err(message);
+    }
+    if job.router_race_request_cancel_handle.is_some() {
+        // Admit the handler candidate at its response head. The winning delivery
+        // job applies the full receiving-client policy before exposing bytes.
+        return Ok(true);
+    }
     let final_url = response_head
         .metadata
         .final_url()
@@ -246,31 +254,6 @@ impl Drop for PendingWorkerMainFetch<'_> {
 }
 
 impl ServiceWorkerRuntimeService {
-    pub(crate) async fn await_synchronous_fetch<T>(
-        &self,
-        fetch: impl std::future::Future<Output = Result<T, String>>,
-        cancel_handle: moli_fetch::FetchCancelHandle,
-    ) -> Result<T, String> {
-        let (wake_tx, mut wake_rx) =
-            crate::service_worker_runtime::service_worker_owner_wake_channel();
-        self.add_owner_wake_sender(wake_tx);
-        tokio::pin!(fetch);
-        loop {
-            tokio::select! {
-                biased;
-                _ = cancel_handle.cancelled() => {
-                    return Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned());
-                }
-                result = &mut fetch => return result,
-                Some(crate::service_worker_runtime::ServiceWorkerRuntimeOwnerWake::ServiceLane) = wake_rx.recv() => {
-                    // The requesting realm is blocked. Process native Service
-                    // Worker replies without entering that realm's task queue.
-                    self.drain_service_lane();
-                }
-            }
-        }
-    }
-
     pub(crate) async fn fetch_subresource_for_client(
         &self,
         client_id: ServiceWorkerClientId,
@@ -351,6 +334,31 @@ impl ServiceWorkerRuntimeService {
             Ok(ServiceWorkerDirectFetchResult::Response(response)) => Ok(Some(response)),
             Ok(ServiceWorkerDirectFetchResult::Failure(message)) => Err(message),
             Err(_) => Err("service worker subresource fetch completion channel closed".to_owned()),
+        }
+    }
+
+    pub(crate) async fn await_synchronous_fetch<T>(
+        &self,
+        fetch: impl std::future::Future<Output = Result<T, String>>,
+        cancel_handle: moli_fetch::FetchCancelHandle,
+    ) -> Result<T, String> {
+        let (wake_tx, mut wake_rx) =
+            crate::service_worker_runtime::service_worker_owner_wake_channel();
+        self.add_owner_wake_sender(wake_tx);
+        tokio::pin!(fetch);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel_handle.cancelled() => {
+                    return Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned());
+                }
+                result = &mut fetch => return result,
+                Some(crate::service_worker_runtime::ServiceWorkerRuntimeOwnerWake::ServiceLane) = wake_rx.recv() => {
+                    // The requesting realm is blocked. Process native Service
+                    // Worker replies without entering that realm's task queue.
+                    self.drain_service_lane();
+                }
+            }
         }
     }
 
@@ -561,6 +569,7 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(super) fn dispatch_fetch_fallback(&self, mut job: ServiceWorkerFetchJob) {
+        self.close_job_router_race(&job);
         job.cancel_pending_navigation_preload();
         if let Some(stream) = job.body_stream.take() {
             // Startup failure can select network fallback before a FetchEvent
@@ -677,6 +686,8 @@ impl ServiceWorkerRuntimeService {
                             body,
                         );
                     ServiceWorkerDirectFetchResult::Response(ServiceWorkerDirectFetchResponse {
+                        service_worker_response_head: None,
+                        service_worker_body_is_null: None,
                         response_url: Some(navigation_response.final_url.clone()),
                         response: Box::new(navigation_response),
                         response_filter,
@@ -687,6 +698,55 @@ impl ServiceWorkerRuntimeService {
             };
             let _ = completion_tx.send(result);
         });
+    }
+
+    pub(super) fn start_detached_service_worker_stream(
+        &self,
+        job: &mut ServiceWorkerFetchJob,
+        response_head: &MaterializedServiceWorkerFetchResponseHead,
+        body_source_id: crate::types::NetworkBodySourceId,
+    ) -> Result<bool, String> {
+        if !service_worker_fetch_can_forward_stream(job, response_head)? {
+            return Ok(false);
+        }
+        let head = service_worker_fetch_stream_response_head(job, response_head);
+        let response_filter =
+            service_worker_fetch_response_filter(response_head, job.request.redirect_mode());
+        job.streaming_body_source_id = Some(body_source_id);
+        job.request_client
+            .observe_service_worker_response_links(&job.request, &head);
+        if let Some(completion) = job.direct_completion_tx.take() {
+            let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+            job.direct_streaming_tx = Some(sender);
+            let _ = completion.send(ServiceWorkerDirectFetchResult::Stream(Box::new(
+                super::super::events::ServiceWorkerDirectFetchStream {
+                    service_worker_response_head: None,
+                    body_source_id,
+                    head,
+                    response_filter,
+                    events,
+                },
+            )));
+        } else {
+            let _ = job.completion_tx.send_async_subresource_event(
+                AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
+                    AsyncSubresourceStreamingStarted {
+                        capture: None,
+                        skip_fetch_security_validation: true,
+                        response_filter,
+                        internal_id: job.internal_id,
+                        request_url: job.request.url.clone(),
+                        request_method: job.request.method.clone(),
+                        request_headers: job.request.request_headers.clone(),
+                        request_body: request_body_text(&job.request.body),
+                        body_source_id,
+                        head,
+                        network_request_headers: None,
+                    },
+                )),
+            );
+        }
+        Ok(true)
     }
 
     pub(super) fn finish_fetch_stream_started(&self, mut started: ServiceWorkerFetchStreamStarted) {
@@ -704,7 +764,7 @@ impl ServiceWorkerRuntimeService {
                     // admission in complete_fetch_with_service_worker_response.
                     if forward
                         && let Some(message) =
-                            service_worker_fetch_response_rejection(job, &started.response_head)
+                            service_worker_fetch_response_head_rejection(job, &started.response_head)
                     {
                         return Err(message);
                     }
@@ -728,8 +788,11 @@ impl ServiceWorkerRuntimeService {
             if !job.is_bound_to_owner(&started.owner) || job.body_transfer.is_some() {
                 return;
             }
-            if forward && job.network_context.resource_type == crate::types::SubresourceResourceType::Xhr {
-                started.body.prepare_xhr_delivery();
+            if forward {
+                self.mark_fetch_event_router_source(job);
+                if job.network_context.resource_type == crate::types::SubresourceResourceType::Xhr {
+                    started.body.prepare_xhr_delivery();
+                }
             }
             let streaming_started = forward.then(|| AsyncSubresourceStreamingStarted {
                         capture: Some(started.body.clone()),
@@ -752,10 +815,14 @@ impl ServiceWorkerRuntimeService {
             let direct = forward.then(|| job.direct_completion_tx.take()).flatten().map(|completion| {
                 let (sender, events) = tokio::sync::mpsc::unbounded_channel();
                 job.direct_streaming_tx = Some(sender.clone());
+                let service_worker_response_head = completion
+                    .router_race_event_id
+                    .map(|_| Box::new(started.response_head.clone()));
                 (
                     completion,
                     sender,
                     super::super::events::ServiceWorkerDirectFetchStream {
+                        service_worker_response_head,
                         body_source_id: started.body_source_id,
                         head: service_worker_fetch_stream_response_head(
                             job,
@@ -785,7 +852,9 @@ impl ServiceWorkerRuntimeService {
             )
         };
         let direct_sender = direct.map(|(completion, sender, stream)| {
-            request_client.observe_service_worker_response_links(&request, &stream.head);
+            if completion.router_race_event_id.is_none() {
+                request_client.observe_service_worker_response_links(&request, &stream.head);
+            }
             if completion.send(ServiceWorkerDirectFetchResult::Stream(Box::new(stream))).is_err() {
                 cancel.cancel();
             }
@@ -929,10 +998,14 @@ impl ServiceWorkerRuntimeService {
         mut job: ServiceWorkerFetchJob,
         response: ServiceWorkerFetchResponse,
     ) {
+        self.close_job_router_race(&job);
         job.cancel_pending_navigation_preload();
+        let internal_race = job.router_race_request_cancel_handle.is_some();
+        let service_worker_response_head = internal_race.then(|| Box::new(response.head.clone()));
+        let service_worker_body_is_null = Some(response.head.body_is_null);
         // Navigation FetchEvents use manual redirects. The navigation owner
         // consumes the underlying response and admits the next request.
-        if let Some(message) = service_worker_fetch_response_rejection(&job, &response.head) {
+        if let Some(message) = service_worker_fetch_response_head_rejection(&job, &response.head) {
             self.complete_fetch_with_network_failure(
                 job,
                 message,
@@ -941,7 +1014,9 @@ impl ServiceWorkerRuntimeService {
             return;
         }
         let response_url = response.head.metadata.final_url().cloned();
-        let final_url = response_url.clone().unwrap_or_else(|| job.request.url.clone());
+        let final_url = response_url
+            .clone()
+            .unwrap_or_else(|| job.request.url.clone());
         if let Err(message) = validate_service_worker_fetch_response_head_security_policy(
             &job,
             &final_url,
@@ -958,6 +1033,7 @@ impl ServiceWorkerRuntimeService {
                 .iter()
                 .any(|(name, _)| name.eq_ignore_ascii_case("location"))
             && job.request.redirect_mode() == moli_fetch::RequestRedirectMode::Error
+            && !internal_race
         {
             self.complete_fetch_with_network_failure(
                 job,
@@ -999,13 +1075,15 @@ impl ServiceWorkerRuntimeService {
                 }
             }
         }
-        if let Err(message) =
-            validate_service_worker_fetch_response_body_security_policy(&job, &response, &final_url)
+        if !internal_race
+            && let Err(message) = validate_service_worker_fetch_response_body_security_policy(
+                &job, &response, &final_url,
+            )
         {
             self.complete_fetch_with_failure(job, message);
             return;
         }
-        if response.body_is_null && !job.metadata.integrity.is_empty() {
+        if !internal_race && response.head.body_is_null && !job.metadata.integrity.is_empty() {
             self.complete_fetch_with_failure(
                 job,
                 "fetch: integrity metadata requires a non-null response body".to_owned(),
@@ -1035,7 +1113,7 @@ impl ServiceWorkerRuntimeService {
             response.body,
         )
         .with_redirect_source(moli_fetch::RedirectSource::ServiceWorker);
-        if job.streaming_body_source_id.is_none() {
+        if !internal_race && job.streaming_body_source_id.is_none() {
             job.request_client
                 .observe_service_worker_response_links(&job.request, &navigation_response.head());
         }
@@ -1047,6 +1125,8 @@ impl ServiceWorkerRuntimeService {
         if let Some(completion_tx) = job.direct_completion_tx.take() {
             let _ = completion_tx.send(ServiceWorkerDirectFetchResult::Response(
                 ServiceWorkerDirectFetchResponse {
+                    service_worker_response_head,
+                    service_worker_body_is_null,
                     response_url,
                     response: Box::new(navigation_response),
                     response_filter,
@@ -1058,6 +1138,7 @@ impl ServiceWorkerRuntimeService {
         let _ = job
             .completion_tx
             .send_async_subresource(AsyncSubresourceFetchCompletion {
+                body_is_null: Some(response.head.body_is_null),
                 internal_id: job.internal_id,
                 request_url: job.request.url,
                 request_method: job.request.method,
@@ -1090,6 +1171,7 @@ impl ServiceWorkerRuntimeService {
         message: String,
         mut network_error_text: Option<String>,
     ) {
+        self.close_job_router_race(&job);
         job.cancel_pending_navigation_preload();
         if network_error_text.is_none() {
             network_error_text = service_worker_fetch_failure_network_error_text(&message);
@@ -1111,6 +1193,7 @@ impl ServiceWorkerRuntimeService {
         let _ = job
             .completion_tx
             .send_async_subresource(AsyncSubresourceFetchCompletion {
+                body_is_null: None,
                 internal_id: job.internal_id,
                 request_url: job.request.url,
                 request_method: job.request.method,
@@ -1287,7 +1370,7 @@ fn validate_service_worker_fetch_response_head_security_policy(
     )
 }
 
-fn service_worker_fetch_response_rejection(
+fn service_worker_fetch_response_head_rejection(
     job: &ServiceWorkerFetchJob,
     head: &MaterializedServiceWorkerFetchResponseHead,
 ) -> Option<String> {
@@ -1614,6 +1697,7 @@ mod tests {
                 resource_task_runner: test_resource_task_runner(),
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
+                router_race_request_cancel_handle: None,
                 body_transfer: None,
                 direct_completion_tx: None,
             },
@@ -1744,11 +1828,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(final_url.clone())).into_iter().collect(),
@@ -1824,15 +1911,18 @@ mod tests {
                         version_id, run,
                     ),
                     result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                        body_is_null,
                         head: moli_fetch_types::FetchResponseHead {
+                            body_is_null,
+
                             metadata: moli_fetch_types::FetchResponseMetadata {
+                                cors_exposed_header_names: None,
+
                                 request_include_credentials: false,
+
                                 response_type: moli_fetch_types::FetchResponseType::Default,
                                 timing_allow_passed: true,
                                 url_list: (Some(final_url)).into_iter().collect(),
                                 redirected: false,
-                                cors_exposed_header_names: None,
                             },
                             status: 200,
                             status_text: "OK".to_owned(),
@@ -1877,13 +1967,16 @@ mod tests {
             ),
             body_source_id: 77,
             response_head: MaterializedServiceWorkerFetchResponseHead {
+                body_is_null: false,
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: (Some(final_url.clone())).into_iter().collect(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -1901,15 +1994,18 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(final_url)).into_iter().collect(),
                         redirected: false,
-                        cors_exposed_header_names: None,
                     },
                     status: 200,
                     status_text: "OK".to_owned(),
@@ -2035,8 +2131,13 @@ mod tests {
             ),
             body_source_id,
             response_head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: (Some(final_url.clone())).into_iter().collect(),
@@ -2076,8 +2177,13 @@ mod tests {
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Streamed {
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(final_url)).into_iter().collect(),
@@ -2131,8 +2237,13 @@ mod tests {
             ),
             body_source_id,
             response_head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: (Some(final_url)).into_iter().collect(),
@@ -2214,15 +2325,18 @@ mod tests {
                         version_id, run,
                     ),
                     result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                        body_is_null: false,
                         head: moli_fetch_types::FetchResponseHead {
+                            body_is_null: false,
+
                             metadata: moli_fetch_types::FetchResponseMetadata {
+                                cors_exposed_header_names: None,
+
                                 request_include_credentials: false,
+
                                 response_type: moli_fetch_types::FetchResponseType::Default,
                                 timing_allow_passed: true,
                                 url_list: (None).into_iter().collect(),
                                 redirected: false,
-                                cors_exposed_header_names: None,
                             },
                             status,
                             status_text: "No Location".to_owned(),
@@ -2232,43 +2346,28 @@ mod tests {
                     }),
                 });
                 let completion = pop_async_subresource_completion(&mut completion_queue);
-                if mode == Error {
-                    assert!(
-                        completion
-                            .result
-                            .expect_err("redirect mode rejects redirect responses")
-                            .contains("redirect mode is error")
-                    );
-                    assert_eq!(
-                        completion.network_error_text.as_deref(),
-                        Some(crate::network_host::FAILED_ERROR_TEXT)
-                    );
-                } else {
-                    assert_eq!(
-                        completion.response_filter,
-                        Some(AsyncSubresourceFetchResponseFilter::service_worker(
+                assert_eq!(
+                    completion.response_filter,
+                    Some(
+                        crate::types::AsyncSubresourceFetchResponseFilter::service_worker(
                             moli_fetch_types::FetchResponseMetadata {
-                                request_include_credentials: false,
-
                                 response_type: if mode == Manual {
-                                    moli_fetch_types::FetchResponseType::OpaqueRedirect
+                                    crate::types::FetchResponseType::OpaqueRedirect
                                 } else {
-                                    moli_fetch_types::FetchResponseType::Default
+                                    crate::types::FetchResponseType::Default
                                 },
-                                url_list: vec![request_url.clone()],
-                                timing_allow_passed: true,
-                                redirected: false,
-                                cors_exposed_header_names: None,
-                            }
-                        ))
-                    );
-                    let response = completion.result.expect("redirect response");
-                    assert_eq!(response.status, status);
-                    assert_eq!(response.final_url, request_url);
-                    assert_eq!(response.headers, headers);
-                    assert_eq!(response.body_text(), "redirect body");
-                    assert!(!response.redirected);
-                }
+                                ..Default::default()
+                            },
+                        )
+                    )
+                );
+                assert!(completion.network_error_text.is_none());
+                let response = completion.result.expect("redirect response");
+                assert_eq!(response.status, status);
+                assert_eq!(response.final_url, request_url);
+                assert_eq!(response.headers, headers);
+                assert_eq!(response.body_text(), "redirect body");
+                assert!(!response.redirected);
             }
         }
     }
@@ -2296,11 +2395,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Opaque,
                         timing_allow_passed: false,
                         url_list: (None).into_iter().collect(),
@@ -2355,11 +2457,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::OpaqueRedirect,
                         timing_allow_passed: false,
                         url_list: (None).into_iter().collect(),
@@ -2413,11 +2518,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(final_url.clone())).into_iter().collect(),
@@ -2464,11 +2572,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://example.test/app/manual-final.txt")))
@@ -2522,11 +2633,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (None).into_iter().collect(),
@@ -2653,11 +2767,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (None).into_iter().collect(),
@@ -2728,11 +2845,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (None).into_iter().collect(),
@@ -2818,15 +2938,18 @@ mod tests {
                 }
             }));
         let redirect = || ServiceWorkerFetchResponse {
-            body_is_null: false,
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: (None).into_iter().collect(),
                     redirected: false,
-                    cors_exposed_header_names: None,
                 },
                 status: 302,
                 status_text: "Found".to_owned(),
@@ -2903,6 +3026,7 @@ mod tests {
             resource_task_runner: test_resource_task_runner(),
             cancel_handle: moli_fetch::FetchCancelHandle::new(),
             navigation_preload_cancel_handle: None,
+            router_race_request_cancel_handle: None,
             body_transfer: None,
             direct_completion_tx: None,
         };
@@ -2915,11 +3039,14 @@ mod tests {
             .without_inferred_referrer()
             .with_fetch_priority_hint(Some(moli_fetch::FetchPriorityHint::High));
         let response = ServiceWorkerFetchResponse {
-            body_is_null: false,
-
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: (Some(request_url.clone())).into_iter().collect(),
@@ -3023,11 +3150,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (None).into_iter().collect(),
@@ -3078,11 +3208,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(response_url.clone())).into_iter().collect(),
@@ -3153,11 +3286,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Error,
                         timing_allow_passed: false,
                         url_list: (None).into_iter().collect(),
@@ -3208,11 +3344,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Cors,
                         timing_allow_passed: false,
                         url_list: (Some(url("https://cross-origin.test/data.txt")))
@@ -3264,11 +3403,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Opaque,
                         timing_allow_passed: false,
                         url_list: (None).into_iter().collect(),
@@ -3334,11 +3476,14 @@ mod tests {
                     run.clone(),
                 ),
                 result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                    body_is_null: false,
-
                     head: moli_fetch_types::FetchResponseHead {
+                        body_is_null: false,
+
                         metadata: moli_fetch_types::FetchResponseMetadata {
+                            cors_exposed_header_names: None,
+
                             request_include_credentials: false,
+
                             response_type: moli_fetch_types::FetchResponseType::Opaque,
                             timing_allow_passed: false,
                             url_list: (None).into_iter().collect(),
@@ -3389,11 +3534,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/image.png")))
@@ -3452,11 +3600,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/image.png")))
@@ -3525,11 +3676,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -3594,11 +3748,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -3662,11 +3819,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -3730,11 +3890,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -3799,11 +3962,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -3862,11 +4028,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -3930,11 +4099,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -3997,11 +4169,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -4058,11 +4233,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -4130,8 +4308,13 @@ mod tests {
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             body_source_id,
             response_head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -4204,8 +4387,13 @@ mod tests {
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             body_source_id,
             response_head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -4275,8 +4463,13 @@ mod tests {
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             body_source_id,
             response_head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
+
                 metadata: moli_fetch_types::FetchResponseMetadata {
+                    cors_exposed_header_names: None,
+
                     request_include_credentials: false,
+
                     response_type: moli_fetch_types::FetchResponseType::Default,
                     timing_allow_passed: true,
                     url_list: (Some(url("https://cdn.example.test/app/pixel.png")))
@@ -4329,11 +4522,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/data.json")))
@@ -4385,11 +4581,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::Default,
                         timing_allow_passed: true,
                         url_list: (Some(url("https://cdn.example.test/app/data.json")))
@@ -4448,11 +4647,14 @@ mod tests {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                body_is_null: false,
-
                 head: moli_fetch_types::FetchResponseHead {
+                    body_is_null: false,
+
                     metadata: moli_fetch_types::FetchResponseMetadata {
+                        cors_exposed_header_names: None,
+
                         request_include_credentials: false,
+
                         response_type: moli_fetch_types::FetchResponseType::OpaqueRedirect,
                         timing_allow_passed: false,
                         url_list: (None).into_iter().collect(),

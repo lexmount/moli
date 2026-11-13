@@ -222,7 +222,9 @@ impl DocumentRuntime {
             insertion_plan,
         );
         for &root in insertion_plan.insertion_roots {
-            unsafe { &mut *host_ptr }.register_parser_event_handlers(root);
+            crate::native_bridge::element::initialize_parser_inserted_event_handlers(
+                scope, host_ptr, root,
+            );
         }
         self.sync_shadow_root_adopted_style_sheets_after_insertion_adoption(
             scope,

@@ -1,4 +1,6 @@
-use std::{io, ops::Range, sync::Arc};
+use std::{io, ops::Range, pin::Pin, sync::Arc};
+
+use futures_util::{Stream, StreamExt};
 
 use anyhow::{Result, anyhow, ensure};
 use moli_fetch::{FetchCancelHandle, StreamingRawResponse};
@@ -27,6 +29,13 @@ impl PartialEq for ResourceInterceptionBody {
 
 impl Eq for ResourceInterceptionBody {}
 
+struct InterceptedByteStream(Pin<Box<dyn Stream<Item = Result<Vec<u8>, String>> + Send>>);
+impl std::fmt::Debug for InterceptedByteStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InterceptedByteStream")
+    }
+}
+
 #[derive(Debug)]
 enum BodyState {
     Receiving {
@@ -40,9 +49,7 @@ enum BodyState {
 #[derive(Debug)]
 enum BodyTransport {
     Network(Box<StreamingRawResponse>),
-    ServiceWorker(
-        mpsc::UnboundedReceiver<crate::service_worker_runtime::ServiceWorkerDirectFetchStreamEvent>,
-    ),
+    Stream(InterceptedByteStream),
     Pipe {
         chunks: mpsc::Receiver<Vec<u8>>,
         completion: oneshot::Receiver<Result<()>>,
@@ -58,14 +65,13 @@ impl BodyTransport {
                 }
                 response.finish().await?;
             }
-            Self::ServiceWorker(events) => {
-                use crate::service_worker_runtime::ServiceWorkerDirectFetchStreamEvent as Event;
-                return match events.recv().await {
-                    Some(Event::Chunk(bytes)) => Ok(Some(bytes)),
-                    Some(Event::Finished(Ok(()))) => Ok(None),
-                    Some(Event::Finished(Err(error))) => Err(anyhow!(error)),
-                    None => Err(anyhow!("service worker response body channel closed")),
-                };
+            Self::Stream(stream) => {
+                return stream
+                    .0
+                    .next()
+                    .await
+                    .transpose()
+                    .map_err(|error| anyhow!(error));
             }
             Self::Pipe { chunks, completion } => {
                 if let Some(bytes) = chunks.recv().await {
@@ -252,15 +258,14 @@ impl ResourceInterceptionBody {
         self.captured.lock().len()
     }
 
-    pub(crate) fn from_service_worker_stream(
-        events: mpsc::UnboundedReceiver<
-            crate::service_worker_runtime::ServiceWorkerDirectFetchStreamEvent,
-        >,
+    pub(crate) fn from_stream(
+        stream: impl Stream<Item = Result<Vec<u8>, String>> + Send + 'static,
+        cancel: FetchCancelHandle,
         disk_pool: Option<moli_disk_pool::DiskPool>,
     ) -> Self {
         Self::receiving(
-            BodyTransport::ServiceWorker(events),
-            FetchCancelHandle::new(),
+            BodyTransport::Stream(InterceptedByteStream(Box::pin(stream))),
+            cancel,
             BodyCapture::receiving(disk_pool),
         )
     }
@@ -600,6 +605,57 @@ mod tests {
                 assert!(cancel.is_cancelled());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn owned_stream_cancellation_releases_the_producer_and_retains_the_shared_prefix() {
+        let (producer, events) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, String>>();
+        let stream = futures_util::stream::unfold(events, |mut events| async move {
+            events.recv().await.map(|chunk| (chunk, events))
+        });
+        let body = ResourceInterceptionBody::from_stream(stream, FetchCancelHandle::new(), None);
+        producer.send(Ok(vec![0, 0xff, 0x80, b'x'])).unwrap();
+        assert_eq!(
+            body.read_chunk(0, 4).await.unwrap(),
+            (vec![0, 0xff, 0x80, b'x'], false)
+        );
+        let reader = body.clone();
+        let waiting = tokio::spawn(async move { reader.capture(usize::MAX).await });
+        tokio::task::yield_now().await;
+        body.cancel();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("net::ERR_ABORTED"));
+        tokio::time::timeout(std::time::Duration::from_secs(1), producer.closed())
+            .await
+            .unwrap();
+        assert_eq!(
+            body.finish_capture(4).materialize_bytes().unwrap(),
+            [0, 0xff, 0x80, b'x']
+        );
+    }
+
+    #[tokio::test]
+    async fn owned_stream_failure_preserves_the_native_raw_capture() {
+        let stream = futures_util::stream::iter([
+            Ok(vec![0, 0xff, 0x80, b'x']),
+            Err("worker response failed".to_owned()),
+        ]);
+        let body = ResourceInterceptionBody::from_stream(stream, FetchCancelHandle::new(), None);
+        assert!(
+            body.capture(usize::MAX)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("worker response failed")
+        );
+        assert_eq!(
+            body.finish_capture(4).materialize_bytes().unwrap(),
+            [0, 0xff, 0x80, b'x']
+        );
     }
 
     #[tokio::test]

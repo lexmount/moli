@@ -785,7 +785,7 @@ impl DocumentRuntime {
         plan.clear_shadow_root_adopted_style_sheets(scope, host_ptr);
         unsafe { &mut *host_ptr }.apply_stylesheet_owner_changes(stylesheet_owner_changes);
         let mut result =
-            self.prime_stylesheet_owner_runtime_changes(Some(scope), host_ptr, stylesheet_owner_changes);
+            self.prime_stylesheet_owner_runtime_changes(host_ptr, stylesheet_owner_changes, &std::collections::HashMap::new());
         self.settle_stylesheet_link_clients_in_current_scope(
             scope,
             host_ptr,

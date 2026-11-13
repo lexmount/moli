@@ -21,6 +21,7 @@ mod service;
 mod service_lane;
 mod snapshots;
 mod state;
+pub(crate) mod static_router;
 mod target_output_streams;
 mod version;
 
