@@ -39,11 +39,11 @@ impl ReadyStylesheetPublication {
         {
             // These results have no stylesheet to install. The Window can
             // publish their Resource Timing entries after its first script.
-            for result in self.network_results.extract_if(.., |result| {
+            for mut result in self.network_results.extract_if(.., |result| {
                 result.document_owner == Some(owner)
                     && result.resource_type != SubresourceResourceType::Stylesheet
             }) {
-                if let Some(entry) = result.resource_performance_entry() {
+                if let Some(entry) = result.take_resource_performance_entry() {
                     host.queue_document_resource_timing(target, entry);
                 }
             }
@@ -53,41 +53,38 @@ impl ReadyStylesheetPublication {
 }
 
 impl ConnectedLoadNetworkResult {
-    fn resource_performance_entry(&self) -> Option<ResourcePerformanceEntry> {
-        (!self.consumed_preload_error).then(|| {
-            let mut entry = ResourcePerformanceEntry::from_network_result(
-                self.request_url.as_str(),
-                self.resource_timing_initiator_type,
-                self.start_unix_millis,
-                &self.result,
-            );
-            if let Some(timing) = &self.resource_timing {
-                entry.set_response_end_unix_millis(timing.end_unix_millis);
-                if let Ok(response) = &self.result {
-                    timing
-                        .initiator
-                        .apply(&mut entry, &response.head(), self.origin_clean);
-                }
-            } else if let (Some(fetch), Ok(response)) = (&self.stylesheet_fetch, &self.result) {
-                if let Some(end) = fetch.end_unix_millis() {
-                    entry.set_response_end_unix_millis(end);
-                }
-                if !fetch
-                    .terminal()
-                    .is_some_and(|terminal| terminal.from_service_worker())
-                {
-                    let source = fetch
-                        .resource_timing_initiator_url()
-                        .unwrap_or(self.document_url.as_str());
-                    ResourceTimingInitiator::from_captured_url(source.to_owned()).apply(
-                        &mut entry,
-                        &response.head(),
-                        self.origin_clean,
-                    );
-                }
+    fn take_resource_performance_entry(&mut self) -> Option<ResourcePerformanceEntry> {
+        if self.consumed_preload_error {
+            return None;
+        }
+        if let Some(entry) = self.resource_timing.take() {
+            return Some(*entry);
+        }
+        let mut entry = ResourcePerformanceEntry::from_network_result(
+            self.request_url.as_str(),
+            self.resource_timing_initiator_type,
+            self.start_unix_millis,
+            &self.result,
+        );
+        if let (Some(fetch), Ok(response)) = (&self.stylesheet_fetch, &self.result) {
+            if let Some(end) = fetch.end_unix_millis() {
+                entry.set_response_end_unix_millis(end);
             }
-            entry
-        })
+            if !fetch
+                .terminal()
+                .is_some_and(|terminal| terminal.from_service_worker())
+            {
+                let source = fetch
+                    .resource_timing_initiator_url()
+                    .unwrap_or(self.document_url.as_str());
+                ResourceTimingInitiator::from_captured_url(source.to_owned()).apply(
+                    &mut entry,
+                    &response.head(),
+                    self.origin_clean,
+                );
+            }
+        }
+        Some(entry)
     }
 }
 
@@ -166,8 +163,8 @@ impl DocumentRuntime {
         )> = Vec::new();
         let mut parsed_responses = Vec::new();
         let host = unsafe { &mut *host_ptr };
-        for network_result in results {
-            if let Some(entry) = network_result.resource_performance_entry() {
+        for mut network_result in results {
+            if let Some(entry) = network_result.take_resource_performance_entry() {
                 performance_entries.push((network_result.document_owner, entry));
             }
             let ConnectedLoadNetworkResult {
