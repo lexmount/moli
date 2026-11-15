@@ -2,7 +2,6 @@ IndexedDB/idb-partitioned-coverage.sub.html
 clear-site-data/storage.https.html
 content-security-policy/embedded-enforcement/change-csp-attribute-and-history-navigation.html
 content-security-policy/form-action/form-action-self-allowed-target-blank.html
-content-security-policy/img-src/img-src-self-unique-origin.html
 content-security-policy/inheritance/auxiliary-blank-document.html
 content-security-policy/inheritance/iframe-srcdoc-history-inheritance.html
 content-security-policy/inheritance/javascript-url-srcdoc-cross-origin-iframe-inheritance.html
