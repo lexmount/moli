@@ -3027,7 +3027,7 @@ async fn fetch_connected_link_readiness_resource(
         }
     };
     let successful = connected_link_load_event_successful(
-        options.link_preload,
+        options,
         &response,
         response_filter.clone(),
     );
@@ -3133,11 +3133,11 @@ fn link_crossorigin_credentials_mode(cross_origin: Option<&str>) -> RequestCrede
 }
 
 fn connected_link_load_event_successful(
-    link_preload: bool,
+    options: &ConnectedLinkReadinessFetchOptions,
     response: &crate::protocol_types::NavigationResponse,
     response_filter: Option<AsyncSubresourceFetchResponseFilter>,
 ) -> bool {
-    link_preload
+    options.link_preload
         || response_filter
             .as_ref()
             .is_some_and(|filter| !filter.is_readable())
