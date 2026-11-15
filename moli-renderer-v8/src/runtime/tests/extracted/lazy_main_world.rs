@@ -215,6 +215,7 @@ async fn stylesheet_preload_timing_survives_a_blocked_first_external_script() {
         .await
         .expect("the stylesheet Networking task must record timing before the script is released")
         .expect("native timing observer must survive until its matching entry");
+    assert_main_world_count(&page, 0).await;
     release_gate.send(()).unwrap();
     drop(body_tx);
     completion_tx.send(Ok(())).unwrap();
