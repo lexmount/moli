@@ -1,11 +1,6 @@
-IndexedDB/structured-clone.any.js?1-20=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?101-last=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?101-last=&moli-wpt-any=window
-IndexedDB/structured-clone.any.js?21-40=&moli-wpt-any=window
-IndexedDB/structured-clone.any.js?41-60=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?61-80=&moli-wpt-any=dedicatedworker
-IndexedDB/structured-clone.any.js?61-80=&moli-wpt-any=window
-IndexedDB/structured-clone.any.js?81-100=&moli-wpt-any=window
 accessibility/crashtests/animated-textarea.html
 clear-site-data/storage.https.html
 conformance-checkers/html-svg/struct-dom-01-b-isvalid.html
