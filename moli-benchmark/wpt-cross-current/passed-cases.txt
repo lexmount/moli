@@ -4311,6 +4311,7 @@ css/selectors/is-where-shadow.html
 css/selectors/last-child.html
 css/selectors/last-of-type.html
 css/selectors/link-sharing-crash.html
+css/selectors/media/media-playback-state.html
 css/selectors/media/media-playing-paused-style-invalidation.html
 css/selectors/missing-right-token.html
 css/selectors/not-complex.html
