@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
-use super::{OwnerDispatchScope, PageScriptHost};
+use super::{
+    OwnerDispatchScope, PageScriptHost, child_documents::ChildDocumentNavigationInitiator,
+};
 use crate::network_host::controlled_resource::{ControlledXhrContext, XhrInterceptionRoute};
 use crate::types::SubresourceResourceType;
 use crate::{
@@ -307,12 +309,12 @@ impl PageScriptHost {
         request_url: &url::Url,
     ) -> Option<DocumentContentSecurityPolicyCheck> {
         let owner = self.owner_dispatch_scope_for_node(link)?;
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         Some(
             unsafe { &*self.document_runtime }.preload_link_csp_check_for_document(
                 snapshot.document_handle,
                 &snapshot.document_url,
-                &snapshot.policy_container,
+                snapshot.policy_container,
                 link,
                 request_url,
             ),
@@ -492,7 +494,7 @@ impl PageScriptHost {
         let owner = source_element
             .and_then(|element| self.owner_dispatch_scope_for_node(element))
             .unwrap_or(owner);
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         let origin = self.window_access_origin_for_dispatch_scope(owner)?;
         let mut policy_container = self.document_policy_container_for_inheritance(owner)?;
         let element_referrer_policy = source_element
@@ -572,7 +574,7 @@ impl PageScriptHost {
         &self,
         owner: OwnerDispatchScope,
     ) -> Option<String> {
-        self.owner_document_policy_snapshot(owner)?
+        self.owner_document_policy(owner)?
             .policy_container
             .referrer_policy
             .clone()
@@ -672,7 +674,7 @@ impl PageScriptHost {
         global: v8::Local<'s, v8::Object>,
     ) -> Option<crate::blob::ObjectUrlPolicySource> {
         let owner = policy_owner_dispatch_scope_for_global(scope, global);
-        let snapshot = self.owner_document_policy_snapshot(owner)?;
+        let snapshot = self.owner_document_policy(owner)?;
         Some(crate::blob::ObjectUrlPolicySource {
             content_security_policy: self
                 .local_worker_content_security_policy_source_for_owner(owner)?,
@@ -1135,14 +1137,14 @@ impl PageScriptHost {
         source: &str,
         request: ContentSecurityPolicyStyleElementRequest<'_>,
     ) -> bool {
-        let Some(snapshot) = self.owner_document_policy_snapshot(owner) else {
+        let Some(snapshot) = self.owner_document_policy(owner) else {
             return true;
         };
         // SAFETY: the Host and its DocumentRuntime share one ScriptVm.
         let check = unsafe { &*self.document_runtime }.inline_style_element_csp_check_for_document(
             snapshot.document_handle,
             &snapshot.document_url,
-            &snapshot.policy_container,
+            snapshot.policy_container,
             source,
             request,
         );
@@ -1373,7 +1375,7 @@ impl PageScriptHost {
         owner: OwnerDispatchScope,
         script_url: &Url,
     ) -> DocumentCspOutcome {
-        let Some(document) = self.owner_document_policy_snapshot(owner) else {
+        let Some(document) = self.owner_document_policy(owner) else {
             return DocumentCspOutcome::Allowed;
         };
         let Some(policy) = self.document_connect_policy_snapshot_for_owner(owner) else {
@@ -1453,13 +1455,38 @@ impl PageScriptHost {
         .unwrap_or(true)
     }
 
-    pub(crate) fn frame_navigation_csp_violation(
+    pub(in crate::native_bridge::context_host) fn frame_navigation_csp_violation(
         &self,
         frame_handle: DomHandle,
         request_url: &url::Url,
+        initiator: ChildDocumentNavigationInitiator,
     ) -> Option<DocumentContentSecurityPolicyViolation> {
         let owner = self.owner_dispatch_scope_for_node(frame_handle)?;
         let snapshot = self.owner_document_policy(owner)?;
+        if self
+            .dom_host()
+            .is_html_element_named(frame_handle, "object")
+            || self.dom_host().is_html_element_named(frame_handle, "embed")
+        {
+            if self.bypass_content_security_policy()
+                || (initiator == ChildDocumentNavigationInitiator::FrameOwnerElement
+                    && self.embedded_content_request_was_csp_checked(frame_handle, request_url))
+            {
+                return None;
+            }
+            return unsafe { &*self.document_runtime }
+                .document_subresource_csp_check_for_document(
+                    snapshot.document_handle,
+                    &snapshot.document_url,
+                    snapshot.policy_container,
+                    request_url,
+                    DocumentSubresourceCspKind::Object,
+                )
+                .into_violations()
+                .1
+                .into_iter()
+                .next();
+        }
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         unsafe { &*self.document_runtime }.document_frame_csp_violation_for_document(
             snapshot.document_handle,
@@ -1472,13 +1499,38 @@ impl PageScriptHost {
         )
     }
 
-    pub(crate) fn frame_navigation_csp_report_only_violation(
+    pub(in crate::native_bridge::context_host) fn frame_navigation_csp_report_only_violation(
         &self,
         frame_handle: DomHandle,
         request_url: &url::Url,
+        initiator: ChildDocumentNavigationInitiator,
     ) -> Option<DocumentContentSecurityPolicyViolation> {
         let owner = self.owner_dispatch_scope_for_node(frame_handle)?;
         let snapshot = self.owner_document_policy(owner)?;
+        if self
+            .dom_host()
+            .is_html_element_named(frame_handle, "object")
+            || self.dom_host().is_html_element_named(frame_handle, "embed")
+        {
+            if self.bypass_content_security_policy()
+                || (initiator == ChildDocumentNavigationInitiator::FrameOwnerElement
+                    && self.embedded_content_request_was_csp_checked(frame_handle, request_url))
+            {
+                return None;
+            }
+            return unsafe { &*self.document_runtime }
+                .document_subresource_csp_check_for_document(
+                    snapshot.document_handle,
+                    &snapshot.document_url,
+                    snapshot.policy_container,
+                    request_url,
+                    DocumentSubresourceCspKind::Object,
+                )
+                .into_violations()
+                .0
+                .into_iter()
+                .next();
+        }
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         unsafe { &*self.document_runtime }.document_frame_csp_report_only_violation_for_document(
             &snapshot.document_url,
