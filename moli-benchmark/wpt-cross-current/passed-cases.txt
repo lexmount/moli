@@ -9692,6 +9692,7 @@ svg/types/scripted/SVGLengthList-appendItemFromClearedList.html
 svg/types/scripted/SVGLengthList-basics.html
 svg/types/scripted/SVGLengthList-getItem.html
 svg/types/scripted/SVGList-parse-invalid-clears-items.html
+svg/types/scripted/SVGMatrix-tentative.html
 svg/types/scripted/SVGPathElement.getTotalLength-01.html
 svg/types/scripted/SVGPoint.html
 svg/types/scripted/SVGRect.html
