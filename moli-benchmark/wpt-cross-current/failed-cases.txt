@@ -2159,7 +2159,6 @@ css/selectors/focus-visible-020.html
 css/selectors/focus-within-display-none-001.html
 css/selectors/is-where-error-recovery.html
 css/selectors/media/media-playback-state-timing.html
-css/selectors/media/media-playback-state.html
 css/selectors/media/sound-state.html
 css/selectors/parsing/parse-is-where.html
 css/selectors/parsing/parse-part.html
