@@ -1,4 +1,5 @@
 FileAPI/url/sandboxed-iframe.html
+FileAPI/url/url-lifetime.html
 IndexedDB/idbindex-rename.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbindex-rename.any.js?moli-wpt-any=window
 IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=dedicatedworker
@@ -29,7 +30,6 @@ content-security-policy/resource-hints/prefetch-allowed-with-conflicting-permiss
 content-security-policy/resource-hints/prefetch-generate-directives.html
 content-security-policy/resource-hints/prefetch-no-csp.html
 content-security-policy/sandbox/autoplay-disabled-by-csp.html
-content-security-policy/script-src/script-src-trusted_types_eval_DedicatedWorker.html
 content-security-policy/securitypolicyviolation/blockeduri-inline.html
 content-security-policy/securitypolicyviolation/blockeduri-ws-wss-scheme.html
 content-security-policy/webrtc/webrtc-allowed-default-src-none.html
@@ -2218,8 +2218,6 @@ html/browsers/history/the-history-interface/009.html
 html/browsers/history/the-history-interface/010.html
 html/browsers/history/the-history-interface/history_go_undefined.html
 html/browsers/history/the-history-interface/history_pushstate_url_rewriting.html
-html/browsers/history/the-history-interface/pushstate-replacestate-empty-string/pushstate.html
-html/browsers/history/the-history-interface/pushstate-replacestate-empty-string/replacestate.html
 html/browsers/history/the-history-interface/traverse_the_history_2.html
 html/browsers/history/the-history-interface/traverse_the_history_3.html
 html/browsers/history/the-history-interface/traverse_the_history_4.html
