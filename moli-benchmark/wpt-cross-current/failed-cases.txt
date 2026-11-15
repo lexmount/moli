@@ -2631,7 +2631,6 @@ html/semantics/embedded-content/the-iframe-element/sandbox-inherit-to-blank-docu
 html/semantics/embedded-content/the-iframe-element/sandbox_011.htm
 html/semantics/embedded-content/the-iframe-element/src-repeated-in-ancestor.html
 html/semantics/embedded-content/the-img-element/current-pixel-density/error.html
-html/semantics/embedded-content/the-img-element/currentSrc-blob-cache.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-image-document.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-picture.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-with-quick-attach.html

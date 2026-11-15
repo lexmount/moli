@@ -7086,6 +7086,7 @@ html/semantics/embedded-content/the-img-element/adoption.html
 html/semantics/embedded-content/the-img-element/already-loaded-image-sync-width.html
 html/semantics/embedded-content/the-img-element/available-images-onload.html
 html/semantics/embedded-content/the-img-element/current-pixel-density/basic.html
+html/semantics/embedded-content/the-img-element/currentSrc-blob-cache.html
 html/semantics/embedded-content/the-img-element/data-url.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-path-changes.html
 html/semantics/embedded-content/the-img-element/decode/image-decode.html
