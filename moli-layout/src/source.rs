@@ -1,4 +1,4 @@
-use std::{fmt::Debug, hash::Hash, sync::Arc};
+use std::{fmt::Debug, hash::Hash, ops::Range, sync::Arc};
 
 use crate::{LayoutDisplay, LayoutError, ResolvedLayoutStyle};
 
@@ -734,16 +734,37 @@ pub trait LayoutSource {
     }
 }
 
+/// Numeric source geometry sampled with the SVG paint resource.
+#[derive(Clone)]
+pub struct LayoutSvgObject<N> {
+    pub source: N,
+    pub quad: crate::LayoutQuad,
+    pub text_range: Option<crate::LayoutTextGeometryRange>,
+}
+
 /// The original XML, element identities, and sampled styles of one SVG.
 pub struct InlineSvgInput<N> {
     pub xml: String,
     pub elements: Vec<N>,
+    pub text_nodes: Vec<Vec<(N, Range<usize>)>>,
     pub styles: Vec<Option<moli_image::SvgElementStyle>>,
     pub style_bytes: usize,
 }
 
 impl<N> InlineSvgInput<N> {
     pub(crate) fn estimated_bytes(&self) -> usize {
+        let text_bytes = self.text_nodes.iter().fold(
+            self.text_nodes
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Vec<(N, Range<usize>)>>()),
+            |bytes, group| {
+                bytes.saturating_add(
+                    group
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(N, Range<usize>)>()),
+                )
+            },
+        );
         self.xml
             .capacity()
             .saturating_add(
@@ -756,6 +777,7 @@ impl<N> InlineSvgInput<N> {
                     .capacity()
                     .saturating_mul(std::mem::size_of::<Option<moli_image::SvgElementStyle>>()),
             )
+            .saturating_add(text_bytes)
             .saturating_add(self.style_bytes)
     }
 }

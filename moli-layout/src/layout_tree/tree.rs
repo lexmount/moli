@@ -7,7 +7,7 @@ use std::{
     ops::Deref,
 };
 
-use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition};
+use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition, LayoutSvgObject};
 
 use super::model::{
     FramePlacement, FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode,
@@ -22,6 +22,14 @@ pub struct LayoutObjectGeometry<N> {
     pub source: N,
     pub owner: LayoutOutputBoxId,
     pub quad: LayoutQuad,
+    pub text_range: Option<LayoutTextGeometryRange>,
+}
+
+/// Original UTF-16 offsets and shaped direction for an SVG text cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutTextGeometryRange {
+    pub utf16_range: std::ops::Range<usize>,
+    pub rtl: bool,
 }
 
 impl<N> LayoutObjectGeometry<N> {
@@ -165,8 +173,14 @@ impl<N: Copy + Eq + Hash> FrozenInlineSvgInputs<N> {
     }
 
     pub(crate) fn insert(&mut self, root: N, input: crate::InlineSvgInput<N>) {
-        for element in input.elements.iter().copied().skip(1) {
-            self.owners.insert(element, root);
+        for source in input
+            .elements
+            .iter()
+            .copied()
+            .skip(1)
+            .chain(input.text_nodes.iter().flatten().map(|(node, _)| *node))
+        {
+            self.owners.insert(source, root);
         }
         self.payload_bytes = self.payload_bytes.saturating_add(input.estimated_bytes());
         let previous = self.inputs.insert(root, input);
@@ -183,9 +197,14 @@ impl<N: Copy + Eq + Hash> FrozenInlineSvgInputs<N> {
     fn remove(&mut self, root: N) {
         if let Some(input) = self.inputs.remove(&root) {
             self.payload_bytes -= input.estimated_bytes();
-            for element in input.elements.into_iter().skip(1) {
-                if self.owners.get(&element) == Some(&root) {
-                    self.owners.remove(&element);
+            for source in input
+                .elements
+                .into_iter()
+                .skip(1)
+                .chain(input.text_nodes.into_iter().flatten().map(|(node, _)| node))
+            {
+                if self.owners.get(&source) == Some(&root) {
+                    self.owners.remove(&source);
                 }
             }
         }
@@ -285,7 +304,7 @@ where
     pub fn append_svg_geometry(
         &mut self,
         root: N,
-        scenes: Vec<(N, Vec<(N, LayoutQuad)>)>,
+        scenes: Vec<(N, Vec<LayoutSvgObject<N>>)>,
     ) -> Result<(), LayoutError> {
         let mut metrics = self.retention_metrics();
         self.append_svg_geometry_with_metrics(root, scenes, &mut metrics)
@@ -297,7 +316,7 @@ where
     pub fn append_svg_geometry_with_metrics(
         &mut self,
         root: N,
-        mut scenes: Vec<(N, Vec<(N, LayoutQuad)>)>,
+        mut scenes: Vec<(N, Vec<LayoutSvgObject<N>>)>,
         metrics: &mut LayoutTreeRetentionMetrics,
     ) -> Result<(), LayoutError> {
         if self.source_root != root {
@@ -364,7 +383,7 @@ where
         Ok(())
     }
 
-    fn retain_pending_svg_scenes(&self, scenes: &mut Vec<(N, Vec<(N, LayoutQuad)>)>) {
+    fn retain_pending_svg_scenes(&self, scenes: &mut Vec<(N, Vec<LayoutSvgObject<N>>)>) {
         let multiple = scenes.len() > 1;
         let mut seen = HashSet::new();
         scenes.retain(|(root, _)| {
@@ -375,14 +394,14 @@ where
     /// Pass-local geometry is validated once after all frame members are built.
     pub(crate) fn record_painted_svg_geometry(
         &mut self,
-        mut scenes: Vec<(N, Vec<(N, LayoutQuad)>)>,
+        mut scenes: Vec<(N, Vec<LayoutSvgObject<N>>)>,
     ) {
         self.retain_pending_svg_scenes(&mut scenes);
         let additional = scenes.iter().map(|(_, objects)| objects.len()).sum();
         self.apply_svg_geometry(scenes, additional);
     }
 
-    fn apply_svg_geometry(&mut self, scenes: Vec<(N, Vec<(N, LayoutQuad)>)>, additional: usize) {
+    fn apply_svg_geometry(&mut self, scenes: Vec<(N, Vec<LayoutSvgObject<N>>)>, additional: usize) {
         self.object_geometry.reserve_exact(additional);
         for (source, objects) in scenes {
             let svg = self
@@ -399,11 +418,12 @@ where
             let owner = svg.owner;
             let geometry = &self.boxes[owner.index()].geometry;
             self.object_geometry
-                .extend(objects.into_iter().map(|(source, quad)| {
+                .extend(objects.into_iter().map(|source| {
                     let mut object = LayoutObjectGeometry {
-                        source,
+                        source: source.source,
                         owner,
-                        quad,
+                        quad: source.quad,
+                        text_range: source.text_range,
                     };
                     object.place_in_box(geometry);
                     object
@@ -549,7 +569,7 @@ where
     /// budget, materialize their quads before admitting the publication.
     pub fn validate_retention_budget_with_svg_fallback(
         &mut self,
-        mut decode: impl FnMut(N, &crate::InlineSvgInput<N>, LayoutSize) -> Vec<(N, LayoutQuad)>,
+        mut decode: impl FnMut(N, &crate::InlineSvgInput<N>, LayoutSize) -> Vec<LayoutSvgObject<N>>,
     ) -> Result<(), LayoutError> {
         let mut metrics = self.retention_metrics();
         if metrics.estimated_geometry_bytes > MAX_RETAINED_LAYOUT_TREE_BYTES
@@ -564,7 +584,7 @@ where
 
     pub fn materialize_frozen_svg_geometry(
         &mut self,
-        decode: &mut impl FnMut(N, &crate::InlineSvgInput<N>, LayoutSize) -> Vec<(N, LayoutQuad)>,
+        decode: &mut impl FnMut(N, &crate::InlineSvgInput<N>, LayoutSize) -> Vec<LayoutSvgObject<N>>,
     ) -> bool {
         let mut materialized = false;
         if let Some(frozen) = self.frozen_inline_svg.take() {

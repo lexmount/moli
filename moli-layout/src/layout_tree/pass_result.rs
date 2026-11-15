@@ -179,7 +179,10 @@ where
     }
 
     /// Records quads parsed by paint while the pass is still being assembled.
-    pub fn record_painted_svg_geometry(&mut self, scenes: Vec<(N, Vec<(N, crate::LayoutQuad)>)>) {
+    pub fn record_painted_svg_geometry(
+        &mut self,
+        scenes: Vec<(N, Vec<crate::LayoutSvgObject<N>>)>,
+    ) {
         self.tree.record_painted_svg_geometry(scenes);
     }
 

@@ -463,6 +463,9 @@ where
     ) -> impl Iterator<Item = LayoutQuad> + 'a {
         output.object_geometry.iter().filter_map(|index| {
             let object = self.object_geometry.get(*index)?;
+            if object.text_range.is_some() {
+                return None;
+            }
             let geometry = self.box_geometry(object.owner)?;
             let space = self.coordinate_space(geometry.coordinate_space)?;
             Some(LayoutQuad {
@@ -632,6 +635,50 @@ where
                     .map(|space| space.local_to_viewport.map_rect(fragment.rect))
             })
             .collect::<Vec<_>>();
+        for index in &output.object_geometry {
+            let Some(object) = self.object_geometry.get(*index) else {
+                continue;
+            };
+            let Some(text) = &object.text_range else {
+                continue;
+            };
+            let range = &text.utf16_range;
+            let start = utf16_range.start.max(range.start);
+            let end = utf16_range.end.min(range.end);
+            if start > end || (start == end && !utf16_range.is_empty()) {
+                continue;
+            }
+            let length = range.end.saturating_sub(range.start).max(1) as f32;
+            let start = start.saturating_sub(range.start) as f32 / length;
+            let end = end.saturating_sub(range.start) as f32 / length;
+            let (start, end) = if text.rtl {
+                (1.0 - end, 1.0 - start)
+            } else {
+                (start, end)
+            };
+            let [top_left, top_right, bottom_right, bottom_left] = object.quad.points;
+            let interpolate = |left: LayoutPoint, right: LayoutPoint, ratio: f32| {
+                LayoutPoint::new(
+                    left.x + (right.x - left.x) * ratio,
+                    left.y + (right.y - left.y) * ratio,
+                )
+            };
+            if let Some(space) = self
+                .box_geometry(object.owner)
+                .and_then(|geometry| self.coordinate_space(geometry.coordinate_space))
+            {
+                let transform = space.local_to_viewport;
+                quads.push(LayoutQuad {
+                    points: [
+                        interpolate(top_left, top_right, start),
+                        interpolate(top_left, top_right, end),
+                        interpolate(bottom_left, bottom_right, end),
+                        interpolate(bottom_left, bottom_right, start),
+                    ]
+                    .map(|point| transform.map_point(point)),
+                });
+            }
+        }
         quads.sort_by(|left, right| {
             let left = left.bounding_rect();
             let right = right.bounding_rect();
@@ -1071,6 +1118,7 @@ mod tests {
                 crate::InlineSvgInput {
                     xml: "<svg/>".into(),
                     elements: vec![source, source + 1],
+                    text_nodes: Vec::new(),
                     styles: Vec::new(),
                     style_bytes,
                 },
@@ -1089,8 +1137,13 @@ mod tests {
         let mut metrics = tree.retention_metrics();
         let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
 
+        let object = |source| crate::LayoutSvgObject {
+            source,
+            quad,
+            text_range: None,
+        };
         assert!(matches!(
-            tree.append_svg_geometry_with_metrics(0, vec![(3, vec![(4, quad); 256])], &mut metrics),
+            tree.append_svg_geometry_with_metrics(0, vec![(3, vec![object(4); 256])], &mut metrics),
             Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
         ));
         assert_eq!(metrics, tree.retention_metrics());
@@ -1099,9 +1152,9 @@ mod tests {
         tree.append_svg_geometry_with_metrics(
             0,
             vec![
-                (1, vec![(2, quad); 256]),
-                (1, vec![(2, quad)]),
-                (9, vec![(10, quad)]),
+                (1, vec![object(2); 256]),
+                (1, vec![object(2)]),
+                (9, vec![object(10)]),
             ],
             &mut metrics,
         )
@@ -1111,7 +1164,7 @@ mod tests {
         assert!(tree.pending_frozen_svg_input(2).is_none());
         assert!(tree.pending_frozen_svg_input(4).is_some());
 
-        tree.append_svg_geometry_with_metrics(0, vec![(3, vec![(4, quad)])], &mut metrics)
+        tree.append_svg_geometry_with_metrics(0, vec![(3, vec![object(4)])], &mut metrics)
             .unwrap();
         assert_eq!(metrics, tree.retention_metrics());
         assert!(tree.frozen_inline_svg.is_none());
@@ -1138,7 +1191,11 @@ mod tests {
         tree.validate_retention_budget_with_svg_fallback(|root, input, size| {
             assert_eq!(input.elements, [root, root + 1]);
             assert_eq!(size, crate::LayoutSize::new(100.0, 100.0));
-            vec![(root + 1, quad)]
+            vec![crate::LayoutSvgObject {
+                source: root + 1,
+                quad,
+                text_range: None,
+            }]
         })
         .unwrap();
         assert!(tree.frozen_inline_svg.is_none());
@@ -1154,6 +1211,7 @@ mod tests {
         tree.object_geometry.push(crate::LayoutObjectGeometry {
             source: 2,
             owner: LayoutOutputBoxId::from_index(0),
+            text_range: None,
             quad: LayoutQuad {
                 points: [
                     LayoutPoint::new(10.0, 20.0),
