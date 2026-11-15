@@ -62,12 +62,13 @@ pub use layout_tree::{
     LayoutFragmentKind, LayoutHit, LayoutIntersectionClip, LayoutIntersectionGeometry,
     LayoutNodeOutput, LayoutObjectGeometry, LayoutOutputBoxId, LayoutPaintedSurfaceHit,
     LayoutPassMetrics, LayoutPassResult, LayoutPoint, LayoutQuad, LayoutQuery, LayoutQueryAnswer,
-    LayoutQueryBatch, LayoutRect, LayoutResizeObserverBox, LayoutResizeObserverMetrics, LayoutResizeObserverSize,
-    LayoutResolvedGridTrackList, LayoutResolvedGridTracks, LayoutScrollContainerMetrics,
-    LayoutScrollExtent, LayoutScrollInput, LayoutScrollIntoViewGeometry, LayoutScrollbarControls,
-    LayoutSize, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize, LayoutViewport,
-    MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS, MAX_RETAINED_LAYOUT_TREE_BYTES,
-    ScrollProjectionRefresh,
+    LayoutQueryBatch, LayoutRect, LayoutResizeObserverBox, LayoutResizeObserverMetrics,
+    LayoutResizeObserverSize, LayoutResolvedGridTrackList, LayoutResolvedGridTracks,
+    LayoutScrollContainerMetrics, LayoutScrollExtent, LayoutScrollInput, LayoutScrollIntoViewGeometry,
+    LayoutScrollbarControls, LayoutSize, LayoutTextGeometryRange, LayoutTransform2D,
+    LayoutTreeRetentionMetrics, LayoutUsedSize, LayoutViewport,
+    MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS,
+    MAX_RETAINED_LAYOUT_TREE_BYTES, ScrollProjectionRefresh,
 };
 pub use list::{ListCounter, list_marker_text};
 pub use normalize::{NormalizedBoxNode, NormalizedBoxTree, NormalizedFormattingContext};
@@ -106,7 +107,7 @@ pub use source::{
     LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics,
     LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink, LayoutImageResource,
     LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace,
-    LayoutPseudo, LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver,
+    LayoutPseudo, LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutSvgObject,
     LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
     ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, html_display_contents_is_none,
 };

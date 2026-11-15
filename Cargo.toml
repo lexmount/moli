@@ -158,7 +158,7 @@ stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "d0d0627
 stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "d0d0627c9a41f9655431235c7b2bd08415b00620" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
 # Preserve original SVG selector inputs and collect unclipped source geometry.
-usvg = { git = "https://github.com/lexmount/resvg", rev = "a137793a5749c27862b724eef60c4734526b14a0" }
+usvg = { git = "https://github.com/lexmount/resvg", rev = "a047e2fe0e5021ab945ff91d198c200ae4b42e32" }
 taffy = { git = "https://github.com/ldm0/taffy", rev = "0f486fc22fcaed67d006fd600084627241542aff" }
 
 [patch."https://github.com/DioxusLabs/taffy"]

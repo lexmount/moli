@@ -186,7 +186,9 @@ impl PageScriptHost {
             "layout policy can change only at an idle realtime boundary"
         );
         if !policy.uses_real_layout() {
-            self.document_layout_state.borrow_mut().clear_latest_layout();
+            self.document_layout_state
+                .borrow_mut()
+                .clear_latest_layout();
             for document in self.live_lightweight_popup_documents() {
                 if let Some(cache) = self.lightweight_popup_layout_cache(document) {
                     cache.borrow_mut().clear();
@@ -1041,13 +1043,19 @@ impl PageScriptHost {
         document: DomHandle,
         queries: &[LayoutQuery<DomHandle>],
     ) -> Result<(), LayoutError> {
+        let dom = self.dom_host().dom();
         let mut sources = queries
             .iter()
             .filter_map(|query| match *query {
                 LayoutQuery::ClientRects { source }
                 | LayoutQuery::ContentQuads { source }
-                | LayoutQuery::ScrollIntoViewGeometry { source } => Some(source),
-                LayoutQuery::IntersectionGeometry { target, .. } => Some(target),
+                | LayoutQuery::ScrollIntoViewGeometry { source } => {
+                    dom.element(source).map(|_| source)
+                }
+                LayoutQuery::IntersectionGeometry { target, .. } => {
+                    dom.element(target).map(|_| target)
+                }
+                LayoutQuery::TextRangeRects { source, .. } => Some(source),
                 _ => None,
             })
             .peekable();
