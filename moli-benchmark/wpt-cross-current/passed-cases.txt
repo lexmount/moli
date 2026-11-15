@@ -376,9 +376,14 @@ IndexedDB/string-list-ordering.any.js?moli-wpt-any=window
 IndexedDB/structured-clone-transaction-state.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone-transaction-state.any.js?moli-wpt-any=window
 IndexedDB/structured-clone.any.js?1-20=&moli-wpt-any=dedicatedworker
+IndexedDB/structured-clone.any.js?1-20=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?21-40=&moli-wpt-any=dedicatedworker
+IndexedDB/structured-clone.any.js?21-40=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?41-60=&moli-wpt-any=dedicatedworker
+IndexedDB/structured-clone.any.js?41-60=&moli-wpt-any=window
+IndexedDB/structured-clone.any.js?61-80=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?81-100=&moli-wpt-any=dedicatedworker
+IndexedDB/structured-clone.any.js?81-100=&moli-wpt-any=window
 IndexedDB/transaction-abort-generator-revert.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/transaction-abort-generator-revert.any.js?moli-wpt-any=window
 IndexedDB/transaction-abort-index-metadata-revert.any.js?moli-wpt-any=dedicatedworker
