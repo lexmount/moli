@@ -95,6 +95,7 @@ mod popover;
 mod query;
 mod reflection;
 mod rendered_state;
+pub(crate) use rendered_state::element_is_being_rendered;
 mod script_execution;
 mod shadow_dom;
 mod shared;
@@ -297,14 +298,11 @@ use event_handlers::{
 use event_handlers::{
     HtmlBodyWindowEventHandlersDeclaration, HtmlFrameSetWindowEventHandlersDeclaration,
 };
-pub(crate) use events::ClickEventSource;
-use events::construct_click_event;
 pub(crate) use events::construct_element_focus_event;
 #[cfg(test)]
 pub(crate) use events::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use events::construct_keyboard_event;
-pub(crate) use events::construct_clipboard_event;
 pub(crate) use events::{
     InputEventCoordinates, NodePublicEventDispatchOutcome, TextEditInputType,
     construct_command_event, construct_form_data_event, construct_input_event,
@@ -313,8 +311,6 @@ pub(crate) use events::{
 };
 #[cfg(any(feature = "devtools", test))]
 pub(crate) use events::{TouchEventPoint, construct_touch_event_with_points};
-#[cfg(any(test, feature = "devtools"))]
-pub(crate) use events::{construct_drag_event_with_related_target, construct_pointer_event};
 #[cfg(feature = "devtools")]
 pub(crate) use events::{
     construct_drop_input_event,
@@ -322,6 +318,9 @@ pub(crate) use events::{
     construct_mouse_event_with_related_target_for_target,
     construct_wheel_event_for_target,
 };
+pub(crate) use events::construct_clipboard_event;
+#[cfg(any(test, feature = "devtools"))]
+pub(crate) use events::{construct_drag_event_with_related_target, construct_pointer_event};
 #[cfg(feature = "devtools")]
 pub(crate) use focus::focus_live_element_for_inspector;
 pub(crate) use focus::is_disabled_form_control;
@@ -586,9 +585,11 @@ use html_elements::{
     marquee_scroll_amount_getter_function, marquee_scroll_amount_setter_function,
     marquee_scroll_delay_getter_function, marquee_scroll_delay_setter_function,
 };
+#[cfg(any(test, feature = "devtools"))]
+pub(crate) use images::image_selected_source;
 pub(crate) use images::{
     apply_authorized_image_load_event_in_context, apply_image_attribute_mutation_plan,
-    image_intrinsic_dimensions, image_selected_request_key, image_selected_source,
+    apply_image_relevant_mutations, image_intrinsic_dimensions, image_selected_request_key,
     plan_image_attribute_mutation, plan_image_attribute_ns_mutation,
     queue_image_load_event_after_document_adoption,
     queue_image_load_event_if_needed,
