@@ -40,6 +40,10 @@ use super::{
         RendererPageImageLoadEventOwner, RendererPageImageLoadEventSender,
         RendererPageImageLoadEventTask,
     },
+    object_resource_selection::{
+        RendererPageObjectResourceSelectionOwner, RendererPageObjectResourceSelectionSender,
+        RendererPageObjectResourceSelectionTask,
+    },
     popup_close::{
         RendererPageDeferredPopupClose, RendererPagePopupCloseOwner, RendererPagePopupCloseSender,
         RendererPagePopupCloseTask,
@@ -110,6 +114,7 @@ pub(crate) enum RendererPageDomManipulationOwner {
     ElementToggle(RendererPageElementToggleEventOwner),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackOwner),
     ScriptPreparationError(RendererPageScriptPreparationErrorOwner),
+    ObjectResourceSelection(RendererPageObjectResourceSelectionOwner),
     ImageLoadEvent(RendererPageImageLoadEventOwner),
     ImageDecodeRejection(RendererDocumentToken),
     SvgUseEvent(RendererPageSvgUseEvent),
@@ -136,6 +141,7 @@ pub(crate) enum RendererPageDomManipulationTask {
     ElementToggle(RendererPageElementToggleEventTask),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackTask),
     ScriptPreparationError(RendererPageScriptPreparationErrorTask),
+    ObjectResourceSelection(RendererPageObjectResourceSelectionTask),
     ImageLoadEvent(RendererPageImageLoadEventTask),
     ImageDecodeRejection {
         root_document: RendererDocumentToken,
@@ -179,6 +185,9 @@ impl RendererPageDomManipulationTask {
             Self::ScriptPreparationError(task) => {
                 RendererPageDomManipulationOwner::ScriptPreparationError(task.owner())
             }
+            Self::ObjectResourceSelection(task) => {
+                RendererPageDomManipulationOwner::ObjectResourceSelection(task.owner())
+            }
             Self::ImageLoadEvent(task) => {
                 RendererPageDomManipulationOwner::ImageLoadEvent(task.owner())
             }
@@ -220,6 +229,7 @@ impl RendererPageDomManipulationTask {
     fn is_cancelled(&self) -> bool {
         match self {
             Self::ElementToggle(task) => task.is_cancelled(),
+            Self::ObjectResourceSelection(task) => task.is_cancelled(),
             Self::FormNavigation(task) => task.is_cancelled(),
             _ => false,
         }
@@ -274,6 +284,7 @@ pub(crate) enum PageDomManipulationTurnAction {
     ElementToggle(super::PageElementToggleEventTurnAction),
     FileEntryFileCallback(super::PageFileEntryFileCallbackTurnAction),
     ScriptPreparationError(super::PageScriptPreparationErrorTurnAction),
+    ObjectResourceSelection(super::PageObjectResourceSelectionTurnAction),
     ImageLoadEvent(super::PageImageLoadEventTurnAction),
     ImageDecodeRejection { rejected: bool },
     SvgUseEvent { dispatched: bool },
@@ -405,6 +416,10 @@ impl RendererPageDomManipulationSender {
 
     pub(crate) fn script_preparation_error(&self) -> RendererPageScriptPreparationErrorSender {
         RendererPageScriptPreparationErrorSender::new(self.route.clone(), self.root_document)
+    }
+
+    pub(crate) fn object_resource_selection(&self) -> RendererPageObjectResourceSelectionSender {
+        RendererPageObjectResourceSelectionSender::new(self.route.clone(), self.root_document)
     }
 
     pub(crate) fn image_load_event(&self) -> RendererPageImageLoadEventSender {
