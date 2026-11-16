@@ -821,15 +821,19 @@ impl super::PageScriptHost {
         };
         let loader =
             self.document_resource_loader_for_dispatch_scope(pending.target().dispatch_scope());
-        let renderable = self.layout_policy().uses_real_layout()
-            && loader.as_ref().is_some_and(|loader| {
-                loader
-                    .request_client()
-                    .optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Image)
-            });
+        let embedded_image = identity.request_key.navigation_destination().is_some();
+        let renderable = embedded_image
+            || (self.layout_policy().uses_real_layout()
+                && loader.as_ref().is_some_and(|loader| {
+                    loader.request_client().optional_resource_fetch_enabled(
+                        crate::types::SubresourceResourceType::Image,
+                    )
+                }));
         let ready = if renderable {
-            self.image_resources
-                .complete_claimed_preload(identity, &descriptor, &encoded)
+            !embedded_image
+                && self
+                    .image_resources
+                    .complete_claimed_preload(identity, &descriptor, &encoded)
         } else {
             self.image_resources
                 .try_complete_metadata(identity, &descriptor, &encoded)
