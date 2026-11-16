@@ -1503,6 +1503,7 @@ impl PageScriptHost {
         let document = ServiceWorkerWindowClientDocument {
             url: document_url,
             controller_source,
+            navigation_destination: self.navigation_destination_for_child_context(handle),
         };
         let document_owner = self
             .frame_owner_store
