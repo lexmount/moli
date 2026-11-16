@@ -117,6 +117,7 @@ mod image_loads;
 mod input_images;
 pub(crate) use input_images::InputImageRequestId;
 mod image_resources;
+mod object_resource_selections;
 mod script_preparation_errors;
 pub(crate) use image_resources::{
     CssImagePaintSnapshot, CssImageResourceAdmission, CssImageResourceRequestIdentity, DecodedImageContent,
@@ -1135,6 +1136,7 @@ pub(crate) struct PageScriptHost {
         canvas_blob_serialization_tasks::CanvasBlobSerializationTaskState,
     file_entry_file_callbacks: file_entry_file_callbacks::FileEntryFileCallbackState,
     script_preparation_errors: script_preparation_errors::ScriptPreparationErrorState,
+    object_resource_selections: object_resource_selections::ObjectResourceSelectionState,
     pending_selectedcontent_updates: HashSet<DomHandle>,
     user_interaction_tasks: user_interaction_tasks::UserInteractionTaskState,
     image_loaders: HashMap<DomHandle, ImageLoader>,
