@@ -21,7 +21,10 @@ use super::super::{
     canonical_referrer_policy_value, construct_simple_event, dispatch_public_event,
     resolve_url_like_attribute,
 };
-use super::lazy::{image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed, revealed_lazy_image_handles};
+use super::lazy::{
+    image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
+    lazy_image_is_revealed, revealed_lazy_image_handles,
+};
 
 const IMAGE_UPDATE_HANDLE_INDEX: u32 = 0;
 const IMAGE_UPDATE_ID_INDEX: u32 = 1;
@@ -123,6 +126,13 @@ fn queue_image_load_event(
     request_initiator_type: SubresourceRequestInitiatorType,
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
+    if let Some((url, _)) = runtime.embedded_image_resource(handle)
+        && !matches!(url.scheme(), "data" | "blob")
+        && !runtime.embedded_image_network_enabled(handle)
+    {
+        runtime.cancel_image_load(handle);
+        return;
+    }
     let loader = runtime.image_loader(handle);
     if matches!(loader, Some(ImageLoader::Queued(_))) {
         return;
@@ -259,7 +269,9 @@ fn queue_image_load_event(
             let followup = if request_allowed {
                 runtime.complete_pending_image_load_reused_resource_if_matches(handle, pending.id())
             } else {
-                runtime.complete_pending_image_load_local_result_if_matches(handle, pending.id(), None).followup()
+                runtime
+                    .complete_pending_image_load_local_result_if_matches(handle, pending.id(), None)
+                    .followup()
             };
             queue_image_load_terminal_followup_if_ready(
                 runtime_ptr,
@@ -301,6 +313,9 @@ fn image_request_is_allowed(
     handle: DomHandle,
     request_url: &url::Url,
 ) -> bool {
+    if runtime.embedded_image_resource(handle).is_some() {
+        return runtime.embedded_image_resource_csp_allowed(scope, handle, request_url);
+    }
     !runtime
         .check_element_subresource_csp(
             scope,
@@ -332,7 +347,11 @@ fn queue_image_update_microtask(
     let _ = data.set_index(
         scope,
         IMAGE_UPDATE_TRIGGER_INDEX,
-        v8::Integer::new_from_unsigned(scope, u32::from(trigger == ImageLoadQueueTrigger::LazyReveal)).into(),
+        v8::Integer::new_from_unsigned(
+            scope,
+            u32::from(trigger == ImageLoadQueueTrigger::LazyReveal),
+        )
+        .into(),
     );
     let Some(callback) = v8::Function::builder(queued_image_update_microtask_callback)
         .data(data.into())
@@ -390,7 +409,8 @@ fn run_image_update(
     let Some(request_key) = image_selected_request_key(runtime, handle) else {
         if connected_empty_src_without_srcset(runtime, handle) {
             let followup = runtime
-                .complete_pending_image_load_local_result_if_matches(handle, sequence, None).followup();
+                .complete_pending_image_load_local_result_if_matches(handle, sequence, None)
+                .followup();
             queue_image_load_terminal_followup_if_ready(runtime_ptr, handle, sequence, followup);
         } else {
             let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
@@ -426,7 +446,8 @@ fn run_image_update(
         return;
     }
 
-    if runtime.image_resource_is_ready(handle)
+    if request_key.navigation_destination().is_none()
+        && runtime.image_resource_is_ready(handle)
         && !runtime.has_scanned_image_preload_for_element(handle)
     {
         let followup =
@@ -448,6 +469,10 @@ fn run_image_update(
     match start {
         Ok(crate::network_host::ImageElementResourceFetchStart::Pending) => {}
         Ok(crate::network_host::ImageElementResourceFetchStart::PolicySkipped) => {
+            if request_key.navigation_destination().is_some() {
+                let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
+                return;
+            }
             let followup =
                 runtime.complete_pending_image_load_policy_skip_if_matches(handle, pending.id());
             queue_image_load_terminal_followup_if_ready(
@@ -510,12 +535,8 @@ fn image_update_target_from_callback_data(
         .get_index(scope, IMAGE_UPDATE_TRIGGER_INDEX)?
         .uint32_value(scope)
         .and_then(|value| match value {
-            0 => {
-                Some(ImageLoadQueueTrigger::SourceOrInsertion)
-            }
-            1 => {
-                Some(ImageLoadQueueTrigger::LazyReveal)
-            }
+            0 => Some(ImageLoadQueueTrigger::SourceOrInsertion),
+            1 => Some(ImageLoadQueueTrigger::LazyReveal),
             _ => None,
         })?;
     (handle_lossless && sequence_lossless).then(|| {
@@ -554,6 +575,12 @@ fn image_selected_source_candidate(
                 url: href.to_owned(),
                 density: 1.0,
             });
+    }
+    if let Some((url, _)) = runtime.embedded_image_resource(handle) {
+        return Some(SelectedImageSource {
+            url: url.to_string(),
+            density: 1.0,
+        });
     }
     if !element.is_html_element("img") {
         return None;
@@ -737,18 +764,25 @@ pub(crate) fn image_selected_request_key(
     handle: DomHandle,
 ) -> Option<ImageRequestKey> {
     let selected = image_selected_resource(runtime, handle)?;
-    let cors_mode = ImageRequestCorsMode::from_cross_origin_attribute(
-        runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .and_then(|element| element.attribute_ns("", "crossorigin")),
-    );
-    Some(ImageRequestKey::with_density(
-        selected.url,
-        cors_mode,
-        selected.density,
-    ))
+    let navigation_destination = runtime
+        .embedded_image_resource(handle)
+        .map(|(_, kind)| kind);
+    let cors_mode = if navigation_destination.is_some() {
+        ImageRequestCorsMode::NoCors
+    } else {
+        ImageRequestCorsMode::from_cross_origin_attribute(
+            runtime
+                .dom_host()
+                .node(handle)
+                .and_then(Node::as_element)
+                .and_then(|element| element.attribute_ns("", "crossorigin")),
+        )
+    };
+    let key = ImageRequestKey::with_density(selected.url, cors_mode, selected.density);
+    Some(match navigation_destination {
+        Some(kind) => key.with_navigation_destination(kind),
+        None => key,
+    })
 }
 
 #[derive(Default)]
@@ -757,7 +791,10 @@ pub(crate) enum ImageAttributeMutationPlan {
     None,
     Reload(Vec<DomHandle>),
     LoadingBecameEager(DomHandle),
-    InputImage { element: DomHandle, source_was_set: bool },
+    InputImage {
+        element: DomHandle,
+        source_was_set: bool,
+    },
 }
 
 pub(crate) fn plan_image_attribute_mutation(
@@ -818,7 +855,10 @@ pub(crate) fn plan_image_attribute_ns_mutation(
     if element.is_svg_element("image") {
         let changes_href = local_name == "href" && (namespace.is_empty() || namespace == XLINK_NS);
         return ImageAttributeMutationPlan::Reload(
-            (changes_href || changes_cross_origin).then_some(handle).into_iter().collect(),
+            (changes_href || changes_cross_origin)
+                .then_some(handle)
+                .into_iter()
+                .collect(),
         );
     }
     if !namespace.is_empty() {
@@ -886,11 +926,17 @@ pub(crate) fn apply_image_attribute_mutation_plan(
         ImageAttributeMutationPlan::Reload(targets) => targets,
         ImageAttributeMutationPlan::LoadingBecameEager(handle) => {
             queue_image_load_event_if_needed_with_initiator(
-                scope, runtime_ptr, handle, SubresourceRequestInitiatorType::Script,
+                scope,
+                runtime_ptr,
+                handle,
+                SubresourceRequestInitiatorType::Script,
             );
             return;
         }
-        ImageAttributeMutationPlan::InputImage { element, source_was_set } => {
+        ImageAttributeMutationPlan::InputImage {
+            element,
+            source_was_set,
+        } => {
             crate::network_host::update_input_image(
                 scope,
                 runtime_ptr,
@@ -907,7 +953,6 @@ pub(crate) fn apply_image_attribute_mutation_plan(
         &targets,
         SubresourceRequestInitiatorType::Script,
     );
-
 }
 
 pub(crate) fn apply_image_relevant_mutations(
@@ -1041,6 +1086,12 @@ fn dispatch_queued_image_load_event(
         return false;
     }
     mark_image_load_dispatched(runtime, handle);
+    if pending
+        .request_key()
+        .is_some_and(|key| key.navigation_destination().is_some())
+    {
+        runtime.sync_child_browsing_context_subtree(scope, handle);
+    }
     if let Some(event) = construct_simple_event(scope, event_type, false, false, false) {
         let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
         return true;
