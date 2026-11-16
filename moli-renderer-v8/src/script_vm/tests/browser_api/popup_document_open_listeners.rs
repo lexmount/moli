@@ -1,0 +1,257 @@
+use super::*;
+
+#[tokio::test]
+async fn popup_parser_write_keeps_existing_nodes_and_listeners() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm =
+        new_page_task_executor_test_vm_with_loader("https://popup-parser-write.test/", &loader);
+    vm.eval(
+        r#"
+globalThis.popupWriteResult = null;
+const html = `<!doctype html><body><button id="existing">before</button>
+<script>
+  const existing = document.getElementById('existing');
+  const calls = [];
+  window.addEventListener('probe', () => calls.push('window'));
+  document.addEventListener('probe', () => calls.push('document'));
+  existing.addEventListener('probe', () => calls.push('element'));
+  window.addEventListener('load', () => calls.push('load'));
+  document.write('');
+  document.write('<p id="written">written</p>');
+  document.writeln('<p id="next">next</p>');
+  window.addEventListener('load', () => {
+    for (const target of [window, document, existing]) {
+      target.dispatchEvent(new Event('probe'));
+    }
+    opener.popupWriteResult = JSON.stringify({calls,
+      kept: document.getElementById('existing') === existing,
+      paragraphs: Array.from(document.querySelectorAll('p'), node => node.id)});
+  });
+<\/script><p id="tail">tail</p>`;
+globalThis.popupWriteUrl = URL.createObjectURL(new Blob([html], {type:'text/html'}));
+globalThis.popupWriteWindow = open(popupWriteUrl);
+"#,
+    )
+    .expect("open a popup with parser-inserted writes");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(popupWriteResult !== null)",
+        "true",
+        "popup load after parser-inserted writes",
+    )
+    .await;
+    let result = vm
+        .eval("popupWriteWindow.close(); URL.revokeObjectURL(popupWriteUrl); popupWriteResult")
+        .expect("read the popup load result");
+    assert_eq!(
+        result,
+        r#"{"calls":["load","window","document","element"],"kept":true,"paragraphs":["written","next","tail"]}"#
+    );
+}
+
+#[test]
+fn popup_write_implicitly_opens_the_receiver_stream_once() {
+    let mut vm = new_storage_test_vm("https://popup-implicit-write.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), d = w.document, calls = [];
+  try {
+    const old = d.body.appendChild(d.createElement('button'));
+    w.addEventListener('probe', () => calls.push('old-window'));
+    d.addEventListener('probe', () => calls.push('old-document'));
+    old.addEventListener('probe', () => calls.push('old-element'));
+    d.write('<p id="first">first</p>');
+    const first = d.getElementById('first');
+    w.addEventListener('probe', () => calls.push('new-window'));
+    d.writeln('<p id="second">second</p>');
+    for (const target of [w, d, old]) target.dispatchEvent(new Event('probe'));
+    return JSON.stringify({calls, removed:!old.isConnected && d.querySelector('button') === null,
+      kept:first !== null && d.getElementById('first') === first,
+      text:d.body.textContent.trim()});
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("only the first popup write should replace the stream");
+    assert_eq!(
+        result,
+        r#"{"calls":["new-window"],"removed":true,"kept":true,"text":"firstsecond"}"#
+    );
+}
+
+#[test]
+fn popup_document_open_removes_listeners_during_dispatch() {
+    let mut vm = new_storage_test_vm("https://popup-open-during-dispatch.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), calls = [], controller = new AbortController();
+  function victim() { calls.push('victim'); }
+  try {
+    w.addEventListener('probe', () => {
+      calls.push('first');
+      w.document.open();
+      w.removeEventListener('probe', victim);
+    });
+    w.addEventListener('probe', victim, {signal:controller.signal});
+    w.dispatchEvent(new Event('probe'));
+    calls.push('next dispatch');
+    w.addEventListener('probe', victim);
+    controller.abort();
+    w.dispatchEvent(new Event('probe'));
+    return JSON.stringify(calls);
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("popup open should remove active dispatch entries");
+    assert_eq!(result, r#"["first","next dispatch","victim"]"#);
+}
+
+#[test]
+fn popup_document_open_during_listener_options_keeps_new_registration() {
+    let mut vm = new_storage_test_vm("https://popup-open-during-listener-options.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), calls = [];
+  try {
+    w.addEventListener('probe', () => calls.push('old'));
+    w.addEventListener('probe', () => calls.push('new'), {
+      get capture() { w.document.open(); return false; }
+    });
+    w.dispatchEvent(new Event('probe'));
+    return JSON.stringify(calls);
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("the options getter should clear the registered listeners");
+    assert_eq!(result, r#"["new"]"#);
+}
+
+#[test]
+fn popup_document_open_clears_shadow_tree_listeners_but_keeps_detached_nodes() {
+    let mut vm = new_storage_test_vm("https://popup-document-open-listeners.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), d = w.document, calls = [];
+  try {
+    const host = d.body.appendChild(d.createElement('div'));
+    const shadow = host.attachShadow({mode:'closed'});
+    const nested = shadow.appendChild(d.createElement('div'));
+    const inner = nested.attachShadow({mode:'open'});
+    const leaf = inner.appendChild(d.createElement('span'));
+    const detached = d.createElement('button');
+    const template = d.body.appendChild(d.createElement('template'));
+    const content = template.content.appendChild(d.createElement('button'));
+    const nodes = [d, d.documentElement, d.head, d.body, host, shadow, nested, inner, leaf, template];
+    for (let i = 0; i < nodes.length; ++i) {
+      nodes[i].addEventListener('click', () => calls.push('tree' + i));
+    }
+    leaf.onclick = () => calls.push('old-handler');
+    for (const [node, label] of [[detached, 'detached'], [content, 'template']]) {
+      node.addEventListener('click', () => calls.push(label));
+      node.onclick = () => calls.push(label + '-handler');
+    }
+    d.open();
+    for (const node of [...nodes, detached, content]) node.dispatchEvent(new Event('click'));
+    return JSON.stringify({calls:calls.sort(), leafHandler:leaf.onclick === null});
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("popup document.open should erase only its shadow-including document tree");
+    assert_eq!(
+        result,
+        r#"{"calls":["detached","detached-handler","template","template-handler"],"leafHandler":true}"#
+    );
+}
+
+#[test]
+fn popup_document_open_clears_its_window_without_clearing_other_windows() {
+    let mut vm = new_storage_test_vm("https://popup-document-open-window-listeners.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), other = open(), d = w.document, calls = [];
+  function root() { calls.push('opener'); }
+  window.addEventListener('click', root);
+  try {
+    other.addEventListener('click', () => calls.push('other'));
+    other.document.addEventListener('click', () => calls.push('other-document'));
+    w.addEventListener('click', () => calls.push('old-window'));
+    w.onclick = () => calls.push('old-handler');
+    d.addEventListener('click', () => calls.push('old-document'));
+    const body = d.body;
+    body.onfocus = () => calls.push('old-focus');
+    other.document.open.call(d);
+    for (const target of [w, d, other, other.document, window]) {
+      target.dispatchEvent(new Event('click'));
+    }
+    w.dispatchEvent(new Event('focus'));
+    return JSON.stringify({calls, click:w.onclick === null,
+      focus:w.onfocus === null, bodyFocus:body.onfocus === null});
+  } finally { window.removeEventListener('click', root); w.close(); other.close(); }
+})()
+"#,
+        )
+        .expect("borrowed popup open should clear the receiver's Window only");
+    assert_eq!(
+        result,
+        r#"{"calls":["other","other-document","opener"],"click":true,"focus":true,"bodyFocus":true}"#
+    );
+}
+
+#[test]
+fn popup_document_open_deactivates_content_handlers_and_bypasses_public_setters() {
+    let mut vm = new_storage_test_vm("https://popup-document-open-content-handlers.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), d = w.document, calls = [];
+  try {
+    const body = d.body;
+    const compiled = body.appendChild(d.createElement('button'));
+    const pending = body.appendChild(d.createElement('button'));
+    const source = 'this.setAttribute("fired", "yes")';
+    compiled.setAttribute('onclick', source);
+    compiled.onclick = () => calls.push('old-compiled-handler');
+    pending.setAttribute('onclick', source);
+    const wasCompiled = typeof compiled.onclick === 'function';
+    body.setAttribute('onfocus', 'window.retiredHandlerRan = true');
+    d.onclick = () => calls.push('old-document');
+    w.onclick = () => calls.push('old-window');
+    let sets = 0;
+    for (const target of [d, w]) {
+      Object.defineProperty(target, 'onclick', {configurable:true, set() {
+        ++sets;
+        throw new Error('author setter');
+      }});
+    }
+    d.open();
+    for (const target of [compiled, pending, d, w]) target.dispatchEvent(new Event('click'));
+    w.dispatchEvent(new Event('focus'));
+    return JSON.stringify({calls, sets, wasCompiled,
+      attributesKept:compiled.getAttribute('onclick') === source && pending.getAttribute('onclick') === source,
+      handlersCleared:compiled.onclick === null && pending.onclick === null && w.onfocus === null,
+      didNotRun:!compiled.hasAttribute('fired') && !pending.hasAttribute('fired') && w.retiredHandlerRan === undefined});
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("popup open should erase native handlers without invoking page setters");
+    assert_eq!(
+        result,
+        r#"{"calls":[],"sets":0,"wasCompiled":true,"attributesKept":true,"handlersCleared":true,"didNotRun":true}"#
+    );
+}
