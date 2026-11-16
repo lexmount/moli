@@ -93,6 +93,7 @@ impl SvgDecodeBudgetRequest {
 
 #[derive(Clone)]
 struct DecodeRoute {
+    require_pixels: bool,
     inbox: Weak<DecodeInbox>,
     sender: RendererPageImageLoadEventSender,
     target: WindowDocumentTaskTarget,
@@ -200,6 +201,7 @@ impl ImageDecodeCoordinator {
         inbox: Weak<DecodeInbox>,
     ) -> Result<(), ImageDecodeQueueError> {
         let route = DecodeRoute {
+            require_pixels: identity.request_key.navigation_destination().is_some(),
             inbox,
             sender,
             target,
@@ -264,6 +266,7 @@ impl ImageDecodeCoordinator {
             {
                 return;
             }
+            let require_pixels = route.as_ref().is_some_and(|route| route.require_pixels);
             let decode = coordinator.decode(&descriptor, encoded.payload, route, reservation);
             let result = match encoded.image_decode {
                 Some(shared) => {
@@ -279,7 +282,18 @@ impl ImageDecodeCoordinator {
                 None => decode.await,
             };
             let result = match result {
-                Ok(ready) => ImageDecodeResult::Ready(ready),
+                Ok(ready) => {
+                    // Object and embed must select fallback or dispatch error on
+                    // corrupt pixel data, including on a shared response hit.
+                    if require_pixels
+                        && let ImageSource::Raster(source) = ready.as_ref()
+                        && !source.warm_pixels().await
+                    {
+                        ImageDecodeResult::Failed("embedded image could not be decoded".into())
+                    } else {
+                        ImageDecodeResult::Ready(ready)
+                    }
+                }
                 Err(error) => ImageDecodeResult::Failed(error),
             };
             complete(result, slot);

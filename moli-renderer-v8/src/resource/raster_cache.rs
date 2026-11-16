@@ -462,7 +462,7 @@ impl RasterSource {
         true
     }
 
-    async fn warm_pixels(self: &Arc<Self>) -> bool {
+    pub(crate) async fn warm_pixels(self: &Arc<Self>) -> bool {
         loop {
             if let Some(ready) = self.cached_result() {
                 return ready;

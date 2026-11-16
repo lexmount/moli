@@ -18,6 +18,7 @@ pub(in crate::native_bridge) use dimensions::{
 };
 pub(in crate::native_bridge) use geometry::{image_x_getter_function, image_y_getter_function};
 pub(in crate::native_bridge) use src::image_current_src_getter_function;
+#[cfg(any(test, feature = "devtools"))]
 pub(crate) use src::image_selected_source;
 pub(crate) use src::{
     apply_authorized_image_load_event_in_context, apply_image_attribute_mutation_plan,

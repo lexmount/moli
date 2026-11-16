@@ -99,6 +99,10 @@ pub(in crate::native_bridge) fn can_load_embedded_document(
     ElementRenderedState::read(runtime, handle).display_box == ElementBoxState::Box
 }
 
+pub(crate) fn element_is_being_rendered(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    ElementRenderedState::read(runtime, handle).box_state() == ElementBoxState::Box
+}
+
 impl ElementRenderedState {
     pub(super) fn read(runtime: &PageScriptHost, handle: DomHandle) -> Self {
         let mut scope = StyleObservation::new(runtime);
