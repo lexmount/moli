@@ -105,9 +105,9 @@ pub use referrer_policy::{
 };
 pub use request::{
     BrowserNavigationRequestKind, BrowserRequestMetadata, CookieHeaderPolicy,
-    NetworkObservationMode, Request, RequestAuth, RequestAuthScheme, RequestAuthTarget,
-    RequestCacheMode, RequestCredentialsMode, RequestHeaderOverride, RequestLoadMetadata,
-    RequestMode, RequestOverrides, RequestPriorityHints, RequestRedirectCheck,
+    NavigationRequestDestination, NetworkObservationMode, Request, RequestAuth, RequestAuthScheme,
+    RequestAuthTarget, RequestCacheMode, RequestCredentialsMode, RequestHeaderOverride,
+    RequestLoadMetadata, RequestMode, RequestOverrides, RequestPriorityHints, RequestRedirectCheck,
     RequestRedirectHandling, RequestRedirectMode, RequestRedirectPolicy, RequestResourceType,
     ResourceLoadPriority, ScriptFetchRequestMetadata, ScriptFetchSchedulerPriority,
     SubresourceRequestMetadata,
