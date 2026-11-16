@@ -153,7 +153,7 @@ impl RendererBrowserContextRuntime {
             request,
             navigation_loader,
             completion_tx,
-            ServiceWorkerRequestDestination::Iframe,
+            request.navigation_destination().into(),
         )
         .await
     }
@@ -418,6 +418,7 @@ impl RendererBrowserContextRuntime {
             document_url,
             storage_key,
             ServiceWorkerClientFrameType::TopLevel,
+            moli_fetch::NavigationRequestDestination::Document,
             bypass_service_worker,
         )
         .await
@@ -428,6 +429,7 @@ impl RendererBrowserContextRuntime {
         document_url: &Url,
         storage_key: String,
         frame_type: ServiceWorkerClientFrameType,
+        navigation_destination: moli_fetch::NavigationRequestDestination,
         bypass_service_worker: bool,
     ) -> Option<RendererReservedServiceWorkerClient> {
         if !matches!(document_url.scheme(), "http" | "https") {
@@ -438,16 +440,21 @@ impl RendererBrowserContextRuntime {
             .service_worker_runtime
             .for_main_resource_navigation(document_url, &storage_key)
             .await?;
+        let document = ServiceWorkerWindowClientDocument {
+            url: document_url.clone(),
+            controller_source: None,
+            navigation_destination,
+        };
         let client_id = if bypass_service_worker {
             service.register_reserved_client_with_storage_key_bypassing_service_worker(
-                document_url.clone(),
+                document,
                 storage_key,
                 frame_type,
                 None,
             )
         } else {
             service.register_reserved_client_with_storage_key(
-                document_url.clone(),
+                document,
                 storage_key,
                 frame_type,
                 None,
@@ -820,11 +827,10 @@ fn main_resource_fetch_event_redirect_mode(
     destination: ServiceWorkerRequestDestination,
     request_redirect_mode: moli_fetch::RequestRedirectMode,
 ) -> moli_fetch::RequestRedirectMode {
-    match destination {
-        ServiceWorkerRequestDestination::Document | ServiceWorkerRequestDestination::Iframe => {
-            moli_fetch::RequestRedirectMode::Manual
-        }
-        _ => request_redirect_mode,
+    if destination.is_navigation() {
+        moli_fetch::RequestRedirectMode::Manual
+    } else {
+        request_redirect_mode
     }
 }
 
