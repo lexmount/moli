@@ -68,6 +68,11 @@ impl PageVm {
                 .map(|outcome| {
                     outcome.map_action(PageDomManipulationTurnAction::ScriptPreparationError)
                 }),
+            RendererPageDomManipulationTask::ObjectResourceSelection(task) => self
+                .apply_selected_page_object_resource_selection_turn(task)
+                .map(|outcome| {
+                    outcome.map_action(PageDomManipulationTurnAction::ObjectResourceSelection)
+                }),
             RendererPageDomManipulationTask::ImageLoadEvent(task) => self
                 .apply_selected_page_image_load_event_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::ImageLoadEvent)),
