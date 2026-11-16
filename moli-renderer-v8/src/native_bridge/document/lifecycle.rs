@@ -16,6 +16,7 @@ use crate::native_bridge::element::{
 use crate::{
     custom_elements,
     document_runtime::DomHandle,
+    dom::native::Node,
     util::{
         call_object_method, node_wrapper_from_handle, utf16_next_scalar_boundary,
         utf16_previous_scalar_boundary, utf16_replace_units_range_lossy,
@@ -365,7 +366,7 @@ pub(in crate::native_bridge) fn node_document_close_callback<'s>(
     rv.set_undefined();
 }
 
-fn detached_html_document_body_handle(
+pub(in crate::native_bridge) fn detached_html_document_body_handle(
     runtime: &PageScriptHost,
     document_handle: DomHandle,
 ) -> Option<DomHandle> {
@@ -390,24 +391,39 @@ pub(in crate::native_bridge) fn set_detached_html_document_body_html(
     })
 }
 
-pub(in crate::native_bridge) fn append_detached_html_document_body_html(
+pub(in crate::native_bridge) fn insert_detached_html_document_stream_html(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document_handle: DomHandle,
+    parent: DomHandle,
+    before: Option<DomHandle>,
     html: &str,
 ) -> bool {
+    if html.is_empty() {
+        return true;
+    }
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         let runtime = unsafe { &mut *runtime_ptr };
-        let Some(body) = detached_html_document_body_handle(runtime, document_handle) else {
-            return false;
-        };
-        let scripting_enabled_for_node = |node| runtime.node_document_scripting_enabled(node);
-        let mut next = runtime
-            .dom_host()
-            .get_html(body, &scripting_enabled_for_node, false, &[])
-            .unwrap_or_default();
-        next.push_str(html);
-        runtime.set_inner_html(scope, runtime_ptr, body, &next)
+        let before = before.filter(|&handle| {
+            runtime.dom_host().node(handle).and_then(Node::parent_node) == Some(parent)
+        });
+        runtime.insert_adjacent_html(
+            scope,
+            runtime_ptr,
+            parent,
+            document_handle,
+            parent,
+            html,
+            |runtime, scope, runtime_ptr, fragment| {
+                runtime.insert_html_fragment_child_appending_to_current_reaction_queue(
+                    scope,
+                    runtime_ptr,
+                    parent,
+                    fragment,
+                    before,
+                )
+            },
+        )
     })
 }
 

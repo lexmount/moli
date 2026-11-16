@@ -1,6 +1,7 @@
 use super::*;
 use crate::host::HostTimerOwner;
 use crate::host::PublicEventDispatchResult;
+use crate::native_bridge::element::{event_handler_event_type, is_global_event_handler_attribute};
 use crate::script_provenance::CompiledStringProvenance;
 
 // This module is the first extraction slice from `document_runtime.rs`.
@@ -37,7 +38,7 @@ impl DocumentRuntime {
         // the Document, and its Window. A node that was already detached is not
         // reached by that traversal and keeps its listeners.
         let dom_host = &self.dom_host;
-        self.events.clear_targets_matching(|target| match target {
+        let mut retired = self.events.clear_targets_matching(|target| match target {
             EventTargetHandle::Window => clear_window,
             EventTargetHandle::ChildWindow(_) => clear_window,
             EventTargetHandle::Node(handle) => {
@@ -45,7 +46,35 @@ impl DocumentRuntime {
                     || (dom_host.owner_document_handle(handle) == Some(document_handle)
                         && dom_host.is_connected(handle))
             }
-        })
+        });
+
+        // Inline handlers may still be uncompiled. Keep their attributes in
+        // the DOM and record a null handler so they cannot compile on demand.
+        for handle in dom_host.shadow_including_subtree(document_handle) {
+            let Some(element) = dom_host.element(handle) else {
+                continue;
+            };
+            for attribute in element.attributes() {
+                let name = attribute.local_name();
+                let Some(event_type) = event_handler_event_type(name) else {
+                    continue;
+                };
+                if !attribute.namespace().is_empty()
+                    || !(is_global_event_handler_attribute(name)
+                        || matches!(name, "onbegin" | "onend" | "onrepeat"))
+                {
+                    continue;
+                }
+                let target = self.event_handler_attribute_target(handle, name);
+                if matches!(target, EventTargetHandle::Node(_)) {
+                    retired.extend(
+                        self.events
+                            .set_event_handler_property(target, event_type, None),
+                    );
+                }
+            }
+        }
+        retired
     }
 
     fn dispatch_error_already_reported(message: &str) -> bool {

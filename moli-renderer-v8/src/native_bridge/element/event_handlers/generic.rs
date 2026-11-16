@@ -571,7 +571,7 @@ pub(crate) fn is_global_event_handler_attribute(name: &str) -> bool {
     GENERIC_EVENT_HANDLER_PROPERTIES.contains(&name)
 }
 
-fn event_handler_event_type(name: &str) -> Option<&str> {
+pub(crate) fn event_handler_event_type(name: &str) -> Option<&str> {
     name.strip_prefix("on")
         .filter(|event_type| !event_type.is_empty())
         .map(|event_type| match event_type {
