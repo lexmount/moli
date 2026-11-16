@@ -613,7 +613,17 @@ impl ResourceRequestClient {
     fn local_text_response(&self, request: &Request) -> Option<Result<Response>> {
         use crate::network_host::LocalUrlAccess;
 
-        crate::network_host::LocalUrlAccess::Resource(self.object_url_access_key())
+        // History traversal can reload a top-level Blob document through the
+        // browser's loader without an initiating document's resource client.
+        let access = if request.request_mode == RequestMode::Navigate
+            && request.navigation_destination()
+                == moli_fetch::NavigationRequestDestination::Document
+        {
+            LocalUrlAccess::TopLevelNavigation
+        } else {
+            LocalUrlAccess::Resource(self.object_url_access_key())
+        };
+        access
             .resolve_with_headers(
                 &request.url,
                 &request.method,
@@ -664,10 +674,7 @@ impl ResourceRequestClient {
     pub fn frozen_request_client(&self) -> Self {
         Self {
             page_network_policy: self.page_network_policy.frozen_request_view(),
-            document_requests: self
-                .document_requests
-                .as_ref()
-                .map(DocumentRequestContext::frozen_request_view),
+            document_requests: self.document_requests.as_ref().map(DocumentRequestContext::frozen_request_view),
             ..self.clone()
         }
     }

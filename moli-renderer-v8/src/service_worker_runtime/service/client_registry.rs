@@ -5,6 +5,7 @@ use super::{
     },
     *,
 };
+use crate::service_worker_runtime::ServiceWorkerRequestDestination;
 use crate::types::ServiceWorkerWindowSubscription;
 
 type WindowClientQueryTarget = (
@@ -96,13 +97,13 @@ impl ServiceWorkerRuntimeService {
 
     pub(crate) fn register_reserved_client_with_storage_key(
         &self,
-        document_url: Url,
+        document: impl Into<ServiceWorkerWindowClientDocument>,
         storage_key: String,
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
     ) -> ServiceWorkerClientId {
         self.register_reserved_client_with_storage_key_and_bypass(
-            document_url,
+            document.into(),
             storage_key,
             frame_type,
             document_owner,
@@ -112,13 +113,13 @@ impl ServiceWorkerRuntimeService {
 
     pub(crate) fn register_reserved_client_with_storage_key_bypassing_service_worker(
         &self,
-        document_url: Url,
+        document: impl Into<ServiceWorkerWindowClientDocument>,
         storage_key: String,
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
     ) -> ServiceWorkerClientId {
         self.register_reserved_client_with_storage_key_and_bypass(
-            document_url,
+            document.into(),
             storage_key,
             frame_type,
             document_owner,
@@ -128,7 +129,7 @@ impl ServiceWorkerRuntimeService {
 
     fn register_reserved_client_with_storage_key_and_bypass(
         &self,
-        document_url: Url,
+        document: ServiceWorkerWindowClientDocument,
         storage_key: String,
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
@@ -137,7 +138,7 @@ impl ServiceWorkerRuntimeService {
         let client_id = self.inner.client_id_allocator.allocate();
         let inserted = self.register_window_client_with_storage_key(
             client_id,
-            document_url.into(),
+            document,
             storage_key,
             frame_type,
             document_owner,
@@ -575,6 +576,7 @@ impl ServiceWorkerRuntimeService {
                 &current_document_url,
                 &storage_key,
                 document.controller_source,
+                document.navigation_destination,
                 bypass_service_worker,
             )
         };
@@ -747,6 +749,7 @@ impl ServiceWorkerRuntimeService {
                 &current_document_url,
                 &storage_key,
                 document.controller_source,
+                document.navigation_destination,
                 bypass_service_worker,
             );
             progress.extend(registration_ids.into_iter().flat_map(|registration_id| {
@@ -956,6 +959,7 @@ fn select_initial_controller_locked(
     document_url: &Url,
     storage_key: &str,
     controller_source: Option<ServiceWorkerClientId>,
+    destination: moli_fetch::NavigationRequestDestination,
     bypass_service_worker: bool,
 ) -> Vec<LifecycleProgress> {
     let (progress, version_id) = if bypass_service_worker {
@@ -965,8 +969,8 @@ fn select_initial_controller_locked(
             Vec::new(),
             inherit_window_client_controller_locked(state, client_id, storage_key, source_id),
         )
-    } else if let Some(registration_id) =
-        matching_registration_locked(state, document_url, storage_key)
+    } else if !ServiceWorkerRequestDestination::from(destination).bypasses_service_worker()
+        && let Some(registration_id) = matching_registration_locked(state, document_url, storage_key)
             .map(|registration| registration.id)
     {
         // A persisted installation can be restored before it ever activated.
