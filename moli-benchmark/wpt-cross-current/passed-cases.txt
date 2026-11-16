@@ -7180,6 +7180,7 @@ html/semantics/embedded-content/the-object-element/document-getters-return-null-
 html/semantics/embedded-content/the-object-element/historical.html
 html/semantics/embedded-content/the-object-element/object-constraint-validation.html
 html/semantics/embedded-content/the-object-element/object-construct-in-document-with-null-browsing-context-crash.html
+html/semantics/embedded-content/the-object-element/object-events.html
 html/semantics/embedded-content/the-object-element/object-handler.html
 html/semantics/embedded-content/the-object-element/object-ignored-in-media-element.html
 html/semantics/embedded-content/the-object-element/object-image-display-none-loading.html
