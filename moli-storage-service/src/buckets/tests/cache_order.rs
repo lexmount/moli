@@ -1,4 +1,7 @@
-use super::super::{StorageBucketCacheName, storage_bucket_cache_bucket_dir};
+use super::super::{
+    StorageBucketCacheName,
+    cache_migration::{storage_bucket_cache_bucket_dir, storage_bucket_cache_file_path},
+};
 use super::*;
 
 const ORIGIN: &str = "https://cache-order.test";
@@ -43,7 +46,7 @@ fn cache_creation_order_survives_reopen_delete_and_lossless_names() -> Result<()
         .chain([names[1].clone()])
         .collect::<Vec<_>>();
     {
-        let store = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+        let store = temp.open(Some(&root))?;
         let mut store = store.lock();
         let identity = store.open_bucket(ORIGIN, "bucket")?;
         for (index, name) in names.iter().enumerate() {
@@ -82,7 +85,7 @@ fn cache_creation_order_survives_reopen_delete_and_lossless_names() -> Result<()
             Some(expected.clone())
         );
     }
-    let store = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+    let store = temp.open(Some(&root))?;
     let mut store = store.lock();
     let identity = store.open_bucket(ORIGIN, "bucket")?;
     assert_eq!(store.cache_names_for_identity(&identity), Some(expected));
@@ -109,7 +112,7 @@ fn legacy_cache_files_import_explicit_order_and_sort_older_names() -> Result<()>
     fs::write(&temp.path,
         br#"{"version":5,"nextBucketId":2,"cachePathsUseBucketIds":true,"origins":{"https://cache-order.test":{"bucket":{"bucketId":1}}}}"#)?;
     for (name, order) in [("a", None), ("b", None), ("c", Some(1)), ("z", Some(0))] {
-        let path = super::super::storage_bucket_cache_file_path(&root, ORIGIN, id, name);
+        let path = storage_bucket_cache_file_path(&root, ORIGIN, id, name);
         fs::write(
             path,
             serde_json::to_vec(&serde_json::json!({
@@ -120,7 +123,7 @@ fn legacy_cache_files_import_explicit_order_and_sort_older_names() -> Result<()>
             }))?,
         )?;
     }
-    let store = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+    let store = temp.open(Some(&root))?;
     let store = store.lock();
     let identity = store.bucket_identity(ORIGIN, "bucket").unwrap();
     assert_eq!(

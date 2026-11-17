@@ -850,7 +850,9 @@ fn start_worker_module_graph_fetch(
     let request_origin = worklet_context
         .map(|context| context.origin.clone())
         .unwrap_or_else(|| match request.csp_source() {
-            WorkerModuleGraphFetchCspSource::StaticModuleGraph => state.module_static_import_request_origin.clone(),
+            WorkerModuleGraphFetchCspSource::StaticModuleGraph => {
+                state.module_static_import_request_origin.clone()
+            }
             WorkerModuleGraphFetchCspSource::DynamicImportGraph => state.request_origin(),
         });
     let mut fetch_request =

@@ -123,29 +123,31 @@ fn child_classic_script_resource_timing(
     let mode = crate::planning::external_script_request_mode(script.kind, &script.fetch_metadata);
     match result?.as_ref() {
         Ok(response) if response.preload_state.is_consumed() => None,
-        Ok(response) if mode == moli_fetch::RequestMode::NoCors => Some(
-            timing.classic_script_response(
-                &script.url,
+        Ok(response) => {
+            let head = response.head();
+            let web_security_disabled = loader.request_client().web_security_disabled();
+            let filter = crate::network_host::network_response_filter(
                 &origin,
-                &response.head(),
-                response.body_bytes().len(),
-            ),
-        ),
-        Ok(response) => Some(timing.completed(
-            &script.url,
-            &origin,
-            mode,
-            &response.head(),
-            response.body_bytes().len(),
-            crate::network_host::network_response_filter(
-                &origin,
-                &response.head(),
+                &head,
                 mode,
                 moli_fetch::RequestRedirectMode::Follow,
-                loader.request_client().web_security_disabled(),
-            )
-            .as_ref(),
-        )),
+                web_security_disabled,
+            );
+            let metadata = crate::network_host::fetch_response_metadata(
+                &origin,
+                &head,
+                mode,
+                filter.as_ref(),
+                web_security_disabled,
+            );
+            Some(timing.completed(
+                &script.url,
+                &head,
+                response.body_bytes().len(),
+                &metadata,
+                filter.as_ref(),
+            ))
+        }
         Err(_) => Some(timing.failed(&script.url)),
     }
 }

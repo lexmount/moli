@@ -318,7 +318,14 @@ pub(super) fn write_cache_response<'s>(
     dispatch_cache_operation(
         scope,
         begin,
-        CacheStorageOperation::BeginWrite(cache, request.url, request.request, head),
+        CacheStorageOperation::BeginWrite(
+            cache,
+            Box::new(CacheStorageRequest {
+                url: request.url,
+                request: request.request,
+            }),
+            head,
+        ),
     );
 }
 

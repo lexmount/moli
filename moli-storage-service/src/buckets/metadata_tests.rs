@@ -324,6 +324,7 @@ fn metadata_updates_preserve_cache_payloads_and_handle_identity() -> Result<()> 
     let request_url = "https://a.test/resource";
     let response = StorageBucketCachedResponse {
         head: moli_fetch_types::FetchResponseHead {
+            body_is_null: false,
             metadata: moli_fetch_types::FetchResponseMetadata::default(),
             status: 200,
             status_text: "OK".to_owned(),

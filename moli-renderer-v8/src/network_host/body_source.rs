@@ -1601,25 +1601,18 @@ pub(in crate::network_host) fn consume_network_body_value_from_object_with_chunk
     consume_network_body_value_from_object_inner(scope, object, kind, Some(sink), None)
 }
 
-pub(in crate::network_host) fn consume_filtered_response_internal_body_value_from_object_with_chunk_sink<
-    's,
->(
+pub(in crate::network_host) fn consume_filtered_response_internal_body_value_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     kind: NetworkBodyConsumptionKind,
-    sink: BodyChunkSink<'s>,
+    sink: Option<BodyChunkSink<'s>>,
 ) -> Option<(NetworkBodyConsumption<'s>, Option<v8::Global<v8::Object>>)> {
     let source = filtered_response_internal_body_source_from_object(scope, object)?;
     if network_body_source_kind(scope, source).as_deref() == Some(BODY_SOURCE_KIND_PENDING_STREAM)
         && let Some(stream) = filtered_response_internal_body_stream_from_object(scope, object)
     {
         return Some(consume_readable_body_stream(
-            scope,
-            object,
-            stream,
-            kind,
-            Some(sink),
-            None,
+            scope, object, stream, kind, sink, None,
         ));
     }
     Some(consume_network_body_value_from_source_inner(
@@ -1627,7 +1620,7 @@ pub(in crate::network_host) fn consume_filtered_response_internal_body_value_fro
         object,
         Some(source),
         kind,
-        Some(sink),
+        sink,
         None,
     ))
 }
@@ -1814,7 +1807,6 @@ pub(crate) fn consume_response_body_into_sink<'s>(
     owner: v8::Local<'s, v8::Object>,
     sink: BodyChunkSink<'s>,
 ) -> Result<Option<v8::Local<'s, v8::Promise>>, v8::Local<'s, v8::Value>> {
-    set_response_slot_bool(scope, response, RESPONSE_BODY_USED_SLOT, true);
     let stream = readable_body_stream_from_object(scope, response)
         .or_else(|| filtered_response_internal_body_stream_from_object(scope, response))
         .or_else(|| {
@@ -1825,6 +1817,7 @@ pub(crate) fn consume_response_body_into_sink<'s>(
     let Some(stream) = stream else {
         return Ok(None);
     };
+    set_response_slot_bool(scope, response, RESPONSE_BODY_USED_SLOT, true);
     let (consumption, _) = consume_readable_body_stream(
         scope,
         owner,

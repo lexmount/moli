@@ -32,6 +32,14 @@ struct StorageBucketCacheJsonEntry {
     #[serde(default)]
     request_headers: Vec<(String, String)>,
     #[serde(default)]
+    request_metadata: StorageBucketCachedRequestMetadata,
+    #[serde(default)]
+    cors_exposed_header_names: Option<Vec<String>>,
+    #[serde(default = "default_cached_response_credentials")]
+    request_include_credentials: bool,
+    #[serde(default)]
+    body_is_null: Option<bool>,
+    #[serde(default)]
     insertion_order: u64,
     #[serde(default)]
     response_type: moli_fetch_types::FetchResponseType,
@@ -50,8 +58,8 @@ struct StorageBucketCacheJsonEntry {
     body_base64: String,
 }
 
-fn default_cache_request_method() -> String {
-    "GET".to_owned()
+fn default_cached_response_credentials() -> bool {
+    true
 }
 
 #[derive(Default, Clone, Copy)]
@@ -402,6 +410,9 @@ fn legacy_cache_entry_parts(
         metadata: entry.request_metadata,
     };
     let head = moli_fetch_types::FetchResponseHead {
+        body_is_null: entry
+            .body_is_null
+            .unwrap_or(matches!(entry.status, 204 | 205 | 304)),
         metadata,
         status: entry.status,
         status_text: entry.status_text,
@@ -415,16 +426,14 @@ pub(super) fn storage_bucket_cache_file_path(
     root: &Path,
     storage_key: &str,
     bucket_id: StorageBucketId,
-    cache_name: &str,
+    cache_name: impl Into<StorageBucketCacheName>,
 ) -> PathBuf {
-    storage_bucket_cache_bucket_dir(root, storage_key, bucket_id).join(format!(
-        "{}.json",
-        encode_storage_bucket_cache_component(cache_name)
-    ))
+    let component = cache_name.into().file_component();
+    storage_bucket_cache_bucket_dir(root, storage_key, bucket_id).join(format!("{component}.json"))
 }
 
 #[cfg(test)]
-fn storage_bucket_cache_bucket_dir(
+pub(super) fn storage_bucket_cache_bucket_dir(
     root: &Path,
     storage_key: &str,
     bucket_id: StorageBucketId,
@@ -584,7 +593,7 @@ pub(super) fn encode_storage_bucket_cache_component(value: &str) -> String {
         .to_string()
 }
 
-fn decode_storage_bucket_cache_component(value: &str) -> Result<String> {
+pub(super) fn decode_storage_bucket_cache_component(value: &str) -> Result<String> {
     percent_encoding::percent_decode_str(value)
         .decode_utf8()
         .map(|value| value.into_owned())
@@ -607,6 +616,19 @@ pub(super) fn save_storage_bucket_cache_file(
                         usage_bytes: entry.usage_bytes,
                         request_method: entry.request.method.clone(),
                         request_headers: entry.request.headers.clone(),
+                        request_metadata: entry.request.metadata.clone(),
+                        cors_exposed_header_names: entry
+                            .response
+                            .head
+                            .metadata
+                            .cors_exposed_header_names
+                            .clone(),
+                        request_include_credentials: entry
+                            .response
+                            .head
+                            .metadata
+                            .request_include_credentials,
+                        body_is_null: Some(entry.response.head.body_is_null),
                         insertion_order: entry.insertion_order,
                         response_type: entry.response.head.metadata.response_type,
                         timing_allow_passed: Some(entry.response.head.metadata.timing_allow_passed),

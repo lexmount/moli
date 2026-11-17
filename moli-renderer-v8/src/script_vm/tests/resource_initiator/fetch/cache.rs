@@ -51,11 +51,13 @@ async fn cache_storage_filtered_blob_clone_keeps_independent_lazy_streams() {
             let response = crate::network_host::build_filtered_cached_response_object(
                 scope,
                 FetchResponseHead {
+                    body_is_null: false,
                     metadata: FetchResponseMetadata {
                         response_type,
                         timing_allow_passed: false,
                         url_list: vec![url.clone()],
                         redirected: false,
+                        ..Default::default()
                     },
                     status: if fail { 302 } else { 200 },
                     status_text: String::new(),

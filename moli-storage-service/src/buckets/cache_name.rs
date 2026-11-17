@@ -17,7 +17,7 @@ impl StorageBucketCacheName {
     #[cfg(test)]
     pub(super) fn file_component(&self) -> String {
         if let Ok(text) = String::from_utf16(&self.0) {
-            return super::encode_storage_bucket_cache_component(&text);
+            return super::cache_migration::encode_storage_bucket_cache_component(&text);
         }
         // The legacy codec percent-escapes '~', so this prefix cannot alias
         // any legacy UTF-8 name. Well-formed names retain their existing paths.
@@ -43,7 +43,8 @@ impl StorageBucketCacheName {
 
     pub(super) fn from_file_component(component: &str) -> anyhow::Result<Self> {
         let Some(hex) = component.strip_prefix("~utf16-") else {
-            return super::decode_storage_bucket_cache_component(component).map(Self::from);
+            return super::cache_migration::decode_storage_bucket_cache_component(component)
+                .map(Self::from);
         };
         anyhow::ensure!(
             hex.is_ascii() && hex.len().is_multiple_of(4),

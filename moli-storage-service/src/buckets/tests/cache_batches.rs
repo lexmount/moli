@@ -1,5 +1,6 @@
 use super::super::{
     StorageBucketCacheId, StorageBucketCacheMatch, StorageBucketCachePut, cache::select_entries,
+    cache_migration::storage_bucket_cache_file_path,
 };
 use super::*;
 
@@ -388,7 +389,7 @@ fn cache_batch_reopens_same_url_variants() -> Result<()> {
     let temp = TempStorePath::new("cache-batch-persistence");
     let root = temp.cache_root();
     let expected = {
-        let shared = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+        let shared = temp.open(Some(&root))?;
         let mut store = shared.lock();
         let identity = store.open_bucket("https://batch.test", "bucket")?;
         let id = store
@@ -420,7 +421,7 @@ fn cache_batch_reopens_same_url_variants() -> Result<()> {
             .cache_entries_for_handle_and_identity(&identity, "cache", id)
             .unwrap()
     };
-    let shared = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+    let shared = temp.open(Some(&root))?;
     let mut store = shared.lock();
     let identity = store.open_bucket("https://batch.test", "bucket")?;
     let id = store
@@ -438,8 +439,7 @@ fn cache_import_retains_ordered_legacy_variants() -> Result<()> {
     let temp = TempStorePath::new("cache-import-variants");
     let root = temp.cache_root();
     let id = StorageBucketId::new(1).unwrap();
-    let path =
-        super::super::storage_bucket_cache_file_path(&root, "https://batch.test", id, "cache");
+    let path = storage_bucket_cache_file_path(&root, "https://batch.test", id, "cache");
     fs::create_dir_all(path.parent().unwrap())?;
     fs::write(&temp.path,
         br#"{"version":5,"nextBucketId":2,"cachePathsUseBucketIds":true,"origins":{"https://batch.test":{"bucket":{"bucketId":1}}}}"#)?;
@@ -447,7 +447,7 @@ fn cache_import_retains_ordered_legacy_variants() -> Result<()> {
         {"requestUrl":"https://batch.test/item","requestHeaders":[["x-shape","circle"]],"usageBytes":20,"status":200,"statusText":"OK","headers":[["vary","x-shape"]],"bodyBase64":"Y2lyY2xl"},
         {"requestUrl":"https://batch.test/item","requestHeaders":[["x-shape","square"]],"usageBytes":30,"status":200,"statusText":"OK","headers":[["vary","x-shape"]],"bodyBase64":"c3F1YXJl"}
     ]}"#)?;
-    let shared = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+    let shared = temp.open(Some(&root))?;
     let store = shared.lock();
     let identity = store
         .bucket_identity("https://batch.test", "bucket")
@@ -472,7 +472,7 @@ fn cache_import_retains_ordered_legacy_variants() -> Result<()> {
 fn cache_batch_persistent_write_failure_keeps_previous_memory_and_disk() -> Result<()> {
     let temp = TempStorePath::new("cache-batch-io-rollback");
     let root = temp.cache_root();
-    let shared = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+    let shared = temp.open(Some(&root))?;
     let mut store = shared.lock();
     let identity = store.open_bucket("https://batch.test", "bucket")?;
     let id = store
@@ -511,7 +511,7 @@ fn cache_batch_persistent_write_failure_keeps_previous_memory_and_disk() -> Resu
     );
     drop(store);
     drop(shared);
-    let reopened = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+    let reopened = temp.open(Some(&root))?;
     assert_eq!(reopened.lock().read_batch_entries(id, None), before);
     Ok(())
 }
@@ -523,7 +523,7 @@ fn cache_sqlite_names_preserve_unpaired_utf16() -> Result<()> {
     let exact = StorageBucketCacheName::from_utf16(vec![0xd800]);
     let replacement = StorageBucketCacheName::from("�");
     let ids = {
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let mut store = store.lock();
         let identity = store.open_bucket("https://batch.test", "bucket")?;
         [
@@ -538,7 +538,7 @@ fn cache_sqlite_names_preserve_unpaired_utf16() -> Result<()> {
         ]
     };
     assert_ne!(ids[0], ids[1]);
-    let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+    let store = temp.open(None)?;
     let store = store.lock();
     let identity = store
         .bucket_identity("https://batch.test", "bucket")

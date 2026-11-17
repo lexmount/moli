@@ -1,4 +1,6 @@
-use super::super::StorageBucketCachedRequestMetadata;
+use super::super::{
+    StorageBucketCachedRequestMetadata, cache_migration::storage_bucket_cache_file_path,
+};
 use super::*;
 
 const ORIGIN: &str = "https://cache-request-state.test";
@@ -55,7 +57,7 @@ fn cache_request_metadata_survives_profile_reopen_with_independent_contents() ->
     let root = temp.cache_root();
     let requests = [request(false), request(true)];
     {
-        let store = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+        let store = temp.open(Some(&root))?;
         let mut store = store.lock();
         let identity = store.open_bucket(ORIGIN, "bucket")?;
         assert!(store.open_cache_for_identity(&identity, "cache")?);
@@ -74,7 +76,7 @@ fn cache_request_metadata_survives_profile_reopen_with_independent_contents() ->
             );
         }
     }
-    let store = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+    let store = temp.open(Some(&root))?;
     let mut store = store.lock();
     let identity = store.open_bucket(ORIGIN, "bucket")?;
     let id = store
@@ -104,7 +106,7 @@ fn legacy_cache_request_metadata_defaults_without_losing_headers_or_body() -> Re
     let temp = TempStorePath::new("cache-legacy-request");
     let root = temp.cache_root();
     let id = StorageBucketId::new(1).unwrap();
-    let path = super::super::storage_bucket_cache_file_path(&root, ORIGIN, id, "cache");
+    let path = storage_bucket_cache_file_path(&root, ORIGIN, id, "cache");
     fs::create_dir_all(path.parent().unwrap())?;
     fs::write(&temp.path,
         br#"{"version":5,"nextBucketId":2,"cachePathsUseBucketIds":true,"origins":{"https://cache-request-state.test":{"bucket":{"bucketId":1}}}}"#)?;
@@ -116,7 +118,7 @@ fn legacy_cache_request_metadata_defaults_without_losing_headers_or_body() -> Re
             "status": 200, "statusText": "OK", "headers": [], "bodyBase64": "bGVnYWN5"}]
         }))?,
     )?;
-    let store = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+    let store = temp.open(Some(&root))?;
     let store = store.lock();
     let identity = store.bucket_identity(ORIGIN, "bucket").unwrap();
     let id = store
@@ -138,7 +140,7 @@ fn legacy_cache_request_metadata_defaults_without_losing_headers_or_body() -> Re
 fn cache_request_metadata_and_response_recover_as_one_atomic_entry() -> Result<()> {
     let temp = TempStorePath::new("cache-request-metadata-rollback");
     {
-        let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+        let store = temp.open(None)?;
         let mut store = store.lock();
         let identity = store.open_bucket(ORIGIN, "bucket")?;
         store.seed_cache_entry_with_request_for_test(
@@ -168,7 +170,7 @@ fn cache_request_metadata_and_response_recover_as_one_atomic_entry() -> Result<(
                 .is_err()
         );
     }
-    let store = new_shared_sqlite_storage_bucket_store(&temp.path)?;
+    let store = temp.open(None)?;
     let store = store.lock();
     let identity = store.bucket_identity(ORIGIN, "bucket").unwrap();
     let id = store
@@ -189,14 +191,14 @@ fn cache_null_body_is_distinct_from_an_empty_body_after_profile_reopen() -> Resu
     let temp = TempStorePath::new("cache-null-body");
     let root = temp.cache_root();
     {
-        let store = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
+        let store = temp.open(Some(&root))?;
         let mut store = store.lock();
         let identity = store.open_bucket(ORIGIN, "bucket")?;
         store.open_cache_for_identity(&identity, "cache")?;
         for body_is_null in [false, true] {
             let mut response = response(b"");
             response.head.body_is_null = body_is_null;
-            store.put_cache_entry_with_request_for_identity(
+            store.seed_cache_entry_with_request_for_test(
                 &identity,
                 "cache",
                 &format!("{URL}?null={body_is_null}"),
@@ -207,12 +209,14 @@ fn cache_null_body_is_distinct_from_an_empty_body_after_profile_reopen() -> Resu
             )?;
         }
     }
-    let store = new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &root)?;
-    let mut store = store.lock();
-    let identity = store.open_bucket(ORIGIN, "bucket")?;
-    let entries = store
-        .cache_entries_for_identity(&identity, "cache")
+    let store = temp.open(Some(&root))?;
+    let store = store.lock();
+    let identity = store.bucket_identity(ORIGIN, "bucket").unwrap();
+    let id = store
+        .database
+        .cache_named(identity.bucket_id(), "cache")?
         .unwrap();
+    let entries = store.read_batch_entries(id, None).unwrap();
     assert_eq!(entries.len(), 2);
     for (index, entry) in entries.iter().enumerate() {
         assert!(entry.response.body.is_empty());

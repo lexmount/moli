@@ -168,6 +168,10 @@ pub struct StorageBucketCachedRequest {
     pub metadata: StorageBucketCachedRequestMetadata,
 }
 
+fn default_cache_request_method() -> String {
+    "GET".to_owned()
+}
+
 /// Serializable Request state. Bodies and live cancellation dependencies are
 /// deliberately excluded: Cache accepts GET requests and creates fresh signals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2748,6 +2752,7 @@ mod tests {
     fn fixture_cache_response(bytes: &[u8]) -> StorageBucketCachedResponse {
         StorageBucketCachedResponse {
             head: moli_fetch_types::FetchResponseHead {
+                body_is_null: false,
                 metadata: moli_fetch_types::FetchResponseMetadata::default(),
                 status: 200,
                 status_text: "OK".to_owned(),
@@ -2911,8 +2916,12 @@ mod tests {
                     request: StorageBucketCachedRequest::default(),
                     response: StorageBucketCachedResponse {
                         head: moli_fetch_types::FetchResponseHead {
+                            body_is_null: false,
                             metadata: moli_fetch_types::FetchResponseMetadata {
-                                cors_exposed_header_names: None,
+                                cors_exposed_header_names: (response_type == "cors").then(|| {
+                                    vec!["content-type".to_owned(), "x-visible".to_owned()]
+                                }),
+                                request_include_credentials: false,
                                 response_type: (response_type.to_owned())
                                     .parse()
                                     .expect("valid response type"),
@@ -3364,12 +3373,7 @@ mod tests {
             head: moli_fetch_types::FetchResponseHead {
                 body_is_null: false,
 
-                metadata: moli_fetch_types::FetchResponseMetadata {
-                    response_type: moli_fetch_types::FetchResponseType::Default,
-                    timing_allow_passed: true,
-                    url_list: Vec::new(),
-                    redirected: false,
-                },
+                metadata: moli_fetch_types::FetchResponseMetadata::default(),
                 status: 202,
                 status_text: "Accepted".to_owned(),
                 headers: vec![
