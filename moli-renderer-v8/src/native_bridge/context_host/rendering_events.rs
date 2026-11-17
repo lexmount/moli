@@ -193,6 +193,22 @@ impl PageScriptHost {
         state.rendering_events.borrow_mut().restore(uncalled);
     }
 
+    pub(super) fn dispatch_authorized_post_parse_autofocus(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+    ) -> bool {
+        self.dispatch_rendering_event(
+            scope,
+            host_ptr,
+            PreparedRenderingEvent {
+                target: RenderingUpdateTarget::Generation(target),
+                payload: RenderingEvent::PostParseAutofocus,
+            },
+        )
+    }
+
     pub(crate) fn dispatch_rendering_event(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

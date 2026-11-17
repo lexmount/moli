@@ -97,6 +97,29 @@ impl ScriptVm {
                 .ok_or_else(|| anyhow!("frame lost its authorized Document"))?;
             return self.apply_rendering_opportunity(task.task_id(), target);
         }
+        if task.kind() == RendererPageRenderingUpdateTaskKind::DocumentReveal
+            && let Some(target) = owner.target().generation()
+            && target.dispatch_scope() == crate::native_bridge::OwnerDispatchScope::Top
+            && self
+                .prepare_main_document_event(
+                    crate::host::EventTargetHandle::Window,
+                    crate::host::EventTargetHandle::Window,
+                    "pagereveal",
+                )
+                .is_none()
+            && self
+                ._context_host
+                .borrow()
+                .can_apply_unobserved_document_reveal(target)
+        {
+            return self
+                ._context_host
+                .borrow_mut()
+                .apply_unobserved_document_reveal(task.task_id(), target)
+                .ok_or_else(|| {
+                    anyhow!("authorized native document reveal lost its exact payload")
+                });
+        }
         self.with_native_callback_scope(|scope, host_ptr| {
             V8ExecutionWatchdog::with_lifecycle_budget(scope, "rendering event dispatch", |scope| {
                 unsafe { &mut *host_ptr }

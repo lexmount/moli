@@ -290,24 +290,22 @@ impl PageVmTaskExecutorTestHarness {
                     .await?;
                 continue;
             }
-            let Some(ms_to_next) = self.page_vm.vm().ms_to_next_timeout() else {
-                if std::time::Instant::now() < deadline
-                    && self.run_animation_frame_for_test(loader).await?
-                {
-                    continue;
-                }
+            // Respect both clocks. Admitting every future frame immediately
+            // would spin on pages with a continuous rendering request.
+            let Some(next) = self
+                .page_vm
+                .vm()
+                .next_timeout_deadline()
+                .into_iter()
+                .chain(self.next_rendering_deadline())
+                .min()
+            else {
                 return Ok(());
             };
-            let now = std::time::Instant::now();
-            if now >= deadline {
+            if std::time::Instant::now() >= deadline {
                 return Ok(());
             }
-            let sleep_for = std::time::Duration::from_millis(ms_to_next)
-                .min(deadline.saturating_duration_since(now));
-            if sleep_for.is_zero() {
-                continue;
-            }
-            tokio::time::sleep(sleep_for).await;
+            tokio::time::sleep_until(next.min(deadline).into()).await;
         }
         anyhow::bail!("Page timer test executor exceeded its bounded 10,000-turn budget")
     }
@@ -399,6 +397,8 @@ impl PageVmTaskExecutorTestHarness {
         &mut self,
         loader: &ResourceRequestClient,
     ) -> anyhow::Result<bool> {
+        self.finish_initial_document_reveals_for_setup(loader)
+            .await?;
         let Some(deadline) = self.next_rendering_deadline() else {
             return Ok(false);
         };
@@ -417,6 +417,23 @@ impl PageVmTaskExecutorTestHarness {
                 loader,
             ))
             .await
+    }
+
+    /// Settle only initial Document reveal opportunities at an explicit
+    /// fixture boundary. Keep later scroll, focus, and environment work for
+    /// the test's own exact selected-task assertions.
+    pub(crate) async fn finish_initial_document_reveals_for_setup(
+        &mut self,
+        loader: &ResourceRequestClient,
+    ) -> anyhow::Result<()> {
+        while self
+            .run_one_exact_selected_page_task_executor_turn(
+                PageSelectedTaskTestSelector::DocumentReveal,
+                loader,
+            )
+            .await?
+        {}
+        Ok(())
     }
 
     /// Return a producer bound to the fixture's current root Document.
