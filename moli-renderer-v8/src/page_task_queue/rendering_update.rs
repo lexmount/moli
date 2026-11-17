@@ -41,6 +41,7 @@ impl RendererPageRenderingUpdateTaskId {
 /// the frame admission, including on pages without a presentation clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageRenderingUpdateTaskKind {
+    DocumentReveal,
     EnvironmentChange,
     IntersectionObserverDelivery,
     SvgAnimationEvents,
