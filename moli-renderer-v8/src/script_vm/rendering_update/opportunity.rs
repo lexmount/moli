@@ -189,7 +189,9 @@ impl ScriptVm {
         // One monotonic sample per opportunity, then each target Window's
         // internal time origin. Neither performance nor Date is read from JS.
         let epoch_ms = moli_time::monotonic_epoch_millis_at(unsafe { &*host_ptr }.animation_time());
-        let mut invoked = Self::run_pre_animation_phases(scope, host_ptr, id, root)?;
+        let mut invoked =
+            unsafe { &mut *host_ptr }.reveal_rendering_documents(scope, host_ptr, root);
+        invoked |= Self::run_pre_animation_phases(scope, host_ptr, id, root)?;
         let mut next_document_index = 0;
         while let Some(target) =
             unsafe { &*host_ptr }.rendering_document(id, root, next_document_index)
