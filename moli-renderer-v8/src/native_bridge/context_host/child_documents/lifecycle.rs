@@ -797,6 +797,14 @@ impl PageScriptHost {
             super::super::OwnerDispatchScope::Child(child_handle),
             crate::native_bridge::WindowDocumentOwner::Frame(action.owner()),
         );
+        if self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child_handle, action.owner())
+        {
+            self.queue_document_reveal_for_dispatch_scope(super::super::OwnerDispatchScope::Child(
+                child_handle,
+            ));
+        }
         if event_dispatched {
             FrameDocumentLifecycleTaskEffect::EventDispatched
         } else {
