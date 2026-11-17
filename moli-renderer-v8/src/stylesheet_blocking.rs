@@ -226,6 +226,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
     ) -> moli_stylesheet_blocking::PreparedStylesheetFetch {
         let options = self.prepare_stylesheet_fetch_options(options);
         let request_origin = self.loader.fetch_context().request_origin();
+        let web_security_disabled = self.loader.request_client().web_security_disabled();
         let request = stylesheet_readiness_request(
             &document_url,
             &request_origin,
@@ -884,6 +885,7 @@ mod tests {
                 &document_options,
                 response,
                 provenance,
+                false,
             );
             let terminal = terminal.with_service_worker_response_url(response_url);
             let options =
@@ -892,8 +894,13 @@ mod tests {
             assert_eq!(options.referrer_policy(), Some(expected));
             assert_eq!(options.referrer_url(), Some(&url));
             let preload = stylesheet_preload_response(&terminal, &document_options).unwrap();
-            let consumed =
-                stylesheet_terminal_from_preload(&origin, &url, &document_options, Ok(preload));
+            let consumed = stylesheet_terminal_from_preload(
+                &origin,
+                &url,
+                &document_options,
+                Ok(preload),
+                false,
+            );
             let consumed_options =
                 crate::document_runtime::stylesheet_import_options(&consumed, &document_options)
                     .unwrap();
@@ -1049,6 +1056,7 @@ mod tests {
                 &StylesheetFetchOptions::default(),
                 response,
                 StylesheetResponseProvenance::Network,
+                false,
             );
             assert!(terminal.is_ready(), "{filter:?}");
             assert_eq!(terminal.origin_clean(), Some(readable), "{filter:?}");

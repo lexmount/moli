@@ -954,10 +954,13 @@ fn start_nested_worker_script_load(
         let completed = std::time::Instant::now();
         let head = response.as_ref().ok().map(|response| response.head());
         let entry = timing.complete_worker_script_fetch(
-            &worker_script_resource_url(&script_url), &origin,
-            head.as_ref().zip(response.as_ref().ok().map(|response| response.body_bytes().len())),
-            cancel.response_timing(), completed,
-        );
+    &worker_script_resource_url(&script_url),
+    &origin,
+    head.as_ref().zip(response.as_ref().ok().map(|response| response.body_bytes().len())),
+    cancel.response_timing(),
+    completed,
+    request_client.web_security_disabled(),
+);
         let result = response.and_then(|response| loaded_nested_worker_script_from_response(response, &script_url, &context));
         lease.finish();
         let wake_tx = context.wake_tx.clone();

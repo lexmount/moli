@@ -159,7 +159,7 @@ fn cache_null_body_is_distinct_from_an_empty_body_after_profile_reopen() -> Resu
         for body_is_null in [false, true] {
             let mut response = response(b"");
             response.head.body_is_null = body_is_null;
-            store.put_cache_entry_with_request_for_identity(
+            store.seed_cache_entry_with_request_for_test(
                 &identity,
                 "cache",
                 &format!("{URL}?null={body_is_null}"),
@@ -171,11 +171,14 @@ fn cache_null_body_is_distinct_from_an_empty_body_after_profile_reopen() -> Resu
         }
     }
     let store = temp.open()?;
-    let mut store = store.lock();
-    let identity = store.open_bucket(ORIGIN, "bucket")?;
-    let entries = store
-        .cache_entries_for_identity(&identity, "cache")
+    let store = store.lock();
+    let identity = store.bucket_identity(ORIGIN, "bucket").unwrap();
+    let id = store
+        .cache
+        .database
+        .cache_named(identity.bucket_id(), "cache")?
         .unwrap();
+    let entries = store.read_batch_entries(id, None).unwrap();
     assert_eq!(entries.len(), 2);
     for (index, entry) in entries.iter().enumerate() {
         assert!(entry.response.body.is_empty());
