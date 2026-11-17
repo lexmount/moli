@@ -2003,6 +2003,11 @@ impl PageScriptHost {
         {
             return false;
         }
+        let Some(initiator) =
+            self.navigation_initiator_for_owner(self.entered_owner_dispatch_scope(scope))
+        else {
+            return false;
+        };
         let (document_response, response) =
             self.auxiliary_document_response_channel(target_url.as_str());
         if target_url.scheme() != "javascript" {
@@ -2037,7 +2042,11 @@ impl PageScriptHost {
         self.navigate_lightweight_popup_window_with_response(
             scope,
             popup_id,
-            Request::get_with_url(target_url),
+            initiator
+                .authorize_file_navigation(Request::get_with_url(target_url))
+                .with_request_origin(initiator.origin())
+                .with_initiator_url(initiator.url())
+                .with_subresource_request_metadata(initiator.request_metadata()),
             kind,
             response,
         )
@@ -2050,6 +2059,7 @@ impl PageScriptHost {
         request: super::ChildBrowsingContextNavigationRequest,
         kind: crate::context_bootstrap::LocationNavigationKind,
     ) -> bool {
+        let initiator = request.initiator;
         let Ok(request) = Request::new_bytes(
             &request.method,
             request.url.as_str(),
@@ -2058,6 +2068,11 @@ impl PageScriptHost {
         ) else {
             return false;
         };
+        let request = initiator
+            .authorize_file_navigation(request)
+            .with_request_origin(initiator.origin())
+            .with_initiator_url(initiator.url())
+            .with_subresource_request_metadata(initiator.request_metadata());
         self.navigate_lightweight_popup_window_with_response(scope, popup_id, request, kind, None)
     }
 
@@ -2197,7 +2212,6 @@ impl PageScriptHost {
             return true;
         }
 
-        let request = self.popup_file_navigation_request(scope, request);
         let history =
             history_entry_seed_for_location_kind(scope, window, &target_url, kind)
                 .map(PendingLightweightPopupHistory::Navigation)
@@ -3065,6 +3079,16 @@ impl PageScriptHost {
     ) -> Option<u64> {
         let target_url = request.url.clone();
         let popup_id = task.popup_id();
+        let request = if request.request_origin().is_none() {
+            let initiator =
+                self.navigation_initiator_for_owner(super::OwnerDispatchScope::LightweightPopup(popup_id))?;
+            request
+                .with_request_origin(initiator.origin())
+                .with_initiator_url(initiator.url())
+                .with_subresource_request_metadata(initiator.request_metadata())
+        } else {
+            request
+        };
         if !self.lightweight_popup_navigation_attempt_is_current(task) {
             return None;
         }
