@@ -92,7 +92,7 @@ pub(crate) use self::body_source::{
 pub(in crate::network_host) use self::body_source::{
     NetworkBodyConsumption, NetworkBodyConsumptionKind,
     clone_filtered_response_internal_body_source, consume_fetch_body_value_from_object,
-    consume_filtered_response_internal_body_value_from_object_with_chunk_sink,
+    consume_filtered_response_internal_body_value_from_object,
     consume_network_body_value_from_object, consume_network_body_value_from_object_with_chunk_sink,
     network_body_source_from_object, network_body_source_object_from_bytes,
     network_body_stream_from_response_body, set_filtered_response_internal_body_from_blob,
@@ -308,9 +308,6 @@ pub(crate) use response::set_response_metadata;
 pub(crate) use response::build_fetch_response_object_from_stream_for_request_mode;
 
 pub(crate) mod controlled_resource;
-
-#[cfg(test)]
-pub(crate) use response::build_fetch_response_object_for_request_mode;
 
 #[cfg(test)]
 pub(crate) use response::materialize_response_object_head;

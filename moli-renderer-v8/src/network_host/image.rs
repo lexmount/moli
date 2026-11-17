@@ -175,6 +175,7 @@ pub(crate) fn start_scanned_image_preload(
                 RequestMode::NoCors,
                 RequestCredentialsMode::Include,
                 None,
+                loader.web_security_disabled(),
             )
         });
         load.finish_network_result(
@@ -544,6 +545,7 @@ pub(crate) fn image_response_origin_clean(
     mode: RequestMode,
     credentials: RequestCredentialsMode,
     response_filter: Option<&crate::types::AsyncSubresourceFetchResponseFilter>,
+    web_security_disabled: bool,
 ) -> bool {
     match response_filter {
         Some(filter) => filter.is_readable(),
@@ -552,7 +554,12 @@ pub(crate) fn image_response_origin_clean(
             mode,
             redirect_mode: RequestRedirectMode::Follow,
         }
-        .network_response_filter(request_origin, &response.head(), credentials)
+        .network_response_filter(
+            request_origin,
+            &response.head(),
+            credentials,
+            web_security_disabled,
+        )
         .is_readable(),
     }
 }
@@ -687,6 +694,7 @@ mod tests {
                 mode,
                 RequestCredentialsMode::Include,
                 filter,
+                false,
             )
         };
         assert!(readable(&same, RequestMode::NoCors, None));

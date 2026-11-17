@@ -8,7 +8,6 @@ use crate::network_host::{
     BlobUrlFetchEnvironment, CapturedBlobUrl, FetchArgumentError, FetchInput,
     combined_headers_entries, convert_fetch_arguments,
 };
-use crate::network_host::{HeadersGuard, validate_fetch_response_headers};
 use crate::service_worker_runtime::ServiceWorkerFetchRequestMetadata;
 use crate::types::{
     ScriptNetworkOutputItem, SubresourcePolicyContext, WebSocketLifecycleEvent,
@@ -890,13 +889,13 @@ pub(super) fn start_worker_resource_fetch<'s>(
         resolved_url.clone(),
         origin,
         WorkerTimingRequest::Fetch {
-            method: method.clone(),
             mode: request_mode,
             credentials: network_credentials_mode,
             redirect: redirect_mode,
             policy: policy_context,
             font: kind == WorkerFetchKind::Font,
         },
+        web_security_disabled,
     );
 
     if let Some(message) = check_worker_request_csp(
@@ -1362,8 +1361,8 @@ pub(in crate::worker) fn finish_worker_streaming_fetch(
     }
     pending.load.finish();
     match finished.result {
-        Ok(entry) => {
-            crate::context_bootstrap::record_resource_performance_entry(scope, entry);
+        Ok(()) => {
+            pending.timing.publish(scope);
             close_pending_network_body_stream(scope, finished.body_source_id);
         }
         Err(error_text) => {
@@ -1401,10 +1400,7 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
     let resolver = v8::Local::new(scope, pending.client.resolver());
     match completion.result {
         Ok(response) => {
-            crate::context_bootstrap::record_resource_performance_entry(
-                scope,
-                response.resource_timing,
-            );
+            pending.timing.publish(scope);
             if let Some(face) = pending.client.font_face() {
                 let usable = (200..300).contains(&response.head.status)
                     && response.metadata.response_type.is_readable();
