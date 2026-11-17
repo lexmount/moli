@@ -2,8 +2,7 @@ use super::*;
 use crate::custom_elements;
 use crate::dom::native::{Attribute, DomStringValue, Element};
 use crate::native_bridge::element::{
-    TrustedAttributeSetter,
-    remove_live_element_attribute_ns_appending_to_current_reaction_queue,
+    TrustedAttributeSetter, remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_ns_utf16_units_appending_to_current_reaction_queue,
     trusted_attribute_value_string16,
 };
