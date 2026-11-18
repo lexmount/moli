@@ -1219,6 +1219,7 @@ pub(crate) struct PageScriptHost {
     style_engine: MoliStyleEngine,
     css_module_texts_by_url: HashMap<String, String>,
     css_module_failed_urls: HashSet<String>,
+    pub(super) document_popovers: HashMap<DomHandle, super::element::DocumentPopovers>,
     popover_focus_restore_targets: HashMap<DomHandle, Option<DomHandle>>,
     pending_slotchange_slots: Vec<DomHandle>,
     deferred_slotchange_slots: Vec<DomHandle>,
