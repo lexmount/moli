@@ -376,3 +376,35 @@ fn document_visibility_handler_is_native_and_can_be_cleared() {
         .unwrap();
     assert_eq!(result, r#"[true,true,[true],2,true]"#);
 }
+
+#[test]
+fn replacing_document_handlers_preserves_registered_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-handler-owner-order.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  return JSON.stringify(['readystatechange', 'visibilitychange'].map(type => {
+    const calls = [];
+    document.addEventListener(type, () => calls.push('first'));
+    document[`on${type}`] = () => calls.push('original');
+    document.addEventListener(type, () => calls.push('last'));
+    document[`on${type}`] = () => calls.push('replacement');
+    document.dispatchEvent(new Event(type));
+    const replaced = calls.splice(0).sort();
+    document[`on${type}`] = null;
+    document.dispatchEvent(new Event(type));
+    return [replaced, calls];
+  }));
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[[["first","last","replacement"],["first","last"]],[["first","last","replacement"],["first","last"]]]"#
+    );
+}
