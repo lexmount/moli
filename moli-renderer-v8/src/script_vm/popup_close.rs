@@ -8,6 +8,7 @@ use crate::{
     native_bridge::OwnerDispatchScope,
     page_task_queue::RendererPagePopupCloseOwner,
     runtime::{AuthorizedCurrentPagePopupClose, RendererDocumentToken},
+    v8_execution_watchdog::V8ExecutionWatchdog,
 };
 
 impl ScriptVm {
@@ -18,6 +19,7 @@ impl ScriptVm {
             return Ok(());
         }
         self.with_default_context_scope(|scope, host_ptr| {
+            V8ExecutionWatchdog::with_lifecycle_budget(scope, "Window close lifecycle", |scope| {
             let window = scope.get_current_context().global(scope);
             // Closing from pagehide/unload must not settle the outgoing
             // Document's Navigation API promises after its unload has begun.
@@ -32,6 +34,7 @@ impl ScriptVm {
                 scope, host_ptr,
             );
             Ok(())
+            })
         })
     }
 
