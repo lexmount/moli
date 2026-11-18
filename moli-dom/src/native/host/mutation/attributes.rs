@@ -496,14 +496,34 @@ impl DomHost {
             .did_change()
     }
 
+    // Scripted mutations consume the outcome themselves so beforetoggle
+    // can observe the open popover. Native callers have no event dispatch.
+    fn finish_native_attribute_change(
+        &mut self,
+        outcome: DomAttributeMutationOutcome,
+    ) -> DomMutationEffects {
+        let mut effects = outcome.into_effects();
+        if let Some(change) = effects.style().attribute_mutations().first()
+            && change.namespace().is_none()
+            && change.local_name() == "popover"
+            && let Some(element) = self.element(change.target())
+            && element.popover_open()
+            && element.popover_state_for_attribute(change.old_value())
+                != element.popover_state_for_attribute(change.new_value())
+        {
+            effects.merge(self.set_popover_open(change.target(), false));
+        }
+        effects
+    }
+
     pub fn set_attribute_effects(
         &mut self,
         handle: DomHandle,
         name: &str,
         value: &str,
     ) -> DomMutationEffects {
-        self.set_attribute_mutation_outcome(handle, name, value)
-            .into_effects()
+        let outcome = self.set_attribute_mutation_outcome(handle, name, value);
+        self.finish_native_attribute_change(outcome)
     }
 
     pub fn set_attribute_mutation_outcome(
@@ -522,8 +542,8 @@ impl DomHost {
         value: &str,
         units: Vec<u16>,
     ) -> DomMutationEffects {
-        self.set_attribute_utf16_units_mutation_outcome(handle, name, value, units)
-            .into_effects()
+        let outcome = self.set_attribute_utf16_units_mutation_outcome(handle, name, value, units);
+        self.finish_native_attribute_change(outcome)
     }
 
     pub fn set_attribute_utf16_units_mutation_outcome(
@@ -603,18 +623,9 @@ impl DomHost {
         let input_value_change =
             self.input_type_value_attribute_change(handle, namespace, local_name, value);
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
-        let open_popover = content_name == Some("popover")
-            && self
-                .element(handle)
-                .is_some_and(|element| element.popover_open());
         let selected =
             self.selected_option_before_select_attribute_change(handle, namespace, local_name);
         let effects = if apply(&mut self.dom) {
-            // Changing the effective popover mode can implicitly close it.
-            if open_popover && !self.is_in_top_layer(handle) {
-                self.dom
-                    .update_top_layer(self.owner_document_handle(handle), handle, false);
-            }
             self.preserve_select_attribute_selection(selected);
             // Changing display size or returning to single selection runs the
             // selectedness algorithm even if script explicitly cleared it.
@@ -806,8 +817,9 @@ impl DomHost {
         _qualified_name: &str,
         value: &str,
     ) -> DomMutationEffects {
-        self.set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
-            .into_effects()
+        let outcome =
+            self.set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value);
+        self.finish_native_attribute_change(outcome)
     }
 
     pub fn set_attribute_ns_mutation_outcome(
@@ -948,8 +960,8 @@ impl DomHost {
         handle: DomHandle,
         name: &str,
     ) -> DomMutationEffects {
-        self.remove_attribute_mutation_outcome(handle, name)
-            .into_effects()
+        let outcome = self.remove_attribute_mutation_outcome(handle, name);
+        self.finish_native_attribute_change(outcome)
     }
 
     pub fn remove_attribute_mutation_outcome(
@@ -966,8 +978,8 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) -> DomMutationEffects {
-        self.remove_attribute_ns_mutation_outcome(handle, namespace, local_name)
-            .into_effects()
+        let outcome = self.remove_attribute_ns_mutation_outcome(handle, namespace, local_name);
+        self.finish_native_attribute_change(outcome)
     }
 
     pub fn remove_attribute_ns_mutation_outcome(

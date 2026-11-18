@@ -256,26 +256,9 @@ impl Element {
             .set_explicit_element_references(attribute, references);
     }
 
-    fn synchronize_attribute_state_before_change(
-        &mut self,
-        namespace: &str,
-        local_name: &str,
-        next: Option<&str>,
-    ) {
-        if !namespace.is_empty() {
-            return;
-        }
-        if is_element_reference_attribute(local_name) {
+    fn synchronize_element_reference_attribute(&mut self, namespace: &str, local_name: &str) {
+        if namespace.is_empty() && is_element_reference_attribute(local_name) {
             self.rare_data.clear_explicit_element_references(local_name);
-        }
-        // Compare the effective modes while the old attribute is still present.
-        // On a menulist, adding or removing an explicit auto keeps the panel open.
-        if local_name == "popover"
-            && self.popover_open()
-            && self.popover_state_for_attribute(self.attribute("popover"))
-                != self.popover_state_for_attribute(next)
-        {
-            self.set_popover_open(false);
         }
     }
 
@@ -1865,7 +1848,7 @@ impl Element {
         source: AttributeMutationSource,
     ) -> bool {
         let previous_input_type = self.input_type();
-        self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
+        self.synchronize_element_reference_attribute(&namespace, &local_name);
         let next_value = value.clone();
         let index = self.attributes.iter().position(|attribute| match source {
             AttributeMutationSource::Script => attribute.name_matches(&local_name),
@@ -1931,7 +1914,7 @@ impl Element {
         units: Vec<u16>,
     ) -> bool {
         let previous_input_type = self.input_type();
-        self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
+        self.synchronize_element_reference_attribute(&namespace, &local_name);
         let next_value = value.clone();
         let value_utf16_units =
             utf16_units_contain_unpaired_surrogate(&units).then(|| units.into_boxed_slice());
@@ -2032,7 +2015,7 @@ impl Element {
             .filter(|units| utf16_units_contain_unpaired_surrogate(units))
             .map(Vec::into_boxed_slice);
         let previous_input_type = self.input_type();
-        self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
+        self.synchronize_element_reference_attribute(&namespace, &local_name);
         let next_value = value.clone();
         if let Some(index) = self.attributes.iter().position(|attribute| {
             attribute.local_name() == local_name && attribute.namespace() == namespace
@@ -2118,7 +2101,7 @@ impl Element {
 
     pub fn remove_attribute(&mut self, name: &str) -> bool {
         let previous_input_type = self.input_type();
-        self.synchronize_attribute_state_before_change("", name, None);
+        self.synchronize_element_reference_attribute("", name);
         let Some(index) = self
             .attributes
             .iter()
@@ -2133,7 +2116,7 @@ impl Element {
 
     pub fn remove_attribute_ns(&mut self, namespace: &str, local_name: &str) -> bool {
         let previous_input_type = self.input_type();
-        self.synchronize_attribute_state_before_change(namespace, local_name, None);
+        self.synchronize_element_reference_attribute(namespace, local_name);
         let Some(index) = self.attributes.iter().position(|attribute| {
             attribute.namespace() == namespace && attribute.local_name() == local_name
         }) else {
