@@ -314,7 +314,8 @@ pub use runtime::{
     RendererLifecycleTerminationStamp, RendererMainDocumentCommit, RendererMainDocumentResource,
     RendererMarkdownOptions, RendererMoliDomMemoryDiagnostics, RendererMoliMemoryDiagnostics,
     RendererMoliMemoryScopeDiagnostics, RendererMoliRuntimeMemoryDiagnostics,
-    RendererNavigationHistory, RendererNavigationHistoryRequest, RendererNavigationInitiator, RendererNavigationPolicy, RendererOutputCursor, RendererOutputFence,
+    RendererNavigationHistory, RendererNavigationHistoryRequest, RendererNavigationInitiator,
+    RendererNavigationPolicy, RendererOutputCursor, RendererOutputFence,
     RendererOutputFenceLeaseId, RendererOutputItem, RendererOutputPublication,
     RendererOutputRecord, RendererOutputResidenceIdentity, RendererOutputStreamCloseReason,
     RendererOutputStreamControl, RendererOutputStreamEpoch, RendererOutputStreamIdentity,
@@ -374,6 +375,7 @@ pub use runtime::{
     WorkerInspectorError,
     renderer_output_transport_channel,
     RendererTouchEventInput,
+    RendererTopLevelHistoryTraversalCompletion,
 };
 #[cfg(feature = "devtools")]
 pub use runtime::{
