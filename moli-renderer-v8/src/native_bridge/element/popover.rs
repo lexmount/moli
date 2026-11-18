@@ -296,7 +296,7 @@ fn popover_flat_tree_contains(
     .any(|node| node == ancestor)
 }
 
-fn close_open_auto_popovers(
+pub(super) fn close_open_auto_popovers(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     opening: DomHandle,
