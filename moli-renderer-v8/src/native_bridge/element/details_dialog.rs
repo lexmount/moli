@@ -13,6 +13,7 @@ use crate::{
 use super::super::{
     PageScriptHost, node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
 };
+use super::popover::close_open_auto_popovers;
 use super::toggle_event::queue_element_toggle_event;
 use super::{
     construct_simple_event, dispatch_public_event, html_element_getter_receiver,
@@ -404,6 +405,7 @@ pub(super) fn dialog_show_callback<'s>(
         return;
     }
     dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, false);
+    close_open_auto_popovers(scope, runtime_ptr, handle, None);
 }
 
 pub(super) fn dialog_show_modal_callback<'s>(
@@ -437,6 +439,7 @@ pub(super) fn dialog_show_modal_callback<'s>(
         return;
     }
     dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, true);
+    close_open_auto_popovers(scope, runtime_ptr, handle, None);
 }
 
 pub(super) fn dialog_close_callback<'s>(

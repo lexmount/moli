@@ -1236,3 +1236,32 @@ fn clipboard_change_event_frozen_arrays_follow_constructor_realm_with_foreign_ne
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn opening_a_dialog_dismisses_unrelated_auto_popovers() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-closes-popovers.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm.eval(r#"
+        const probe = method => {
+          const auto = document.createElement('div');
+          auto.popover = 'auto';
+          const manual = document.createElement('div');
+          manual.popover = 'manual';
+          const dialog = document.createElement('dialog');
+          document.body.append(auto, manual, dialog);
+          auto.showPopover();
+          manual.showPopover();
+          dialog[method]();
+          const open = [dialog.open, auto.matches(':popover-open'), manual.matches(':popover-open')];
+          dialog.close();
+          auto.remove();
+          manual.remove();
+          dialog.remove();
+          return open;
+        };
+        JSON.stringify([probe('show'), probe('showModal')]);
+    "#).unwrap();
+    assert_eq!(result, "[[true,false,true],[true,false,true]]");
+}
