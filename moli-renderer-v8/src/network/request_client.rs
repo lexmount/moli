@@ -462,7 +462,7 @@ impl ResourceRequestClient {
         self.document_requests.as_ref()?.preloads.register(request)
     }
 
-    pub(crate) fn register_document_response_preload(
+    pub(crate) fn register_document_preload_if_absent(
         &self,
         request: &Request,
     ) -> Option<super::preloads::DocumentPreloadProducer> {
@@ -674,7 +674,10 @@ impl ResourceRequestClient {
     pub fn frozen_request_client(&self) -> Self {
         Self {
             page_network_policy: self.page_network_policy.frozen_request_view(),
-            document_requests: self.document_requests.as_ref().map(DocumentRequestContext::frozen_request_view),
+            document_requests: self
+                .document_requests
+                .as_ref()
+                .map(DocumentRequestContext::frozen_request_view),
             ..self.clone()
         }
     }
