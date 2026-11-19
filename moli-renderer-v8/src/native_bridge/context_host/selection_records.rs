@@ -740,6 +740,42 @@ impl PageScriptHost {
         self.selection_record_registry.document_snapshot(document)
     }
 
+    pub(crate) fn document_editing_selection(
+        &self,
+        document: DomHandle,
+    ) -> Option<DocumentSelectionSnapshot> {
+        let dom = self.dom_host();
+        let record = self.selection_record_registry.document_record(document)?;
+        let start = record.composed_start?;
+        let end = record.composed_end?;
+        let root = dom.root_node_handle(start.container)?;
+        if dom.root_node_handle(end.container) != Some(root) {
+            return None;
+        }
+        let range = record.associated_range?;
+        let mut range_start = self.range_record_boundary_point(range, RangeBoundarySide::Start)?;
+        let mut range_end = self.range_record_boundary_point(range, RangeBoundarySide::End)?;
+        if dom.root_node_handle(range_start.container()) != Some(root)
+            || dom.root_node_handle(range_end.container()) != Some(root)
+        {
+            // Selection can project its associated Range out of a shadow tree.
+            return Some(DocumentSelectionSnapshot { start, end });
+        }
+
+        // A focused host's composed selection can point at the host's start
+        // while the editable caret in its associated Range is inside a child.
+        Some(DocumentSelectionSnapshot {
+            start: SelectionBoundarySnapshot {
+                container: range_start.container(),
+                offset: range_start.offset(dom)?,
+            },
+            end: SelectionBoundarySnapshot {
+                container: range_end.container(),
+                offset: range_end.offset(dom)?,
+            },
+        })
+    }
+
     pub(crate) fn selection_record_spans_dom_roots(&self, handle: SelectionRecordHandle) -> bool {
         let Some(record) = self.selection_record_registry.records.get(&handle) else {
             return false;
