@@ -31,7 +31,7 @@ impl ScriptVm {
                 );
             }
             crate::native_bridge::PageScriptHost::dispatch_main_document_unload_for_navigation_commit(
-                scope, host_ptr,
+                scope, host_ptr, None,
             );
             Ok(())
             })
