@@ -38,10 +38,21 @@ struct NavigationTransitionSettleDataDeclaration<'scope> {
 
 const ACTIVATION_REVISION_SLOT: &str = "__moliActivationRevision";
 
-fn activation_entry(
+pub(super) fn existing_navigation_entry_from_snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    current_entry: v8::Local<'s, v8::Object>,
+    snapshot: &NavigationHistorySerializedEntry,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let owner = runtime_window_owner(scope, current_entry);
+    let history = native::window_history(scope, owner)?;
+    let entry = existing_activation_entry(&history.borrow(), snapshot)?;
+    Some(entry_wrappers::for_window(scope, owner, entry))
+}
+
+fn existing_activation_entry(
     history: &WindowHistory,
     snapshot: &NavigationHistorySerializedEntry,
-) -> HistoryEntryRef {
+) -> Option<HistoryEntryRef> {
     let id = navigation_entry_public_token(&snapshot.id);
     let key = navigation_entry_public_token(&snapshot.key);
     history
@@ -52,6 +63,13 @@ fn activation_entry(
             entry.id == id && entry.key.as_str() == key
         })
         .cloned()
+}
+
+fn activation_entry(
+    history: &WindowHistory,
+    snapshot: &NavigationHistorySerializedEntry,
+) -> HistoryEntryRef {
+    existing_activation_entry(history, snapshot)
         .unwrap_or_else(|| history_entry_from_snapshot(snapshot))
 }
 
