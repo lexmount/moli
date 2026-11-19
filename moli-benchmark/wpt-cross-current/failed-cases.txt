@@ -2699,8 +2699,8 @@ html/semantics/popovers/popover-anchor-multicol-display.html
 html/semantics/popovers/popover-move-documents.html
 html/semantics/popovers/popover-nested-in-button.html
 html/semantics/popovers/popover-overlay.html
-html/semantics/popovers/popover-remove-attribute-during-focusing-steps.html
 html/semantics/popovers/popover-shadow-dom.html
+html/semantics/popovers/popover-stacking.html
 html/semantics/popovers/popover-types-with-hints.html
 html/semantics/scripting-1/the-script-element/execution-timing/083.html
 html/semantics/scripting-1/the-script-element/execution-timing/128.html
@@ -2803,6 +2803,11 @@ infrastructure/testharness/lone-surrogates.html
 infrastructure/wpt-metadata/prefs/gecko.html
 input-events/input-events-exec-command.html
 js-self-profiling/inline-script.html
+loading/preloader-css-import-no-quote.html
+loading/preloader-css-import-no-semicolon.html
+loading/preloader-css-import-no-space.html
+loading/preloader-css-import-single-quote.html
+loading/preloader-css-import.html
 longtask-timing/containerNames.html
 longtask-timing/containerTypes.html
 longtask-timing/longtask-attributes.html
