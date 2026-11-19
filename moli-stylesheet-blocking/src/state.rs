@@ -563,6 +563,7 @@ impl StylesheetBlockingState {
             request_url.clone(),
             options.clone(),
             start_unix_millis,
+            fetcher.resource_timing_initiator_type(),
         );
         let completion_fetch = fetch.clone();
         self.url_fetches.insert(
@@ -1288,6 +1289,7 @@ mod tests {
             stylesheet_url.clone(),
             StylesheetFetchOptions::default(),
             1.0,
+            "link",
         );
         let first_clone = first.clone();
         let distinct = StylesheetFetch::new(
@@ -1296,6 +1298,7 @@ mod tests {
             stylesheet_url,
             StylesheetFetchOptions::default(),
             1.0,
+            "link",
         );
         let mut identities = HashSet::new();
 
