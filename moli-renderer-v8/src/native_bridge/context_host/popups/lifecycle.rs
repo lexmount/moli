@@ -1,8 +1,7 @@
 use super::{LightweightPopupNavigationTaskToken, PageScriptHost};
 use crate::context_bootstrap::{
     dispatch_beforeunload_for_runtime_owner, dispatch_pagehide_for_runtime_owner,
-    dispatch_unload_for_runtime_owner, navigation_unload_event_active,
-    replace_navigation_unload_event_active,
+    navigation_unload_event_active, replace_navigation_unload_event_active,
 };
 
 impl PageScriptHost {
@@ -93,7 +92,6 @@ impl PageScriptHost {
             self.dispatch_lightweight_popup_document_event(scope, popup_id, "visibilitychange");
         }
         if self.lightweight_popup_document_owner_is_current(owner) {
-            dispatch_unload_for_runtime_owner(scope, window);
             Self::dispatch_child_documents_unload_without_beforeunload(
                 scope,
                 self,
