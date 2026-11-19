@@ -14,6 +14,7 @@ pub(crate) fn evaluate_module<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     module: v8::Local<'_, v8::Module>,
 ) -> PendingResult<v8::Local<'s, v8::Value>> {
+    crate::long_task::note_window_execution(scope);
     run(scope, |scope| pending::evaluate(scope, module))
 }
 
@@ -23,6 +24,7 @@ pub(crate) fn call_function<'s>(
     receiver: v8::Local<'_, v8::Value>,
     arguments: &[v8::Local<'_, v8::Value>],
 ) -> PendingResult<v8::Local<'s, v8::Value>> {
+    crate::long_task::note_window_execution(scope);
     run(scope, |scope| {
         pending::call(scope, function, receiver, arguments)
     })
