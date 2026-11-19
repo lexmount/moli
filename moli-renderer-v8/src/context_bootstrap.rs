@@ -182,6 +182,7 @@ pub(crate) use self::opfs::{
     file_system_handle_clone_payload_from_object, file_system_handle_durable_payload_from_object,
 };
 mod performance_observer_runtime;
+pub(crate) use performance_observer_runtime::notify_performance_observers;
 mod reporting_observer;
 pub(crate) use reporting_observer::notify_report as notify_reporting_observers;
 mod worker_embedder_policy;
