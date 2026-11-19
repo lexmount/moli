@@ -642,6 +642,15 @@ fn performance_entry_to_json_callback<'s>(
     rv.set(snapshot.into());
 }
 
+pub(super) fn performance_entry_json_snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    entry: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    PerformanceEntryJsonSnapshotDeclaration::from_entry(scope, entry)?
+        .bind(scope)
+        .ok()
+}
+
 fn performance_resource_timing_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
@@ -668,7 +677,7 @@ pub fn resource_timing_json_snapshot<'s>(
     )
 }
 
-fn performance_entry_base_attribute_getter_callback<'s>(
+pub(super) fn performance_entry_base_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -837,6 +846,8 @@ pub fn create_performance_entry<'s>(
         "mark" => web_api_interfaces::PerformanceMark::DESCRIPTOR,
         "measure" => web_api_interfaces::PerformanceMeasure::DESCRIPTOR,
         "resource" => web_api_interfaces::PerformanceResourceTiming::DESCRIPTOR,
+        "longtask" => web_api_interfaces::PerformanceLongTaskTiming::DESCRIPTOR,
+        "taskattribution" => web_api_interfaces::TaskAttributionTiming::DESCRIPTOR,
         _ => web_api_interfaces::PerformanceEntry::DESCRIPTOR,
     };
     let entry = interface
