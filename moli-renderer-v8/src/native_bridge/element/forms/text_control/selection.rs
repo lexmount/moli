@@ -7,9 +7,10 @@ use super::value::{
 };
 use super::*;
 use crate::dom::forms::parse_non_negative_length_attribute;
+#[cfg(feature = "devtools")]
+use crate::native_bridge::element::dispatch_beforeinput;
 use crate::native_bridge::element::{
-    TextEditInputType, construct_input_event, dispatch_beforeinput,
-    form_control_is_effectively_disabled,
+    TextEditInputType, construct_input_event, form_control_is_effectively_disabled,
     rendered_state::{ElementBoxState, ElementRenderedState},
 };
 #[cfg(feature = "devtools")]
@@ -156,6 +157,7 @@ pub(crate) fn restore_focused_text_control_selection(
     }
 }
 
+#[cfg(feature = "devtools")]
 pub(crate) fn replace_text_control_selection(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -203,8 +205,7 @@ pub(crate) fn replace_text_control_selection_for_insert_html(
     )
 }
 
-#[cfg(feature = "devtools")]
-pub(crate) fn replace_text_control_selection_after_beforeinput(
+pub(crate) fn replace_text_control_selection_with_input_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
@@ -227,6 +228,7 @@ pub(crate) fn replace_text_control_selection_after_beforeinput(
 
 #[derive(Clone, Copy)]
 enum TextControlEditEvents {
+    #[cfg(feature = "devtools")]
     BeforeInputAndInput,
     InputOnly {
         include_noop: bool,
@@ -267,6 +269,7 @@ fn replace_text_control_selection_with_events(
         return false;
     }
 
+    #[cfg(feature = "devtools")]
     if matches!(events, TextControlEditEvents::BeforeInputAndInput) {
         let runtime = unsafe { &*runtime_ptr };
         let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
