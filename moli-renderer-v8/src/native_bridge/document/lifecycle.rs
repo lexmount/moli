@@ -2,6 +2,7 @@ use super::super::node::{
     node_is_document, node_or_existing_detached_arg_handle,
     node_runtime_and_handle_from_object_or_detached, remove_child_in_reaction_scope,
 };
+use super::insert_text::{exec_command_insert_text, insert_text_command_target};
 use super::{
     PageScriptHost, document_has_browsing_context, document_receiver_runtime_and_handle,
     is_html_document, throw_dom_exception,
@@ -9,8 +10,7 @@ use super::{
 use crate::native_bridge::element::{
     TextEditInputType, construct_input_event, contenteditable_editing_host, dispatch_public_event,
     document_copy_command_supported, is_text_control, is_text_control_user_editable,
-    queue_text_control_selection_change_event, replace_contenteditable_selection,
-    replace_text_control_selection, replace_text_control_selection_for_insert_html,
+    queue_text_control_selection_change_event, replace_text_control_selection_for_insert_html,
     restore_focused_text_control_selection, run_document_copy_command,
     text_control_value_dom_string,
 };
@@ -752,36 +752,6 @@ fn active_command_element(runtime: &PageScriptHost, document: DomHandle) -> Opti
     .then_some(active)
 }
 
-fn exec_command_insert_text(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    document: DomHandle,
-    replacement: &str,
-) -> bool {
-    let Some(active) = active_command_element(unsafe { &*runtime_ptr }, document) else {
-        return false;
-    };
-    if is_text_control(unsafe { &*runtime_ptr }, active) {
-        return replace_text_control_selection(
-            scope,
-            runtime_ptr,
-            active,
-            replacement,
-            TextEditInputType::InsertText,
-        );
-    }
-    let Some(editing_host) = contenteditable_editing_host(unsafe { &*runtime_ptr }, active) else {
-        return false;
-    };
-    replace_contenteditable_selection(
-        scope,
-        runtime_ptr,
-        editing_host,
-        replacement,
-        TextEditInputType::InsertText,
-    )
-}
-
 pub(in crate::native_bridge) fn node_document_query_command_supported_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -826,7 +796,10 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     };
     let runtime = unsafe { &*runtime_ptr };
     let enabled = match command.parse::<EditingCommand>() {
-        Ok(EditingCommand::Delete | EditingCommand::ForwardDelete | EditingCommand::InsertText) => {
+        Ok(EditingCommand::InsertText) => {
+            insert_text_command_target(runtime, document_handle).is_some()
+        }
+        Ok(EditingCommand::Delete | EditingCommand::ForwardDelete) => {
             (runtime.document_is_fully_active(document_handle)
                 && runtime.document_design_mode_enabled(document_handle))
                 || active_command_element(runtime, document_handle).is_some_and(|active| {

@@ -811,6 +811,10 @@ fn exec_command_insert_text_edits_focused_text_controls_and_contenteditable() {
 
   return elements.map(element => {
     const events = [];
+    element.addEventListener("beforeinput", event => {
+      events.push("beforeinput");
+      event.preventDefault();
+    });
     element.addEventListener("textInput", () => events.push("textInput"));
     element.addEventListener("input", () => events.push("input"));
     element.focus();
@@ -1167,6 +1171,98 @@ fn selection_text_observes_the_winning_user_select_and_preserved_spaces() {
             .unwrap(),
         "a  b"
     );
+}
+
+#[test]
+fn exec_command_insert_text_uses_the_document_range_without_focus() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-insert-text.test/",
+        "<!doctype html><div id='editor' contenteditable>foo<span>ba</span><span>r</span>baz</div>",
+    );
+
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const range = document.createRange();
+  range.setStart(editor.firstChild, 3);
+  range.setEnd(editor.lastChild, 0);
+  getSelection().addRange(range);
+
+  // The command must use native ranges regardless of author overrides.
+  Range.prototype.deleteContents = Range.prototype.insertNode = () => {
+    throw new Error("execCommand called an author method");
+  };
+
+  const events = [];
+  for (const type of ["beforeinput", "input"]) {
+    editor.addEventListener(type, event => events.push(event.type + ":" + event.data));
+  }
+  const enabled = document.queryCommandEnabled("insertText");
+  const inserted = document.execCommand("insertText", false, "a");
+  const selection = getSelection();
+  const afterFirstEdit = [
+    editor.innerHTML, selection.anchorNode === editor.lastChild, selection.anchorOffset
+  ];
+  selection.setBaseAndExtent(editor.lastChild, 0, editor.lastChild, 1);
+  const replacedIdenticalText = document.execCommand("insertText", false, "a");
+  return [
+    enabled, inserted, ...afterFirstEdit,
+    replacedIdenticalText, editor.innerHTML, selection.isCollapsed, selection.anchorOffset,
+    events.join(",")
+  ].join("|");
+})()
+"##,
+        )
+        .expect("unfocused insertText probe should evaluate");
+
+    assert_eq!(
+        result,
+        "true|true|fooabaz|true|1|true|fooabaz|true|1|input:a,input:a"
+    );
+}
+
+#[test]
+fn exec_command_insert_text_rejects_selections_outside_the_editing_host() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-insert-text.test/",
+        "<!doctype html><div id='editor' contenteditable>one</div><div id='other' contenteditable>two</div>",
+    );
+
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const other = document.querySelector("#other");
+  editor.focus();
+  const selection = getSelection();
+  selection.setBaseAndExtent(editor.firstChild, 1, other.firstChild, 1);
+  let beforeInput = 0;
+  let input = 0;
+  editor.addEventListener("input", () => input++);
+  other.addEventListener("input", () => input++);
+  editor.addEventListener("beforeinput", () => {
+    beforeInput++;
+    selection.collapse(other.firstChild, 1);
+  });
+
+  const enabledOutside = document.queryCommandEnabled("insertText");
+  const insertedOutside = document.execCommand("insertText", false, "!");
+  selection.collapse(editor.firstChild, 1);
+  const enabledInside = document.queryCommandEnabled("insertText");
+  const insertedInside = document.execCommand("insertText", false, "!");
+  return [
+    enabledOutside, insertedOutside, enabledInside, insertedInside,
+    editor.textContent, other.textContent, beforeInput, input
+  ].join("|");
+})()
+"##,
+        )
+        .expect("insertText target validation probe should evaluate");
+
+    assert_eq!(result, "false|false|true|true|o!ne|two|0|1");
 }
 
 #[test]
@@ -2331,13 +2427,44 @@ fn insert_text_rechecks_the_command_document_after_script_callbacks() {
             toString() { other.focus(); return 'wrong'; }
         });
         field.focus();
-        field.onbeforeinput = () => child.body.appendChild(field);
-        const adopted = document.execCommand('insertText', false, 'wrong');
+        const adopted = document.execCommand('insertText', false, {
+            toString() { child.body.appendChild(field); return 'wrong'; }
+        });
         JSON.stringify([moved, adopted, field.ownerDocument === child, field.value, other.value])
     "#,
         )
         .unwrap();
     assert_eq!(result, r#"[false,false,true,"",""]"#);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn typing_rechecks_the_control_document_after_beforeinput() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><input><iframe></iframe>",
+    );
+    vm.eval(
+        r#"
+        const field = document.querySelector('input');
+        const child = document.querySelector('iframe').contentDocument;
+        const events = [];
+        field.onbeforeinput = e => {
+            events.push(e.type);
+            child.body.appendChild(field);
+        };
+        field.oninput = e => events.push(e.type);
+        field.focus();
+    "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([events, field.ownerDocument === child, field.value])")
+            .unwrap(),
+        r#"[["beforeinput"],true,""]"#
+    );
 }
 
 #[test]
