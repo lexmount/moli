@@ -4,8 +4,7 @@ use super::navigation_activation::clear_navigation_activation_cache;
 use super::navigation_entry::{
     cache_current_history_state, copy_navigation_entry_document_id, create_navigation_entry,
     navigation_current_entry, navigation_current_entry_index, navigation_entry_key_value,
-    navigation_entry_url_value, new_navigation_entry_id, new_navigation_entry_key,
-    set_navigation_entry_document_id,
+    new_navigation_entry_id, new_navigation_entry_key, set_navigation_entry_document_id,
 };
 use super::navigation_entry_state::{
     set_navigation_entry_serialized_state, set_navigation_entry_state,
