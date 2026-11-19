@@ -7876,7 +7876,6 @@ html/semantics/popovers/popover-manual-reentrant-crash.html
 html/semantics/popovers/popover-open-overflow-display-2.html
 html/semantics/popovers/popover-removal-2.html
 html/semantics/popovers/popover-removal.html
-html/semantics/popovers/popover-remove-attribute-during-focusing-steps.html
 html/semantics/popovers/popover-remove-reentrant-crash.html
 html/semantics/popovers/popover-root-crash.html
 html/semantics/popovers/popover-shadow-dom.html
