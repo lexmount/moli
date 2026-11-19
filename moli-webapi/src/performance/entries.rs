@@ -628,6 +628,15 @@ fn performance_entry_to_json_callback<'s>(
     rv.set(snapshot.into());
 }
 
+pub(super) fn performance_entry_json_snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    entry: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    PerformanceEntryJsonSnapshotDeclaration::from_entry(scope, entry)?
+        .bind(scope)
+        .ok()
+}
+
 fn performance_resource_timing_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -653,7 +662,7 @@ pub fn resource_timing_json_snapshot<'s>(
     )
 }
 
-fn performance_entry_base_attribute_getter_callback<'s>(
+pub(super) fn performance_entry_base_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
@@ -831,6 +840,8 @@ pub fn create_performance_entry<'s>(
         "mark" => "PerformanceMark",
         "measure" => "PerformanceMeasure",
         "resource" => "PerformanceResourceTiming",
+        "longtask" => "PerformanceLongTaskTiming",
+        "taskattribution" => "TaskAttributionTiming",
         _ => "PerformanceEntry",
     };
     web_api_interfaces::initialize(scope, entry, prototype_name)
