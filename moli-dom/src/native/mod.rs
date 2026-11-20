@@ -46,7 +46,7 @@ pub use host::{
     html_auto_directionality_root,
 };
 pub use host::{
-    FragmentTarget, HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot,
+    FragmentTarget, HostElementSnapshot, HtmlContentPatchPlan, LabelAssociation, ShadowRootBindingSnapshot,
     ShadowRootInclusion, ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile,
     ShadowRootRegistryAttributePolicy, SvgUseInstance,
 };
