@@ -59,6 +59,15 @@ impl DocumentWriteParserMutationOwner<'_, '_, '_> {
 impl LiveDocumentParserOwner for DocumentWriteParserMutationOwner<'_, '_, '_> {}
 
 impl ParserMutationEffectConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
+    fn adjust_throw_on_dynamic_markup_insertion_counter(
+        &mut self,
+        document: DomHandle,
+        entering: bool,
+    ) {
+        self.runtime
+            .adjust_throw_on_dynamic_markup_insertion_counter(document, entering);
+    }
+
     fn consume_parser_mutation_effects(&mut self, effects: DomMutationEffects) {
         if matches!(
             self.target,
@@ -83,6 +92,14 @@ impl ParserMutationEffectConsumer for DocumentWriteParserMutationOwner<'_, '_, '
 }
 
 impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
+    fn plan_html_content_patch(
+        &mut self,
+        scope: DomHandle,
+        name: &str,
+    ) -> Option<moli_dom::native::HtmlContentPatchPlan> {
+        self.runtime.dom_host().plan_html_content_patch(scope, name)
+    }
+
     fn stylesheet_media_matches(&mut self, media: &str) -> bool {
         self.runtime.stylesheet_media_matches(media)
     }
