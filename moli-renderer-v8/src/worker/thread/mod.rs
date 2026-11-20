@@ -34,6 +34,7 @@ use crate::network::{
     loads::{ResourceLoadDisposition, ResourceLoadKind},
 };
 use crate::runtime::RendererWorkerContextRuntime;
+use crate::scheduling::WorkerScheduledTasks;
 use crate::service_worker_runtime::{
     InstalledScript, ServiceWorkerClientId, ServiceWorkerClientType, ServiceWorkerRuntimeService,
 };
@@ -1934,6 +1935,10 @@ async fn worker_main(
     worker_isolate
         .worker_isolate_mut()
         .set_slot(worker_timers.clone());
+    let worker_scheduled_tasks = WorkerScheduledTasks::default();
+    worker_isolate
+        .worker_isolate_mut()
+        .set_slot(worker_scheduled_tasks.clone());
     let worker_networking_tasks = WorkerNetworkingTaskQueue::new(worker_wake_tx.clone());
     worker_isolate
         .worker_isolate_mut()
@@ -2337,6 +2342,9 @@ async fn worker_main(
         let nearest_timer = worker_timers
             .borrow()
             .next_deadline()
+            .into_iter()
+            .chain(worker_scheduled_tasks.next_deadline())
+            .min()
             .map(tokio::time::Instant::from_std);
         let has_pending_module_runtime_activity = worker_has_pending_module_runtime_activity(
             worker_isolate.worker_isolate_mut(),
@@ -3768,6 +3776,20 @@ async fn worker_main(
             }
         }
 
+        let mut ran_prioritized_task = false;
+        let can_deliver_task = state.borrow().callback_task_delivery_allowed();
+        if can_deliver_task && let Some(task) = worker_scheduled_tasks.take_ready() {
+            let scope = pin!(v8::HandleScope::new(worker_isolate.worker_isolate_mut()));
+            let scope = &mut scope.init();
+            let context = task.context(scope);
+            let scope = &mut v8::ContextScope::new(scope, context);
+            run_worker_task(scope, |scope| {
+                task.dispatch(scope, None);
+                true
+            });
+            ran_prioritized_task = true;
+        }
+
         // Admit one batch of due timers. A callback or its microtasks can
         // cancel another timer before it runs or queue work for the next turn.
         worker_timers
@@ -3787,7 +3809,7 @@ async fn worker_main(
         } else {
             deferred_browser_deadline_turns = 0;
         }
-        while state.borrow().callback_task_delivery_allowed() {
+        while !ran_prioritized_task && state.borrow().callback_task_delivery_allowed() {
             let timer = {
                 let mut timers = worker_timers.borrow_mut();
                 timers
@@ -3826,6 +3848,9 @@ async fn worker_main(
                 timers.reschedule_running_at(timer.id, timer.payload, delay_ms, deadline);
             } else {
                 timers.finish_running(timer.id);
+            }
+            if worker_scheduled_tasks.has_ready() {
+                break;
             }
         }
 

@@ -1,7 +1,6 @@
 use super::super::timer_callback::WorkerTimerCallback;
 use super::*;
 use crate::html_timer::{HtmlTimerTask, schedule_html_timer};
-use crate::scheduling::ScheduledTask;
 use moli_time::{TimerId, TimerScheduler};
 
 /// Browser-owned delayed networking work has a private id namespace, separate
@@ -247,14 +246,7 @@ pub(super) fn worker_clear_timeout_callback(
     let Some(timers) = worker_timer_scheduler(scope) else {
         return;
     };
-    let mut timers = timers.borrow_mut();
-    // A running timer owns its payload until the callback returns.
-    if timers
-        .active_payload(id)
-        .is_none_or(|task| !task.callback.is_scheduler_task())
-    {
-        timers.cancel(id);
-    }
+    timers.borrow_mut().cancel(id);
 }
 
 pub(super) fn worker_clear_interval_callback(
@@ -351,28 +343,4 @@ pub(in crate::worker) fn schedule_worker_timer(
     timers
         .borrow_mut()
         .schedule_after(task, delay_ms, tokio::time::Instant::now().into_std())
-}
-
-pub(crate) fn queue_worker_scheduler_task(
-    scope: &mut v8::PinScope<'_, '_>,
-    task: ScheduledTask,
-    delay_ms: u64,
-) -> Option<TimerId> {
-    let timers = worker_timer_scheduler(scope)?;
-    Some(schedule_worker_timer(
-        &timers,
-        WorkerTimerTask::once(WorkerTimerCallback::scheduler_task(task)),
-        delay_ms,
-    ))
-}
-
-pub(crate) fn cancel_worker_scheduler_task(scope: &mut v8::PinScope<'_, '_>, id: TimerId) -> bool {
-    let Some(timers) = worker_timer_scheduler(scope) else {
-        return false;
-    };
-    let mut timers = timers.borrow_mut();
-    timers
-        .active_payload(id)
-        .is_some_and(|task| task.callback.is_scheduler_task())
-        && timers.cancel(id)
 }
