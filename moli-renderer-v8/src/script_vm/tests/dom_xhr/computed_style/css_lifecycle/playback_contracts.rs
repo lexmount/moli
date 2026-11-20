@@ -95,7 +95,7 @@ async fn replaying_a_cancelled_transition_emits_run_before_start() {
 
 fn assert_sample(html: &str, script: &str, expected: &str) {
     let mut vm = new_parsed_test_vm("https://animation-contract.test/sampling", html);
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     let actual = vm.eval(script).unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
@@ -110,7 +110,7 @@ pub(super) async fn assert_async_sample(html: &str, script: &str, expected: &str
         html,
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(script).unwrap();
     wait_for_css_events(&mut vm, &loader, "String(globalThis.result)", expected).await;
 }

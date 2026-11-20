@@ -30,7 +30,7 @@ async fn adopted_css_animation_wrappers_expose_the_native_document_timeline() {
 
 fn sample(html: &str, script: &str) -> String {
     let mut vm = new_parsed_test_vm("https://animation-projection.test/", html);
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(script).unwrap()
 }
 
@@ -163,7 +163,7 @@ async fn clear_start_keeps_completed_time() {
         r###"<!doctype html><div id=box></div>"###,
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(r###"globalThis.result='pending';(async()=>{const a=box.animate({opacity:[0,1]},1000);a.finish();await box.animate([],{duration:100}).finished;const first=a.currentTime;a.startTime=null;return [first,a.currentTime,a.startTime,a.playState]})().then(value=>result=JSON.stringify(value));"###).unwrap();
     wait_for_css_events(&mut vm, &loader, "(result!=='pending').toString()", "true").await;
     assert_eq!(
@@ -191,7 +191,7 @@ async fn detach_explicit_finished_hold_false() {
         r###"<!doctype html><div id=box></div>"###,
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(r###"globalThis.result='pending';(async()=>{const a=box.animate({opacity:[0,1]},{duration:1000,fill:'both'});await a.ready;a.currentTime=2000;const first=[a.currentTime,a.playState];a.timeline=null;const second=[a.currentTime,a.playState];a.timeline=document.timeline;return [first,second,[a.currentTime,a.playState]]})().then(value=>result=JSON.stringify(value));"###).unwrap();
     wait_for_css_events(&mut vm, &loader, "(result!=='pending').toString()", "true").await;
     assert_eq!(
@@ -208,7 +208,7 @@ async fn detach_explicit_finished_hold_true() {
         r###"<!doctype html><div id=box></div>"###,
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(r###"globalThis.result='pending';(async()=>{const a=box.animate({opacity:[0,1]},{duration:1000,fill:'both'});await a.ready;a.pause();await a.ready;a.currentTime=2000;const first=[a.currentTime,a.playState];a.timeline=null;const second=[a.currentTime,a.playState];a.timeline=document.timeline;return [first,second,[a.currentTime,a.playState]]})().then(value=>result=JSON.stringify(value));"###).unwrap();
     wait_for_css_events(&mut vm, &loader, "(result!=='pending').toString()", "true").await;
     assert_eq!(
@@ -225,7 +225,7 @@ async fn transient_seek_does_not_publish_css_phases() {
         r###"<!doctype html><style>@keyframes fade{from{opacity:0}to{opacity:1}}#box{animation:fade 1s linear both paused}</style><div id=box></div>"###,
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(r###"globalThis.result='pending';(async()=>{const a=box.getAnimations()[0];a.currentTime=500;await box.animate([],{duration:20}).finished;const events=[];box.onanimationstart=e=>events.push([e.type,e.elapsedTime]);box.onanimationend=e=>events.push([e.type,e.elapsedTime]);a.currentTime=1000;a.currentTime=500;await box.animate([],{duration:20}).finished;return events})().then(value=>result=JSON.stringify(value));"###).unwrap();
     wait_for_css_events(&mut vm, &loader, "(result!=='pending').toString()", "true").await;
     assert_eq!(vm.eval("result").unwrap(), r###"[]"###);
@@ -250,7 +250,7 @@ async fn iframe_timeline_uses_document_origin() {
         r###"<!doctype html><div id=box></div>"###,
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(r###"globalThis.result='pending';(async()=>{await box.animate([],{duration:80}).finished;const frame=document.createElement('iframe');const loaded=new Promise(r=>frame.onload=r);frame.srcdoc='<!doctype html><body></body>';document.body.append(frame);await loaded;const parent=document.timeline.currentTime,child=frame.contentDocument.timeline.currentTime;return [typeof child==='number',parent-child>40]})().then(value=>result=JSON.stringify(value));"###).unwrap();
     wait_for_css_events(&mut vm, &loader, "(result!=='pending').toString()", "true").await;
     assert_eq!(vm.eval("result").unwrap(), r###"[true,true]"###);
@@ -275,7 +275,7 @@ async fn clipped_css_phase_elapsed_false() {
         r###"<!doctype html><style>@keyframes fade{from{opacity:0}to{opacity:1}}#box{animation:fade 1s linear both paused}</style><div id=box></div>"###,
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(r###"globalThis.result='pending';(async()=>{const a=box.getAnimations()[0];a.effect.updateTiming({endDelay:-500});a.currentTime=100;await box.animate([],{duration:20}).finished;const events=[];box.onanimationstart=e=>events.push([e.type,e.elapsedTime]);box.onanimationend=e=>events.push([e.type,e.elapsedTime]);a.currentTime=500;await box.animate([],{duration:20}).finished;return events})().then(value=>result=JSON.stringify(value));"###).unwrap();
     wait_for_css_events(&mut vm, &loader, "(result!=='pending').toString()", "true").await;
     assert_eq!(vm.eval("result").unwrap(), r###"[["animationend",0.5]]"###);
@@ -289,7 +289,7 @@ async fn clipped_css_phase_elapsed_true() {
         r###"<!doctype html><style>@keyframes fade{from{opacity:0}to{opacity:1}}#box{animation:fade 1s linear both paused}</style><div id=box></div>"###,
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(r###"globalThis.result='pending';(async()=>{const a=box.getAnimations()[0];a.effect.updateTiming({endDelay:-500});a.currentTime=500;await box.animate([],{duration:20}).finished;const events=[];box.onanimationstart=e=>events.push([e.type,e.elapsedTime]);box.onanimationend=e=>events.push([e.type,e.elapsedTime]);a.currentTime=250;await box.animate([],{duration:20}).finished;return events})().then(value=>result=JSON.stringify(value));"###).unwrap();
     wait_for_css_events(&mut vm, &loader, "(result!=='pending').toString()", "true").await;
     assert_eq!(

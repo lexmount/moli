@@ -5,7 +5,7 @@ fn sample(css: &str, script: &str) -> String {
         "https://animation-contract.test/keyframe-rules",
         &format!("<!doctype html><style>{css}</style><div id=box></div>"),
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(script).unwrap()
 }
 

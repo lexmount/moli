@@ -2701,8 +2701,10 @@ impl PageScriptHost {
             );
         }
         if effects.iter().any(|effect| match effect {
-            StyleMutationEffect::Attribute { name, .. } => {
-                name.eq_ignore_ascii_case("class") || name.eq_ignore_ascii_case("style")
+            StyleMutationEffect::Attribute { element, name, .. }
+                if name.eq_ignore_ascii_case("style") =>
+            {
+                crate::native_bridge::element::element_has_inline_css_lifecycle(self, *element)
             }
             StyleMutationEffect::ConnectedSubtrees { roots } => roots.iter().any(|root| {
                 crate::native_bridge::element::element_tree_has_inline_css_lifecycle(self, *root)
@@ -2724,7 +2726,11 @@ impl PageScriptHost {
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_inline_style_subtree(unsafe { &*dom_host }, root);
-        self.queue_animation_transition_scan();
+        if crate::native_bridge::element::element_has_inline_css_lifecycle(self, root) {
+            self.queue_animation_transition_scan();
+        } else {
+            self.queue_animation_transition_scan_for_style_invalidation();
+        }
     }
 
     pub(crate) fn note_style_subtree_context_change(&mut self, root: DomHandle) {
@@ -2871,7 +2877,13 @@ impl PageScriptHost {
             && (!dom.is_connected(handle)
                 || !self
                     .style_engine
-                    .has_retained_style_attribute_selector(dom, handle))
+                    .has_retained_style_attribute_selector(dom, handle)
+                // An unprepared style world conservatively reports a
+                // dependency. With no author sources, no selector can use
+                // the serialized attribute during that update.
+                || dom.owner_document_handle(handle).is_some_and(|document| {
+                    !self.document_has_active_author_stylesheet_sources(document)
+                }))
     }
 
     pub(crate) fn set_element_inline_style_current_base_url(&mut self, handle: DomHandle) {

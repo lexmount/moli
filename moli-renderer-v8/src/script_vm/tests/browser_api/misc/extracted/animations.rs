@@ -45,68 +45,6 @@ fn animation_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
-fn element_animation_dispatches_finish_to_event_target_listeners() {
-    let mut vm = new_parsed_test_vm(
-        "https://animation-finish-event.test/",
-        "<!doctype html><body><div></div>",
-    );
-    vm.eval(
-        r#"
-        const animation = document.querySelector("div").animate([{opacity: 0}, {opacity: 1}], 125);
-        const events = [];
-        animation.addEventListener("finish", function (event) {
-          events.push([
-            this === animation,
-            event.target === animation,
-            event.isTrusted,
-            event instanceof AnimationPlaybackEvent,
-            event.currentTime,
-            Number.isFinite(event.timelineTime) && event.timelineTime >= 0,
-          ]);
-        }, {once: true});
-        animation.onfinish = event => events.push([event.type, animation.playState]);
-        "#,
-    )
-    .expect("Element.animate() should expose the EventTarget methods");
-    assert_eq!(
-        vm.eval("JSON.stringify([animation instanceof EventTarget, animation.timeline === document.timeline, events])")
-            .unwrap(),
-        r#"[true,true,[[true,true,true,true,125,true],["finish","finished"]]]"#,
-    );
-}
-
-#[test]
-fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
-    let mut vm = new_parsed_test_vm(
-        "https://animation-finish-time.test/",
-        "<!doctype html><body><div></div>",
-    );
-    assert_eq!(
-        vm.eval(
-            r#"
-            const effect = new KeyframeEffect(document.querySelector("div"), [], {
-              delay: 25, duration: 40, endDelay: -5, iterations: 2,
-            });
-            const animation = new Animation(effect, null);
-            let finished;
-            animation.onfinish = event => finished = event;
-            animation.finish();
-            animation.effect = null;
-            const time = new CSSUnitValue(6, "ms");
-            const synthetic = new AnimationPlaybackEvent("finish", {currentTime: time});
-            JSON.stringify([
-              finished.currentTime, finished.timelineTime,
-              finished.bubbles, finished.cancelable,
-              synthetic.currentTime === time, synthetic.timelineTime, synthetic.isTrusted,
-            ]);
-            "#,
-        )
-        .unwrap(),
-        "[100,null,false,false,true,null,false]",
-    );
-}
-
-#[test]
 fn element_get_animations_tracks_script_created_animations() {
     let mut vm = new_parsed_test_vm(
         "https://animation-registry.test/",

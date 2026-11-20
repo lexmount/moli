@@ -40,12 +40,28 @@ pub(crate) fn document_may_have_css_lifecycle(
     runtime
         .animation_transition_state()
         .document(owner)
-        .is_some_and(|state| {
-            state.elements.values().any(|element| {
-                !element.animations.is_empty() || !element.running_transitions.is_empty()
-            })
-        })
+        .is_some_and(|state| !state.elements.is_empty())
         || runtime.document_has_css_lifecycle_style_sources(document)
+}
+
+pub(crate) fn element_has_inline_css_lifecycle(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> bool {
+    let Some(attribute) = runtime.dom_host().dom().find_attribute(handle, "style") else {
+        return false;
+    };
+    let Some(style) = attribute.cssom_style() else {
+        return css_lifecycle_source_may_apply(attribute.value());
+    };
+    let state = style.read();
+    state.block.property_is_declared("animation")
+        || state.block.property_is_declared("transition")
+        || state
+            .source_entries()
+            .iter()
+            .chain(state.side_entries())
+            .any(|entry| css_lifecycle_source_may_apply(&entry.name))
 }
 
 pub(crate) fn element_tree_has_inline_css_lifecycle(
@@ -54,12 +70,7 @@ pub(crate) fn element_tree_has_inline_css_lifecycle(
 ) -> bool {
     document_elements_in_tree_order(runtime, root)
         .into_iter()
-        .any(|handle| {
-            runtime
-                .dom_host()
-                .get_attribute(handle, "style")
-                .is_some_and(|text| css_lifecycle_source_may_apply(&text))
-        })
+        .any(|handle| element_has_inline_css_lifecycle(runtime, handle))
 }
 
 struct TransitionDeclaration {
@@ -71,12 +82,14 @@ struct TransitionDeclaration {
 }
 
 fn transition_declarations(
-    style: &ComputedStyleRead<'_>,
+    style: &crate::style_engine::StyloComputedStyleSnapshot,
     durations: &[Duration],
     delays: &[CssTime],
 ) -> Vec<TransitionDeclaration> {
     let mut easings = crate::css_style::top_level_comma_separated_component_values(
-        &style.property("transition-timing-function"),
+        &style
+            .property_value("transition-timing-function")
+            .unwrap_or_default(),
     )
     .unwrap_or_default()
     .into_iter()
@@ -85,14 +98,15 @@ fn transition_declarations(
     if easings.is_empty() {
         easings.push(std::rc::Rc::new(Easing::linear()));
     }
-    let behavior = style.property("transition-behavior");
+    let behavior = style
+        .property_value("transition-behavior")
+        .unwrap_or_default();
     let behaviors = css_list(&behavior).collect::<Vec<_>>();
-    let raw = style.property("transition-property");
+    let raw = style
+        .property_value("transition-property")
+        .unwrap_or_default();
     let declared = css_list(&raw).collect::<Vec<_>>();
-    let writing_mode = style
-        .style_snapshot()
-        .map(|s| s.computed_values().writing_mode)
-        .unwrap_or_else(style::logical_geometry::WritingMode::horizontal_tb);
+    let writing_mode = style.computed_values().writing_mode;
     crate::style_engine::transition_property_longhands(&declared, writing_mode)
         .into_iter()
         .map(|(property, index)| TransitionDeclaration {
@@ -175,11 +189,7 @@ pub(crate) fn animation_style_may_apply(runtime: &PageScriptHost, handle: DomHan
     // its descendant. No full Document scan is needed for this admission.
     let mut current = Some(handle);
     while let Some(node) = current {
-        if runtime
-            .dom_host()
-            .get_attribute(node, "style")
-            .is_some_and(|s| css_lifecycle_source_may_apply(&s))
-        {
+        if element_has_inline_css_lifecycle(runtime, node) {
             return true;
         }
         current = runtime.dom_host().flat_tree_parent(node);
@@ -194,10 +204,7 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
             .dom_host()
             .owner_document_handle(handle)
             .is_some_and(|document| runtime.document_has_css_lifecycle_style_sources(document))
-        && !runtime
-            .dom_host()
-            .get_attribute(handle, "style")
-            .is_some_and(|text| css_lifecycle_source_may_apply(&text))
+        && !element_has_inline_css_lifecycle(runtime, handle)
     {
         return;
     }
@@ -224,18 +231,19 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         .dom_host()
         .owner_document_handle(handle)
         .is_some_and(|d| runtime.document_has_css_lifecycle_style_sources(d));
-    let inline = runtime
-        .dom_host()
-        .get_attribute(handle, "style")
-        .is_some_and(|s| css_lifecycle_source_may_apply(&s));
+    let inline = element_has_inline_css_lifecycle(runtime, handle);
     if !has_effect && !source && !inline {
         return;
     }
     let now = runtime.animation_time();
-    let changed_at = {
+    let (changed_at, previous_deadline) = {
         let mut document = runtime.animation_transition_state().document_mut(owner);
         document.reconciling_style = true;
-        document.begin_style_sample(now)
+        let deadline = document
+            .elements
+            .get(&handle)
+            .and_then(|element| element.next_deadline(now));
+        (document.begin_style_sample(now), deadline)
     };
     let rendered = style.css_lifecycle_is_rendered();
     let before_samples = capture_transition_animation_snapshot(runtime, handle, now);
@@ -276,7 +284,11 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
             document.activate(&effect);
         }
     }
-    let needs_work = !document.pending_events.is_empty() || document.engine.is_active();
+    let deadline = document
+        .elements
+        .get(&handle)
+        .and_then(|element| element.next_deadline(now));
+    let needs_work = !document.pending_events.is_empty() || previous_deadline != deadline;
     document.finish_observed_style_sample();
     drop(document);
     if needs_work {
@@ -322,7 +334,7 @@ fn effects_for_element(runtime: &PageScriptHost, handle: DomHandle) -> Vec<Anima
 
 /// CSS ownership survives effect retargeting. Read through the owning element's
 /// ordinary style boundary without holding an instance borrow across reconciliation.
-pub(crate) fn synchronize_css_animation_style(runtime: &JsContextHost, animation: &Animation) {
+pub(crate) fn synchronize_css_animation_style(runtime: &PageScriptHost, animation: &Animation) {
     let owner = {
         let state = animation.borrow();
         state.css_owner.filter(|_| state.owned_by_css)
@@ -475,7 +487,7 @@ fn sample_effect_values(
     sample_effect_values_for(runtime, effects, now, None)
 }
 fn sample_effect_values_for(
-    runtime: &JsContextHost,
+    runtime: &PageScriptHost,
     effects: &[Animation],
     now: Instant,
     committing: Option<moli_animation::AnimationId>,
@@ -504,7 +516,10 @@ fn sample_effect_values_for(
     values
 }
 
-pub(crate) fn animations_for_element(runtime: &PageScriptHost, handle: DomHandle) -> Vec<Animation> {
+pub(crate) fn animations_for_element(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Vec<Animation> {
     let _style = ComputedStyleRead::new(runtime, handle);
     let now = runtime.animation_time();
     let mut effects = effects_for_element(runtime, handle);
@@ -540,7 +555,7 @@ pub(crate) fn dispatch_animation_transition_scan(
     let runtime = unsafe { &*runtime_ptr };
     let handles = document_elements_in_tree_order(runtime, document_handle);
     let now = runtime.animation_time();
-    let _sample = runtime.animation_transition_state().enter_script_time(now);
+    let _sample = runtime.common.animations.enter_script_time(now);
     let mut events = Vec::new();
 
     // Cancellation is observable even after removal. Take the records before
@@ -671,7 +686,7 @@ fn document_elements_in_tree_order(
 /// Establish the complete native association before timing can produce events.
 /// Creating a JS wrapper only exposes it; it must not complete initialization.
 fn initialize_css_animation(
-    runtime: &JsContextHost,
+    runtime: &PageScriptHost,
     instance: &mut AnimationInstance,
     handle: DomHandle,
     owner: WindowDocumentOwner,
@@ -799,7 +814,7 @@ pub(crate) fn queue_animation_instance_sample(runtime: &PageScriptHost, instance
 
 /// Explicit finish synchronously queues its event, including when an earlier
 /// style observation has already staged the same generation's notification.
-pub(crate) fn promote_animation_instance_finish(runtime: &JsContextHost, instance: &Animation) {
+pub(crate) fn promote_animation_instance_finish(runtime: &PageScriptHost, instance: &Animation) {
     let owner = instance.borrow().service_owner;
     let Some(owner) = owner else {
         return;
@@ -903,7 +918,7 @@ pub(crate) fn next_animation_transition_deadline(
 }
 
 fn animation_service_owner(
-    runtime: &JsContextHost,
+    runtime: &PageScriptHost,
     animation: &Animation,
 ) -> Option<crate::native_bridge::WindowDocumentTaskTarget> {
     let state = animation.borrow();
@@ -951,7 +966,7 @@ fn animation_service_owner(
 // Service routing changes at admission/target changes and Document retirement.
 // It is not a new permission check on every sample; queueing and notification
 // delivery still validate their exact owners at their execution boundaries.
-pub(crate) fn rehome_animation_service(runtime: &JsContextHost, animation: &Animation) {
+pub(crate) fn rehome_animation_service(runtime: &PageScriptHost, animation: &Animation) {
     let service_owner = animation_service_owner(runtime, animation);
     let previous = animation.borrow().service_owner;
     if previous == service_owner {
@@ -967,7 +982,7 @@ pub(crate) fn rehome_animation_service(runtime: &JsContextHost, animation: &Anim
     }
 }
 
-pub(crate) fn refresh_animation_timeline(runtime: &JsContextHost, animation: &Animation) {
+pub(crate) fn refresh_animation_timeline(runtime: &PageScriptHost, animation: &Animation) {
     let changed = {
         let mut state = animation.borrow_mut();
         let timeline =
@@ -1104,7 +1119,8 @@ pub(crate) fn dispatch_animation_timeline_tick(
 ) -> bool {
     let now = unsafe { &*runtime_ptr }.animation_time();
     let _sample = unsafe { &*runtime_ptr }
-        .animation_transition_state()
+        .common
+        .animations
         .enter_script_time(now);
     let events = {
         let mut state = unsafe { &*runtime_ptr }
@@ -1157,8 +1173,21 @@ fn scan_element_transitions(
             .is_some_and(|state| !state.running_transitions.is_empty());
         (before_style, has_running)
     };
-    let durations = css_time_list(&style.property("transition-duration"));
-    let delays = css_delay_list(&style.property("transition-delay"));
+    let Some(canonical) = current_style else {
+        return Vec::new();
+    };
+    // A layout pass may be holding its geometry state while it reads styles.
+    // Transition reconciliation only needs the canonical cascade.
+    let durations = css_time_list(
+        &canonical
+            .property_value("transition-duration")
+            .unwrap_or_default(),
+    );
+    let delays = css_delay_list(
+        &canonical
+            .property_value("transition-delay")
+            .unwrap_or_default(),
+    );
     let has_timing = durations.iter().any(|duration| !duration.is_zero())
         || delays.iter().any(|delay| delay.is_positive());
     // Timing changes affect new transitions, not the lifetime of existing ones.
@@ -1172,12 +1201,12 @@ fn scan_element_transitions(
     let before_style = before_style.map(|before| {
         style.project_animation_samples_from(&before.computed_values(), &before_samples.values)
     });
-    let current_style = current_style.map(|base| {
-        style.project_animation_samples_from(&base.computed_values(), &before_samples.values)
-    });
+    let current_style =
+        style.project_animation_samples_from(&canonical.computed_values(), &before_samples.values);
+    let current_values = current_style.computed_values();
     // Finish style reads before borrowing state; even a lazy fallback may make
     // another ordinary style observation and establish its initial baseline.
-    let declarations = transition_declarations(style, &durations, &delays);
+    let declarations = transition_declarations(canonical, &durations, &delays);
     // Style dependency projection can observe ancestors in this Document.
     // Keep no mutable Document borrow while calculating interrupted effects.
     let mut running = {
@@ -1215,23 +1244,22 @@ fn scan_element_transitions(
     {
         // Expanding `all` must not serialize every unchanged longhand. Compare
         // the retained computed values through Stylo's transition metadata first.
-        if let (Some(before), Some(after)) = (before_style.as_ref(), current_style.as_ref()) {
+        if let Some(before) = &before_style {
             use style::properties::{
                 PropertyDeclarationId, PropertyId, animated_properties::AnimationValue,
             };
             let before = before.computed_values();
-            let after = after.computed_values();
             let changed = match PropertyId::parse_enabled_for_all_content(&property) {
                 Ok(PropertyId::Custom(name)) => AnimationValue::is_different_for(
                     PropertyDeclarationId::Custom(&name),
                     &before,
-                    &after,
+                    &current_values,
                 ),
                 Ok(PropertyId::NonCustom(id)) => id.as_longhand().is_some_and(|id| {
                     AnimationValue::is_different_for(
                         PropertyDeclarationId::Longhand(id),
                         &before,
-                        &after,
+                        &current_values,
                     )
                 }),
                 Err(_) => false,
@@ -1240,10 +1268,9 @@ fn scan_element_transitions(
                 continue;
             }
         }
-        let value = current_style
-            .as_ref()
-            .and_then(|style| style.property_value(&property))
-            .unwrap_or_else(|| style.property(&property));
+        let Some(value) = current_style.property_value(&property) else {
+            continue;
+        };
         let previous = before_style
             .as_ref()
             .and_then(|style| style.property_value(&property));
@@ -1290,22 +1317,20 @@ fn scan_element_transitions(
         if from == value || !delay.add_duration(duration).is_positive() {
             continue;
         }
-        if !current_style.as_ref().is_some_and(|base| {
-            runtime.transition_values_are_eligible(
-                runtime
-                    .dom_host()
-                    .owner_document_handle(handle)
-                    .unwrap_or_else(|| runtime.document_handle()),
-                handle,
-                &base.computed_values(),
-                crate::style_engine::TransitionValuePair {
-                    property: &property,
-                    from: &from,
-                    to: &value,
-                    allow_discrete,
-                },
-            )
-        }) {
+        if !runtime.transition_values_are_eligible(
+            runtime
+                .dom_host()
+                .owner_document_handle(handle)
+                .unwrap_or_else(|| runtime.document_handle()),
+            handle,
+            &current_values,
+            crate::style_engine::TransitionValuePair {
+                property: &property,
+                from: &from,
+                to: &value,
+                allow_discrete,
+            },
+        ) {
             continue;
         }
         let mut instance =

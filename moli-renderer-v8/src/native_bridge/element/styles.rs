@@ -86,14 +86,16 @@ const STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_TARGET_EPOCH_SLOT: &str =
 /// state is installed before custom-element reactions can reenter script.
 pub(crate) fn commit_animation_style_values(
     scope: &mut v8::PinScope<'_, '_>,
-    runtime: *mut JsContextHost,
+    runtime: *mut PageScriptHost,
     handle: DomHandle,
     values: &[(String, String)],
 ) {
     if values.is_empty() {
         return;
     }
-    let entries = declaration::style_entries(unsafe { &*runtime }, handle);
+    let host = unsafe { &*runtime };
+    let entries = declaration::style_entries(host, handle);
+    let base_url = style_base_url(host, handle);
     let text = declaration::style_entries_css_text_with_pdb(&entries)
         .unwrap_or_else(|| crate::css_style::serialize_css_style_entries(&entries));
     let mut block = moli_css_parse::parse_declaration_block(&text);
@@ -102,7 +104,9 @@ pub(crate) fn commit_animation_style_values(
     }
     let text = block.css_text();
     crate::custom_elements::with_custom_element_reaction_scope(scope, runtime, |scope| {
-        declaration::set_inline_style_css_text_with_pdb_storage(scope, runtime, handle, &text);
+        declaration::set_inline_style_css_text_with_pdb_storage(
+            scope, runtime, handle, &text, &base_url,
+        );
     });
 }
 

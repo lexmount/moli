@@ -600,6 +600,11 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
     ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
+        if self.animation_transition_state().has_ticking_effects() {
+            // Sampling can change used values without a DOM mutation or Stylo restyle.
+            // Revalidate retained boxes against the sampled styles in this pass.
+            return None;
+        }
         let host = self.dom_host();
         let mut changes: Vec<_> = host
             .tracked_layout_targets(document)?

@@ -3,7 +3,7 @@ use super::{
     rendering_updates::PendingRenderingUpdatePayload,
 };
 use crate::{
-    document_runtime::DomHandle,
+    document_runtime::{DomHandle, EventTargetHandle},
     page_task_queue::RendererPageRenderingUpdateTaskKind,
 };
 
@@ -12,7 +12,7 @@ pub(super) enum RealtimeEventPayload {
     DocumentScroll { end: bool },
     ElementScroll { element: DomHandle, end: bool },
     PostParseAutofocus,
-    AnimationTransitionScan,
+    AnimationTransitionScan { style_changed: bool },
 }
 
 impl RealtimeEventPayload {
@@ -43,11 +43,33 @@ impl PreparedRealtimeRenderingEvent {
     pub(super) fn target(&self) -> WindowDocumentTaskTarget {
         self.target
     }
+
+    fn coalesce(&mut self, other: &Self) -> bool {
+        if self.target != other.target || self.kind != other.kind {
+            return false;
+        }
+        match (&mut self.payload, other.payload) {
+            (
+                RealtimeEventPayload::AnimationTransitionScan { style_changed },
+                RealtimeEventPayload::AnimationTransitionScan {
+                    style_changed: other,
+                },
+            ) => {
+                *style_changed |= other;
+                true
+            }
+            (payload, other) => *payload == other,
+        }
+    }
 }
 
 impl RealtimeRenderingEvents {
     fn queue(&mut self, event: PreparedRealtimeRenderingEvent) {
-        if !self.pending.contains(&event) {
+        if !self
+            .pending
+            .iter_mut()
+            .any(|pending| pending.coalesce(&event))
+        {
             self.pending.push(event);
         }
     }
@@ -74,7 +96,11 @@ impl RealtimeRenderingEvents {
             event.target = target;
             // The older uncalled entry takes precedence over work enqueued
             // during dispatch, including a new copy of the same event.
-            if let Some(index) = self.pending.iter().position(|pending| pending == &event) {
+            if let Some(index) = self
+                .pending
+                .iter()
+                .position(|pending| event.coalesce(pending))
+            {
                 self.pending.remove(index);
             }
             self.pending.insert(0, event);
@@ -111,11 +137,17 @@ impl PageScriptHost {
                 kind,
                 &[RealtimeEventPayload::PostParseAutofocus],
             ),
-            PendingRenderingUpdatePayload::AnimationTransitionScan => self
+            PendingRenderingUpdatePayload::AnimationTransitionScan
+            | PendingRenderingUpdatePayload::AnimationTransitionDeadline => self
                 .queue_realtime_events(
                     target,
                     kind,
-                    &[RealtimeEventPayload::AnimationTransitionScan],
+                    &[RealtimeEventPayload::AnimationTransitionScan {
+                        style_changed: matches!(
+                            payload,
+                            PendingRenderingUpdatePayload::AnimationTransitionScan
+                        ),
+                    }],
                 ),
             _ => unreachable!("environment notifications have their own Realtime residence"),
         }
@@ -240,12 +272,12 @@ impl PageScriptHost {
             RealtimeEventPayload::PostParseAutofocus => {
                 return self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target);
             }
-            RealtimeEventPayload::AnimationTransitionScan => {
+            RealtimeEventPayload::AnimationTransitionScan { style_changed } => {
                 return self.dispatch_authorized_animation_transition_scan(
                     scope,
                     host_ptr,
                     target,
-                    true,
+                    style_changed,
                 );
             }
             RealtimeEventPayload::DocumentScroll { end } => (None, end),

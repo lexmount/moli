@@ -6,7 +6,7 @@ fn assert_sample(script: &str, expected: &str) {
         "https://animation-contract.test/review-followups",
         "<!doctype html><div id=box></div>",
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     assert_eq!(vm.eval(script).unwrap(), expected);
 }
 

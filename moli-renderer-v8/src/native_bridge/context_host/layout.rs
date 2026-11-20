@@ -234,7 +234,6 @@ impl PageScriptHost {
         self.clear_layout_rect_cache();
         if let Ok(mut layout) = self.document_layout_state.try_borrow_mut() {
             layout.clear_latest_layout();
-            layout.mark_visual_state_dirty();
         }
     }
 

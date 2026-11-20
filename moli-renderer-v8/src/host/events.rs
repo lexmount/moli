@@ -2141,10 +2141,9 @@ pub(crate) fn create_animation_playback_event<'s>(
     current_time: Option<f64>,
     timeline_time: Option<f64>,
 ) -> std::result::Result<v8::Local<'s, v8::Object>, String> {
-    let event = construct_native_animation_playback_event(
-        scope, event_type, current_time, timeline_time,
-    )
-    .ok_or_else(|| "failed to construct AnimationPlaybackEvent".to_owned())?;
+    let event =
+        construct_native_animation_playback_event(scope, event_type, current_time, timeline_time)
+            .ok_or_else(|| "failed to construct AnimationPlaybackEvent".to_owned())?;
     mark_event_trusted(scope, event);
     set_event_target(scope, event, target);
     set_event_current_target(scope, event, target);

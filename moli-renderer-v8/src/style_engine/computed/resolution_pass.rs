@@ -33,8 +33,9 @@ use style::{
 use super::STYLE_RESOLUTION_CONTEXTS;
 use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
-    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, StyloLayoutThreadStateGuard, child_restyle_scope, document_quirks_mode,
-    install_shadow_cascade_data_for_resolution, marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
+    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, StyloLayoutThreadStateGuard,
+    child_restyle_scope, document_quirks_mode, install_shadow_cascade_data_for_resolution,
+    marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
     stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
 };
 
@@ -575,7 +576,6 @@ impl Drop for StyleResolutionPass<'_, '_> {
             .note_element_style_resolutions(self.resolutions);
     }
 }
-
 
 struct EmptyRegisteredSpeculativePainters;
 

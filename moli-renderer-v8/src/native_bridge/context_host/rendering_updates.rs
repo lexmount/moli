@@ -292,9 +292,7 @@ impl PageScriptHost {
 
     fn cancel_animation_transition_deadline(&self, owner: super::WindowDocumentOwner) {
         if let Some(scheduled) = self.animation_transition.take_scheduled_scan(owner) {
-            self.rendering_updates
-                .borrow_mut()
-                .remove(scheduled.key);
+            self.rendering_updates.borrow_mut().remove(scheduled.key);
         }
     }
 
@@ -478,12 +476,13 @@ impl PageScriptHost {
         payload: PendingRenderingUpdatePayload,
     ) -> bool {
         if self.layout_policy().is_realtime()
-            && matches!(
+            && (matches!(
                 payload,
                 PendingRenderingUpdatePayload::DocumentScrollEvents
                     | PendingRenderingUpdatePayload::PostParseAutofocus
                     | PendingRenderingUpdatePayload::AnimationTransitionScan
-            )
+            ) || (self.document_activity().visible
+                && payload == PendingRenderingUpdatePayload::AnimationTransitionDeadline))
         {
             return self.queue_realtime_rendering_update(target, kind, payload);
         }
@@ -496,7 +495,10 @@ impl PageScriptHost {
             return true;
         }
 
-        let key = self.rendering_updates.borrow_mut().insert(target, kind, payload);
+        let key = self
+            .rendering_updates
+            .borrow_mut()
+            .insert(target, kind, payload);
         let task_id = RendererPageRenderingUpdateTaskId::Event(key);
         if self
             .page_rendering_update_sender()
@@ -506,7 +508,10 @@ impl PageScriptHost {
             return true;
         }
 
-        let removed = self.rendering_updates.borrow_mut().remove_exact(key, target, kind);
+        let removed = self
+            .rendering_updates
+            .borrow_mut()
+            .remove_exact(key, target, kind);
         debug_assert_eq!(
             removed.as_ref().map(|pending| pending.payload()),
             Some(&payload)
@@ -554,7 +559,11 @@ impl PageScriptHost {
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
             return Ok(None);
         };
-        let Some(payload) = self.rendering_updates.borrow_mut().remove_exact(key, target, kind) else {
+        let Some(payload) = self
+            .rendering_updates
+            .borrow_mut()
+            .remove_exact(key, target, kind)
+        else {
             return Ok(None);
         };
         Ok(Some(match payload.into_payload() {
@@ -565,7 +574,14 @@ impl PageScriptHost {
                 self.dispatch_authorized_animation_transition_scan(scope, host_ptr, target, true)
             }
             PendingRenderingUpdatePayload::AnimationTransitionDeadline => {
-                self.dispatch_authorized_animation_transition_scan(scope, host_ptr, target, false)
+                if self.layout_policy().is_realtime() && self.document_activity().visible {
+                    self.queue_animation_timeline_tick_for_owner(target);
+                    false
+                } else {
+                    self.dispatch_authorized_animation_transition_scan(
+                        scope, host_ptr, target, false,
+                    )
+                }
             }
             PendingRenderingUpdatePayload::PostParseAutofocus => {
                 self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target)
