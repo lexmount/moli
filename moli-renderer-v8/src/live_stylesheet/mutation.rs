@@ -952,7 +952,7 @@ impl LiveStylesheet {
         let shared_lock = self.stylesheet.shared_lock.clone();
         let replacement = ServoArc::new(parse_live_stylesheet(
             css_text,
-            &self.base_url,
+            self.base_url(),
             self.stylesheet.media.clone(),
             shared_lock.clone(),
             self.quirks_mode,

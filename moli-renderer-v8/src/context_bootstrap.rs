@@ -406,10 +406,11 @@ pub(crate) use self::css_stylesheet_runtime::{
     adopted_style_sheet_installations_from_value, bind_css_style_sheet_to_live_stylesheet,
     clear_css_style_sheet_owner_node, css_style_sheet_constructor_document_handle,
     css_style_sheet_id, css_style_sheet_is_constructed, initialize_css_module_style_sheet_object,
-    initialize_css_style_sheet_rules_from_text, new_css_style_sheet_object,
-    new_style_sheet_list_object, set_css_style_sheet_href, set_css_style_sheet_origin_clean,
-    set_css_style_sheet_owner_node, set_style_sheet_list_contents,
-    sync_constructed_css_style_sheet_rules_from_text, sync_css_style_sheet_adopted_owner_tracking,
+    initialize_css_style_sheet_rules_from_text, load_css_module_style_sheet_rules,
+    new_css_style_sheet_object, new_style_sheet_list_object, set_css_style_sheet_href,
+    set_css_style_sheet_origin_clean, set_css_style_sheet_owner_node,
+    set_style_sheet_list_contents, sync_constructed_css_style_sheet_rules_from_text,
+    sync_css_style_sheet_adopted_owner_tracking,
 };
 pub(crate) use self::dom_rect::build_dom_rect_object;
 pub(crate) use self::dom_rect_list::build_dom_rect_list_object;
