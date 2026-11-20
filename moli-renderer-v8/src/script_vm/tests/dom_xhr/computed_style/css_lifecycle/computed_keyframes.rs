@@ -2,7 +2,7 @@ use super::*;
 
 fn assert_sample(html: &str, script: &str, expected: &str) {
     let mut vm = new_parsed_test_vm("https://animation-contract.test/sampling", html);
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     let actual = vm.eval(script).unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&actual).unwrap(),

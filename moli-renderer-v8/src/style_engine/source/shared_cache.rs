@@ -289,9 +289,9 @@ mod tests {
         let weak_source = Arc::downgrade(&source);
 
         let retained = cache.insert_or_get(key, source);
-        assert!(retained.imports.get().is_none());
+        assert!(retained.metadata.get().is_none());
         assert!(retained.font_faces().is_empty());
-        assert!(retained.imports.get().is_none());
+        assert!(retained.metadata.get().is_none());
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.retained_bytes, ENTRY_RETAINED_BYTES);
         drop(retained);

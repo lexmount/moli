@@ -110,7 +110,7 @@ fn seeked_effects_drive_typed_layout_and_leave_authored_style_unchanged() {
         "https://animation-core.test/layout",
         r#"<!doctype html><style>body{margin:0}#box{position:absolute;left:0;top:0;width:10px;height:20px}</style><div id=box></div>"#,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     let result=vm.eval(r#"(() => {
       const box=document.getElementById('box');
       const a=box.animate([{width:'10px',transform:'translateX(0px)'},{width:'110px',transform:'translateX(100px)'}],{duration:1000,easing:'linear',fill:'both'});
@@ -258,13 +258,22 @@ fn reversing_a_transition_starts_at_its_sampled_value_and_shortens_the_return() 
 
 #[tokio::test]
 async fn infinite_effects_keep_demand_sampling_without_arming_periodic_deadlines() {
+    assert_infinite_effect_demand_sampling(moli_page_types::LayoutPolicy::Lazy).await;
+}
+
+#[tokio::test]
+async fn realtime_geometry_resamples_running_effects_without_dom_mutation() {
+    assert_infinite_effect_demand_sampling(moli_page_types::LayoutPolicy::Realtime).await;
+}
+
+async fn assert_infinite_effect_demand_sampling(policy: moli_page_types::LayoutPolicy) {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_parsed_page_task_executor_test_vm(
         "https://animation-core.test/infinite-service",
         "<!doctype html><div id=box style='width:10px;height:20px'></div>",
         &loader,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(
         r#"
       globalThis.animation=document.getElementById('box').animate([{width:'10px'},{width:'110px'}],
@@ -290,6 +299,7 @@ async fn infinite_effects_keep_demand_sampling_without_arming_periodic_deadlines
         Ok(())
     })
     .unwrap();
+    vm.set_layout_policy(policy);
     vm.eval("document.getElementById('box').getBoundingClientRect().width")
         .unwrap();
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {

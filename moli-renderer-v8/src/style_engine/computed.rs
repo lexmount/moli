@@ -198,6 +198,12 @@ fn layout_damage_for_style_change(
     }
 }
 
+pub(crate) type ElementComputedValues = (
+    ServoArc<ComputedValues>,
+    Option<ServoArc<ComputedValues>>,
+    Option<ServoArc<ComputedValues>>,
+);
+
 impl StyloComputedStyleSnapshot {
     pub(crate) fn from_primary(primary: ServoArc<ComputedValues>) -> Self {
         Self {
@@ -219,13 +225,7 @@ impl StyloComputedStyleSnapshot {
         self.primary.clone()
     }
 
-    pub(crate) fn into_element_computed_values(
-        self,
-    ) -> (
-        ServoArc<ComputedValues>,
-        Option<ServoArc<ComputedValues>>,
-        Option<ServoArc<ComputedValues>>,
-    ) {
+    pub(crate) fn into_element_computed_values(self) -> ElementComputedValues {
         (self.primary, self.before, self.after)
     }
 
