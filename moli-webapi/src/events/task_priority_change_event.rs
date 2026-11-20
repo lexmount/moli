@@ -11,7 +11,7 @@ use crate::interfaces as web_api_interfaces;
 
 const PREVIOUS_PRIORITY_SLOT: &str = "__moliTaskPriorityChangeEventPreviousPriority";
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, webidl::WebIdlEnum)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, webidl::WebIdlEnum)]
 #[webidl(name = "TaskPriority")]
 pub enum TaskPriority {
     Background,
