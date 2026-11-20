@@ -280,21 +280,24 @@ pub(crate) use details_dialog::{
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
 use event_handlers::install_node_event_handler_template_bindings;
 pub(crate) use event_handlers::{
-    EventAttributeHandlerScope, GlobalEventHandlerOwner, ParserAddedEventHandlers, compile_event_attribute_handler_for_owner,
-    compile_node_content_attribute_for_dispatch, compile_window_body_event_attribute,
-    event_handler_content_attribute_name, initialize_parser_inserted_body_window_event_handlers, initialize_parser_inserted_event_handlers,
-    invalidate_event_handler_content_attribute, is_body_window_event_handler_attribute,
-    is_global_event_handler_attribute, node_event_handler_getter_function,
-    node_event_handler_setter_function, node_event_handler_value_from_wrapper,
+    EventAttributeHandlerScope, GlobalEventHandlerOwner, ParserAddedEventHandlers,
+    compile_event_attribute_handler_for_owner, compile_node_content_attribute_for_dispatch,
+    compile_window_body_event_attribute, event_handler_content_attribute_name,
+    initialize_parser_inserted_body_window_event_handlers,
+    initialize_parser_inserted_event_handlers, invalidate_event_handler_content_attribute,
+    is_body_window_event_handler_attribute, is_global_event_handler_attribute,
+    node_event_handler_getter_function, node_event_handler_setter_function,
+    node_event_handler_value_from_wrapper,
+};
+use event_handlers::{
+    HtmlBodyWindowEventHandlersDeclaration, HtmlFrameSetWindowEventHandlersDeclaration,
 };
 use event_handlers::{
     body_onerror_getter_function, body_onerror_setter_function, body_onload_getter_function,
     body_onload_setter_function, body_onmessageerror_getter_function,
     body_onmessageerror_setter_function,
 };
-use event_handlers::{
-    HtmlBodyWindowEventHandlersDeclaration, HtmlFrameSetWindowEventHandlersDeclaration,
-};
+pub(crate) use events::construct_clipboard_event;
 #[cfg(test)]
 pub(crate) use events::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
@@ -307,15 +310,14 @@ pub(crate) use events::{
 };
 #[cfg(any(feature = "devtools", test))]
 pub(crate) use events::{TouchEventPoint, construct_touch_event_with_points};
+#[cfg(any(test, feature = "devtools"))]
+pub(crate) use events::{construct_drag_event_with_related_target, construct_pointer_event};
 #[cfg(feature = "devtools")]
 pub(crate) use events::{
     construct_drop_input_event, construct_mouse_event_for_target,
     construct_mouse_event_with_detail_for_target,
     construct_mouse_event_with_related_target_for_target, construct_wheel_event_for_target,
 };
-pub(crate) use events::construct_clipboard_event;
-#[cfg(any(test, feature = "devtools"))]
-pub(crate) use events::{construct_drag_event_with_related_target, construct_pointer_event};
 pub(crate) use events::{construct_element_focus_event, construct_window_focus_event};
 #[cfg(feature = "devtools")]
 pub(crate) use focus::focus_live_element_for_inspector;
@@ -325,7 +327,7 @@ use focus::is_focusable;
 pub(crate) use focus::perform_mouse_focus_default_action;
 pub(crate) use focus::{
     apply_document_focus_fixup, clear_focused_element_if_unavailable, contenteditable_editing_host,
-    focus_element, focus_element_preserving_selection, focus_window_client_document,
+    focus_element, focus_element_preserving_selection, focus_window_document,
     focused_target_remains_focusable, perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
@@ -439,10 +441,9 @@ pub(super) use forms::{
 };
 pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
 pub(crate) use forms::{
-    dispatch_text_control_event, is_text_control,
-    queue_text_control_selection_change_event,
-    replace_text_control_selection_for_insert_html, restore_focused_text_control_selection, text_control_set_selection_range_internal,
-    text_control_value, text_control_value_dom_string,
+    dispatch_text_control_event, is_text_control, queue_text_control_selection_change_event,
+    replace_text_control_selection_for_insert_html, restore_focused_text_control_selection,
+    text_control_set_selection_range_internal, text_control_value, text_control_value_dom_string,
 };
 pub(crate) use forms::{form_control_is_effectively_disabled, input_files_for_object};
 pub(crate) use forms::{
@@ -450,8 +451,7 @@ pub(crate) use forms::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use forms::{
-    replace_text_control_selection,
-    text_control_set_selection_range_with_direction_internal,
+    replace_text_control_selection, text_control_set_selection_range_with_direction_internal,
 };
 pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
