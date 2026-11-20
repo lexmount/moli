@@ -273,6 +273,10 @@ impl PageScriptHost {
         let runtime = unsafe { &mut *runtime_ptr };
         match endpoint {
             PendingWindowMessageEndpoint::TopWindow => {
+                let Some(context) = event.get_creation_context(scope) else {
+                    return;
+                };
+                let scope = &mut v8::ContextScope::new(scope, context);
                 let _ = runtime.dispatch_public_event_best_effort(
                     scope,
                     runtime_ptr,
