@@ -1,7 +1,7 @@
 //! Immutable resource attribution carried with classic-script continuations.
 //! Attribution uses primitive strings to avoid retaining its creating realm.
 use crate::{
-    scheduling::{resource_data, with_resource_data},
+    script_continuation::{base_url_value as resource_data, with_base_url as with_resource_data},
     util::{v8_string, v8str},
 };
 use moli_url::WebOrigin;

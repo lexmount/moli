@@ -1,15 +1,9 @@
-//! Web Scheduling API facade backed by the existing Window and Worker timers.
-//!
-//! Tasks carry priority metadata. Abort signals propagate across promise
-//! reactions. Priority-based selection, continuation boosting, and priority
-//! inheritance across promise reactions are deferred.
+//! Scheduling state and task execution shared by Window and Worker.
 
 mod bindings;
-mod continuation;
 mod task_signal;
 
 pub(crate) use bindings::*;
-pub(crate) use continuation::{resource_data, with_resource_data};
 pub(crate) use moli_webapi::events::task_priority_change_event::TaskPriority;
 pub(crate) use task_signal::{task_controller_constructor, task_signal_template};
 
@@ -21,6 +15,7 @@ use crate::{
     abort_signal_route::{AbortAlgorithm, ResolvedAbortSignal},
     native_bridge::{PageScriptHost, WindowExecutionContextIdentity},
     resource_initiator::CallbackInitiator,
+    script_continuation::with_scheduling_state,
     webidl,
     webidl_callback_execution::{PreparedWebIdlCallbackExecution, WebIdlCallbackExecutionOutcome},
     window_webidl_callback::WindowWebIdlCallbackFunction,
@@ -45,7 +40,7 @@ impl PrioritySource {
 struct SchedulerId(u64);
 
 #[derive(Clone)]
-struct SchedulingState {
+pub(crate) struct SchedulingState {
     scheduler: SchedulerId,
     priority: PrioritySource,
 }
@@ -78,6 +73,13 @@ const ABORT_QUEUE_ID_INDEX: u32 = 1;
 const ABORT_RUNNING_INDEX: u32 = 2;
 
 impl ScheduledTask {
+    pub(crate) fn rank(&self) -> (TaskPriority, bool) {
+        (
+            self.state.priority.priority(),
+            matches!(self.body, TaskBody::Continuation),
+        )
+    }
+
     pub(crate) fn context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_, ()>,
@@ -109,68 +111,65 @@ impl ScheduledTask {
             (signal, algorithm, data)
         });
         let resolver = v8::Local::new(scope, &self.resolver);
-        let callback = match &self.body {
-            TaskBody::Window(callback) => {
-                host.and_then(|host| callback.prepare_execution(scope, host, None))
-            }
-            TaskBody::Worker {
-                callback,
-                initiator,
-            } => {
-                let context = self.context(scope);
-                let callback = callback.prepare(scope);
-                PreparedWebIdlCallbackExecution::worker(scope, callback, context)
-                    .map(|callback| callback.with_resource_initiator(initiator.clone()))
-            }
-            TaskBody::Continuation => {
-                let value = v8::undefined(scope).into();
-                let _ = resolver.resolve(scope, value);
-                None
-            }
-        };
-        if let Some(callback) = callback {
-            let receiver = v8::undefined(scope).into();
-            let outcome = callback.invoke_with(
-                scope,
-                receiver,
-                &[],
-                |scope, function, receiver, arguments| {
-                    let previous = scope.remove_slot::<SchedulingState>();
-                    scope.set_slot(self.state.clone());
-                    let result = continuation::with_task_abort_signal(
-                        scope,
-                        self.state.scheduler,
-                        abort.map(|(signal, ..)| signal),
-                        |scope| {
-                            v8::tc_scope!(let scope, scope);
-                            crate::util::call_script_visible_function(
-                                scope,
-                                function,
-                                receiver,
-                                arguments,
-                                "Scheduler callback",
-                            )
-                            .ok_or_else(|| scope.exception())
-                        },
-                    );
-                    scope.remove_slot::<SchedulingState>();
-                    if let Some(previous) = previous {
-                        scope.set_slot(previous);
+        with_scheduling_state(
+            scope,
+            self.state.clone(),
+            abort.map(|(signal, ..)| signal),
+            |scope| {
+                let callback = match &self.body {
+                    TaskBody::Window(callback) => {
+                        host.and_then(|host| callback.prepare_execution(scope, host, None))
                     }
-                    result
-                },
-            );
-            match outcome {
-                WebIdlCallbackExecutionOutcome::Returned(value) => {
-                    let _ = resolver.resolve(scope, value);
+                    TaskBody::Worker {
+                        callback,
+                        initiator,
+                    } => {
+                        let context = self.context(scope);
+                        let callback = callback.prepare(scope);
+                        PreparedWebIdlCallbackExecution::worker(scope, callback, context)
+                            .map(|callback| callback.with_resource_initiator(initiator.clone()))
+                    }
+                    TaskBody::Continuation => {
+                        let value = v8::undefined(scope).into();
+                        let _ = resolver.resolve(scope, value);
+                        return;
+                    }
+                };
+                let Some(callback) = callback else {
+                    return;
+                };
+                let receiver = v8::undefined(scope).into();
+                let outcome = callback.invoke_with(
+                    scope,
+                    receiver,
+                    &[],
+                    |scope, function, receiver, arguments| {
+                        v8::tc_scope!(let scope, scope);
+                        if let Some(value) = crate::util::call_script_visible_function(
+                            scope,
+                            function,
+                            receiver,
+                            arguments,
+                            "Scheduler callback",
+                        ) {
+                            Ok(value)
+                        } else {
+                            Err(scope.exception())
+                        }
+                    },
+                );
+                match outcome {
+                    WebIdlCallbackExecutionOutcome::Returned(value) => {
+                        let _ = resolver.resolve(scope, value);
+                    }
+                    WebIdlCallbackExecutionOutcome::Failed(Some(exception)) => {
+                        let _ = resolver.reject(scope, exception);
+                    }
+                    WebIdlCallbackExecutionOutcome::Failed(None)
+                    | WebIdlCallbackExecutionOutcome::Unavailable => {}
                 }
-                WebIdlCallbackExecutionOutcome::Failed(Some(exception)) => {
-                    let _ = resolver.reject(scope, exception);
-                }
-                WebIdlCallbackExecutionOutcome::Failed(None)
-                | WebIdlCallbackExecutionOutcome::Unavailable => {}
-            }
-        }
+            },
+        );
         if let Some((signal, algorithm, data)) = abort {
             let running = v8::Boolean::new(scope, false);
             let _ = data.set_index(scope, ABORT_RUNNING_INDEX, running.into());
@@ -178,5 +177,60 @@ impl ScheduledTask {
                 resolved.unregister_algorithm(scope, algorithm);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, pin::pin, ptr::NonNull, rc::Rc};
+
+    use super::*;
+    use crate::common_runtime::{CommonRuntimeBinding, CommonRuntimeState};
+
+    #[test]
+    fn scheduler_abort_continuation_retains_signal_without_retaining_callback_realm() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let common = Rc::new(CommonRuntimeState::default());
+        let lifecycle = Rc::new(Cell::new(crate::util::ContextHostLifecycle::Active));
+        let (continuation, callback_realm, signal) = {
+            let scope = pin!(v8::HandleScope::new(&mut isolate));
+            let scope = &mut scope.init();
+            let signal_realm = v8::Context::new(scope, Default::default());
+            let signal = {
+                let scope = &mut v8::ContextScope::new(scope, signal_realm);
+                v8::Object::new(scope)
+            };
+            let callback_realm = v8::Context::new(scope, Default::default());
+            CommonRuntimeBinding::install_window(
+                callback_realm,
+                &common,
+                NonNull::<PageScriptHost>::dangling().as_ptr(),
+                &lifecycle,
+            );
+            let scope = &mut v8::ContextScope::new(scope, callback_realm);
+            let state = SchedulingState {
+                scheduler: SchedulerId(1),
+                priority: PrioritySource::Fixed(TaskPriority::UserVisible),
+            };
+            // Model a pending Promise reaction keeping its continuation data alive.
+            let data = with_scheduling_state(scope, state, Some(signal), |scope| {
+                let data = scope.get_continuation_preserved_embedder_data();
+                v8::Global::new(scope, data)
+            });
+            (
+                data,
+                v8::Weak::new(scope, callback_realm),
+                v8::Weak::new(scope, signal),
+            )
+        };
+        isolate.low_memory_notification();
+        assert!(callback_realm.is_empty());
+        assert!(!signal.is_empty());
+
+        drop(continuation);
+        isolate.low_memory_notification();
+        assert!(signal.is_empty());
+        common.clear_for_context_teardown();
     }
 }

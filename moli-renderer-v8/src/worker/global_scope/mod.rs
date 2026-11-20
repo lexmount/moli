@@ -260,7 +260,4 @@ pub(crate) use state::{
 pub(super) use timers::{
     WorkerTimerScheduler, WorkerTimerTask, schedule_worker_timer, worker_timer_scheduler,
 };
-pub(crate) use timers::{
-    cancel_worker_browser_timeout, cancel_worker_scheduler_task, queue_worker_browser_timeout,
-    queue_worker_scheduler_task,
-};
+pub(crate) use timers::{cancel_worker_browser_timeout, queue_worker_browser_timeout};
