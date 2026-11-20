@@ -85,6 +85,16 @@ pub(in crate::runtime) fn rebind_main_document_parser_before_parsing(
 impl LiveDocumentParserOwner for PhaseOneParserOwner<'_> {}
 
 impl ParserMutationEffectConsumer for PhaseOneParserOwner<'_> {
+    fn adjust_throw_on_dynamic_markup_insertion_counter(
+        &mut self,
+        document: NativeNodeId,
+        entering: bool,
+    ) {
+        self.vm
+            .document_runtime
+            .adjust_throw_on_dynamic_markup_insertion_counter(document, entering);
+    }
+
     fn consume_parser_mutation_effects(&mut self, effects: DomMutationEffects) {
         let _ = self
             .vm
@@ -99,6 +109,17 @@ impl ParserMutationEffectConsumer for PhaseOneParserOwner<'_> {
 }
 
 impl ParserDomReadConsumer for PhaseOneParserOwner<'_> {
+    fn plan_html_content_patch(
+        &mut self,
+        scope: NativeNodeId,
+        name: &str,
+    ) -> Option<moli_dom::native::HtmlContentPatchPlan> {
+        self.vm
+            .document_runtime
+            .dom_host()
+            .plan_html_content_patch(scope, name)
+    }
+
     fn stylesheet_media_matches(&mut self, media: &str) -> bool {
         self.vm.document_runtime.stylesheet_media_matches(media)
     }
