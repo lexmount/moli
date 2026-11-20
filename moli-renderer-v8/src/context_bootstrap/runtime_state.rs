@@ -264,9 +264,9 @@ struct WindowPublicSurfaceAccessorsDeclaration<'scope> {
         enumerable,
         getter = crate::scheduling::window_scheduler_getter,
         setter = window_surface_replaceable_setter,
-        setter_data = self.scheduler_name
+        setter_data = self.scheduler_name,
+        access_policy = crate::context_bootstrap::require_same_origin_window_receiver
     )]
-    #[webapi(receiver_access_check = "setter")]
     scheduler: (),
     #[webapi(
         accessor_property = "visualViewport",
@@ -1128,6 +1128,7 @@ const WINDOW_SURFACE_REPLACEABLE_NAMES: &[&str] = &[
     "screenTop",
     "screenX",
     "screenY",
+    "scheduler",
 ];
 
 fn child_context_handle_from_owner<'s>(

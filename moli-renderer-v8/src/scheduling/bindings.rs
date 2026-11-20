@@ -3,9 +3,10 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
 
-use moli_time::TimerId;
+use moli_time::{TimerId, TimerScheduler};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use super::*;
@@ -13,6 +14,7 @@ use crate::{
     abort_signal_route::register_weak_algorithm,
     common_runtime::{CommonRuntimeBinding, RuntimeExecutionContext},
     native_bridge::{WindowExecutionContextBinding, WindowOperationReceiver},
+    script_continuation::scheduling_state,
     util::{
         context_host_ptr_from_global_bridge, get_private_value, global_constructor_prototype,
         set_private_value, v8str,
@@ -25,8 +27,7 @@ const SCHEDULER_ID_SLOT: &str = "__moliSchedulerId";
 
 static NEXT_SCHEDULER_ID: AtomicU64 = AtomicU64::new(1);
 
-// Store the exact Window generation separately from the JS object. The
-// identity has no V8 handles and cannot retain the realm that owns the object.
+// Window identities have no V8 handles and retire with their Scheduler objects.
 type WindowSchedulers = Rc<RefCell<HashMap<SchedulerId, WindowExecutionContextIdentity>>>;
 
 #[derive(WebApiObject)]
@@ -46,7 +47,7 @@ struct SchedulerPrototype {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "WorkerGlobalScope")]
+#[webapi(fragment = web_api_interfaces::WorkerGlobalScope)]
 pub(crate) struct WorkerSchedulerProperty {
     #[webapi(accessor_property, enumerable, getter = worker_scheduler_getter, setter = worker_scheduler_setter)]
     scheduler: (),
@@ -72,12 +73,33 @@ struct PostTaskArgs<'s> {
     options: PostTaskOptions<'s>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct WorkerScheduledTasks(Rc<RefCell<TimerScheduler<ScheduledTask>>>);
+
+impl WorkerScheduledTasks {
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        self.0.borrow().next_deadline()
+    }
+
+    pub(crate) fn has_ready(&self) -> bool {
+        self.next_deadline()
+            .is_some_and(|deadline| deadline <= Instant::now())
+    }
+
+    pub(crate) fn take_ready(&self) -> Option<ScheduledTask> {
+        let mut queue = self.0.borrow_mut();
+        let timer = queue.take_next_ready_ranked(Instant::now(), |task| Some(task.rank()))?;
+        queue.finish_running(timer.id);
+        Some(timer.payload)
+    }
+}
+
 enum TaskOwner {
     Window {
         host: *mut PageScriptHost,
         binding: WindowExecutionContextBinding,
     },
-    Worker,
+    Worker(WorkerScheduledTasks),
 }
 
 impl TaskOwner {
@@ -86,9 +108,8 @@ impl TaskOwner {
         scheduler: v8::Local<'s, v8::Object>,
         context: v8::Local<'s, v8::Context>,
     ) -> Option<Self> {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        let (runtime, _) = CommonRuntimeBinding::from_scope(scope)?;
-        match runtime.callback_execution_context(scope)? {
+        let (runtime, owner) = CommonRuntimeBinding::from_context(context)?;
+        match owner {
             RuntimeExecutionContext::Window(host) => {
                 let id = scheduler_id(scope, scheduler)?;
                 let identity = *scope.get_slot::<WindowSchedulers>()?.borrow().get(&id)?;
@@ -102,21 +123,26 @@ impl TaskOwner {
                     .is_current(unsafe { &*host })
                     .then_some(Self::Window { host, binding })
             }
-            RuntimeExecutionContext::Worker => Some(Self::Worker),
+            RuntimeExecutionContext::Worker => {
+                let scope = &mut v8::ContextScope::new(scope, context);
+                runtime.callback_execution_context(scope)?;
+                scope
+                    .get_slot::<WorkerScheduledTasks>()
+                    .cloned()
+                    .map(Self::Worker)
+            }
         }
     }
 
-    fn queue(
-        self,
-        scope: &mut v8::PinScope<'_, '_>,
-        task: ScheduledTask,
-        delay: u64,
-    ) -> Option<TimerId> {
+    fn queue(self, task: ScheduledTask, delay: u64) -> TimerId {
         match self {
             Self::Window { host, binding } => {
-                Some(unsafe { &mut *host }.queue_scheduler_task(binding, task, delay))
+                unsafe { &mut *host }.queue_scheduler_task(binding, task, delay)
             }
-            Self::Worker => crate::worker::queue_worker_scheduler_task(scope, task, delay),
+            Self::Worker(queue) => queue
+                .0
+                .borrow_mut()
+                .schedule_after(task, delay, Instant::now()),
         }
     }
 }
@@ -172,8 +198,7 @@ fn window_scheduler<'s>(
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let host = unsafe { &*context_host_ptr_from_global_bridge(scope)? };
-    let binding = WindowOperationReceiver::capture_and_authorize(scope, receiver, host)
-        .ok()?
+    let binding = WindowOperationReceiver::capture_after_access_check(scope, receiver, host)
         .resolve_live_binding(host)?;
     let identity = binding.resolve_identity(host)?;
     let context = binding.context(scope);
@@ -197,12 +222,7 @@ fn worker_scheduler_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let global = scope.get_current_context().global(scope);
-    if !args.this().strict_equals(global.into()) {
-        crate::util::throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if let Some(scheduler) = scheduler_object(scope, global, None) {
+    if let Some(scheduler) = scheduler_object(scope, args.this(), None) {
         rv.set(scheduler.into());
     }
 }
@@ -212,20 +232,31 @@ fn worker_scheduler_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let global = scope.get_current_context().global(scope);
-    if !args.this().strict_equals(global.into()) {
-        crate::util::throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if global.define_own_property(
+    let key = v8str(scope, "scheduler");
+    let _ = args
+        .this()
+        .create_data_property(scope, key.into(), args.get(0));
+}
+
+pub(crate) fn with_idle_scheduling_state<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    run: impl FnOnce(&mut v8::PinScope<'s, '_>) -> R,
+) -> R {
+    let Some(scheduler) =
+        window_scheduler(scope, receiver).and_then(|object| scheduler_id(scope, object))
+    else {
+        return run(scope);
+    };
+    with_scheduling_state(
         scope,
-        v8str(scope, "scheduler").into(),
-        args.get(0),
-        v8::PropertyAttribute::NONE,
-    ) == Some(false)
-    {
-        crate::util::throw_type_error(scope, "Cannot redefine WorkerGlobalScope.scheduler");
-    }
+        SchedulingState {
+            scheduler,
+            priority: PrioritySource::Fixed(TaskPriority::Background),
+        },
+        None,
+        run,
+    )
 }
 
 fn post_task<'s>(
@@ -267,19 +298,13 @@ fn yield_task<'s>(
     let scheduler = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("the Scheduler receiver was checked");
     let id = scheduler_id(scope, scheduler);
-    let priority = scope
-        .get_slot::<SchedulingState>()
-        .filter(|state| Some(state.scheduler) == id)
-        .map_or(TaskPriority::UserVisible, |state| state.priority.priority());
-    let signal = id.and_then(|id| continuation::task_abort_signal(scope, id));
-    if let Some(promise) = schedule(
-        scope,
-        scheduler,
-        None,
-        PrioritySource::Fixed(priority),
-        signal,
-        0,
-    ) {
+    let (priority, signal) = scheduling_state(scope)
+        .filter(|(state, _)| Some(state.scheduler) == id)
+        .map_or(
+            (PrioritySource::Fixed(TaskPriority::UserVisible), None),
+            |(state, signal)| (state.priority, signal),
+        );
+    if let Some(promise) = schedule(scope, scheduler, None, priority, signal, 0) {
         rv.set(promise.into());
     }
 }
@@ -310,7 +335,7 @@ fn schedule<'s>(
         (Some(callback), TaskOwner::Window { host, .. }) => TaskBody::Window(Box::new(
             WindowWebIdlCallbackFunction::new(scope, unsafe { &**host }, callback),
         )),
-        (Some(callback), TaskOwner::Worker) => TaskBody::Worker {
+        (Some(callback), TaskOwner::Worker(_)) => TaskBody::Worker {
             callback,
             initiator: CallbackInitiator::capture(scope),
         },
@@ -350,15 +375,7 @@ fn schedule<'s>(
             data: v8::Global::new(scope, data),
         }),
     };
-    let Some(id) = owner.queue(scope, task, delay) else {
-        let reason = moli_webapi::dom_exception::new_dom_exception_value(
-            scope,
-            "The scheduler's global is no longer active.",
-            "NotSupportedError",
-        );
-        let _ = resolver.reject(scope, reason);
-        return Some(promise);
-    };
+    let id = owner.queue(task, delay);
     if let Some((signal, algorithm, data)) = registration {
         let id = v8::Integer::new_from_unsigned(scope, id.get());
         let _ = data.set_index(scope, ABORT_QUEUE_ID_INDEX, id.into());
@@ -388,7 +405,9 @@ fn abort_task(
     } else if let Some(host) = context_host_ptr_from_global_bridge(scope) {
         unsafe { &mut *host }.cancel_scheduler_task(id)
     } else {
-        crate::worker::cancel_worker_scheduler_task(scope, id)
+        scope
+            .get_slot::<WorkerScheduledTasks>()
+            .is_some_and(|queue| queue.0.borrow_mut().remove_pending(id))
     };
     if active
         && let Some(resolver) = data

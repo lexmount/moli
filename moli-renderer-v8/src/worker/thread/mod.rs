@@ -33,6 +33,7 @@ use crate::network::{
     loads::{ResourceLoadDisposition, ResourceLoadKind},
 };
 use crate::runtime::RendererWorkerContextRuntime;
+use crate::scheduling::WorkerScheduledTasks;
 use crate::service_worker_runtime::{
     ServiceWorkerClientId, ServiceWorkerClientType, ServiceWorkerRuntimeService,
 };
@@ -79,7 +80,7 @@ use runtime_inspector::WorkerRuntimeInspector;
 
 use super::global_scope::{
     WorkerFetchEvent, WorkerGlobalState, WorkerIsolateTimerQueues, WorkerOpfsCompletion,
-    WorkerTimerId, WorkerWebCryptoCompletion, WorkerXhrEvent, close_worker_owned_broadcast_channels,
+    WorkerWebCryptoCompletion, WorkerXhrEvent, close_worker_owned_broadcast_channels,
     close_worker_owned_message_ports, dispatch_nested_worker_event, dispatch_worker_csp_violation_event,
     dispatch_worker_csp_violation_event_for_state, dispatch_worker_websocket_event,
     drain_service_worker_client_focus_result, drain_service_worker_client_navigate_result,
@@ -675,7 +676,7 @@ mod worker_script_kind_tests {
 }
 
 pub(super) struct ActiveTimer {
-    id: WorkerTimerId,
+    id: u32,
     callback: super::timer_callback::WorkerTimerCallback,
     delay: Duration,
     is_interval: bool,
@@ -1890,6 +1891,10 @@ async fn worker_main(
     worker_isolate
         .worker_isolate_mut()
         .set_slot(worker_timer_queues.clone());
+    let worker_scheduled_tasks = WorkerScheduledTasks::default();
+    worker_isolate
+        .worker_isolate_mut()
+        .set_slot(worker_scheduled_tasks.clone());
     let worker_networking_tasks = WorkerNetworkingTaskQueue::new(worker_wake_tx.clone());
     worker_isolate
         .worker_isolate_mut()
@@ -2316,7 +2321,15 @@ async fn worker_main(
         }
 
         // Find the nearest timer deadline.
-        let nearest_timer = active_timers.iter().map(|t| t.next_fire).min();
+        let nearest_timer = active_timers
+            .iter()
+            .map(|t| t.next_fire)
+            .chain(
+                worker_scheduled_tasks
+                    .next_deadline()
+                    .map(tokio::time::Instant::from_std),
+            )
+            .min();
         let has_pending_module_runtime_activity = worker_has_pending_module_runtime_activity(
             worker_isolate.worker_isolate_mut(),
             &context,
@@ -3731,7 +3744,21 @@ async fn worker_main(
         if !cancelled.is_empty() {
             active_timers.retain(|timer| !cancelled.contains(&timer.id));
         }
-        // Fire any timers that are ready.
+        let mut ran_prioritized_task = false;
+        let can_deliver_task = state.borrow().callback_task_delivery_allowed();
+        if can_deliver_task && let Some(task) = worker_scheduled_tasks.take_ready() {
+            let scope = pin!(v8::HandleScope::new(worker_isolate.worker_isolate_mut()));
+            let scope = &mut scope.init();
+            let context = task.context(scope);
+            let scope = &mut v8::ContextScope::new(scope, context);
+            run_worker_task(scope, |scope| {
+                task.dispatch(scope, None);
+                true
+            });
+            ran_prioritized_task = true;
+        }
+
+        // Fire ready timers after any higher-priority work already queued.
         let now = tokio::time::Instant::now();
         // A previous request's timing/header notification can precede the
         // current upload in the same FIFO. Give queued network notifications
@@ -3748,21 +3775,26 @@ async fn worker_main(
         }
         let mut fired_ids: Vec<usize> = Vec::new();
         for (i, timer) in active_timers.iter().enumerate() {
-            if now >= timer.next_fire && !(timer.explicit_deadline && defer_browser_deadline) {
+            if !ran_prioritized_task
+                && now >= timer.next_fire
+                && !(timer.explicit_deadline && defer_browser_deadline)
+            {
                 fired_ids.push(i);
             }
         }
         fired_ids.sort_by_key(|&idx| {
             let timer = &active_timers[idx];
-            (timer.next_fire, timer.id.sequence())
+            (timer.next_fire, timer.id)
         });
 
         // Fire ready callbacks by deadline. A callback or its microtasks
         // can cancel another timer before it runs.
+        let mut fired_count = 0;
         for &idx in &fired_ids {
             if !state.borrow().callback_task_delivery_allowed() {
                 break;
             }
+            fired_count += 1;
             let timer = &active_timers[idx];
             if worker_timer_queues.is_cancelled(timer.id) {
                 continue;
@@ -3773,7 +3805,12 @@ async fn worker_main(
                 &parent_tx,
                 &script_url,
             );
+            if worker_scheduled_tasks.has_ready() {
+                break;
+            }
         }
+
+        fired_ids.truncate(fired_count);
 
         // Update or remove fired timers.
         let mut to_remove = Vec::new();

@@ -15,7 +15,7 @@ use crate::{
         current_runtime_observable_context_token, lightweight_popup_id_from_window,
     },
     page_task_queue::RendererPageTimerSelection,
-    scheduling::ScheduledTask,
+    scheduling::{ScheduledTask, TaskPriority},
     script_provenance::CompiledStringProvenance,
     util::{
         context_host_ptr_from_global_bridge, create_script_origin_with_base_url_and_fetch_metadata,
@@ -118,6 +118,13 @@ impl ScheduledTimerCallback {
             Self::Source(_)
             | Self::ResourceTimingBufferFull { .. }
             | Self::AnimationFrameWake { .. } => None,
+        }
+    }
+
+    fn scheduling_rank(&self) -> Option<(TaskPriority, bool)> {
+        match self {
+            Self::SchedulerTask(task) => Some(task.rank()),
+            _ => None,
         }
     }
 
@@ -383,7 +390,7 @@ impl HostTimeoutScheduler {
         self.scheduler
             .active_payload(id)
             .is_some_and(|task| matches!(task.callback, ScheduledTimerCallback::SchedulerTask(_)))
-            && self.scheduler.cancel(id)
+            && self.scheduler.remove_pending(id)
     }
 
     pub(crate) fn queue_once<'s>(
@@ -885,10 +892,11 @@ impl HostTimeoutScheduler {
         scope: &mut v8::PinScope<'_, '_>,
         ranges: &[TimerScheduleRange],
     ) -> HostTimeoutRunResult {
-        let Some(timer) = self
-            .scheduler
-            .take_next_ready_from_schedule_ranges(ranges, Instant::now())
-        else {
+        let Some(timer) = self.scheduler.take_next_ready_from_schedule_ranges_ranked(
+            ranges,
+            Instant::now(),
+            |task| task.callback.scheduling_rank(),
+        ) else {
             return HostTimeoutRunResult::Idle;
         };
         self.run_timer(scope, timer)
@@ -948,7 +956,9 @@ impl HostTimeoutScheduler {
     ) -> Option<moli_time::ReadyTimerHead> {
         let now_ms = crate::window_host::current_time_ms();
         self.scheduler
-            .ready_head_matching(kind, |task| task.matches_selection(selection, now_ms))
+            .ready_head_ranked(kind, |task| {
+                task.matches_selection(selection, now_ms).then(|| task.callback.scheduling_rank())
+            })
     }
 
     pub(crate) fn next_html_timer_deadline(&self) -> Option<Instant> {

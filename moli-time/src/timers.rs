@@ -125,6 +125,11 @@ impl<T> TimerScheduler<T> {
         true
     }
 
+    /// Remove a queued payload and release its resources immediately.
+    pub fn remove_pending(&mut self, id: TimerId) -> bool {
+        self.pending.contains_key(&id) && self.cancel(id)
+    }
+
     pub fn cancel_matching<F>(&mut self, mut predicate: F) -> usize
     where
         F: FnMut(&T) -> bool,
@@ -183,11 +188,59 @@ impl<T> TimerScheduler<T> {
         ranges: &[TimerScheduleRange],
         now: Instant,
     ) -> Option<ReadyTimer<T>> {
+        self.take_next_ready_from_schedule_ranges_ranked(ranges, now, |_| 0u8)
+    }
+
+    pub fn take_next_ready_ranked<K: Ord>(
+        &mut self,
+        now: Instant,
+        rank: impl FnMut(&T) -> Option<K>,
+    ) -> Option<ReadyTimer<T>> {
         self.promote_due(now);
-        let head = self.ready_head_matching_timer(None, |timer| {
-            schedule_ranges_contain(ranges, timer.sequence)
+        let head = self.ready_head_ranked(None, rank)?;
+        self.take_ready(head)
+    }
+
+    pub fn take_next_ready_from_schedule_ranges_ranked<K: Ord>(
+        &mut self,
+        ranges: &[TimerScheduleRange],
+        now: Instant,
+        mut rank: impl FnMut(&T) -> K,
+    ) -> Option<ReadyTimer<T>> {
+        self.promote_due(now);
+        let head = self.ready_head_ranked_timer(None, |timer| {
+            schedule_ranges_contain(ranges, timer.sequence).then(|| rank(&timer.payload))
         })?;
         self.take_ready(head)
+    }
+
+    pub fn ready_head_ranked<K: Ord>(
+        &self,
+        kind: Option<TaskQueueKind>,
+        mut rank: impl FnMut(&T) -> Option<K>,
+    ) -> Option<ReadyTimerHead> {
+        self.ready_head_ranked_timer(kind, |timer| rank(&timer.payload))
+    }
+
+    fn ready_head_ranked_timer<K: Ord>(
+        &self,
+        kind: Option<TaskQueueKind>,
+        mut rank: impl FnMut(&ReadyTimer<T>) -> Option<K>,
+    ) -> Option<ReadyTimerHead> {
+        self.ready
+            .iter()
+            .filter(|&(&(queue, _), _)| kind.is_none_or(|kind| queue == kind))
+            .filter_map(|(&key, timer)| rank(timer).map(|rank| (key, timer, rank)))
+            .max_by(|((_, left_order), _, left_rank), ((_, right_order), _, right_rank)| {
+                left_rank.cmp(right_rank).then_with(|| right_order.cmp(left_order))
+            })
+            .map(|((kind, order), timer, _)| ReadyTimerHead {
+                id: timer.id,
+                deadline: timer.deadline,
+                ready_at: timer.ready_at,
+                order,
+                kind,
+            })
     }
 
     /// Claim the exact admission selected by the event loop.

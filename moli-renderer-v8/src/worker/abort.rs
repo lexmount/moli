@@ -6,8 +6,7 @@ use crate::util::{get_private_value, set_private_value, v8str};
 use crate::webidl;
 
 use super::global_scope::{
-    TimerInfo, WorkerTimerId, get_worker_state, reject_worker_fetches_for_signal,
-    worker_isolate_timer_queues,
+    TimerInfo, get_worker_state, reject_worker_fetches_for_signal, worker_isolate_timer_queues,
 };
 
 use crate::context_bootstrap::{abort_signal, abort_signal_events};
@@ -593,7 +592,7 @@ pub(crate) fn worker_abort_signal_timeout_callback<'s>(
         return;
     };
     let timer = TimerInfo {
-        id: WorkerTimerId::Timer({
+        id: {
             let Some(state) = get_worker_state(scope) else {
                 rv.set(signal.into());
                 return;
@@ -601,7 +600,7 @@ pub(crate) fn worker_abort_signal_timeout_callback<'s>(
             let mut state = state.borrow_mut();
             state.next_timer_id += 1;
             state.next_timer_id
-        }),
+        },
         callback: super::timer_callback::WorkerTimerCallback::browser_function(scope, callback),
         delay_ms: parsed.milliseconds,
         first_deadline: None,
