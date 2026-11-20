@@ -14,9 +14,10 @@ pub(crate) use context_host::{
     ChildDocumentFetch, CssImagePaintSnapshot, DecodedImageContent, DocumentDomainState,
     InputImageRequestId, LayoutPublicationRequest, NavigationImageDocumentCompletion,
     NavigationImageDocumentLoad, PageScriptHost, PageScriptHostTaskCapabilities,
-    PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase, ServiceWorkerWindowOwner,
-    ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry, WindowAccessOrigin,
-    WindowDocumentTaskTarget, WindowOriginKey, caller_can_access_window, inspector_window_context_id,
+    PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase, SelectionBoundarySnapshot,
+    ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry,
+    WindowAccessOrigin, WindowDocumentTaskTarget, WindowOriginKey, caller_can_access_window,
+    inspector_window_context_id,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::{MouseReleaseFollowUp, PublishedFrameGeometry};
