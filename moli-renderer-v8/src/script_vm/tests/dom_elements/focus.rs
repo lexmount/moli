@@ -690,6 +690,44 @@ fn focusing_frame_owner_then_input_dispatches_child_window_focus_and_blur() {
 }
 
 #[test]
+fn blurring_a_focused_frame_returns_focus_to_its_parent_viewport() {
+    let mut vm = new_storage_test_vm("https://focus-frame-blur.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement ||
+    document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  const outer = document.createElement('iframe');
+  body.append(outer);
+  const parent = outer.contentDocument;
+  const frame = parent.createElement('iframe');
+  const input = parent.createElement('input');
+  parent.body.append(frame, input);
+  frame.focus();
+
+  const events = [];
+  window.onfocus = () => events.push('top-focus');
+  parent.defaultView.onfocus = () => events.push('parent-focus');
+  frame.contentWindow.onblur = () => events.push(`child-blur:${frame.contentDocument.hasFocus()}`);
+
+  frame.blur();
+  const restoredViewport = parent.activeElement === parent.body;
+  frame.blur();
+  input.focus();
+  input.blur();
+  return `${events.join(',')}|${restoredViewport}|${document.activeElement === outer}|${parent.hasFocus()}`;
+})()
+"#,
+        )
+        .expect("nested frame blur should return focus to its owner viewport");
+
+    assert_eq!(result, "child-blur:false,parent-focus|true|true|true");
+}
+
+#[test]
 fn focus_within_tracks_popover_top_layer_membership() {
     let mut vm = new_parsed_test_vm(
         "https://focus-within-top-layer.test/",
