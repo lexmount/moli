@@ -609,7 +609,7 @@ impl PageScriptHost {
             style_engine: MoliStyleEngine::new_with_author_styles_disabled(
                 runtime.author_styles_disabled(),
             ),
-            css_module_texts_by_url: HashMap::new(),
+            css_module_preloads_by_url: HashMap::new(),
             css_module_failed_urls: HashSet::new(),
             document_popovers: HashMap::new(),
             popover_focus_restore_targets: HashMap::new(),
