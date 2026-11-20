@@ -436,6 +436,19 @@ impl ParserDomMutationConsumer for PhaseOneParserOwner<'_> {
         if !effects.style().focus_state_changes().is_empty() {
             self.consume_parser_mutation_effects(effects);
         }
+        let dom = self.vm.document_runtime.dom_host();
+        if attached
+            && let Some(root) = dom.shadow_root_handle(host_id)
+            && dom
+                .shadow_root_adopted_style_sheets(root)
+                .flatten()
+                .is_some()
+            && dom.is_connected(host_id)
+        {
+            let _ = self
+                .vm
+                .initialize_declarative_adopted_style_sheets_in_default_context(root);
+        }
         attached
     }
 
