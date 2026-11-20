@@ -618,6 +618,14 @@ impl ParserDomMutationConsumer for ContextDocumentParserOwner<'_, '_, '_> {
         if !effects.style().focus_state_changes().is_empty() {
             self.consume_parser_mutation_effects(effects);
         }
+        if attached
+            && self.host.dom_host().is_connected(host_id)
+            && let Some(root) = self.host.dom_host().shadow_root_handle(host_id)
+        {
+            crate::native_bridge::element::initialize_declarative_adopted_style_sheets(
+                self.scope, self.host, root,
+            );
+        }
         attached
     }
 
