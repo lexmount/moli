@@ -38,6 +38,7 @@ pub(super) struct InsertionSubtreePlan {
     pub(super) may_have_text_tracks: bool,
     pub(super) may_have_options: bool,
     pub(super) may_have_nonce: bool,
+    declarative_shadow_subtrees: Vec<DomHandle>,
     pub(super) details: DetailsInsertionPlan,
 }
 
@@ -57,13 +58,29 @@ impl DocumentRuntime {
                 request_initiator_type,
             );
         }
-        if insertion_plan.adoption.crosses_documents() {
-            // Even insertion into a detached parent changes the image's document.
-            // Release the previous load delay and select sources in the new one.
-            for &root in insertion_plan.insertion_roots {
-                self.queue_image_loads_after_owner_document_change(scope, host_ptr, root);
+        if !insertion_plan
+            .subtree_plan
+            .declarative_shadow_subtrees
+            .is_empty()
+            && self.dom_host.is_connected(insertion_plan.parent)
+        {
+            let host = unsafe { &mut *host_ptr };
+            for &root in &insertion_plan.subtree_plan.declarative_shadow_subtrees {
+                let mut stack = vec![root];
+                while let Some(handle) = stack.pop() {
+                    if let Some(shadow) = self.dom_host.author_shadow_root_handle(handle) {
+                        stack.push(shadow);
+                    }
+                    if self.dom_host.is_shadow_root(handle) {
+                        crate::native_bridge::element::initialize_declarative_adopted_style_sheets(
+                            scope, host, handle,
+                        );
+                    }
+                    self.push_child_handles(&mut stack, handle);
+                }
             }
-        } else if insertion_plan.subtree_plan.may_have_images {
+        }
+        if insertion_plan.subtree_plan.may_have_images {
             self.queue_inserted_image_loads(
                 scope,
                 host_ptr,
@@ -175,6 +192,9 @@ impl DocumentRuntime {
                 plan.details.observe_element(handle, element);
                 if element.is_svg_element("use") && element.svg_href().is_some() {
                     plan.svg_uses.push(handle);
+                }
+                if let Some(root) = self.dom_host.author_shadow_root_handle(handle) {
+                    plan.declarative_shadow_subtrees.push(root);
                 }
                 if element.is_image_resource_element()
                     || (element.is_html_input() && element.input_type().as_ref() == "image")
