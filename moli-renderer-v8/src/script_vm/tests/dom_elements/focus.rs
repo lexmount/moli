@@ -1101,7 +1101,7 @@ fn blurring_a_focused_frame_returns_focus_to_its_parent_viewport() {
 
   const events = [];
   window.onfocus = () => events.push('top-focus');
-  parent.defaultView.onfocus = () => events.push('parent-focus');
+  parent.defaultView.onfocus = () => events.push(`parent-focus:${parent.activeElement.tagName}`);
   frame.contentWindow.onblur = () => events.push(`child-blur:${frame.contentDocument.hasFocus()}`);
 
   frame.blur();
@@ -1115,7 +1115,7 @@ fn blurring_a_focused_frame_returns_focus_to_its_parent_viewport() {
         )
         .expect("nested frame blur should return focus to its owner viewport");
 
-    assert_eq!(result, "child-blur:false,parent-focus|true|true|true");
+    assert_eq!(result, "child-blur:false,parent-focus:BODY|true|true|true");
 }
 
 #[test]
