@@ -63,7 +63,6 @@ pub(crate) enum TextEditInputType {
     InsertText,
     #[cfg(feature = "molio")]
     InsertCompositionText,
-    #[cfg(feature = "devtools")]
     InsertLineBreak,
     #[cfg(feature = "devtools")]
     InsertParagraph,
@@ -90,7 +89,6 @@ impl TextEditInputType {
             Self::InsertText => "insertText",
             #[cfg(feature = "molio")]
             Self::InsertCompositionText => "insertCompositionText",
-            #[cfg(feature = "devtools")]
             Self::InsertLineBreak => "insertLineBreak",
             #[cfg(feature = "devtools")]
             Self::InsertParagraph => "insertParagraph",
@@ -124,9 +122,9 @@ impl TextEditInputType {
             Self::HistoryUndo | Self::HistoryRedo => None,
             #[cfg(any(feature = "devtools", feature = "molio"))]
             Self::DeleteByCut => None,
-            Self::None | Self::DeleteContentBackward | Self::DeleteContentForward => None,
+            Self::None | Self::InsertLineBreak | Self::DeleteContentBackward | Self::DeleteContentForward => None,
             #[cfg(feature = "devtools")]
-            Self::InsertLineBreak | Self::InsertParagraph => None,
+            Self::InsertParagraph => None,
         }
     }
 }
