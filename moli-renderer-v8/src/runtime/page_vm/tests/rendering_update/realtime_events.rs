@@ -146,6 +146,36 @@ fn realtime_autofocus_and_animation_scan_share_the_ordered_frame() {
 }
 
 #[test]
+fn realtime_playback_finish_uses_the_frame_before_raf() {
+    run_page_vm_large_stack_async_test("realtime-playback-finish", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-playback").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+            globalThis.events = [];
+            const animation = document.body.animate({opacity: [0, 1]}, 1000);
+            animation.onfinish = event => events.push([event.type, event.currentTime, event.isTrusted]);
+            animation.finish();
+            requestAnimationFrame(() => events.push("raf"));
+        "#,
+            )
+            .unwrap();
+        assert_eq!(page.vm_mut().eval("JSON.stringify(events)").unwrap(), "[]");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"[["finish",1000,true],"raf"]"#
+        );
+    });
+}
+
+#[test]
 fn realtime_scroll_survives_explicit_document_open_before_and_during_delivery() {
     run_page_vm_large_stack_async_test("realtime-scroll-document-open", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

@@ -472,6 +472,11 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
     ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
+        if self.animation_transition_state().has_ticking_effects() {
+            // Sampling can change used values without a DOM mutation or Stylo restyle.
+            // Revalidate retained boxes against the sampled styles in this pass.
+            return None;
+        }
         let host = self.dom_host();
         let mut changes: Vec<_> = host
             .tracked_layout_targets(document)?
@@ -561,7 +566,8 @@ impl PageScriptHost {
         }
         let inline_style_update = resolve_style_changes
             && self.published_layout_matches_inline_style_update(state, &inputs);
-        if (self.screen_layout_matches_inputs(state, &inputs) || inline_style_update)
+        if !self.animation_transition_state().has_ticking_effects()
+            && (self.screen_layout_matches_inputs(state, &inputs) || inline_style_update)
             && (!resolve_style_changes || self.screen_styles_allow_layout_reuse(&inputs))
             && (inputs.documents[0].root.is_none()
                 || !state.scroll_projection_dirty.get()

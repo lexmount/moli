@@ -2,7 +2,7 @@ use super::*;
 
 fn sample(html: &str, script: &str) -> String {
     let mut vm = new_parsed_test_vm("https://animation-contract.test/", html);
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(script).unwrap()
 }
 
