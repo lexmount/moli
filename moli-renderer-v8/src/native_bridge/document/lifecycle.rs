@@ -3,6 +3,7 @@ use super::super::node::{
     node_runtime_and_handle_from_object_or_detached, remove_child_in_reaction_scope,
 };
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
+use super::insert_line_break::exec_command_insert_line_break;
 use super::insert_text::{editing_insertion_target, exec_command_insert_text};
 use super::{
     PageScriptHost, document_has_browsing_context, document_receiver_runtime_and_handle,
@@ -633,6 +634,7 @@ enum EditingCommand {
     Delete,
     ForwardDelete,
     InsertHtml,
+    InsertLineBreak,
     InsertText,
     SelectAll,
     StyleWithCss,
@@ -732,6 +734,11 @@ fn execute_document_editing_command<'s>(
             rv.set(v8::Boolean::new(scope, inserted).into());
             return;
         }
+        EditingCommand::InsertLineBreak => {
+            let inserted = exec_command_insert_line_break(scope, runtime_ptr, document_handle);
+            rv.set(v8::Boolean::new(scope, inserted).into());
+            return;
+        }
         EditingCommand::StyleWithCss | EditingCommand::UseCss => {
             let Some(value) = editing_command_value(scope, args) else {
                 return;
@@ -823,7 +830,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     };
     let runtime = unsafe { &*runtime_ptr };
     let enabled = match command.parse::<EditingCommand>() {
-        Ok(EditingCommand::InsertText) => {
+        Ok(EditingCommand::InsertLineBreak | EditingCommand::InsertText) => {
             editing_insertion_target(runtime, document_handle).is_some()
         }
         Ok(EditingCommand::Delete | EditingCommand::ForwardDelete) => {
