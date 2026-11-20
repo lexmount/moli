@@ -642,11 +642,12 @@ impl PageScriptHost {
     pub(crate) fn retained_box_tree_updates(
         &self,
         document: DomHandle,
-        root: DomHandle,
-    ) -> Option<(
-        Vec<LayoutSourceChange<DomHandle>>,
-        impl Fn(DomHandle) -> Option<LayoutSourceUpdate> + '_,
-    )> {
+    ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
+        if self.animation_transition_state().has_ticking_effects() {
+            // Sampling can change used values without a DOM mutation or Stylo restyle.
+            // Revalidate retained boxes against the sampled styles in this pass.
+            return None;
+        }
         let host = self.dom_host();
         drop(host.tracked_layout_updates(document, root)?);
         let mut changes: Vec<_> = host

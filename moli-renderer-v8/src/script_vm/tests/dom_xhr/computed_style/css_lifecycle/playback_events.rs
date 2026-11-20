@@ -1,6 +1,73 @@
 use super::playback_contracts::assert_async_sample;
 use super::*;
 
+#[tokio::test]
+async fn element_animation_dispatches_finish_to_event_target_listeners() {
+    assert_async_sample(
+        "<!doctype html><div></div>",
+        r#"
+        globalThis.result = null;
+        const animation = document.querySelector("div").animate([{opacity: 0}, {opacity: 1}], 125);
+        const events = [];
+        animation.addEventListener("finish", function (event) {
+          events.push([
+            this === animation,
+            event.target === animation,
+            event.isTrusted,
+            event instanceof AnimationPlaybackEvent,
+            event.currentTime,
+            Number.isFinite(event.timelineTime) && event.timelineTime >= 0,
+          ]);
+        }, {once: true});
+        animation.onfinish = event => {
+          events.push([event.type, animation.playState]);
+          result = JSON.stringify([animation instanceof EventTarget, animation.timeline === document.timeline, events]);
+        };
+        "#,
+        r#"[true,true,[[true,true,true,true,125,true],["finish","finished"]]]"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn finishing_without_a_timeline_holds_at_the_effect_end() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-contract.test/no-timeline",
+        "<!doctype html><div></div>",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const effect = new KeyframeEffect(document.querySelector("div"), [], {
+          delay: 25, duration: 40, endDelay: -5, iterations: 2,
+        });
+        const animation = new Animation(effect, null);
+        let finishCount = 0;
+        animation.onfinish = () => ++finishCount;
+        animation.finish();
+        "#,
+    )
+    .unwrap();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 8)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+        const time = new CSSUnitValue(6, "ms");
+        const synthetic = new AnimationPlaybackEvent("finish", {currentTime: time});
+        JSON.stringify([
+            animation.playState, animation.currentTime, animation.startTime, finishCount,
+            synthetic.currentTime === time, synthetic.timelineTime, synthetic.isTrusted,
+        ])
+        "#
+        )
+        .unwrap(),
+        r#"["paused",100,null,0,true,null,false]"#,
+    );
+}
+
 #[test]
 fn animation_playback_event_has_nullable_readonly_native_payload() {
     let mut vm = new_parsed_test_vm(
