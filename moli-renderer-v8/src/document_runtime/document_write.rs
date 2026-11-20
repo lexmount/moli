@@ -396,6 +396,16 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
         if !effects.style().focus_state_changes().is_empty() {
             self.consume_parser_mutation_effects(effects);
         }
+        if attached
+            && self.runtime.dom_host().is_connected(host_id)
+            && let Some(root) = self.runtime.dom_host().shadow_root_handle(host_id)
+        {
+            crate::native_bridge::element::initialize_declarative_adopted_style_sheets(
+                self.scope,
+                unsafe { &mut *self.host_ptr },
+                root,
+            );
+        }
         attached
     }
 
