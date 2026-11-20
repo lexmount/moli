@@ -1037,6 +1037,18 @@ impl DocumentRuntime {
             .or_insert(0) += 1;
     }
 
+    pub(crate) fn adjust_throw_on_dynamic_markup_insertion_counter(
+        &mut self,
+        document: DomHandle,
+        entering: bool,
+    ) {
+        if entering {
+            self.enter_throw_on_dynamic_markup_insertion(document);
+        } else {
+            self.exit_throw_on_dynamic_markup_insertion(document);
+        }
+    }
+
     pub(crate) fn exit_throw_on_dynamic_markup_insertion(&mut self, document: DomHandle) {
         let Some(counter) = self
             .parser_reentry

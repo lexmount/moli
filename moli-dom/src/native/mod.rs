@@ -44,8 +44,9 @@ pub use host::{
     StylesheetCandidateTreeScopeSnapshots,
 };
 pub use host::{
-    HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInclusion, ShadowRootInit,
-    ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy, SvgUseInstance,
+    HostElementSnapshot, HtmlContentPatchPlan, ShadowRootBindingSnapshot, ShadowRootInclusion,
+    ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
+    SvgUseInstance,
 };
 pub use html_serialization::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlInsertionPoint, HtmlSerializationError,

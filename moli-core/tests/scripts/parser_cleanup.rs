@@ -184,3 +184,33 @@ async fn nested_child_parser_scripts_leave_microtasks_for_the_outer_script_clean
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_document_patch_dispatches_pagehide_before_removing_later_nodes() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let markup = r#"<!doctype html><body><iframe id=outer></iframe><script>
+      window.patchEvents = [];
+      const doc = document.getElementById('outer').contentDocument;
+      doc.open();
+      doc.write('<div id=target><?start name="p"><iframe id=inner></iframe><i>old</i><?end></div>');
+      const target = doc.getElementById('target');
+      const frame = doc.getElementById('inner');
+      frame.contentWindow.addEventListener('pagehide', () => {
+        patchEvents.push([frame.isConnected, target.textContent]);
+      });
+      doc.write('<template for=p><b>new</b></template>');
+      doc.close();
+      patchEvents.push(target.innerHTML);
+    </script>"#;
+    let mut page = browser.fetch(&markup_url(&server, markup)).await?;
+    let observed = page
+        .evaluate_runtime_expression_with_await_async("JSON.stringify(patchEvents)", true)
+        .await?;
+    server.shutdown().await;
+    assert_eq!(
+        observed["value"].as_str(),
+        Some(r#"[[false,"old"],"<b>new</b>"]"#)
+    );
+    Ok(())
+}
