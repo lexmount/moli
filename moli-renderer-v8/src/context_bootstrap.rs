@@ -61,9 +61,9 @@ mod media_metadata;
 mod media_recorder;
 mod media_streams;
 pub(crate) use media_streams::constraints::MediaTrackConstraintsTask;
-pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 #[cfg(test)]
 pub(crate) use media_streams::inert_track_for_test;
+pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 mod payment_request;
 pub(crate) mod remote_playback;
 mod video_color_space;
@@ -109,13 +109,13 @@ mod media_cues;
 pub(crate) use media_cues::new_media_error_value;
 mod media_file_template;
 mod media_queries;
+pub(crate) mod media_source;
 #[cfg(all(
     feature = "media-ext",
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
 ))]
 pub(crate) mod media_source_playback;
-pub(crate) mod media_source;
 mod message_ports;
 mod microtask_checkpoint;
 mod navigation_activation;
@@ -397,10 +397,10 @@ pub(crate) use self::css_stylesheet_runtime::{
     adopted_style_sheet_installations_from_value, bind_css_style_sheet_to_live_stylesheet,
     clear_css_style_sheet_owner_node, css_style_sheet_constructor_document_handle,
     css_style_sheet_id, css_style_sheet_is_constructed, initialize_css_module_style_sheet_object,
-    initialize_css_style_sheet_rules_from_text, new_css_style_sheet_object,
-    new_style_sheet_list_object, set_css_style_sheet_href, set_css_style_sheet_origin_clean,
-    set_css_style_sheet_owner_node, set_style_sheet_list_contents,
-    sync_constructed_css_style_sheet_rules_from_text,
+    initialize_css_style_sheet_rules_from_text, load_css_module_style_sheet_rules,
+    new_css_style_sheet_object, new_style_sheet_list_object, set_css_style_sheet_href,
+    set_css_style_sheet_origin_clean, set_css_style_sheet_owner_node,
+    set_style_sheet_list_contents, sync_constructed_css_style_sheet_rules_from_text,
     sync_css_style_sheet_document_adopted_owner_tracking,
     sync_css_style_sheet_media_list_from_owner,
     sync_css_style_sheet_shadow_root_adopted_owner_tracking,
@@ -524,8 +524,7 @@ pub(crate) use self::media_queries::SimpleObjectEventListenerInspectorSnapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use self::media_queries::simple_event_target_inspector_listener_snapshots;
 pub(crate) use self::media_queries::{
-    ResolvedSimpleEventTarget, clear_simple_event_target_listeners,
-    dispatch_media_query_events,
+    ResolvedSimpleEventTarget, clear_simple_event_target_listeners, dispatch_media_query_events,
     dispatch_simple_event_target_event, dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
     dispatch_simple_event_target_event_with_checkpoint,
@@ -617,16 +616,14 @@ pub(crate) use self::shared::{
 pub(crate) use self::shared::{
     RuntimeMessageSourceSecurity, SharedMemoryAgentCluster, prepare_value_for_window_post_message,
     runtime_message_allowed_for_current_target, runtime_message_allowed_for_target,
-    shared_array_buffer_constructor_enabled_callback,
-    structured_clone_value, structured_clone_value_with_options,
-    structured_deserialize_value_for_message_event, structured_serialize_fetch_abort_reason,
-    structured_serialize_value_for_post_message,
+    shared_array_buffer_constructor_enabled_callback, structured_clone_value,
+    structured_clone_value_with_options, structured_deserialize_value_for_message_event,
+    structured_serialize_fetch_abort_reason, structured_serialize_value_for_post_message,
 };
 pub(crate) use self::shared::{
     console_arg_remote_object_json, console_label_arguments, current_console_stack,
     forward_native_console_arguments, initialize_console_namespace,
-    install_console_message_buffers_for_context,
-    install_registered_window_console_memory,
+    install_console_message_buffers_for_context, install_registered_window_console_memory,
     snapshot_console_message_details_for_current_context,
     snapshot_console_messages_for_current_context,
 };
@@ -681,12 +678,11 @@ pub(crate) use self::websocket::{
     WebSocketDispatchResult, WebSocketStreamAbortRegistration, dispatch_websocket_event,
 };
 pub(crate) use self::window_events::{
-    WINDOW_EVENT_HANDLER_PROPERTIES,
-    clear_simple_window_event_handler_values, dispatch_window_callback_exception,
-    dispatch_window_error_event, dispatch_window_error_event_with_details,
-    dispatch_window_promise_rejection_event, dispatch_window_report_error_message,
-    event_handler_property_is_exposed, install_secure_window_event_handler_accessors,
-    install_simple_window_event_handlers,
+    WINDOW_EVENT_HANDLER_PROPERTIES, clear_simple_window_event_handler_values,
+    dispatch_window_callback_exception, dispatch_window_error_event,
+    dispatch_window_error_event_with_details, dispatch_window_promise_rejection_event,
+    dispatch_window_report_error_message, event_handler_property_is_exposed,
+    install_secure_window_event_handler_accessors, install_simple_window_event_handlers,
     is_window_event_handler_property, set_window_body_onerror_handler_compiled,
     set_window_onerror_handler_value, window_body_onerror_handler_is_compiled,
     window_event_handler_properties,
