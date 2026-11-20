@@ -2,7 +2,8 @@ use super::super::node::{
     node_is_document, node_or_existing_detached_arg_handle,
     node_runtime_and_handle_from_object_or_detached, remove_child_in_reaction_scope,
 };
-use super::insert_text::{exec_command_insert_text, insert_text_command_target};
+use super::insert_html::{exec_command_insert_html, insert_html_command_target};
+use super::insert_text::{editing_insertion_target, exec_command_insert_text};
 use super::{
     PageScriptHost, document_has_browsing_context, document_receiver_runtime_and_handle,
     is_html_document, throw_dom_exception,
@@ -10,9 +11,8 @@ use super::{
 use crate::native_bridge::element::{
     TextEditInputType, construct_input_event, contenteditable_editing_host, dispatch_public_event,
     document_copy_command_supported, is_text_control, is_text_control_user_editable,
-    queue_text_control_selection_change_event, replace_text_control_selection_for_insert_html,
-    restore_focused_text_control_selection, run_document_copy_command,
-    text_control_value_dom_string,
+    queue_text_control_selection_change_event, restore_focused_text_control_selection,
+    run_document_copy_command, text_control_value_dom_string,
 };
 use crate::{
     custom_elements,
@@ -797,7 +797,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     let runtime = unsafe { &*runtime_ptr };
     let enabled = match command.parse::<EditingCommand>() {
         Ok(EditingCommand::InsertText) => {
-            insert_text_command_target(runtime, document_handle).is_some()
+            editing_insertion_target(runtime, document_handle).is_some()
         }
         Ok(EditingCommand::Delete | EditingCommand::ForwardDelete) => {
             (runtime.document_is_fully_active(document_handle)
@@ -811,7 +811,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
                 })
         }
         Ok(EditingCommand::InsertHtml) => {
-            exec_command_insert_html_target(runtime, document_handle).is_some()
+            insert_html_command_target(runtime, document_handle).is_some()
         }
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
@@ -1043,31 +1043,6 @@ fn editing_command_insert_html_value<'s>(
         "Document execCommand",
         "execCommand",
     )
-}
-
-fn exec_command_insert_html(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    document: DomHandle,
-    value: &str,
-) -> bool {
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(target) = exec_command_insert_html_target(runtime, document) else {
-        return false;
-    };
-    let insertion_text = super::insert_html::text_control_text_from_html(runtime, target, value);
-    replace_text_control_selection_for_insert_html(scope, runtime_ptr, target, &insertion_text)
-}
-
-fn exec_command_insert_html_target(
-    runtime: &PageScriptHost,
-    document: DomHandle,
-) -> Option<DomHandle> {
-    let handle = active_command_element(runtime, document)?;
-    let element = runtime.dom_host().node(handle)?.as_element()?;
-    let accepts_plain_text = element.is_html_textarea()
-        || (element.is_html_input() && element.input_type().supports_text_length_validation());
-    (accepts_plain_text && is_text_control_user_editable(runtime, handle)).then_some(handle)
 }
 
 fn exec_command_delete_selection<'s>(

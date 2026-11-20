@@ -13,7 +13,26 @@ pub(in crate::context_bootstrap) fn range_extract_contents<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    process_contents(scope, RangeContentsAction::Extract, range)?
+    process_contents(
+        scope,
+        RangeContentsAction::Extract {
+            strip_partial_ids: false,
+        },
+        range,
+    )?
+}
+
+pub(in crate::context_bootstrap) fn range_extract_contents_for_editing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    process_contents(
+        scope,
+        RangeContentsAction::Extract {
+            strip_partial_ids: true,
+        },
+        range,
+    )?
 }
 
 pub(in crate::context_bootstrap) fn range_clone_contents<'s>(
@@ -73,17 +92,17 @@ pub(in crate::context_bootstrap) fn range_surround_contents<'s>(
 #[derive(Clone, Copy)]
 enum RangeContentsAction {
     Clone,
-    Extract,
+    Extract { strip_partial_ids: bool },
     Delete,
 }
 
 impl RangeContentsAction {
     fn produces_fragment(self) -> bool {
-        matches!(self, Self::Clone | Self::Extract)
+        matches!(self, Self::Clone | Self::Extract { .. })
     }
 
     fn mutates_range_contents(self) -> bool {
-        matches!(self, Self::Extract | Self::Delete)
+        matches!(self, Self::Extract { .. } | Self::Delete)
     }
 }
 
@@ -165,7 +184,7 @@ fn process_contents_from_snapshot<'s>(
     // Only CharacterData extraction bypasses the common-ancestor algorithm.
     // Other nodes must validate the contained list before collapsing.
     if snapshot.start_container == snapshot.end_container
-        && (!matches!(action, RangeContentsAction::Extract)
+        && (!matches!(action, RangeContentsAction::Extract { .. })
             || matches!(
                 node_type_for_handle(scope, snapshot.start_container)?,
                 NodeType::Text
@@ -251,7 +270,7 @@ fn process_contents_from_snapshot<'s>(
     };
     // Extraction collapses the live range before any removals. Subsequent
     // mutations, including reentrant ones, update that boundary normally.
-    if matches!(action, RangeContentsAction::Extract)
+    if matches!(action, RangeContentsAction::Extract { .. })
         && let Some((container, offset)) = mutation_collapse_target
     {
         collapse_range_to_handle(scope, range, container, offset, Some(&snapshot))?;
@@ -418,7 +437,7 @@ fn process_nodes(
             }
             Some(())
         }
-        RangeContentsAction::Extract => {
+        RangeContentsAction::Extract { .. } => {
             let new_container = new_container?;
             for node in nodes {
                 let _ = append_child_internal_handle(scope, new_container, node);
@@ -445,6 +464,26 @@ struct PartialContentsAncestor {
     siblings: Vec<DomHandle>,
 }
 
+fn clone_partial_container(
+    scope: &mut v8::PinScope<'_, '_>,
+    original: DomHandle,
+    action: RangeContentsAction,
+) -> Option<DomHandle> {
+    let clone = clone_node_internal_handle(scope, original, false)?;
+    if matches!(
+        action,
+        RangeContentsAction::Extract {
+            strip_partial_ids: true
+        }
+    ) {
+        let host = context_host_ptr_from_global_bridge(scope)?;
+        unsafe { &mut *host }
+            .dom_host_mut()
+            .remove_attribute(clone, "id");
+    }
+    Some(clone)
+}
+
 fn process_partial_contents(
     scope: &mut v8::PinScope<'_, '_>,
     action: RangeContentsAction,
@@ -459,7 +498,7 @@ fn process_partial_contents(
     let mut boundary_clone = None;
     if action.produces_fragment() {
         for ancestor in ancestors.iter().rev() {
-            let clone = clone_node_internal_handle(scope, ancestor.ancestor, false)?;
+            let clone = clone_partial_container(scope, ancestor.ancestor, action)?;
             append_child_internal_handle(scope, parent?, clone)?;
             let document = match direction {
                 ContentsProcessDirection::Forward => {
@@ -487,7 +526,7 @@ fn process_partial_contents(
                 | NodeType::ProcessingInstruction
                 | NodeType::Comment
         ) {
-            let clone = clone_node_internal_handle(scope, container, false)?;
+            let clone = clone_partial_container(scope, container, action)?;
             append_child_internal_handle(scope, parent?, clone)?;
             let document = document_handle_for_node_handle_or_self(scope, container);
             parent = Some(create_document_fragment_handle(scope, document)?);

@@ -19,9 +19,9 @@ pub(crate) use context_host::{
     InputImageRequestId, LayoutPublicationRequest, NavigationImageDocumentCompletion,
     NavigationImageDocumentLoad, PageScriptHost, PageScriptHostTaskCapabilities,
     PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase,
-    ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry, WindowAccessOrigin,
-    WindowDocumentTaskTarget, WindowOriginKey, caller_can_access_window,
-    inspector_window_context_id,
+    SelectionBoundarySnapshot, ServiceWorkerWindowRequestContext,
+    SharedResourceTimingBufferRegistry, WindowAccessOrigin, WindowDocumentTaskTarget,
+    WindowOriginKey, caller_can_access_window, inspector_window_context_id,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use current_input::CurrentInputEventScope;
