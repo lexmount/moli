@@ -29,12 +29,15 @@ pub(super) struct ContextDocumentParserOwner<'a, 'scope, 'pin> {
 struct DocumentParserMutationEffects {
     document_handle: DomHandle,
     reaction_queue_active: bool,
+    child_browsing_context_drops: Vec<DomHandle>,
 }
 
 impl ParserMutationEffectsOwner for DocumentParserMutationEffects {
     type Prepared = Vec<DomStylesheetOwnerChange>;
 
     fn prepare_parser_mutation_effects(&mut self, effects: &DomMutationEffects) -> Self::Prepared {
+        self.child_browsing_context_drops
+            .extend_from_slice(effects.tree().disconnected_roots());
         effects.stylesheet_owners().changes().to_vec()
     }
 
@@ -82,6 +85,7 @@ impl<'a, 'scope, 'pin> ContextDocumentParserOwner<'a, 'scope, 'pin> {
             mutation_effects: DocumentParserMutationEffects {
                 document_handle,
                 reaction_queue_active: false,
+                child_browsing_context_drops: Vec::new(),
             },
         }
     }
@@ -103,6 +107,7 @@ impl<'a, 'scope, 'pin> ContextDocumentParserOwner<'a, 'scope, 'pin> {
             mutation_effects: DocumentParserMutationEffects {
                 document_handle,
                 reaction_queue_active: false,
+                child_browsing_context_drops: Vec::new(),
             },
         }
     }
@@ -189,6 +194,15 @@ impl StylesheetBlockingReadView for ContextDocumentParserOwner<'_, '_, '_> {
 }
 
 impl ParserMutationEffectConsumer for ContextDocumentParserOwner<'_, '_, '_> {
+    fn adjust_throw_on_dynamic_markup_insertion_counter(
+        &mut self,
+        document: DomHandle,
+        entering: bool,
+    ) {
+        self.host
+            .adjust_throw_on_dynamic_markup_insertion_counter(document, entering);
+    }
+
     fn consume_parser_mutation_effects(&mut self, effects: DomMutationEffects) {
         if !self.targets_current_document() {
             return;
@@ -248,6 +262,14 @@ impl ParserMutationEffectConsumer for ContextDocumentParserOwner<'_, '_, '_> {
         if std::mem::take(&mut self.mutation_effects.reaction_queue_active) {
             custom_elements::flush_parser_custom_element_reaction_queue(self.scope, self.host);
         }
+        // Dismiss removed frames after the tree sink releases its structural
+        // borrow, before the parser proceeds to the next removal or token.
+        let host_ptr = self.host as *mut PageScriptHost;
+        for root in std::mem::take(&mut self.mutation_effects.child_browsing_context_drops) {
+            PageScriptHost::drop_child_browsing_context_subtree_with_window_realm(
+                self.scope, host_ptr, root,
+            );
+        }
         if !self.targets_current_document()
             || self.parser_control.as_ref().is_some_and(|control| {
                 !matches!(
@@ -265,6 +287,14 @@ impl ParserMutationEffectConsumer for ContextDocumentParserOwner<'_, '_, '_> {
 }
 
 impl ParserDomReadConsumer for ContextDocumentParserOwner<'_, '_, '_> {
+    fn plan_html_content_patch(
+        &mut self,
+        scope: DomHandle,
+        name: &str,
+    ) -> Option<moli_dom::native::HtmlContentPatchPlan> {
+        self.host.dom_host().plan_html_content_patch(scope, name)
+    }
+
     fn stylesheet_media_matches(&mut self, media: &str) -> bool {
         self.host
             .media_query_matches_for_document(self.document_handle, media)
