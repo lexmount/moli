@@ -257,10 +257,5 @@ pub(crate) use state::{
     worker_storage_partition_identity, worker_subresource_policy_context,
     worker_termination_requested,
 };
-pub(super) use timers::{
-    TimerInfo, WorkerIsolateTimerQueues, WorkerTimerId, worker_isolate_timer_queues,
-};
-pub(crate) use timers::{
-    cancel_worker_browser_timeout, cancel_worker_scheduler_task, queue_worker_browser_timeout,
-    queue_worker_scheduler_task,
-};
+pub(super) use timers::{TimerInfo, WorkerIsolateTimerQueues, worker_isolate_timer_queues};
+pub(crate) use timers::{cancel_worker_browser_timeout, queue_worker_browser_timeout};

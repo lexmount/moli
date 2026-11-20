@@ -86,7 +86,6 @@ pub(crate) use global_scope::{
     worker_subresource_policy_context, worker_termination_requested,
     worker_trusted_types_for_script_requirements, worker_websocket_wrapper,
 };
-pub(crate) use global_scope::{cancel_worker_scheduler_task, queue_worker_scheduler_task};
 pub(crate) use handle::WorkerMessage;
 pub(crate) use handle::{
     WorkerBootstrapCompletion, WorkerBootstrapFailure, WorkerBootstrapSuccess,

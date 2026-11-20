@@ -89,7 +89,7 @@ pub(in crate::worker) fn schedule_worker_xhr_timeout<'s>(
         return;
     };
     let timer = TimerInfo {
-        id: WorkerTimerId::Timer(timer_id),
+        id: timer_id,
         callback: super::super::timer_callback::WorkerTimerCallback::browser_function(
             scope, callback,
         ),
