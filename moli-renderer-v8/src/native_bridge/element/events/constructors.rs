@@ -120,8 +120,11 @@ impl TextEditInputType {
             Self::HistoryUndo | Self::HistoryRedo => None,
             #[cfg(any(feature = "devtools", feature = "molio"))]
             Self::DeleteByCut => None,
-            Self::None | Self::InsertLineBreak | Self::InsertParagraph => None,
-            Self::DeleteContentBackward | Self::DeleteContentForward => None,
+            Self::None
+            | Self::InsertLineBreak
+            | Self::InsertParagraph
+            | Self::DeleteContentBackward
+            | Self::DeleteContentForward => None,
         }
     }
 }
