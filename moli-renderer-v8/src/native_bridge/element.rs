@@ -341,7 +341,7 @@ use focus::is_focusable;
 pub(crate) use focus::{
     apply_document_focus_fixup,
     clear_focused_element_if_unavailable, contenteditable_editing_host, focus_element,
-    focus_element_preserving_selection,
+    dispatch_system_focus_change, focus_element_preserving_selection,
     focus_window_document,
     perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
