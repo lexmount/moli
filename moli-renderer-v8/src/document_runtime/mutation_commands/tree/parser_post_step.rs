@@ -171,7 +171,8 @@ impl DocumentRuntime {
             // A callback may start another parser step while this queue is
             // being delivered. That step gets its own queue on the stack.
             self.parser_reentry.custom_element_reaction_queue_active = false;
-            crate::script_vm::perform_window_microtask_checkpoint(scope);
+            // Keep observer records and promise jobs pending until the
+            // execution owner reaches its microtask checkpoint.
             custom_elements::flush_parser_custom_element_reaction_queue(scope, host_ptr);
         }
         self.drop_child_browsing_context_subtrees(
