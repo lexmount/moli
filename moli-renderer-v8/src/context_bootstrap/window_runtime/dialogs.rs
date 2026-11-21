@@ -23,7 +23,7 @@ use crate::{
     },
     webidl,
 };
-use moli_window_features::WindowOpenFeatures;
+use moli_window_features::{WindowOpenFeatures, WindowOpenGeometry};
 use url::Url;
 
 #[derive(webidl::WebIdlArgs)]
@@ -491,6 +491,14 @@ pub(crate) fn window_open_callback<'s>(
     let popup_source_scope = source_child_handle
         .map(OwnerDispatchScope::Child)
         .unwrap_or(source_scope);
+    let navigation_owner = host.auxiliary_page_navigation_owner();
+    let viewport = match navigation_owner {
+        Some(crate::runtime::AuxiliaryNavigationOwner::Browser) => {
+            host.browser_context_runtime().default_viewport_surface()
+        }
+        _ => host.window_viewport_surface(popup_source_scope),
+    };
+    let viewport = window_open_viewport(viewport.unwrap_or_default(), parsed_features.geometry());
     let opener = (!suppress_opener).then_some(entered_window);
     let opener_child_handle = opener.and(source_child_handle);
     let popup_disposition = match host
@@ -504,8 +512,7 @@ pub(crate) fn window_open_callback<'s>(
         _ if parsed_features.is_popup() => crate::RendererPopupDisposition::NewWindow,
         _ => crate::RendererPopupDisposition::Foreground,
     };
-    let navigation_owner = host.auxiliary_page_navigation_owner();
-    if navigation_owner.is_some() {
+    if let Some(navigation_owner) = navigation_owner {
         let creator_child_handle = window_receiver_child_handle(scope, entered_window);
         match host.open_renderer_owned_auxiliary_window(
             scope,
@@ -519,6 +526,7 @@ pub(crate) fn window_open_callback<'s>(
             entered_base_url,
             creator_policy_container,
             true,
+            Some(viewport),
         ) {
             Ok(opened) => {
                 if opened.pending_page.is_some()
@@ -538,7 +546,7 @@ pub(crate) fn window_open_callback<'s>(
                     scope,
                     url.as_deref().unwrap_or(""),
                     &navigation_initiator,
-                    navigation_owner,
+                    Some(navigation_owner),
                     None,
                     false,
                 );
@@ -610,6 +618,7 @@ pub(crate) fn window_open_callback<'s>(
                 entered_base_url,
                 creator_policy_container,
                 true,
+                Some(viewport),
             ),
         }
     } else {
@@ -628,11 +637,6 @@ pub(crate) fn window_open_callback<'s>(
         let popup_id = opened_popup.popup_id;
         if opened_popup.created_new_browsing_context {
             host.set_lightweight_popup_is_popup(popup_id, parsed_features.is_popup());
-            host.initialize_lightweight_popup_screen_position(
-                scope,
-                opened_popup.window,
-                parsed_features.geometry(),
-            );
         } else if (url.is_none() && host.lightweight_popup_has_pending_document_load(popup_id))
             || !opened_popup.allows_navigation_activation(scope, host)
         {
@@ -838,6 +842,50 @@ fn window_open_entered_window<'s>(
             host.lightweight_popup_window(scope, popup_id)
         }
     }
+}
+
+fn window_open_viewport(
+    mut surface: moli_page_types::ViewportSurface,
+    geometry: WindowOpenGeometry,
+) -> moli_page_types::ViewportSurface {
+    let dimension = |requested: Option<i32>, available: u32| {
+        requested
+            .filter(|&value| value != 0)
+            .map(|value| (value.max(1) as u32).min(available.max(1)))
+    };
+    let width = dimension(geometry.width, surface.screen_avail_width);
+    let height = dimension(geometry.height, surface.screen_avail_height);
+    if let Some(width) = width {
+        surface.inner_width = width;
+        surface.outer_width = width;
+    }
+    if let Some(height) = height {
+        surface.inner_height = height;
+        surface.outer_height = height;
+    }
+    if width.is_some() || height.is_some() {
+        // A new widget with explicit dimensions owns its visible extent.
+        surface.emulated_view = None;
+    }
+    let position = |requested: i32, available: u32, extent: u32| {
+        let limit = available.saturating_sub(extent).min(i32::MAX as u32) as i32;
+        requested.clamp(0, limit)
+    };
+    if geometry.x.is_some() || width.is_some() {
+        surface.window_x = position(
+            geometry.x.unwrap_or(surface.window_x),
+            surface.screen_avail_width,
+            surface.outer_width,
+        );
+    }
+    if geometry.y.is_some() || height.is_some() {
+        surface.window_y = position(
+            geometry.y.unwrap_or(surface.window_y),
+            surface.screen_avail_height,
+            surface.outer_height,
+        );
+    }
+    surface
 }
 
 fn popup_target_can_use_lightweight_window(target_name: &str, href: &str) -> bool {
