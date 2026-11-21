@@ -408,6 +408,7 @@ pub(super) struct LightweightPopupBrowsingContextRecord {
     auxiliary_window: crate::runtime::RendererAuxiliaryWindow,
     name_lookup_allowed: bool,
     window_proxy: v8::Global<v8::Object>,
+    initial_viewport: Option<crate::protocol_types::ViewportSurface>,
     opener: Option<super::PendingWindowMessageEndpoint>,
     location_url: Url,
     opener_sandbox_policy: Option<DocumentSandboxPolicy>,
@@ -528,33 +529,58 @@ impl PageScriptHost {
         self.lightweight_popup_browsing_contexts.get_mut(&popup_id)
     }
 
-    pub(crate) fn initialize_lightweight_popup_screen_position<'s>(
+    pub(crate) fn lightweight_popup_viewport(
         &self,
+        popup_id: u64,
+    ) -> Option<crate::protocol_types::ViewportSurface> {
+        self.lightweight_popup_record(popup_id)
+            .filter(|record| record.is_open())?
+            .initial_viewport
+    }
+
+    pub(crate) fn initialize_lightweight_popup_geometry<'s>(
+        &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         window: v8::Local<'s, v8::Object>,
+        popup_id: u64,
+        source_scope: super::OwnerDispatchScope,
         requested: moli_window_features::WindowOpenGeometry,
     ) {
-        let moli_window_features::WindowOpenGeometry {
-            x: left, y: top, ..
-        } = requested;
-        if left.is_none() && top.is_none() {
+        let custom_width = requested.width.is_some_and(|width| width != 0);
+        let custom_height = requested.height.is_some_and(|height| height != 0);
+        if !custom_width && !custom_height && requested.x.is_none() && requested.y.is_none() {
             return;
         }
-        let surface = self.viewport_surface().unwrap_or_default();
-        let position = |requested: i32, available: u32, extent: u32| {
-            let limit = available.saturating_sub(extent).min(i32::MAX as u32) as i32;
-            requested.clamp(0, limit)
+        let opener_viewport = match source_scope {
+            super::OwnerDispatchScope::LightweightPopup(opener) => {
+                self.lightweight_popup_viewport(opener)
+            }
+            _ => None,
         };
-        let left = left.map_or(surface.window_x, |left| {
-            position(left, surface.screen_avail_width, surface.outer_width)
-        });
-        let top = top.map_or(surface.window_y, |top| {
-            position(top, surface.screen_avail_height, surface.outer_height)
-        });
-        let x = v8::Integer::new(scope, left);
+        let surface = window_open_viewport(
+            opener_viewport
+                .or_else(|| self.viewport_surface())
+                .unwrap_or_default(),
+            requested,
+        );
+        let Some(record) = self.lightweight_popup_record_mut(popup_id) else {
+            return;
+        };
+        record.initial_viewport = Some(surface);
+        if custom_width {
+            let value = v8::Integer::new_from_unsigned(scope, surface.inner_width);
+            set_object_slot(scope, window, "innerWidth", value.into());
+            set_object_slot(scope, window, "outerWidth", value.into());
+        }
+        if custom_height {
+            let value = v8::Integer::new_from_unsigned(scope, surface.inner_height);
+            set_object_slot(scope, window, "innerHeight", value.into());
+            set_object_slot(scope, window, "outerHeight", value.into());
+        }
+        let x = v8::Integer::new(scope, surface.window_x);
         set_object_slot(scope, window, "screenX", x.into());
         set_object_slot(scope, window, "screenLeft", x.into());
-        let y = v8::Integer::new(scope, top);
+        let y = v8::Integer::new(scope, surface.window_y);
         set_object_slot(scope, window, "screenY", y.into());
         set_object_slot(scope, window, "screenTop", y.into());
     }
@@ -934,6 +960,7 @@ impl PageScriptHost {
                 name_lookup_allowed: opener.is_some(),
                 name: browsing_context_name,
                 window_proxy: v8::Global::new(scope, window),
+                initial_viewport: None,
                 opener: opener_endpoint,
                 location_url: initial_url.clone(),
                 opener_sandbox_policy,
@@ -4530,6 +4557,50 @@ fn install_lightweight_popup_indexed_db_factory<'s>(
     let factory_value: v8::Local<'s, v8::Value> = factory.into();
     set_object_slot(scope, window, "indexedDB", factory_value);
     true
+}
+
+fn window_open_viewport(
+    mut surface: moli_page_types::ViewportSurface,
+    geometry: moli_window_features::WindowOpenGeometry,
+) -> moli_page_types::ViewportSurface {
+    let dimension = |requested: Option<i32>, available: u32| {
+        requested
+            .filter(|&value| value != 0)
+            .map(|value| (value.max(1) as u32).min(available.max(1)))
+    };
+    let width = dimension(geometry.width, surface.screen_avail_width);
+    let height = dimension(geometry.height, surface.screen_avail_height);
+    if let Some(width) = width {
+        surface.inner_width = width;
+        surface.outer_width = width;
+    }
+    if let Some(height) = height {
+        surface.inner_height = height;
+        surface.outer_height = height;
+    }
+    if width.is_some() || height.is_some() {
+        // A new widget with explicit dimensions owns its visible extent.
+        surface.emulated_view = None;
+    }
+    let position = |requested: i32, available: u32, extent: u32| {
+        let limit = available.saturating_sub(extent).min(i32::MAX as u32) as i32;
+        requested.clamp(0, limit)
+    };
+    if geometry.x.is_some() || width.is_some() {
+        surface.window_x = position(
+            geometry.x.unwrap_or(surface.window_x),
+            surface.screen_avail_width,
+            surface.outer_width,
+        );
+    }
+    if geometry.y.is_some() || height.is_some() {
+        surface.window_y = position(
+            geometry.y.unwrap_or(surface.window_y),
+            surface.screen_avail_height,
+            surface.outer_height,
+        );
+    }
+    surface
 }
 
 fn install_lightweight_popup_viewport_surface_from_opener<'s>(
