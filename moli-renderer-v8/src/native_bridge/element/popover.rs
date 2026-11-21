@@ -537,13 +537,23 @@ pub(crate) fn perform_popover_invoker_default_action(
     if !element_has_attribute(runtime, target, "popover") {
         return false;
     }
-    let open = match action.as_str() {
+    apply_popover_invoker_action(scope, runtime_ptr, invoker, target, &action);
+    true
+}
+
+pub(in crate::native_bridge::element) fn apply_popover_invoker_action(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    invoker: DomHandle,
+    target: DomHandle,
+    action: &str,
+) {
+    let open = match action {
         "show" => true,
         "hide" => false,
-        _ => !popover_is_open(runtime, target),
+        _ => !popover_is_open(unsafe { &*runtime_ptr }, target),
     };
     let _ = set_popover_open_state(scope, runtime_ptr, target, open, Some(invoker));
-    true
 }
 
 fn popover_invoker_target_for_id(
