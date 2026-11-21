@@ -252,7 +252,8 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
                 .consume_document_preload(&request)
         {
             let web_security_disabled = self.loader.request_client().web_security_disabled();
-            return if let Some(response) = consumer.try_response() {
+            let render_blocking_timing = consumer.render_blocking_timing();
+            let prepared = if let Some(response) = consumer.try_response() {
                 moli_stylesheet_blocking::PreparedStylesheetFetch::reused(
                     stylesheet_terminal_from_preload(
                         &request_origin,
@@ -273,6 +274,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
                     )
                 }))
             };
+            return prepared.with_render_blocking_timing(render_blocking_timing);
         }
         let producer = if self.link_preload {
             let client = self.loader.request_client();
@@ -296,9 +298,11 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
             self.fetch_stylesheet_resource(document_url, url, options.clone()),
         );
         if let Some(producer) = producer {
-            prepared.with_published_callback(move |terminal| {
-                producer.complete(stylesheet_preload_response(terminal, &options));
-            })
+            prepared
+                .with_render_blocking_timing(producer.render_blocking_timing())
+                .with_published_callback(move |terminal| {
+                    producer.complete(stylesheet_preload_response(terminal, &options));
+                })
         } else {
             prepared
         }
@@ -352,6 +356,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
         &self,
         document_url: Url,
         groups: Vec<StylesheetImportRequestGroup>,
+        render_blocking: bool,
     ) -> Pin<
         Box<
             dyn Future<Output = moli_stylesheet_blocking::StylesheetImportGraphFetchResult>
@@ -364,6 +369,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
                 self.clone(),
                 document_url,
                 groups,
+                render_blocking,
             ),
         )
     }
@@ -548,7 +554,8 @@ fn stylesheet_readiness_request(
         .with_page_network_policy()
         .with_initiator_url(document_url)
         .with_request_origin(request_origin.clone())
-        .with_resource_type(resource_type);
+        .with_resource_type(resource_type)
+        .with_render_blocking(options.render_blocking());
     let captured_fetch_priority =
         moli_fetch::FetchPriorityHint::from_attribute(options.fetch_priority());
     request = apply_stylesheet_request_parameters(request, options);
