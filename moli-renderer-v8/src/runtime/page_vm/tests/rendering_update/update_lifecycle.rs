@@ -56,6 +56,65 @@ window.PageRevealEvent = () => { throw new Error('author constructor'); };
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn hidden_document_defers_autofocus_until_reveal() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let (mut page_vm, _queue, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/hidden-autofocus")?,
+        );
+        page_vm.vm_mut().set_document_activity_for_bootstrap(
+            moli_page_types::DocumentActivity::new(false, false),
+        );
+        page_vm.vm_mut().eval(
+            r#"
+document.body.innerHTML = '<input id="candidate" autofocus>';
+globalThis.order = [];
+onpagereveal = () => order.push("reveal");
+candidate.onfocus = () => order.push("focus");
+window.onfocus = () => order.push("window");
+"#,
+        )?;
+        dispatch_main_document_domcontentloaded_for_rendering_test(&mut page_vm).await?;
+        assert!(
+            page_vm
+                .next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+        assert!(
+            page_vm
+                .claim_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::RenderingUpdate
+                )
+                .is_none(),
+            "a hidden document must defer rendering until it becomes visible"
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval("document.activeElement.tagName")?,
+            "BODY"
+        );
+        assert_eq!(page_vm.vm_mut().eval("order.length")?, "0");
+
+        page_vm
+            .vm_mut()
+            .set_document_activity(moli_page_types::DocumentActivity::default())?;
+        let task = page_vm
+            .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)
+            .expect("becoming visible must request a rendering update");
+        page_vm
+            .run_claimed_selected_page_task_for_test(task, &loader)
+            .await?;
+        assert_eq!(
+            page_vm.vm_mut().eval("order.join('|')")?,
+            "reveal|focus|window"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("autofocus must wait for the visible rendering opportunity");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn page_reveal_waits_for_visibility_and_fires_once() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
