@@ -2509,7 +2509,6 @@ html/browsers/the-window-object/open-close/open-features-tokenization-innerheigh
 html/browsers/the-window-object/open-close/open-features-tokenization-screenx-screeny.html
 html/browsers/the-window-object/open-close/open-features-tokenization-top-left.html
 html/browsers/the-window-object/open-close/open-features-tokenization-width-height.html
-html/browsers/the-window-object/open-close/open_initial_size.html
 html/browsers/the-window-object/window-open-noopener.html?indexed
 html/browsers/the-window-object/window-open-popup-behavior.html
 html/browsers/windows/browsing-context.html
