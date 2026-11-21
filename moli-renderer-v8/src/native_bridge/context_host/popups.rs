@@ -532,9 +532,11 @@ impl PageScriptHost {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         window: v8::Local<'s, v8::Object>,
-        requested: (Option<i32>, Option<i32>),
+        requested: moli_window_features::WindowOpenGeometry,
     ) {
-        let (left, top) = requested;
+        let moli_window_features::WindowOpenGeometry {
+            x: left, y: top, ..
+        } = requested;
         if left.is_none() && top.is_none() {
             return;
         }
