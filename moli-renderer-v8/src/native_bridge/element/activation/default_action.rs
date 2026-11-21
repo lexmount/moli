@@ -688,6 +688,7 @@ fn click_handle_internal(
             scope,
             runtime_ptr,
             handle,
+            handle,
             coordinates.client_x,
             coordinates.client_y,
             button,
@@ -748,6 +749,7 @@ fn click_handle_internal(
             scope,
             runtime_ptr,
             handle,
+            handle,
             coordinates.client_x,
             coordinates.client_y,
             button,
@@ -793,13 +795,14 @@ fn click_handle_internal(
         }
         let mut pending_file_chooser = None;
         let pending_download = default_action.and_then(|default_action| match default_action {
-            ClickActivationDefaultAction::Element(handle) => {
-                if is_disabled_form_control(unsafe { &*runtime_ptr }, handle) {
+            ClickActivationDefaultAction::Element(activation_target) => {
+                if is_disabled_form_control(unsafe { &*runtime_ptr }, activation_target) {
                     return None;
                 }
                 perform_click_default_action(
                     scope,
                     runtime_ptr,
+                    activation_target,
                     handle,
                     coordinates.client_x,
                     coordinates.client_y,
@@ -1095,6 +1098,7 @@ pub(crate) fn perform_click_default_action_for_dispatched_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    event_target: DomHandle,
     event: v8::Local<'_, v8::Object>,
 ) {
     let runtime = unsafe { &*runtime_ptr };
@@ -1115,6 +1119,7 @@ pub(crate) fn perform_click_default_action_for_dispatched_event(
         scope,
         runtime_ptr,
         handle,
+        event_target,
         x,
         y,
         button,
@@ -1275,6 +1280,7 @@ fn perform_click_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    event_target: DomHandle,
     x: f64,
     y: f64,
     button: i32,
@@ -1374,14 +1380,11 @@ fn perform_click_default_action(
     if perform_button_command_default_action(scope, runtime_ptr, handle) {
         return None;
     }
-    if apply_button_popover_action_if_needed(scope, runtime_ptr, handle) {
-        return None;
-    }
     if (runtime.dom_host().is_html_element_named(handle, "button")
         || is_button_input(runtime, handle)
         || is_valid_submit_button(runtime, handle)
         || is_valid_reset_button(runtime, handle))
-        && perform_popover_invoker_default_action(scope, runtime_ptr, handle)
+        && perform_popover_invoker_default_action(scope, runtime_ptr, handle, event_target)
     {
         return None;
     }
@@ -1517,37 +1520,6 @@ fn perform_button_command_default_action(
         );
     }
     true
-}
-
-fn apply_button_popover_action_if_needed(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-) -> bool {
-    let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_html_element_named(handle, "button") {
-        return false;
-    }
-    let Some(target) = popover_target_element_target(runtime_ptr, handle) else {
-        return false;
-    };
-    let action = reflected_attribute(runtime, handle, "popovertargetaction")
-        .map_or_else(|| "toggle".to_owned(), |value| value.to_ascii_lowercase());
-    super::super::popover::apply_popover_invoker_action(
-        scope,
-        runtime_ptr,
-        handle,
-        target,
-        &action,
-    );
-    true
-}
-
-fn popover_target_element_target(
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-) -> Option<DomHandle> {
-    resolved_reflected_element_attribute_handle(unsafe { &*runtime_ptr }, handle, "popovertarget")
 }
 
 fn command_for_element_target(
