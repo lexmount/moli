@@ -14,6 +14,13 @@ use crate::{
 pub(super) struct PendingEnvironmentChange {
     pub(super) previous_activity: moli_page_types::DocumentActivity,
     pub(super) previous_orientation: moli_page_types::ScreenOrientation,
+    system_focus: Option<SystemFocusTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SystemFocusTarget {
+    document: DomHandle,
+    element: Option<DomHandle>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -230,6 +237,23 @@ impl PageScriptHost {
     /// Focus, visibility and orientation are independent platform tasks.
     /// They must run even when rendering opportunities are suspended.
     pub(crate) fn queue_non_layout_environment_change(&mut self) {
+        self.queue_environment_task(None);
+    }
+
+    pub(crate) fn queue_document_activity_change(
+        &mut self,
+        next: moli_page_types::DocumentActivity,
+    ) {
+        // Reveal and autofocus run before the queued environment change. A
+        // newly focused control has already received its own DOM focus events.
+        let focus_target = (self.document_activity().focused != next.focused).then(|| {
+            let (document, element) = self.focused_document_and_element();
+            SystemFocusTarget { document, element }
+        });
+        self.queue_environment_task(focus_target);
+    }
+
+    fn queue_environment_task(&mut self, focus_target: Option<SystemFocusTarget>) {
         let scopes = std::iter::once(OwnerDispatchScope::Top).chain(
             self.child_browsing_context_handles_in_document_order()
                 .into_iter()
@@ -247,15 +271,23 @@ impl PageScriptHost {
             {
                 continue;
             }
-            if self
-                .rendering_updates
-                .find_key(
-                    RenderingUpdateTarget::Generation(target),
-                    RendererPageRenderingUpdateTaskKind::EnvironmentChange,
-                    |_| true,
-                )
-                .is_some()
-            {
+            let system_focus = focus_target.filter(|focus| {
+                self.current_rendering_update_document(target) == Some(focus.document)
+            });
+            if let Some(key) = self.rendering_updates.find_key(
+                RenderingUpdateTarget::Generation(target),
+                RendererPageRenderingUpdateTaskKind::EnvironmentChange,
+                |_| true,
+            ) {
+                // Only the selected Document owns system focus events. Update
+                // that recipient if this activity change coalesces with an
+                // environment update already queued for the same Window.
+                if focus_target.is_some()
+                    && let Some(PendingRenderingUpdatePayload::EnvironmentChange(change)) =
+                        self.rendering_updates.payload_mut(key)
+                {
+                    change.system_focus = system_focus;
+                }
                 continue;
             }
             let change = PendingEnvironmentChange {
@@ -264,6 +296,7 @@ impl PageScriptHost {
                     .viewport_surface()
                     .unwrap_or_default()
                     .screen_orientation,
+                system_focus,
             };
             self.queue_rendering_update(
                 RenderingUpdateTarget::Generation(target),
@@ -800,38 +833,33 @@ impl PageScriptHost {
                 // already scheduled its final activity at commit. A temporary
                 // visible state while sending blur must not queue a frame.
                 self.document_activity = activity;
-                let (event_target, event) = if event_type == "visibilitychange" {
-                    let Ok(document) = crate::host::event_target_value(
-                        context_scope,
-                        host_ptr,
-                        EventTargetHandle::Node(resolved.document_handle),
-                    ) else {
-                        continue;
-                    };
-                    (
-                        EventTargetHandle::Node(resolved.document_handle),
-                        crate::host::create_host_event(
+                if event_type != "visibilitychange" {
+                    if let Some(focus) = change.system_focus {
+                        dispatched |= super::super::element::dispatch_system_focus_change(
                             context_scope,
-                            event_type,
-                            document,
-                            document,
-                            true,
-                            false,
-                        )
-                        .ok(),
-                    )
-                } else {
-                    (
-                        window_target,
-                        super::super::element::construct_focus_event(
-                            context_scope,
-                            event_type,
-                            None,
-                            false,
-                        ),
-                    )
+                            host_ptr,
+                            focus.document,
+                            focus.element,
+                            window_target,
+                            activity.focused,
+                        );
+                    }
+                    continue;
+                }
+                let event_target = EventTargetHandle::Node(resolved.document_handle);
+                let Ok(document) =
+                    crate::host::event_target_value(context_scope, host_ptr, event_target)
+                else {
+                    continue;
                 };
-                if let Some(event) = event {
+                if let Ok(event) = crate::host::create_host_event(
+                    context_scope,
+                    event_type,
+                    document,
+                    document,
+                    true,
+                    false,
+                ) {
                     dispatched |= self
                         .dispatch_public_event_best_effort(
                             context_scope,
