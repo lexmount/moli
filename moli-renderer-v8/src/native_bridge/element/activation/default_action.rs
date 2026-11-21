@@ -1331,7 +1331,7 @@ fn perform_click_default_action(
         return None;
     }
     dispatch_button_command_event_if_needed(scope, runtime_ptr, handle);
-    if dispatch_button_popover_toggle_events_if_needed(scope, runtime_ptr, handle) {
+    if apply_button_popover_action_if_needed(scope, runtime_ptr, handle) {
         return None;
     }
     if perform_popover_invoker_default_action(scope, runtime_ptr, handle) {
@@ -1428,7 +1428,7 @@ fn dispatch_button_command_event_if_needed(
     }
 }
 
-fn dispatch_button_popover_toggle_events_if_needed(
+fn apply_button_popover_action_if_needed(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
@@ -1440,7 +1440,15 @@ fn dispatch_button_popover_toggle_events_if_needed(
     let Some(target) = popover_target_element_target(runtime_ptr, handle) else {
         return false;
     };
-    dispatch_popover_toggle_events(scope, runtime_ptr, target, handle);
+    let action = element_attribute(runtime, handle, "popovertargetaction")
+        .map_or_else(|| "toggle".to_owned(), |value| value.to_ascii_lowercase());
+    super::super::popover::apply_popover_invoker_action(
+        scope,
+        runtime_ptr,
+        handle,
+        target,
+        &action,
+    );
     true
 }
 

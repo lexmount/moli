@@ -1370,3 +1370,28 @@ fn notification_permission_tracks_permission_overrides_and_request_permission() 
     );
     assert_eq!(request_permission_result(&mut insecure_vm), "denied");
 }
+
+#[test]
+fn popover_target_action_uses_the_declared_show_and_hide_states() {
+    let mut vm = new_parsed_test_vm(
+        "https://popover-target-action.test/",
+        "<!doctype html><button id='invoker'>open</button><div id='popup' popover></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const button = document.querySelector('#invoker');
+  const popup = document.querySelector('#popup');
+  button.popoverTargetElement = popup;
+  return JSON.stringify(['show', 'show', 'hide', 'hide', 'toggle', 'toggle'].map(action => {
+    button.setAttribute('popovertargetaction', action);
+    button.click();
+    return popup.matches(':popover-open');
+  }));
+})()
+"#,
+        )
+        .expect("popover actions should evaluate");
+    assert_eq!(result, "[true,true,false,false,true,false]");
+}
