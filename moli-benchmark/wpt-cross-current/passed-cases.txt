@@ -6648,6 +6648,7 @@ html/browsers/the-window-object/open-close/open-features-negative-top-left.html
 html/browsers/the-window-object/open-close/open-features-negative-width-height.html
 html/browsers/the-window-object/open-close/open-features-tokenization-noopener.html
 html/browsers/the-window-object/open-close/open-features-tokenization-noreferrer.html
+html/browsers/the-window-object/open-close/open_initial_size.html
 html/browsers/the-window-object/proxy-getOwnPropertyDescriptor.html
 html/browsers/the-window-object/window-aliases.html
 html/browsers/the-window-object/window-indexed-access-vs-named-access.html
