@@ -75,11 +75,7 @@ html/browsers/the-window-object/open-close/close_unload.html
 html/browsers/the-window-object/open-close/script-closable.html
 html/cross-origin-opener-policy/coop-same-origin-allow-popups-document-write.html
 html/dom/elements/global-attributes/cdata-dir_auto.html
-html/editing/the-hidden-attribute/beforematch-attribute-removal-001.html
-html/editing/the-hidden-attribute/beforematch-attribute-removal-002.html
-html/editing/the-hidden-attribute/beforematch-element-removal-001.html
 html/editing/the-hidden-attribute/beforematch-element-removal-002.html
-html/editing/the-hidden-attribute/hidden-until-found-and-details.html
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-valid.html
 html/semantics/embedded-content/the-embed-element/embed-change-src.html
 html/semantics/embedded-content/the-iframe-element/change_parentage.html
