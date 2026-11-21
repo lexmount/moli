@@ -91,6 +91,7 @@ impl StylesheetBlockingState {
                 document_url,
                 input.node_id(),
                 input.signature().clone(),
+                input.render_blocking(),
             );
         }
     }
@@ -109,6 +110,7 @@ impl StylesheetBlockingState {
                 document_url,
                 blocker.node_id(),
                 blocker.signature().clone(),
+                blocker.render_blocking(),
             );
         }
     }
@@ -119,10 +121,11 @@ impl StylesheetBlockingState {
         document_url: &Url,
         node_id: NodeId,
         signature: DocumentBlockingStylesheetSignature,
+        render_blocking: bool,
     ) where
         F: StylesheetFetcher,
     {
-        self.admit_stylesheet_operation(fetcher, document_url, node_id, signature, true);
+        self.admit_stylesheet_operation(fetcher, document_url, node_id, signature, true, render_blocking);
     }
 
     pub fn adopt_or_begin_style_imports<F: StylesheetFetcher>(
@@ -131,6 +134,7 @@ impl StylesheetBlockingState {
         document_url: &Url,
         node_id: NodeId,
         mut urls: Vec<Url>,
+        render_blocking: bool,
     ) -> StylesheetBlockingOperation {
         // The live graph reports each CSSOM rule. Keep the first URL for each
         // request identity, in the same order as parser discovery.
@@ -141,6 +145,7 @@ impl StylesheetBlockingState {
             node_id,
             DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls },
             false,
+            render_blocking,
         )
     }
 
@@ -151,6 +156,7 @@ impl StylesheetBlockingState {
         node_id: NodeId,
         signature: DocumentBlockingStylesheetSignature,
         blocks_scripts: bool,
+        render_blocking: bool,
     ) -> StylesheetBlockingOperation {
         if let Some(entry) = self.blocking_entries.get_mut(&node_id)
             && entry.operation.signature() == &signature
@@ -171,7 +177,7 @@ impl StylesheetBlockingState {
                 ))
             }
             DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls } => {
-                let (fetch, requests) = self.begin_style_import_fetch(fetcher, &operation, urls);
+                let (fetch, requests) = self.begin_style_import_fetch(fetcher, &operation, urls, render_blocking);
                 StylesheetBlockingResource::pending_style_imports(
                     fetch,
                     StylesheetImportFetchRequests {
@@ -187,6 +193,7 @@ impl StylesheetBlockingState {
                 operation: operation.clone(),
                 resource,
                 blocks_scripts,
+                render_blocking,
             },
         );
         operation
@@ -197,6 +204,7 @@ impl StylesheetBlockingState {
         fetcher: &F,
         operation: &StylesheetBlockingOperation,
         urls: &[Url],
+        render_blocking: bool,
     ) -> (Arc<StylesheetImportFetch>, StylesheetImportRequests) {
         let key = Arc::new(StylesheetImportKey::new(
             fetcher.resource_cache_scope(),
@@ -222,6 +230,7 @@ impl StylesheetBlockingState {
                 urls: urls.to_vec(),
                 requests: Some(requests.clone()),
             }],
+            render_blocking,
         );
         (fetch, requests)
     }
@@ -292,7 +301,7 @@ impl StylesheetBlockingState {
         }
         // The previous revision can still finish its transfers and report
         // Network activity. Only the current revision can settle this owner.
-        let fetch = self.start_style_import_fetch(fetcher, operation, previous.key.clone(), groups);
+        let fetch = self.start_style_import_fetch(fetcher, operation, previous.key.clone(), groups, entry.render_blocking);
         self.blocking_entries
             .get_mut(&node)
             .expect("current import owner")
@@ -306,9 +315,10 @@ impl StylesheetBlockingState {
         operation: &StylesheetBlockingOperation,
         key: Arc<StylesheetImportKey>,
         groups: Vec<StylesheetImportRequestGroup>,
+        render_blocking: bool,
     ) -> Arc<StylesheetImportFetch> {
         let fetch = Arc::new(StylesheetImportFetch { key });
-        let graph = fetcher.fetch_stylesheet_import_graph(operation.document_url().clone(), groups);
+        let graph = fetcher.fetch_stylesheet_import_graph(operation.document_url().clone(), groups, render_blocking);
         let operation = operation.clone();
         let completed_fetch = fetch.clone();
         let publish = self.stylesheet_completion_route(fetcher);
@@ -546,6 +556,9 @@ impl StylesheetBlockingState {
                     || fetcher.reuse_completed_stylesheets())
             {
                 if !preload {
+                    if options.render_blocking() && (terminal.is_none() || cached.unused_preload) {
+                        cached.fetch.note_render_blocking_consumer();
+                    }
                     cached.unused_preload = false;
                 }
                 return cached.fetch.clone();
@@ -557,13 +570,19 @@ impl StylesheetBlockingState {
         // this newly pending transfer.
         let start_unix_millis = moli_time::unix_epoch_millis();
         let request_url = resource_key.request_url().clone();
+        let poll_on_admission = !preload
+            && request_url.scheme() == "data"
+            && fetcher.should_poll_data_url_on_admission();
+        let prepared =
+            fetcher.prepare_stylesheet_resource(document_url.clone(), request_url, options.clone());
         let fetch = StylesheetFetch::new(
             resource_cache_scope,
             document_url.clone(),
-            request_url.clone(),
-            options.clone(),
+            resource_key.request_url().clone(),
+            options,
             start_unix_millis,
             fetcher.resource_timing_initiator_type(),
+            prepared.render_blocking_timing,
         );
         let completion_fetch = fetch.clone();
         self.url_fetches.insert(
@@ -578,10 +597,6 @@ impl StylesheetBlockingState {
                 unused_preload: preload,
             },
         );
-        let poll_on_admission = !preload
-            && request_url.scheme() == "data"
-            && fetcher.should_poll_data_url_on_admission();
-        let prepared = fetcher.prepare_stylesheet_resource(document_url, request_url, options);
         let mut response = match prepared.response {
             crate::fetcher::PreparedStylesheetResponse::Reused(terminal) => {
                 fetch.mark_transport_finished();
@@ -858,6 +873,7 @@ impl StylesheetBlockingState {
                         blocking_operation: None,
                         document_url: fetch.document_url().clone(),
                         request_url: fetch.request_url().clone(),
+                        render_blocking: fetch.render_blocking(),
                         owner_node_ids: Vec::new(),
                         start_unix_millis: fetch.start_unix_millis(),
                         terminal,
@@ -901,6 +917,7 @@ impl StylesheetBlockingState {
                     if !network_result.claim_physical_observation() {
                         continue;
                     }
+                    let render_blocking = network_result.render_blocking();
                     let (request_url, start_unix_millis, terminal) = network_result.into_parts();
                     self.ready_network_results
                         .push_back(StylesheetFetchNetworkResult {
@@ -908,6 +925,7 @@ impl StylesheetBlockingState {
                             blocking_operation: Some(operation.clone()),
                             document_url: operation.document_url().clone(),
                             request_url,
+                            render_blocking,
                             owner_node_ids: owner_node_ids.clone(),
                             start_unix_millis,
                             terminal: Arc::new(terminal),
@@ -1290,6 +1308,7 @@ mod tests {
             StylesheetFetchOptions::default(),
             1.0,
             "link",
+            None,
         );
         let first_clone = first.clone();
         let distinct = StylesheetFetch::new(
@@ -1299,6 +1318,7 @@ mod tests {
             StylesheetFetchOptions::default(),
             1.0,
             "link",
+            None,
         );
         let mut identities = HashSet::new();
 
@@ -1543,6 +1563,7 @@ mod tests {
             let candidate = DocumentOwnedBlockingStylesheetCandidate::ParserCreatedStyleImport {
                 node_id,
                 urls: vec![url],
+                render_blocking: false,
             };
             DocumentOwnedStylesheetDiscoveryInput::from(
                 &DocumentOwnedBlockingStylesheet::from_candidate(&candidate),
@@ -1700,7 +1721,7 @@ mod tests {
 
         state.invalidate_node(first);
         let second =
-            state.adopt_or_begin_style_imports(&fetcher, &document, second, vec![url.clone()]);
+            state.adopt_or_begin_style_imports(&fetcher, &document, second, vec![url.clone()], false);
         assert!(
             !state.has_any_pending_entries(),
             "a load-only owner does not gate scripts"
