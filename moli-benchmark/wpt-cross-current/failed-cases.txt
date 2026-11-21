@@ -2160,7 +2160,6 @@ html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-bfcache-res
 html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-new-document-navigation-iframe.html
 html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-new-document-navigation.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-fragment-scrolling-cross-origin.html
-html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-fragment-scrolling-samedoc.html
 html/browsers/browsing-the-web/history-traversal/srcdoc/consecutive-srcdoc.html
 html/browsers/browsing-the-web/history-traversal/srcdoc/srcdoc-history-entries.html
 html/browsers/browsing-the-web/navigating-across-documents/012.html
