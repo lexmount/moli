@@ -110,6 +110,7 @@ pub(crate) struct StylesheetBlockingEntry {
     pub(crate) operation: StylesheetBlockingOperation,
     pub(crate) resource: StylesheetBlockingResource,
     pub(crate) blocks_scripts: bool,
+    pub(crate) render_blocking: bool,
 }
 
 pub(crate) enum StylesheetBlockingResource {
@@ -392,6 +393,7 @@ pub struct StylesheetImportNetworkResult {
     parsed_stylesheet: Option<StylesheetImportParsedResponse>,
     observed: Arc<AtomicBool>,
     import_options: Option<crate::StylesheetFetchOptions>,
+    render_blocking: bool,
 }
 
 impl StylesheetImportNetworkResult {
@@ -407,7 +409,17 @@ impl StylesheetImportNetworkResult {
             parsed_stylesheet: None,
             observed: Arc::default(),
             import_options: None,
+            render_blocking: false,
         }
+    }
+
+    pub fn with_render_blocking(mut self, render_blocking: bool) -> Self {
+        self.render_blocking = render_blocking;
+        self
+    }
+
+    pub fn render_blocking(&self) -> bool {
+        self.render_blocking
     }
 
     pub fn set_parsed_stylesheet(&mut self, stylesheet: moli_css_parse::CssNativeStylesheet) {

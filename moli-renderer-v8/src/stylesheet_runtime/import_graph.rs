@@ -137,8 +137,12 @@ pub(crate) fn fetch_complete_stylesheet_import_graph(
     stylesheet_fetcher: crate::stylesheet_blocking::RendererStylesheetFetcher,
     document_url: Url,
     groups: Vec<StylesheetImportRequestGroup>,
+    render_blocking: bool,
 ) -> impl Future<Output = crate::stylesheet_blocking::StylesheetImportGraphFetchResult> + Send {
-    fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, groups, None, None)
+    let options = stylesheet_fetcher.prepare_stylesheet_fetch_options(
+        StylesheetFetchOptions::default().with_render_blocking(render_blocking),
+    );
+    fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, groups, None, Some(options))
 }
 
 pub(super) fn stylesheet_import_readiness(
@@ -171,13 +175,18 @@ pub(super) fn fetch_stylesheet_import_graph(
                 .ready_response()
                 .map(|response| (fetch.key().request_url(), &response.final_url))
         });
+    let render_blocking = root.map_or_else(
+        || options.as_ref().is_some_and(StylesheetFetchOptions::render_blocking),
+        crate::stylesheet_blocking::StylesheetFetch::render_blocking,
+    );
     let initial_options = options
         .or_else(|| {
             root_terminal
                 .as_deref()
                 .and_then(|terminal| stylesheet_import_options(terminal, &document_options))
         })
-        .unwrap_or_else(|| document_options.clone());
+        .unwrap_or_else(|| document_options.clone())
+        .with_render_blocking(render_blocking);
     let mut successful = true;
     let mut data_expansions = 0;
     let mut groups: Vec<_> = groups
@@ -206,7 +215,9 @@ pub(super) fn fetch_stylesheet_import_graph(
         while !pending_results.is_empty() {
             for (index, result) in pending_results {
                 successful &= result.terminal().is_ready();
-                let import_options = stylesheet_import_options(result.terminal(), &document_options);
+                let render_blocking = result.render_blocking();
+                let import_options = stylesheet_import_options(result.terminal(), &document_options)
+                    .map(|options| options.with_render_blocking(render_blocking));
                 let mut result = result.with_import_options(import_options.clone());
                 let (_, graph) = &mut groups[index];
                 let imports = graph.response_imports(&mut result, stylesheet_fetcher.quirks_mode());
@@ -243,6 +254,7 @@ fn prepare_import_requests(
                 *data_expansions += 1;
                 *data_expansions
             });
+            let render_blocking = options.render_blocking();
             let start_request = |url: Url| -> BoxFuture<'static, _> {
                 let started = moli_time::unix_epoch_millis();
                 let terminal: BoxFuture<'static, _> = if let Some(expansion) = expansion {
@@ -266,7 +278,7 @@ fn prepare_import_requests(
                         url,
                         started,
                         terminal.await,
-                    )
+                    ).with_render_blocking(render_blocking)
                 })
             };
             // The data expansion budget applies independently to each graph.
