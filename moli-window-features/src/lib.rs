@@ -33,13 +33,19 @@ impl WindowFeatures {
     }
 }
 
+/// Position and viewport size requested for a newly opened window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowOpenGeometry {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
 /// Parsed `window.open()` features consumed by the browser runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowOpenFeatures {
-    x: Option<i32>,
-    y: Option<i32>,
-    width: Option<i32>,
-    height: Option<i32>,
+    geometry: WindowOpenGeometry,
     menu_bar: bool,
     status_bar: bool,
     tool_bar: bool,
@@ -55,10 +61,7 @@ pub struct WindowOpenFeatures {
 impl Default for WindowOpenFeatures {
     fn default() -> Self {
         Self {
-            x: None,
-            y: None,
-            width: None,
-            height: None,
+            geometry: WindowOpenGeometry::default(),
             menu_bar: true,
             status_bar: true,
             tool_bar: true,
@@ -98,10 +101,10 @@ impl WindowOpenFeatures {
             }
 
             match name {
-                "left" => features.x = Some(numeric()),
-                "top" => features.y = Some(numeric()),
-                "width" => features.width = Some(numeric()),
-                "height" => features.height = Some(numeric()),
+                "left" => features.geometry.x = Some(numeric()),
+                "top" => features.geometry.y = Some(numeric()),
+                "width" => features.geometry.width = Some(numeric()),
+                "height" => features.geometry.height = Some(numeric()),
                 "popup" => explicit_popup = Some(enabled()),
                 "menubar" => features.menu_bar = enabled(),
                 "toolbar" | "location" => features.tool_bar |= enabled(),
@@ -129,6 +132,16 @@ impl WindowOpenFeatures {
         features
     }
 
+    /// Returns the requested position and viewport size.
+    pub fn geometry(&self) -> WindowOpenGeometry {
+        self.geometry
+    }
+
+    /// Returns whether these features request a popup browsing context.
+    pub fn is_popup(&self) -> bool {
+        self.is_popup
+    }
+
     /// Returns whether the parsed features suppress the opener relationship.
     pub fn suppresses_opener(&self) -> bool {
         self.noopener
@@ -139,29 +152,19 @@ impl WindowOpenFeatures {
         self.noreferrer
     }
 
-    /// Returns whether the features request an independent popup window.
-    pub fn is_popup(&self) -> bool {
-        self.is_popup
-    }
-
-    /// Returns the requested horizontal and vertical position of a new window.
-    pub fn requested_position(&self) -> (Option<i32>, Option<i32>) {
-        (self.x, self.y)
-    }
-
     /// Returns the normalized enabled features used by the popup runtime.
     pub fn enabled_feature_strings(&self) -> Vec<String> {
         let mut enabled = Vec::new();
-        if let Some(x) = self.x {
+        if let Some(x) = self.geometry.x {
             enabled.push(format!("left={x}"));
         }
-        if let Some(y) = self.y {
+        if let Some(y) = self.geometry.y {
             enabled.push(format!("top={y}"));
         }
-        if let Some(width) = self.width {
+        if let Some(width) = self.geometry.width {
             enabled.push(format!("width={width}"));
         }
-        if let Some(height) = self.height {
+        if let Some(height) = self.geometry.height {
             enabled.push(format!("height={height}"));
         }
         if !self.is_popup {
@@ -259,7 +262,10 @@ fn normalize_feature_name(name: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{WindowOpenFeatures, parse_boolean_feature_value, tokenize_window_features};
+    use super::{
+        WindowOpenFeatures, WindowOpenGeometry, parse_boolean_feature_value,
+        tokenize_window_features,
+    };
 
     #[test]
     fn tokenizes_names_values_and_ascii_case() {
@@ -296,7 +302,15 @@ mod tests {
             "screenx=yes,screeny=-5,innerwidth=true,innerheight=240,popup=yes",
         );
 
-        assert_eq!(features.requested_position(), (Some(0), Some(-5)));
+        assert_eq!(
+            features.geometry(),
+            WindowOpenGeometry {
+                x: Some(0),
+                y: Some(-5),
+                width: Some(0),
+                height: Some(240),
+            }
+        );
         assert_eq!(
             &features.enabled_feature_strings()[..4],
             ["left=0", "top=-5", "width=0", "height=240"],
