@@ -506,6 +506,92 @@ fn selection_modify_skips_contenteditable_false_islands() {
     );
 }
 #[test]
+fn exec_command_delete_uses_the_native_caret_and_reports_actual_edits() {
+    let mut vm = new_storage_test_vm("https://exec-command-delete-native-selection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  editor.textContent = "A👩‍👧 BC";
+  (document.body || document.documentElement || document).append(editor);
+  editor.focus();
+  const text = editor.firstChild;
+  const selection = getSelection();
+  const events = [];
+  editor.addEventListener("beforeinput", event => events.push(event.type));
+  editor.addEventListener("input", event => events.push([event.inputType, event.data]));
+
+  document.getSelection = () => { throw new Error("overridden document selection"); };
+  selection.deleteFromDocument = () => { throw new Error("overridden selection deletion"); };
+  selection.collapse(text, "A👩‍👧".length);
+  const returned = [document.execCommand("delete")];
+  const carets = [selection.anchorOffset];
+  returned.push(document.execCommand("forwardDelete"));
+  carets.push(selection.anchorOffset);
+  selection.setBaseAndExtent(text, 2, text, 1);
+  returned.push(document.execCommand("delete"));
+  carets.push(selection.anchorOffset);
+  selection.collapse(text, 0);
+  returned.push(document.execCommand("delete"));
+  return JSON.stringify([editor.textContent, returned, carets, events]);
+})()
+"#,
+        )
+        .expect("native deletion should use the recorded selection");
+    assert_eq!(
+        result,
+        r#"["AC",[true,true,true,true],[1,1,1],[["deleteContentBackward",null],["deleteContentForward",null],["deleteContentBackward",null]]]"#
+    );
+}
+
+#[test]
+fn exec_command_delete_includes_hidden_nodes_between_caret_and_content() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-delete-hidden-nodes.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  document.body.append(editor);
+  editor.focus();
+  const selection = getSelection();
+  const hidden = '<span hidden>first</span><span style="display:none">second</span>';
+  const results = [];
+  for (const forward of [false, true]) {
+    const command = forward ? "forwardDelete" : "delete";
+    for (const inText of [false, true]) {
+      editor.innerHTML = `abc${hidden}def`;
+      if (inText) {
+        selection.collapse(forward ? editor.firstChild : editor.lastChild, forward ? 3 : 0);
+      } else {
+        selection.collapse(editor, forward ? 1 : 3);
+      }
+      document.execCommand(command);
+      results.push(editor.innerHTML, selection.isCollapsed);
+      document.execCommand("insertText", false, "x");
+      results.push(editor.innerHTML);
+    }
+    editor.innerHTML = forward ? `abc${hidden}` : `${hidden}def`;
+    const original = editor.innerHTML;
+    selection.collapse(forward ? editor.firstChild : editor.lastChild, forward ? 3 : 0);
+    document.execCommand(command);
+    results.push(editor.innerHTML === original);
+  }
+  return JSON.stringify(results);
+})()
+"#,
+        )
+        .expect("deleting past hidden nodes should keep the caret at the visible edit");
+    assert_eq!(
+        result,
+        r#"["abdef",true,"abxdef","abdef",true,"abxdef",true,"abcef",true,"abcxef","abcef",true,"abcxef",true]"#
+    );
+}
+
+#[test]
 fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     let mut vm = new_storage_test_vm("https://exec-command-delete-inert-selection.test/");
 
