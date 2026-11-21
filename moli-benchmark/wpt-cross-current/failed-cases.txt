@@ -1638,7 +1638,6 @@ html/dom/partial-updates/tentative/template-for-title.html
 html/editing/dnd/target-origin/202.html
 html/editing/dnd/the-dropzone-attribute/dropzone_attribute.html
 html/editing/the-hidden-attribute/beforematch-element-fragment-navigation.html
-html/editing/the-hidden-attribute/beforematch-infinite-loop.html
 html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-serviceworker-failure.https.html
 html/infrastructure/safe-passing-of-structured-data/transfer-mediasourcehandle.html
 html/interaction/focus/focus-selection.html
