@@ -452,6 +452,7 @@ impl DocumentRuntime {
                 let physical_result = result.terminal.physical().as_result();
                 ConnectedLoadNetworkResult {
                     resource_timing: None,
+                    render_blocking: result.render_blocking,
                     resource_timing_initiator_type: result
                         .fetch
                         .as_ref()

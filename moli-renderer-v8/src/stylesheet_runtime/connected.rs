@@ -1705,6 +1705,9 @@ impl DocumentRuntime {
                             .is_none_or(|filter| filter.is_readable()),
                     );
                 }
+                if let Some(producer) = &preload {
+                    entry.track_render_blocking(producer.render_blocking_timing());
+                }
                 let resource_timing =
                     timing.completed_at(entry, native.response_end_at().unwrap_or(completed));
                 let preload = preload.map(|producer| {
@@ -1722,6 +1725,7 @@ impl DocumentRuntime {
                     network_results: vec![ConnectedLoadNetworkResult {
                         resource_timing: Some(Box::new(resource_timing)),
                         resource_timing_initiator_type: "link",
+                        render_blocking: false,
                         import_options: None,
                         consumed_preload_error: false,
                         stylesheet_fetch: None,
@@ -1848,7 +1852,13 @@ impl DocumentRuntime {
                 let context = fetcher.resource_loader().fetch_context();
                 self.stylesheet_lifecycle
                     .fetches
-                    .adopt_or_begin_style_imports(&fetcher, context.document_url(), node_id, urls)
+                    .adopt_or_begin_style_imports(
+                        &fetcher,
+                        context.document_url(),
+                        node_id,
+                        urls,
+                        moli_stylesheet_blocking::style_element_render_blocking(&self.dom_host, handle),
+                    )
             });
         let blocking_operation = Some(operation);
         let parameters = ConnectedLoadParameters::StyleImports { source, roots };
