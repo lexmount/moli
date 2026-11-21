@@ -1451,11 +1451,11 @@ fn blurring_a_focused_frame_returns_focus_to_its_parent_viewport() {
   frame.contentWindow.onblur = () => events.push(`child-blur:${frame.contentDocument.hasFocus()}:${parent.activeElement.tagName}`);
 
   frame.blur();
-  const restoredViewport = parent.activeElement === parent.body;
+  const parentViewportSelected = parent.activeElement === parent.body;
   frame.blur();
   input.focus();
   input.blur();
-  return `${events.join(',')}|${restoredViewport}|${document.activeElement === outer}|${parent.hasFocus()}`;
+  return `${events.join(',')}|${parentViewportSelected}|${document.activeElement === outer}|${parent.hasFocus()}`;
 })()
 "#,
         )
@@ -1766,8 +1766,8 @@ fn tabindex_integer_parsing_controls_focus_across_html_svg_and_mathml() {
 
 #[test]
 fn child_focus_transitions_preserve_the_viewport_and_scope_related_targets() {
-    // Cross-document transitions retain the old document's focused area;
-    // activeElement follows that area independently of the global input target.
+    // The old element blurs while its Document still has the focused viewport.
+    // Moving between Documents does not expose relatedTarget across them.
     for (scenario, expected) in [
         (
             "same-child",
@@ -1775,15 +1775,15 @@ fn child_focus_transitions_preserve_the_viewport_and_scope_related_targets() {
         ),
         (
             "enter-child",
-            "blur:main:main:body:body:null|focusout:main:main:body:body:null|focus:b:one:b:body:null|focusin:b:one:b:body:null",
+            "blur:main:body:body:body:null|focusout:main:body:body:body:null|focus:b:one:b:body:null|focusin:b:one:b:body:null",
         ),
         (
             "leave-child",
-            "blur:a:one:a:body:null|focusout:a:one:a:body:null|focus:main:main:a:body:null|focusin:main:main:a:body:null",
+            "blur:a:one:body:body:null|focusout:a:one:body:body:null|focus:main:main:body:body:null|focusin:main:main:body:body:null",
         ),
         (
             "sibling-child",
-            "blur:a:one:a:body:null|focusout:a:one:a:body:null|focus:c:two:a:c:null|focusin:c:two:a:c:null",
+            "blur:a:one:body:body:null|focusout:a:one:body:body:null|focus:c:two:body:c:null|focusin:c:two:body:c:null",
         ),
     ] {
         let mut vm = new_storage_test_vm("https://child-focus-phases.test/");
