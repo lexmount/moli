@@ -528,7 +528,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     }
     // Public redispatch never inherits the original native event's trust.
     state.set_trusted(scope, false);
-    let click_activation_target = if event_type.is_type("click")
+    let click_activation = if event_type.is_type("click")
         && event_is_mouse_event(scope, event)
         && let EventTargetHandle::Node(handle) = target
     {
@@ -538,11 +538,13 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
             state.boolean(scope, "bubbles"),
             state.boolean(scope, "composed"),
         )
+        .map(|activation| (activation, handle))
     } else {
         None
     };
-    let legacy_click_activation = click_activation_target
-        .and_then(|handle| prepare_legacy_activation_for_dispatched_click(scope, host_ptr, handle));
+    let legacy_click_activation = click_activation.and_then(|(activation, _)| {
+        prepare_legacy_activation_for_dispatched_click(scope, host_ptr, activation)
+    });
     let mut dispatch = |scope: &mut v8::PinScope<'s, '_>| {
         host.dispatch_public_event_with_state(scope, host_ptr, target, state, Some(&event_type))
     };
@@ -566,8 +568,14 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
                     return_value,
                 );
             }
-            if return_value && let Some(handle) = click_activation_target {
-                perform_click_default_action_for_dispatched_event(scope, host_ptr, handle, event);
+            if return_value && let Some((handle, event_target)) = click_activation {
+                perform_click_default_action_for_dispatched_event(
+                    scope,
+                    host_ptr,
+                    handle,
+                    event_target,
+                    event,
+                );
             }
             rv.set_bool(return_value);
         }
