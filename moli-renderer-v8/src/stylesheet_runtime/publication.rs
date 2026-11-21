@@ -57,16 +57,23 @@ impl ConnectedLoadNetworkResult {
         if self.consumed_preload_error {
             return None;
         }
-        if let Some(entry) = self.resource_timing.take() {
-            return Some(*entry);
+        let has_connected_link_timing = self.resource_timing.is_some();
+        let mut entry = self.resource_timing.take().map(|entry| *entry).unwrap_or_else(|| {
+            ResourcePerformanceEntry::from_network_result(
+                self.request_url.as_str(),
+                self.resource_timing_initiator_type,
+                self.start_unix_millis,
+                &self.result,
+            )
+        });
+        if let Some(fetch) = &self.stylesheet_fetch {
+            entry.track_render_blocking(fetch.render_blocking_timing());
+        } else if self.render_blocking {
+            entry.mark_render_blocking();
         }
-        let mut entry = ResourcePerformanceEntry::from_network_result(
-            self.request_url.as_str(),
-            self.resource_timing_initiator_type,
-            self.start_unix_millis,
-            &self.result,
-        );
-        if let (Some(fetch), Ok(response)) = (&self.stylesheet_fetch, &self.result) {
+        if !has_connected_link_timing
+            && let (Some(fetch), Ok(response)) = (&self.stylesheet_fetch, &self.result)
+        {
             if let Some(end) = fetch.end_unix_millis() {
                 entry.set_response_end_unix_millis(end);
             }
