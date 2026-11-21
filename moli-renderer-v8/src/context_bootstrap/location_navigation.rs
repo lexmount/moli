@@ -26,7 +26,7 @@ use super::navigation_events::{
     dispatch_navigation_navigate_event_with_outcome, dispatch_popstate_event,
     finish_navigation_precommit, queue_hash_change_for_runtime_owner,
 };
-use super::navigation_lifecycle::{finish_navigation_error_events, scroll_navigated_document};
+use super::navigation_lifecycle::finish_navigation_error_events;
 use super::navigation_mutation::{
     apply_navigation_navigate_same_document, update_navigation_current_entry_for_same_document,
 };
@@ -951,15 +951,29 @@ fn navigate_location_object_with_options<'s>(
             return;
         }
 
+        if location_href_slot(scope, location).as_deref() != Some(resolved.as_str()) {
+            return;
+        }
         // Commit the URL and fire popstate before the synchronous fragment scroll.
         // A second scroll at navigatesuccess would overwrite subsequent script scrolls.
         // Opaque origins take this same path without Navigation API events.
-        if let Err(error) = scroll_navigated_document(scope, owner, &resolved) {
+        if let Some((host, document)) =
+            super::window_accessors::window_current_document(scope, owner)
+            && let Err(error) = crate::native_bridge::element::scroll_to_url_fragment_or_top(
+                scope, host, document, &resolved,
+            )
+        {
             crate::native_bridge::element::throw_scroll_layout_error(
                 scope,
                 "fragment navigation",
                 error,
             );
+            return;
+        }
+        if location_href_slot(scope, location).as_deref() != Some(resolved.as_str())
+            || !location_has_relevant_document(scope, location)
+            || !navigation_document_is_live(scope, owner)
+        {
             return;
         }
         if let Some(navigation) = navigation {

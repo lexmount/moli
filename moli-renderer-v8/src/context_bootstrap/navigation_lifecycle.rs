@@ -269,7 +269,11 @@ pub(super) fn scroll_navigated_document<'s>(
     let Some((host_ptr, document)) = window_accessors::window_current_document(scope, owner) else {
         return Ok(());
     };
-    scroll_to_url_fragment_or_top(scope, host_ptr, document, url)
+    // The Navigation API falls back to the start for a missing anchor.
+    if !scroll_to_url_fragment_or_top(scope, host_ptr, document, url)? {
+        crate::native_bridge::element::scroll_document_to_start(scope, host_ptr, document)?;
+    }
+    Ok(())
 }
 
 pub(super) fn reset_navigation_focus_if_unchanged<'s>(
