@@ -114,7 +114,8 @@ pub use response::{
     DispatchedRequest, InternalRedirectKind, NegotiatedHttpVersion, NetworkConnectionInfo,
     NetworkRequestExtraInfo, NetworkResponseExtraInfo, NetworkResponseMetadata,
     NetworkResponseTiming, PreloadResponseFilter, RawResponse, RedirectInfo, RedirectSource,
-    Response, ResponseBody, ResponseCacheState, ResponseHead, ResponsePreloadState,
+    ResourceRenderBlockingTiming, Response, ResponseBody, ResponseCacheState, ResponseHead,
+    ResponsePreloadState,
 };
 pub use response_effects::InterceptedResponseKind;
 pub use runtime::PendingStreamingRawResponse;
