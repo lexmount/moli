@@ -791,7 +791,7 @@ pub(crate) fn focus_window_document(
     );
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.is_focused_window(window) && runtime.active_element_handle().is_none() {
-        runtime.set_focused_viewport_document(Some(document));
+        runtime.select_focused_document_viewport(document);
     }
     runtime.note_window_focus_changes();
 }
@@ -1998,7 +1998,13 @@ pub(in crate::native_bridge) fn node_focus_callback<'s>(
     let Some(prevent_scroll) = focus_options_prevent_scroll(scope, &args) else {
         return;
     };
-    if let Err(error) = focus_element_with_options(scope, runtime_ptr, handle, prevent_scroll) {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+        return;
+    };
+    if runtime.allows_script_focus(scope, document)
+        && let Err(error) = focus_element_with_options(scope, runtime_ptr, handle, prevent_scroll)
+    {
         throw_focus_layout_error(scope, error);
     }
     rv.set_undefined();
