@@ -245,7 +245,7 @@ fn history_scroll_restoration_setter_function<'s>(
         return;
     };
     set_history_scroll_restoration(scope, args.this(), next_value.label());
-    super::super::navigation_serialize::sync_child_navigation_entry_seed_from_owner(scope, owner);
+    super::super::navigation_serialize::sync_navigation_entry_seed_from_owner(scope, owner);
 }
 
 #[cfg(test)]
