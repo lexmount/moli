@@ -296,7 +296,8 @@ pub(crate) use navigation_traversal_execution::{
 };
 pub(crate) use selection::{
     focus_element_selection, replace_editable_selection_fragment,
-    replace_editable_selection_line_break, replace_editable_selection_text,
+    replace_editable_selection_line_break, replace_editable_selection_paragraph,
+    replace_editable_selection_text,
 };
 pub(crate) use selection_callbacks::{delete_editing_host_selection, select_all_children};
 #[cfg(feature = "devtools")]
