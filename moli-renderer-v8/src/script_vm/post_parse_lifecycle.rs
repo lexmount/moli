@@ -274,11 +274,7 @@ impl ScriptVm {
                 match self.start_runtime_module_script_graph_for_owner(&script, id) {
                     RuntimeModuleScriptGraphStart::Started(actions) => {
                         if let Some(network_result) = source_network_result.as_deref() {
-                            self.record_script_resource_timing(
-                                script.initiator_url.clone(),
-                                script.url.clone(),
-                                network_result,
-                            );
+                            self.record_prepared_script_resource_timing(&script, network_result);
                         }
                         self.commit_runtime_module_graph_start_actions(actions);
                         advance = Some(RuntimeScriptOwnerAdvance::StartedModuleGraph);
@@ -1558,11 +1554,7 @@ impl ScriptVm {
             terminal.script.url, terminal.message
         ));
         if let Some(network_result) = terminal.source_network_result.as_deref() {
-            self.record_script_resource_timing(
-                terminal.script.initiator_url.clone(),
-                terminal.script.url.clone(),
-                network_result,
-            );
+            self.record_prepared_script_resource_timing(&terminal.script, network_result);
         }
         let lease = self
             .document_runtime
@@ -2425,31 +2417,30 @@ impl ScriptVm {
         }
     }
 
+    pub(crate) fn record_prepared_script_resource_timing(
+        &mut self,
+        script: &PreparedScript,
+        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
+    ) {
+        self.record_script_resource_timing_with_attribution(
+            script.initiator_url.clone(),
+            script.url.clone(),
+            SubresourceRequestInitiatorType::Parser,
+            Some(script),
+            result,
+        );
+    }
+
     pub(crate) fn record_script_resource_timing(
         &mut self,
         document_url: Url,
         request_url: Url,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
     ) {
-        self.record_script_resource_timing_with_initiator(
-            document_url,
-            request_url,
-            SubresourceRequestInitiatorType::Parser,
-            result,
-        );
-    }
-
-    pub(crate) fn record_script_resource_timing_with_initiator(
-        &mut self,
-        document_url: Url,
-        request_url: Url,
-        request_initiator_type: SubresourceRequestInitiatorType,
-        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
-    ) {
         self.record_script_resource_timing_with_attribution(
             document_url,
             request_url,
-            request_initiator_type,
+            SubresourceRequestInitiatorType::Parser,
             None,
             result,
         );
@@ -2550,6 +2541,15 @@ impl ScriptVm {
                 result,
             )
         };
+        if script.is_some_and(|script| {
+            script.fetch_metadata.render_blocking
+                || script
+                    .source_fetch_timing
+                    .as_deref()
+                    .is_some_and(|timing| timing.render_blocking)
+        }) {
+            performance_entry.mark_render_blocking();
+        }
         if let Some(head) = head.as_ref() {
             let source = script
                 .and_then(|script| script.resource_timing_initiator_url.as_deref())
