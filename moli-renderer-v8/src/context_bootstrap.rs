@@ -319,6 +319,7 @@ mod trusted_types;
 mod url_form;
 mod url_pattern;
 use moli_webapi::url_search_params as url_search_params_runtime;
+pub(crate) mod sanitizer;
 pub(crate) use url_pattern::RoutingPatternInput;
 pub(crate) mod rtc_certificate;
 mod rtc_rtp;
