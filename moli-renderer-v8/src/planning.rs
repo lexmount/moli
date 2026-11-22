@@ -373,6 +373,7 @@ pub(crate) async fn load_external_script_source_outcome(
     }
     let started = std::time::Instant::now();
     let start_monotonic_millis = moli_time::monotonic_epoch_millis();
+    let render_blocking = request.render_blocking();
     // Box the streaming fetch future so parser/script planning does not
     // inherit the chunk collector's larger state machine across awaits.
     let response = Box::pin(loader.fetch_resource_text(
@@ -399,6 +400,7 @@ pub(crate) async fn load_external_script_source_outcome(
         start_monotonic_millis,
         completed: std::time::Instant::now(),
         native,
+        render_blocking,
     }));
     outcome
 }
@@ -475,6 +477,7 @@ pub(crate) fn external_script_request(
                 .unwrap_or_else(|| script_fetch_resource_type(script.kind, script.mode)),
         )
         .with_script_fetch_metadata(script_fetch_request_metadata(script))
+        .with_render_blocking(script.fetch_metadata.render_blocking)
 }
 
 pub(crate) async fn load_service_worker_aware_external_script_source_outcome(
@@ -512,6 +515,7 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome_wit
 ) -> PreparedScriptSourceLoadOutcome {
     let started = std::time::Instant::now();
     let start_monotonic_millis = moli_time::monotonic_epoch_millis();
+    let render_blocking = request.render_blocking();
     if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(script) {
         return outcome;
     }
@@ -540,6 +544,7 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome_wit
         start_monotonic_millis,
         completed: std::time::Instant::now(),
         native,
+        render_blocking,
     }));
     outcome
 }

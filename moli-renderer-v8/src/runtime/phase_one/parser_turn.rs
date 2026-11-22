@@ -1225,11 +1225,9 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                         .await
                     && let Some(network_result) = applied.network_result.as_deref()
                 {
-                    page_vm.vm_mut().record_script_resource_timing(
-                        script.initiator_url.clone(),
-                        script.url.clone(),
-                        network_result,
-                    );
+                    page_vm
+                        .vm_mut()
+                        .record_prepared_script_resource_timing(&script, network_result);
                 }
                 bind_parser_owned_script_handle(page_vm, &mut script);
                 let _ = page_vm
