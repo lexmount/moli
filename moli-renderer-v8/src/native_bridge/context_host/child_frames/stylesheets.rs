@@ -1,6 +1,6 @@
 use super::PageScriptHost;
 use crate::{
-    context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
+    context_bootstrap::record_resource_performance_entry,
     document_runtime::DomHandle,
     document_script_scheduler::FrameDocumentStylesheetAdmission,
     frame_owner_model::{DocumentLoadDelayTokenId, FrameDocumentTaskOwner},
@@ -126,6 +126,7 @@ impl PageScriptHost {
                 document_url.clone(),
                 signature,
                 load_delay_token,
+                input.render_blocking(),
                 fetcher,
             );
         }
@@ -139,6 +140,7 @@ impl PageScriptHost {
         document_url: url::Url,
         signature: DocumentBlockingStylesheetSignature,
         load_delay_token: DocumentLoadDelayTokenId,
+        render_blocking: bool,
         fetcher: RendererStylesheetFetcher,
     ) {
         let completion_tx = self.resource_completion_tx.clone();
@@ -150,7 +152,8 @@ impl PageScriptHost {
         let csp_context = fetcher.csp_context().cloned();
         let fetch_document_url = document_url.clone();
         let import_options = fetcher.prepare_stylesheet_fetch_options(
-            crate::stylesheet_blocking::StylesheetFetchOptions::default(),
+            crate::stylesheet_blocking::StylesheetFetchOptions::default()
+                .with_render_blocking(render_blocking),
         );
         let graph = match &signature {
             DocumentBlockingStylesheetSignature::Link { url, options } => {
@@ -167,7 +170,8 @@ impl PageScriptHost {
                             request_url,
                             started,
                             root_fetch.await,
-                        ),
+                        )
+                        .with_render_blocking(render_blocking),
                     )
                     .await
                 })
@@ -232,10 +236,8 @@ impl PageScriptHost {
         };
         let load_delay_token = subscribers.load_delay_token;
         self.record_child_parser_stylesheet_resource_timing(scope, &completion);
-        if let Some((_root_owner, target)) = self.current_main_document_task_owner().zip(
-            self.current_window_document_task_target_for_dispatch_scope(
-                crate::native_bridge::OwnerDispatchScope::Child(completion.child_handle),
-            ),
+        if let Some(target) = self.current_window_document_task_target_for_dispatch_scope(
+            OwnerDispatchScope::Child(completion.child_handle),
         ) {
             for violation in &completion.csp_violations {
                 // Use the existing Page task path: no JavaScript may run while
@@ -458,18 +460,22 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         completion: &ChildBlockingStylesheetLoadCompletion,
     ) {
-        let entries = completion.graph.network_results().iter().map(|result| {
+        let entries = completion.graph.network_results().iter().filter_map(|result| {
             let url = result.request_url();
             let initiator_type = match completion.request_initiator_type(url) {
                 crate::types::SubresourceRequestInitiatorType::Css => "css",
                 _ => "link",
             };
-            ResourcePerformanceEntry::from_network_result(
-                url.as_str(),
+            let mut entry = crate::stylesheet_blocking::stylesheet_resource_timing(
+                result.terminal(),
+                url,
                 initiator_type,
-                Some(result.start_unix_millis()),
-                &result.terminal().physical().as_result(),
-            )
+                None,
+            )?;
+            if result.render_blocking() {
+                entry.mark_render_blocking();
+            }
+            Some(entry)
         });
         let dispatch_scope = OwnerDispatchScope::Child(completion.child_handle);
         let execution_owner = WindowExecutionContextOwner::Frame(completion.owner.local_window_id);
