@@ -16,9 +16,10 @@ pub(super) use generic::ELEMENT_FULLSCREEN_EVENT_HANDLER_PROPERTIES;
 pub(super) use generic::install_node_event_handler_template_bindings;
 pub(super) use generic::is_element_event_handler_content_attribute_name;
 pub(crate) use generic::{
-    GlobalEventHandlerOwner, compile_inline_handler, event_handler_value,
-    inline_handler_event_type, install_global_event_handler_template_bindings,
-    node_event_handler_getter_function, node_event_handler_setter_function,
+    GlobalEventHandlerOwner, compile_node_content_attribute_for_dispatch,
+    element_event_handler_content_attribute_applies, event_handler_content_attribute_name, event_handler_content_attribute_names, install_global_event_handler_template_bindings,
+    is_global_event_handler_attribute, node_event_handler_getter_function,
+    node_event_handler_setter_function, node_event_handler_value_from_wrapper,
 };
 
 pub(super) use generic::{

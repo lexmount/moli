@@ -513,14 +513,37 @@ impl HtmlParser {
     }
 
     pub fn parse_dom_host(&self, final_url: Url, html: impl AsRef<str>) -> DomHost {
-        let target =
+        self.parse_html_document(final_url, html.as_ref(), None)
+    }
+
+    pub fn parse_sanitized_document(
+        &self,
+        final_url: Url,
+        html: &str,
+        sanitizer: crate::HtmlSanitizer,
+    ) -> DomHost {
+        self.parse_html_document(final_url, html, Some(sanitizer))
+    }
+
+    fn parse_html_document(
+        &self,
+        final_url: Url,
+        html: &str,
+        sanitizer: Option<crate::HtmlSanitizer>,
+    ) -> DomHost {
+        let mut target =
             ParserStreamHtmlTreeSinkTarget::new_with_declarative_shadow_roots_and_scripting(
                 final_url,
                 true,
                 self.scripting_enabled,
             );
-        let stream = HtmlTreeSinkStream::from_target_with_scripting(target, self.scripting_enabled);
-        for chunk in html_chunks(html.as_ref()) {
+        let sanitizer = sanitizer.map(|config| (config, target.owned_template_contents_document()));
+        let mut stream =
+            HtmlTreeSinkStream::from_target_with_scripting(target, self.scripting_enabled);
+        if let Some((config, inert_document)) = sanitizer {
+            stream.install_sanitizer(Box::new(config), inert_document);
+        }
+        for chunk in html_chunks(html) {
             stream.feed(chunk);
         }
         stream.finish_dom_host()
@@ -562,15 +585,36 @@ impl HtmlParser {
         html: &str,
         allow_declarative_shadow_roots: bool,
     ) -> Option<()> {
-        let target = ParserStreamHtmlTreeSinkTarget::new_inert_document(
+        self.parse_inert_tree_with_sanitizer_into_document(
+            host,
+            document,
+            html,
+            allow_declarative_shadow_roots,
+            None,
+        )
+    }
+
+    pub fn parse_inert_tree_with_sanitizer_into_document(
+        &self,
+        host: &mut DomHost,
+        document: NativeNodeId,
+        html: &str,
+        allow_declarative_shadow_roots: bool,
+        sanitizer: Option<crate::HtmlSanitizer>,
+    ) -> Option<()> {
+        let mut target = ParserStreamHtmlTreeSinkTarget::new_inert_document(
             host,
             document,
             allow_declarative_shadow_roots,
         )?;
-        let parser = HtmlParserSession::new(
+        let sanitizer = sanitizer.map(|config| (config, target.owned_template_contents_document()));
+        let mut parser = HtmlParserSession::new(
             DocumentSink::new(target),
             html_parse_opts_with_scripting(self.scripting_enabled),
         );
+        if let Some((config, inert_document)) = sanitizer {
+            parser.install_sanitizer(Box::new(config), inert_document);
+        }
         for chunk in html_chunks(html) {
             parser.process(StrTendril::from(chunk));
         }
@@ -740,9 +784,7 @@ impl HtmlParser {
             self.scripting_enabled,
         );
         if let Some((config, inert_document)) = sanitizer {
-            stream
-                .inner
-                .install_fragment_sanitizer(config, inert_document);
+            stream.inner.install_sanitizer(config, inert_document);
         }
         for chunk in html_chunks(html) {
             stream.feed_with_runtime_dom_consumer_without_element_creation(chunk, consumer);
@@ -1812,14 +1854,14 @@ impl<'host> DocumentSink<'host> {
             .enter_runtime_dom_sinks_parse_step(sinks);
     }
 
-    pub(super) fn install_fragment_sanitizer(
+    pub(super) fn install_sanitizer(
         &self,
         config: Box<crate::HtmlSanitizer>,
         inert_document: NativeNodeId,
     ) {
         self.target
             .borrow_mut()
-            .install_fragment_sanitizer(config, inert_document);
+            .install_sanitizer(config, inert_document);
     }
 
     pub(super) fn clear_runtime_dom_sinks_after_parse_step(&self) {

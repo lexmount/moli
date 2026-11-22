@@ -313,6 +313,7 @@ pub(crate) fn parse_detached_html_document_from_source<'s>(
         source,
         allow_declarative_shadow_roots,
         None,
+        None,
     )
 }
 
@@ -322,7 +323,16 @@ pub(crate) fn parse_detached_html_document_from_source_with_encoding<'s>(
     source: &str,
     character_set: Option<&str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    parse_detached_html_document(scope, document_url, source, false, character_set)
+    parse_detached_html_document(scope, document_url, source, false, character_set, None)
+}
+
+pub(crate) fn parse_html_document_for_insertion<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document_url: Url,
+    source: &str,
+    sanitizer: Option<moli_parser::HtmlSanitizer>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    parse_detached_html_document(scope, document_url, source, true, None, sanitizer)
 }
 
 fn parse_detached_html_document<'s>(
@@ -331,6 +341,7 @@ fn parse_detached_html_document<'s>(
     source: &str,
     allow_declarative_shadow_roots: bool,
     character_set: Option<&str>,
+    sanitizer: Option<moli_parser::HtmlSanitizer>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     build_inert_document(
         scope,
@@ -341,11 +352,12 @@ fn parse_detached_html_document<'s>(
             if let Some(encoding) = character_set {
                 host.set_document_character_set_for_handle(document, encoding);
             }
-            HtmlParser::with_scripting_enabled(false).parse_inert_tree_into_document(
+            HtmlParser::with_scripting_enabled(false).parse_inert_tree_with_sanitizer_into_document(
                 host,
                 document,
                 source,
                 allow_declarative_shadow_roots,
+                sanitizer,
             )
         },
     )
