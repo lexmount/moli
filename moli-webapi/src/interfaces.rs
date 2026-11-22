@@ -732,6 +732,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     UIEvent: Event;
     URL;
     URLPattern;
+    Sanitizer;
     URLSearchParams;
     URLSearchParamsIterator = "URLSearchParams Iterator";
     UserActivation;
