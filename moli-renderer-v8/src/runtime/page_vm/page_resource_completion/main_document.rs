@@ -46,9 +46,11 @@ impl PageVm {
         }
 
         if let Some(network_result) = completion.network_result() {
-            self.vm_mut().record_script_resource_timing(
+            self.vm_mut().record_script_resource_timing_with_attribution(
                 completion.network_attribution().document_url().clone(),
                 completion.network_attribution().request_url().clone(),
+                crate::types::SubresourceRequestInitiatorType::Parser,
+                completion.script(),
                 network_result.as_ref(),
             );
         }

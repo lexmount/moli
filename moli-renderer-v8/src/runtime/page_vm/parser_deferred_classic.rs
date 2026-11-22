@@ -211,11 +211,9 @@ impl<'page, 'loader> MainParserDeferredClassicDocumentScriptOwner<'page, 'loader
         source_network_result: Option<&SharedNavigationResponseResult>,
     ) {
         if let Some(network_result) = source_network_result.map(AsRef::as_ref) {
-            self.page_vm.vm_mut().record_script_resource_timing(
-                script.initiator_url.clone(),
-                script.url.clone(),
-                network_result,
-            );
+            self.page_vm
+                .vm_mut()
+                .record_prepared_script_resource_timing(script, network_result);
         }
     }
 

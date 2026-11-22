@@ -554,7 +554,7 @@ fn script_host_defined_options<'s>(
             .unwrap_or_default(),
     )?;
     let options =
-        v8::PrimitiveArray::new(scope, 8 + usize::from(context_extension_count.is_some()));
+        v8::PrimitiveArray::new(scope, 9 + usize::from(context_extension_count.is_some()));
     options.set(scope, 0, marker.into());
     options.set(scope, 1, value.into());
     options.set(scope, 2, nonce.into());
@@ -563,12 +563,17 @@ fn script_host_defined_options<'s>(
     options.set(scope, 5, request_url.into());
     options.set(scope, 6, credentials.into());
     options.set(scope, 7, referrer_policy.into());
+    options.set(
+        scope,
+        8,
+        v8::Boolean::new(scope, metadata.render_blocking).into(),
+    );
     if let Some(count) = context_extension_count {
         // V8's CompileFunction cache lookup precedes its context-extension
         // check. Distinguish the compiled scope chain without changing the
         // source text, source URL, or dynamic-import metadata.
         let count = v8::Number::new(scope, count as f64);
-        options.set(scope, 8, count.into());
+        options.set(scope, 9, count.into());
     }
     Some(options.into())
 }
@@ -609,6 +614,11 @@ pub(crate) fn script_fetch_metadata_from_host_defined_options(
             host_defined_options,
         )
         .unwrap_or(false),
+        render_blocking: (options.length() >= 9)
+            .then(|| options.get(scope, 8))
+            .flatten()
+            .and_then(|value| v8::Local::<v8::Boolean>::try_from(value).ok())
+            .is_some_and(|value| value.is_true()),
     })
 }
 
@@ -1380,6 +1390,7 @@ mod tests {
             let metadata = ModuleFetchMetadata {
                 credentials_mode,
                 parser_inserted: true,
+                render_blocking: true,
                 request_metadata: moli_fetch::ScriptFetchRequestMetadata {
                     nonce: Some("initiator-nonce".to_owned()),
                     referrer_policy: Some("no-referrer".to_owned()),
@@ -1400,6 +1411,7 @@ mod tests {
                 Some("no-referrer")
             );
             assert!(decoded.parser_inserted);
+            assert!(decoded.render_blocking);
             assert!(decoded.integrity().is_none());
         }
 

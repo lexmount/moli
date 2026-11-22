@@ -154,7 +154,10 @@ fn child_classic_script_resource_timing(
 
 impl PageScriptHost {
     fn queue_child_classic_script_resource_timing(&mut self, completion: &ChildClassicScriptLoadCompletion) {
-        if let Some(entry) = completion.resource_timing.clone() {
+        if let Some(mut entry) = completion.resource_timing.clone() {
+            if completion.outcome.fetch_timing.as_deref().is_some_and(|timing| timing.render_blocking) {
+                entry.mark_render_blocking();
+            }
             self.queue_document_resource_timing(
                 super::super::WindowDocumentTaskTarget::new(
                     super::super::WindowDocumentOwner::Frame(completion.owner),
