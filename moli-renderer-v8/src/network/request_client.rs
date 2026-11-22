@@ -37,7 +37,7 @@ use super::{
         RawSubresourceCacheWrite, RawSubresourceCacheLookup,
         ScriptResponseStartCallback, ScriptTextCacheKey, ScriptTextCacheLookup,
         SharedMemoryResourceCacheDiagnostics, SharedScriptTextLoad,
-        raw_subresource_memory_cache_expiry, raw_subresource_memory_cache_key,
+        raw_subresource_memory_cache_key, raw_subresource_memory_cache_lifetime,
         script_text_cache_key, script_text_request_is_memory_cacheable,
     },
     context::DocumentResourceLoaderAuthority,
@@ -82,6 +82,7 @@ struct DocumentRequestContext {
     navigation_timing_seed: Option<super::navigation::NavigationTiming>,
     previous_document_unload_seed: Option<super::context::DocumentUnloadTiming>,
     preloads: super::preloads::DocumentPreloads,
+    stylesheet_cache_scope: Option<Arc<()>>,
     response_links: Option<super::context::DocumentResponseLinkObserver>,
     client_security_policy: ClientSecurityPolicy,
 }
@@ -314,6 +315,11 @@ impl ResourceRequestClient {
         self
     }
 
+    pub(crate) fn with_new_stylesheet_cache_scope(mut self) -> Self {
+        self.document_request_context_mut().stylesheet_cache_scope = Some(Arc::new(()));
+        self
+    }
+
     pub(crate) fn with_document_response_links(
         mut self,
         observer: super::context::DocumentResponseLinkObserver,
@@ -487,7 +493,8 @@ impl ResourceRequestClient {
         let mut client = Self::from_browser_resource_runtime_with_page_network_policy(
             seed.browser_resource_runtime(),
             seed.page_network_policy(),
-        ).with_navigation_timing_seed(seed);
+        )
+        .with_navigation_timing_seed(seed);
         client.context = RequestClientContext::Navigation {
             local_file_url: seed
                 .loaded_local_file()
@@ -877,6 +884,21 @@ impl ResourceRequestClient {
             .await
     }
 
+    pub(crate) async fn fetch_stylesheet_text_stream(
+        &self,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+    ) -> Result<(Response, bool)> {
+        let request = self.apply_network_policy(request)?;
+        let document = self
+            .document_requests
+            .as_ref()
+            .and_then(|context| context.stylesheet_cache_scope.as_ref())
+            .map(Arc::downgrade);
+        self.fetch_text_stream_with_stylesheet_scope(request, cancel_handle, document)
+            .await
+    }
+
     pub(crate) async fn fetch_text_stream_with_network_metadata(
         &self,
         request: Request,
@@ -908,8 +930,8 @@ impl ResourceRequestClient {
             ));
         }
 
-        let observed = self
-            .fetch_raw_stream_with_cancel_after_policy_and_network_metadata(request, cancel_handle)
+        let (observed, _) = self
+            .fetch_raw_stream_after_policy(request, cancel_handle, true, None)
             .await?;
         let (response, observation_journal) = observed.into_parts_with_observation_journal();
         let response = collect_streaming_raw_response_as_text(response.payload).await?;
@@ -1450,6 +1472,17 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<Response> {
+        self.fetch_text_stream_with_stylesheet_scope(request, cancel_handle, None)
+            .await
+            .map(|(response, _)| response)
+    }
+
+    async fn fetch_text_stream_with_stylesheet_scope(
+        &self,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+        stylesheet_document: Option<Weak<()>>,
+    ) -> Result<(Response, bool)> {
         if request.url.scheme() != "file"
             && (request.auth_requires_buffered_transport()
                 || (!request.transport_follows_redirects()
@@ -1467,13 +1500,15 @@ impl ResourceRequestClient {
                 .fetch_with_cancel(request.clone(), cancel_handle)
                 .await?;
             self.observe_buffered_text_response_links(&request, &response);
-            return Ok(response);
+            return Ok((response, false));
         }
 
-        let response = self
-            .fetch_raw_stream_with_cancel_after_policy(request, cancel_handle)
+        let (observed, reused_stylesheet) = self
+            .fetch_raw_stream_after_policy(request, cancel_handle, false, stylesheet_document)
             .await?;
-        collect_streaming_raw_response_as_text(response).await
+        let response =
+            collect_streaming_raw_response_as_text(observed.into_response().payload).await?;
+        Ok((response, reused_stylesheet))
     }
 
     fn fetch_text_callback_with_cancel_after_policy<F>(
@@ -1542,19 +1577,9 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<StreamingRawResponse> {
-        self.fetch_raw_stream_after_policy(request, cancel_handle, false)
+        self.fetch_raw_stream_after_policy(request, cancel_handle, false, None)
             .await
-            .map(NetworkFetchResult::into_response)
-            .map(Resource::into_inner)
-    }
-
-    async fn fetch_raw_stream_with_cancel_after_policy_and_network_metadata(
-        &self,
-        request: Request,
-        cancel_handle: FetchCancelHandle,
-    ) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>> {
-        self.fetch_raw_stream_after_policy(request, cancel_handle, true)
-            .await
+            .map(|(observed, _)| observed.into_response().payload)
     }
 
     async fn fetch_raw_stream_after_policy(
@@ -1562,17 +1587,20 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
         observe_network: bool,
-    ) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>> {
+        stylesheet_document: Option<Weak<()>>,
+    ) -> Result<(NetworkFetchResult<Resource<StreamingRawResponse>>, bool)> {
         if request.url.scheme() == "file" {
-            return self
-                .fetch_file_stream(request, cancel_handle)
-                .await
-                .map(Resource::uncached)
-                .map(NetworkFetchResult::without_request_observation);
+            let response = self.fetch_file_stream(request, cancel_handle).await?;
+            return Ok((
+                NetworkFetchResult::without_request_observation(Resource::uncached(response)),
+                false,
+            ));
         }
         if let Some(response) = self.local_text_response(&request) {
-            return Ok(NetworkFetchResult::without_request_observation(
-                Resource::uncached(streaming_raw_response_from_local_response(response?)),
+            let response = streaming_raw_response_from_local_response(response?);
+            return Ok((
+                NetworkFetchResult::without_request_observation(Resource::uncached(response)),
+                false,
             ));
         }
 
@@ -1588,7 +1616,12 @@ impl ResourceRequestClient {
             });
         let (lookup, cache_write) = if let Some(cache_key) = cache_key {
             let mut cache = self.resource_runtime.memory_cache().lock();
-            let lookup = cache.lookup_raw_subresource(&cache_key, &request, &cache_request_headers);
+            let lookup = cache.lookup_raw_subresource(
+                    &cache_key,
+                    &request,
+                    &cache_request_headers,
+                    stylesheet_document.as_ref(),
+                );
             (lookup, Some(cache.prepare_raw_write(cache_key)))
         } else {
             (None, None)
@@ -1598,15 +1631,21 @@ impl ResourceRequestClient {
             Some(RawSubresourceCacheLookup::Local {
                 response: cached,
                 expires_at_unix_ms,
+                reused_stylesheet_in_document,
             }) => {
-                self.resource_runtime.client().observe_cached_response(
-                    &request,
-                    &cached.payload,
-                    expires_at_unix_ms,
-                );
+                if let Some(expires_at) = expires_at_unix_ms {
+                    self.resource_runtime.client().observe_cached_response(
+                        &request,
+                        &cached.payload,
+                        expires_at,
+                    );
+                }
                 let response = cached.map(streaming_raw_response_from_cached_subresource);
                 response.payload.share_response_progress(&cancel_handle);
-                return Ok(NetworkFetchResult::without_request_observation(response));
+                return Ok((
+                    NetworkFetchResult::without_request_observation(response),
+                    reused_stylesheet_in_document,
+                ));
             }
             Some(RawSubresourceCacheLookup::Revalidate(cached)) => {
                 let validators = validation_headers_from_headers(&cached.payload.headers);
@@ -1645,9 +1684,12 @@ impl ResourceRequestClient {
         if cache_only && response.status == 504 {
             // The transport checked its disk cache before producing this
             // local miss. It must not evict any retained memory variant.
-            return Ok(NetworkFetchResult::with_observation_journal(
-                Resource::uncached(response),
-                observation_journal,
+            return Ok((
+                NetworkFetchResult::with_observation_journal(
+                    Resource::uncached(response),
+                    observation_journal,
+                ),
+                false,
             ));
         }
         if response.status == 304
@@ -1673,8 +1715,11 @@ impl ResourceRequestClient {
                 RawResponse::from_head_and_body(head.clone(), cached.payload.clone_body_bytes())
                     .with_body_sizes(cached.payload.body_sizes());
             if let Some(cache_write) = cache_write
-                && let Some(expires_at) =
-                    raw_subresource_memory_cache_expiry(&request, &merged.head())
+                && let Some(lifetime) = raw_subresource_memory_cache_lifetime(
+                    &request,
+                    &merged.head(),
+                    stylesheet_document.is_some(),
+                )
             {
                 let mut cache = self.resource_runtime.memory_cache().lock();
                 if let Some(cache_key) = cache.raw_write_key(cache_write) {
@@ -1684,23 +1729,29 @@ impl ResourceRequestClient {
                             payload: merged,
                             image_decode: cached.image_decode.clone(),
                         },
-                        expires_at,
+                        lifetime,
                         &cache_request_headers,
+                        stylesheet_document,
                     );
                 }
             }
-            let completed =
-                StreamingRawResponse::from_materialized_body(head, cached.payload.clone_body_bytes(), cached.payload.body_sizes())
-                    .with_network_request_extra_info(
-                        response.network_request_extra_info().cloned(),
-                    );
+            let completed = StreamingRawResponse::from_materialized_body(
+                head,
+                cached.payload.clone_body_bytes(),
+                cached.payload.body_sizes(),
+            )
+            .with_network_request_extra_info(response.network_request_extra_info().cloned());
             response.share_response_progress(&completed.cancellation_handle());
-            return Ok(NetworkFetchResult::with_observation_journal(
-                Resource {
-                    payload: self.observe_streaming_response_links(&request, completed),
-                    image_decode: cached.image_decode,
-                },
-                observation_journal,
+            let completed = self.observe_streaming_response_links(&request, completed);
+            return Ok((
+                NetworkFetchResult::with_observation_journal(
+                    Resource {
+                        payload: completed,
+                        image_decode: cached.image_decode,
+                    },
+                    observation_journal,
+                ),
+                false,
             ));
         }
         let response = self.observe_streaming_response_links(&request, response);
@@ -1709,13 +1760,18 @@ impl ResourceRequestClient {
         // miss. In particular, standalone navigation keeps its streaming owner.
         let cache_write = cache_write.filter(|write| write.key.allows_response_store(&request));
         let response = if let Some(cache_write) = cache_write {
-            self.tee_raw_subresource_response_for_memory_cache(request, cache_write, response)
+            self.tee_raw_subresource_response_for_memory_cache(
+                request,
+                cache_write,
+                response,
+                stylesheet_document,
+            )
         } else {
             Resource::uncached(response)
         };
-        Ok(NetworkFetchResult::with_observation_journal(
-            response,
-            observation_journal,
+        Ok((
+            NetworkFetchResult::with_observation_journal(response, observation_journal),
+            false,
         ))
     }
 
@@ -1724,10 +1780,11 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<StreamingRawResponse>> {
-        Ok(self
-            .fetch_resource_with_network_metadata(request, cancel_handle)
-            .await?
-            .map_response(Resource::into_inner))
+        let request = self.apply_network_policy(request)?;
+        let (observed, _) = self
+            .fetch_raw_stream_after_policy(request, cancel_handle, true, None)
+            .await?;
+        Ok(observed.map_response(Resource::into_inner))
     }
 
     pub(crate) async fn fetch_resource_with_network_metadata(
@@ -1736,8 +1793,9 @@ impl ResourceRequestClient {
         cancel_handle: FetchCancelHandle,
     ) -> Result<NetworkFetchResult<Resource<StreamingRawResponse>>> {
         let request = self.apply_observed_network_policy(request)?;
-        self.fetch_raw_stream_with_cancel_after_policy_and_network_metadata(request, cancel_handle)
+        self.fetch_raw_stream_after_policy(request, cancel_handle, true, None)
             .await
+            .map(|(observed, _)| observed)
     }
 
     fn tee_raw_subresource_response_for_memory_cache(
@@ -1745,9 +1803,14 @@ impl ResourceRequestClient {
         request: Request,
         cache_write: RawSubresourceCacheWrite,
         response: StreamingRawResponse,
+        stylesheet_document: Option<Weak<()>>,
     ) -> Resource<StreamingRawResponse> {
         self.tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
-            request, cache_write, response, None,
+            request,
+            cache_write,
+            response,
+            stylesheet_document,
+            None,
         )
     }
 
@@ -1756,11 +1819,13 @@ impl ResourceRequestClient {
         request: Request,
         cache_write: RawSubresourceCacheWrite,
         mut response: StreamingRawResponse,
+        stylesheet_document: Option<Weak<()>>,
         mut body_eof_observer: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Resource<StreamingRawResponse> {
         let head = response.head();
-        let expires_at = raw_subresource_memory_cache_expiry(&request, &head);
-        let image_decode = (expires_at.is_some()
+        let lifetime =
+            raw_subresource_memory_cache_lifetime(&request, &head, stylesheet_document.is_some());
+        let image_decode = (lifetime.is_some()
             && request.resource_type == moli_fetch::RequestResourceType::Image)
             .then(SharedImageDecode::default);
         let cached_decode = image_decode.clone();
@@ -1776,7 +1841,7 @@ impl ResourceRequestClient {
         response.share_response_progress(&outward_cancel);
         tokio::spawn(async move {
             let limit = cache_write.body_bytes_limit;
-            let mut body = expires_at.map(|_| Vec::new());
+            let mut body = lifetime.map(|_| Vec::new());
             let completion = 'forwarding: {
                 loop {
                     let chunk = tokio::select! {
@@ -1826,22 +1891,30 @@ impl ResourceRequestClient {
                     materialized.redirected = false;
                     materialized.redirect_chain.clear();
                 }
-                let expires_at =
-                    raw_subresource_memory_cache_expiry(&request, &materialized.head());
+                let lifetime = raw_subresource_memory_cache_lifetime(
+                    &request,
+                    &materialized.head(),
+                    stylesheet_document.is_some(),
+                );
                 let mut cache = resource_runtime.memory_cache().lock();
                 if let Some(cache_key) = cache.raw_write_key(cache_write) {
-                    if let Some(expires_at) = expires_at {
+                    if let Some(lifetime) = lifetime {
                         cache.insert_raw_subresource(
                             cache_key,
                             Resource {
                                 payload: materialized,
                                 image_decode: cached_decode,
                             },
-                            expires_at,
+                            lifetime,
                             &cache_request_headers,
+                            stylesheet_document,
                         );
                     } else {
-                        cache.remove_raw_subresource(&cache_key, &cache_request_headers);
+                        cache.remove_raw_subresource(
+                            &cache_key,
+                            &cache_request_headers,
+                            stylesheet_document.as_ref(),
+                        );
                     }
                 }
             }
@@ -2294,7 +2367,11 @@ pub(crate) fn streaming_raw_response_from_local_response(
     response: Response,
 ) -> StreamingRawResponse {
     let raw_response = response.into_materialized_raw_response();
-    StreamingRawResponse::from_materialized_body(raw_response.head(), raw_response.clone_body_bytes(), raw_response.body_sizes())
+    StreamingRawResponse::from_materialized_body(
+        raw_response.head(),
+        raw_response.clone_body_bytes(),
+        raw_response.body_sizes(),
+    )
 }
 
 fn response_with_memory_cache_hit(mut response: Response) -> Response {
