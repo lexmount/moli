@@ -16,6 +16,7 @@ pub(crate) struct ResourceLoadOutcome {
     pub(crate) response: Result<Response>,
     pub(crate) source: ResourceResponseSource,
     pub(crate) native_timing: Option<moli_fetch::FetchResponseTiming>,
+    pub(crate) reused_stylesheet: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -110,10 +111,11 @@ impl ResourceRequestClient {
     ) -> ResourceLoadOutcome {
         self.fetch_resource_text_with_service_worker_and_cancel(
             request, resource_type, request_initiator_type, resource_load,
-            service_worker, FetchCancelHandle::new(),
+            service_worker, FetchCancelHandle::new(), false,
         ).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn fetch_resource_text_with_service_worker_and_cancel(
         &self,
         request: Request,
@@ -122,6 +124,7 @@ impl ResourceRequestClient {
         resource_load: Option<ResourceLoadLease>,
         service_worker: Option<ResourceServiceWorkerContext>,
         cancel: FetchCancelHandle,
+        reuse_stylesheet: bool,
     ) -> ResourceLoadOutcome {
         let load = if resource_load
             .as_ref()
@@ -152,6 +155,7 @@ impl ResourceRequestClient {
                         response: Err(error),
                         source: ResourceResponseSource::Network,
                         native_timing: None,
+                        reused_stylesheet: false,
                     };
                 }
             }
@@ -168,6 +172,7 @@ impl ResourceRequestClient {
                 service_worker,
                 interception,
                 cancel,
+                reuse_stylesheet,
             )
             .await;
         if let Some(load) = load {
@@ -180,6 +185,7 @@ impl ResourceRequestClient {
         outcome
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_resource_text_inner(
         &self,
         request: Request,
@@ -193,6 +199,7 @@ impl ResourceRequestClient {
             url::Url,
         )>,
         cancel: FetchCancelHandle,
+        reuse_stylesheet: bool,
     ) -> (
         ResourceLoadOutcome,
         Option<crate::types::SubresourceResponseBody>,
@@ -211,6 +218,7 @@ impl ResourceRequestClient {
                         )),
                         source: ResourceResponseSource::Network,
                         native_timing: None,
+                        reused_stylesheet: false,
                     },
                     None,
                 );
@@ -222,6 +230,7 @@ impl ResourceRequestClient {
                         response: Err(anyhow!("net::ERR_ABORTED")),
                         source: ResourceResponseSource::Network,
                         native_timing: None,
+                        reused_stylesheet: false,
                     },
                     None,
                 );
@@ -296,6 +305,7 @@ impl ResourceRequestClient {
                         ResourceLoadOutcome {
                             response: Ok((*response.response).into()),
                             native_timing: None,
+                            reused_stylesheet: false,
                             source: if response.from_network_fallback {
                                 ResourceResponseSource::Network
                             } else {
@@ -315,11 +325,31 @@ impl ResourceRequestClient {
                             response: Err(error),
                             source: ResourceResponseSource::Network,
                             native_timing: None,
+                            reused_stylesheet: false,
                         },
                         None,
                     );
                 }
             }
+        }
+        if reuse_stylesheet {
+            if let Some(load) = &resource_load {
+                load.attach_cancel_handle(cancel.clone());
+            }
+            let (response, reused_stylesheet) =
+                match self.fetch_stylesheet_text_stream(request, cancel.clone()).await {
+                    Ok((response, reused)) => (Ok(response), reused),
+                    Err(error) => (Err(error), false),
+                };
+            return (
+                ResourceLoadOutcome {
+                    response,
+                    source: ResourceResponseSource::Network,
+                    native_timing: Some(cancel.response_timing()),
+                    reused_stylesheet,
+                },
+                None,
+            );
         }
         let response = if resource_type == SubresourceResourceType::Script {
             // The shared script cache returns raw responses. Each consumer
@@ -359,6 +389,7 @@ impl ResourceRequestClient {
                 response,
                 source: ResourceResponseSource::Network,
                 native_timing: Some(cancel.response_timing()),
+                reused_stylesheet: false,
             },
             None,
         )
