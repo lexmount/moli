@@ -438,6 +438,20 @@ fn external_script_source_load_outcome_from_resource(
     outcome
 }
 
+pub(crate) fn has_document_preload_for_script(
+    loader: &crate::network::context::DocumentResourceLoader,
+    script: &PreparedScript,
+) -> bool {
+    matches!(script.source, ScriptSource::External)
+        && loader
+            .request_client()
+            .can_consume_document_preload(&external_script_request(
+                script,
+                &loader.fetch_context().request_origin(),
+                None,
+            ))
+}
+
 pub(crate) fn external_script_request(
     script: &PreparedScript,
     request_origin: &moli_url::WebOrigin,
