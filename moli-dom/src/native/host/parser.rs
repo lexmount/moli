@@ -40,6 +40,11 @@ impl DomHost {
             && self.parser_template_contents_handle(child).is_none()
     }
 
+    pub fn parser_template_contents_owner_document(&mut self, document: DomHandle) -> DomHandle {
+        self.dom
+            .appropriate_template_contents_owner_document(document)
+    }
+
     pub fn push_parse_error(&mut self, error: String) {
         self.dom.push_parse_error(error);
     }
