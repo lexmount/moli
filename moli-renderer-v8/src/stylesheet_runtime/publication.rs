@@ -54,7 +54,7 @@ impl ReadyStylesheetPublication {
 
 impl ConnectedLoadNetworkResult {
     fn take_resource_performance_entry(&mut self) -> Option<ResourcePerformanceEntry> {
-        if self.consumed_preload_error {
+        if self.skip_resource_timing {
             return None;
         }
         let has_connected_link_timing = self.resource_timing.is_some();
