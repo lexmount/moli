@@ -534,6 +534,37 @@ class WptCrossCaseEnumerationTests(WptCrossTestCase):
             coordinate_diagnostic_case.case_path,
             "xhr/formdata/constructor-submitter-coordinate.html",
         )
+
+    def test_enumerate_cases_recognizes_image_request_counter_references(self) -> None:
+        directory = "html/semantics/embedded-content/the-img-element"
+        relative = "resources/image-and-stash.py"
+        absolute = f"/{directory}/{relative}"
+        references = {
+            "absolute": [absolute],
+            "relative": [relative],
+            "dot-relative": [f"./{relative}"],
+            "wrong-path": [f"/other{absolute}"],
+            "suffix": [f"{absolute}.other"],
+            "mixed": [absolute, "/unsupported.py"],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / directory).mkdir(parents=True)
+            for name, paths in references.items():
+                calls = "".join(f'fetch("{path}?read=key");' for path in paths)
+                (root / directory / f"{name}.html").write_text(
+                    '<script src="/resources/testharness.js"></script>'
+                    f"<script>{calls}</script>",
+                    encoding="utf-8",
+                )
+
+            cases = enumerate_cases(root, dir_prefixes=(directory,))
+
+        self.assertEqual(
+            [case.case_path for case in cases],
+            [f"{directory}/{name}.html" for name in ("absolute", "dot-relative", "relative")],
+        )
+
     def test_enumerate_cases_allows_supported_xhr_delay_handler(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             wpt_root = Path(temp_dir)
