@@ -1,3 +1,4 @@
+use super::class_list::{blocking_getter_function, blocking_setter_function};
 use super::*;
 
 fn anchor_url_string_function_getter<'s>(
@@ -1358,6 +1359,12 @@ pub(super) struct HtmlScriptElementTemplateDeclaration {
     #[webapi(static_method, length = 1, callback = html_script_element_supports_callback)]
     supports: (),
     #[webapi(
+        accessor_property,
+        getter = blocking_getter_function,
+        setter = blocking_setter_function
+    )]
+    blocking: (),
+    #[webapi(
         accessor_property = "innerText",
         getter = script_inner_text_getter_function,
         setter = script_inner_text_setter_function
@@ -2118,6 +2125,12 @@ pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
     )]
     image_sizes: (),
     #[webapi(
+        accessor_property,
+        getter = blocking_getter_function,
+        setter = blocking_setter_function
+    )]
+    blocking: (),
+    #[webapi(
         accessor_property = "imageSrcset",
         getter = usv_string_reflection_getter_function,
         setter = usv_string_reflection_setter_function,
@@ -2233,8 +2246,8 @@ pub(super) struct HtmlStyleElementPrototypeDeclaration {
     media: (),
     #[webapi(
         accessor_property,
-        getter = style_blocking_getter_function,
-        setter = style_blocking_setter_function
+        getter = blocking_getter_function,
+        setter = blocking_setter_function
     )]
     blocking: (),
     #[webapi(

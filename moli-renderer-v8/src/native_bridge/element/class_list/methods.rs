@@ -312,6 +312,7 @@ pub(super) fn class_list_supports_callback<'s>(
             throw_type_error(scope, "DOMTokenList has no supported tokens.");
             return;
         }
+        DomTokenListKind::Blocking => &["render"],
         DomTokenListKind::Controls => &[
             "nodownload",
             "nofullscreen",
