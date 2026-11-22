@@ -600,7 +600,7 @@ impl StylesheetBlockingState {
         let mut response = match prepared.response {
             crate::fetcher::PreparedStylesheetResponse::Reused(terminal) => {
                 fetch.mark_transport_finished();
-                fetch.finish(Arc::new(terminal));
+                fetch.finish(terminal);
                 return fetch;
             }
             crate::fetcher::PreparedStylesheetResponse::Pending(response) => response,
