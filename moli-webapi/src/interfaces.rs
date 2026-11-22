@@ -725,6 +725,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     TransformStreamDefaultController;
     TreeWalker;
     TrustedHTML;
+    TrustedHTMLParserOptions;
     TrustedScript;
     TrustedScriptURL;
     TrustedTypePolicy;
