@@ -108,6 +108,21 @@ impl ResourceRequestClient {
         resource_load: Option<ResourceLoadLease>,
         service_worker: Option<ResourceServiceWorkerContext>,
     ) -> ResourceLoadOutcome {
+        self.fetch_resource_text_with_service_worker_and_cancel(
+            request, resource_type, request_initiator_type, resource_load,
+            service_worker, FetchCancelHandle::new(),
+        ).await
+    }
+
+    pub(crate) async fn fetch_resource_text_with_service_worker_and_cancel(
+        &self,
+        request: Request,
+        resource_type: SubresourceResourceType,
+        request_initiator_type: SubresourceRequestInitiatorType,
+        resource_load: Option<ResourceLoadLease>,
+        service_worker: Option<ResourceServiceWorkerContext>,
+        cancel: FetchCancelHandle,
+    ) -> ResourceLoadOutcome {
         let load = if resource_load
             .as_ref()
             .is_some_and(|load| load.network_request_handle().is_some())
@@ -152,6 +167,7 @@ impl ResourceRequestClient {
                 load.clone(),
                 service_worker,
                 interception,
+                cancel,
             )
             .await;
         if let Some(load) = load {
@@ -176,6 +192,7 @@ impl ResourceRequestClient {
             Option<String>,
             url::Url,
         )>,
+        cancel: FetchCancelHandle,
     ) -> (
         ResourceLoadOutcome,
         Option<crate::types::SubresourceResponseBody>,
@@ -209,7 +226,6 @@ impl ResourceRequestClient {
                     None,
                 );
             };
-            let cancel = FetchCancelHandle::new();
             load.attach_cancel_handle(cancel.clone());
             let mut request = self.bind_browser_site_context(request);
             self.prepare_service_worker_request(&mut request);
@@ -266,8 +282,7 @@ impl ResourceRequestClient {
                 resource_type,
             );
             let response = if let Some(load) = resource_load.as_ref() {
-                let cancel = FetchCancelHandle::new();
-                load.attach_cancel_handle(cancel.clone());
+                    load.attach_cancel_handle(cancel.clone());
                 tokio::select! {
                     response = fetch => response,
                     () = cancel.cancelled() => Err(anyhow!("net::ERR_ABORTED")),
@@ -306,7 +321,6 @@ impl ResourceRequestClient {
                 }
             }
         }
-        let cancel = FetchCancelHandle::new();
         let response = if resource_type == SubresourceResourceType::Script {
             // The shared script cache returns raw responses. Each consumer
             // applies its own CORS check before publishing the load result.
