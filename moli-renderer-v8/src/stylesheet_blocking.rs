@@ -372,7 +372,7 @@ pub(crate) fn stylesheet_resource_timing(
     initiator_type: &'static str,
     initiator_url: Option<&str>,
 ) -> Option<crate::context_bootstrap::ResourcePerformanceEntry> {
-    if terminal.is_consumed_preload_error() {
+    if !terminal.records_resource_timing() {
         return None;
     }
     let fetch = terminal.timing()?;
@@ -504,6 +504,9 @@ pub(crate) async fn fetch_stylesheet_readiness_with_service_worker(
             loader.web_security_disabled(),
         );
     }
+    // Author preloads and requests with integrity keep independent fetch timing.
+    let reuse_in_document = options.integrity().is_none()
+        && (!link_preload || request_initiator_type == SubresourceRequestInitiatorType::Css);
     let completed = loader
         .fetch_resource_text_with_service_worker_and_cancel(
             request,
@@ -512,6 +515,7 @@ pub(crate) async fn fetch_stylesheet_readiness_with_service_worker(
             None,
             service_worker_context,
             cancel,
+            reuse_in_document,
         )
         .await;
     let (provenance, response_url) = match completed.source {
@@ -522,7 +526,8 @@ pub(crate) async fn fetch_stylesheet_readiness_with_service_worker(
     };
     match completed.response {
         Ok(response) => terminal_from_response(response.into(), provenance)
-            .with_service_worker_response_url(response_url),
+            .with_service_worker_response_url(response_url)
+            .with_reused_stylesheet_in_document(completed.reused_stylesheet),
         Err(error) if error.is::<crate::network::preloads::ConsumedPreloadError>() => {
             StylesheetFetchTerminal::consumed_preload_error(error.to_string())
         }
