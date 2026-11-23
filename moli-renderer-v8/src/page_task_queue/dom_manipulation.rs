@@ -8,14 +8,17 @@ use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 use crate::{
     document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
-    native_bridge::{ImageDecodeRequestId, WindowExecutionContextIdentity},
+    native_bridge::{
+        ImageDecodeRequestId, WindowDocumentTaskTarget, WindowExecutionContextIdentity,
+    },
+    planning::PreparedScriptSourceLoadOutcome,
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::PageOwnerTurnOutcome,
 };
 
 use super::{
-    RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageMainDocumentTaskOwner,
-    RendererPageTaskReadySignal,
+    RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageMainDocumentTaskOwner, RendererPageTaskReadySignal,
+    RendererPageWindowDocumentTaskOwner,
     broadcast_channel_delivery::{
         RendererPageBroadcastChannelDeliveryOwner, RendererPageBroadcastChannelDeliverySender,
         RendererPageBroadcastChannelDeliveryTask,
@@ -99,6 +102,36 @@ impl RendererPageDomManipulationCancellation {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum HtmlFragmentScriptTaskKind {
+    SourceReady {
+        job: u64,
+        outcome: Result<Box<PreparedScriptSourceLoadOutcome>, String>,
+    },
+    StartModule {
+        job: u64,
+    },
+    RunModule {
+        job: u64,
+    },
+    RunDeferred,
+    Retire,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct HtmlFragmentModuleTaskTarget {
+    pub(crate) document: WindowDocumentTaskTarget,
+    pub(crate) stream: u64,
+    pub(crate) job: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct HtmlFragmentScriptTask {
+    pub(crate) owner: RendererPageWindowDocumentTaskOwner,
+    pub(crate) stream: u64,
+    pub(crate) kind: HtmlFragmentScriptTaskKind,
+}
+
 /// Exact owner of the head of the HTML DOM-manipulation task source.
 ///
 /// Variants remain typed for source-local authorization, while the outer enum
@@ -108,12 +141,13 @@ impl RendererPageDomManipulationCancellation {
 pub(crate) enum RendererPageDomManipulationOwner {
     CheckDocumentCompletion(RendererPageMainDocumentTaskOwner),
     BroadcastChannel(RendererPageBroadcastChannelDeliveryOwner),
-    PromiseRejection(RendererPageWindowDocumentTaskOwner),
-    CrashReportInitialization(RendererPageWindowDocumentTaskOwner),
+    PromiseRejection(RendererPagePromiseRejectionOwner),
+    CrashReportInitialization(RendererPageWindowDocumentTaskOwner<WindowExecutionContextIdentity>),
     StorageEvent(RendererPageStorageEventDeliveryOwner),
     HashChange(RendererPageHashChangeDeliveryOwner),
     ElementToggle(RendererPageElementToggleEventOwner),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackOwner),
+    HtmlFragmentScript(RendererPageWindowDocumentTaskOwner),
     ScriptPreparationError(RendererPageScriptPreparationErrorOwner),
     ObjectResourceSelection(RendererPageObjectResourceSelectionOwner),
     ImageLoadEvent(RendererPageImageLoadEventOwner),
@@ -137,11 +171,12 @@ pub(crate) enum RendererPageDomManipulationTask {
     CheckDocumentCompletion(RendererPageMainDocumentTaskOwner),
     BroadcastChannel(RendererPageBroadcastChannelDeliveryTask),
     PromiseRejection(RendererPagePromiseRejectionTask),
-    CrashReportInitialization(RendererPageWindowDocumentTaskOwner),
+    CrashReportInitialization(RendererPageWindowDocumentTaskOwner<WindowExecutionContextIdentity>),
     StorageEvent(RendererPageStorageEventDeliveryTask),
     HashChange(RendererPageHashChangeDeliveryTask),
     ElementToggle(RendererPageElementToggleEventTask),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackTask),
+    HtmlFragmentScript(HtmlFragmentScriptTask),
     ScriptPreparationError(RendererPageScriptPreparationErrorTask),
     ObjectResourceSelection(RendererPageObjectResourceSelectionTask),
     ImageLoadEvent(RendererPageImageLoadEventTask),
@@ -191,6 +226,9 @@ impl RendererPageDomManipulationTask {
             }
             Self::FileEntryFileCallback(task) => {
                 RendererPageDomManipulationOwner::FileEntryFileCallback(task.owner())
+            }
+            Self::HtmlFragmentScript(task) => {
+                RendererPageDomManipulationOwner::HtmlFragmentScript(task.owner)
             }
             Self::ScriptPreparationError(task) => {
                 RendererPageDomManipulationOwner::ScriptPreparationError(task.owner())
@@ -256,7 +294,7 @@ pub(crate) struct RendererPageSvgUseEvent {
 
 /// A notification follows its Window realm across in-place document resets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RendererPageWindowDocumentTaskOwner {
+pub(crate) struct RendererPagePromiseRejectionOwner {
     pub(crate) root_document: RendererDocumentToken,
     pub(crate) execution_context: WindowExecutionContextIdentity,
 }
@@ -269,7 +307,7 @@ slotmap::new_key_type! {
 /// crosses the shared task route.
 #[derive(Debug)]
 pub(crate) struct RendererPagePromiseRejectionTask {
-    pub(crate) owner: RendererPageWindowDocumentTaskOwner,
+    pub(crate) owner: RendererPagePromiseRejectionOwner,
     pub(crate) id: RendererPagePromiseRejectionTaskId,
 }
 
@@ -295,6 +333,7 @@ pub(crate) enum PageDomManipulationTurnAction {
     HashChange(super::PageHashChangeDeliveryTurnAction),
     ElementToggle(super::PageElementToggleEventTurnAction),
     FileEntryFileCallback(super::PageFileEntryFileCallbackTurnAction),
+    HtmlFragmentScript { dispatched: bool },
     ScriptPreparationError(super::PageScriptPreparationErrorTurnAction),
     ObjectResourceSelection(super::PageObjectResourceSelectionTurnAction),
     ImageLoadEvent(super::PageImageLoadEventTurnAction),
@@ -412,10 +451,7 @@ impl RendererPageDomManipulationSender {
     ) -> Result<(), RendererPageDomManipulationRouteClosed> {
         self.route
             .send(RendererPageDomManipulationTask::CrashReportInitialization(
-                RendererPageWindowDocumentTaskOwner {
-                    root_document: self.root_document,
-                    execution_context: identity,
-                },
+                RendererPageWindowDocumentTaskOwner::new(self.root_document, identity),
             ))
     }
 
@@ -427,7 +463,7 @@ impl RendererPageDomManipulationSender {
         self.route
             .send(RendererPageDomManipulationTask::PromiseRejection(
                 RendererPagePromiseRejectionTask {
-                    owner: RendererPageWindowDocumentTaskOwner {
+                    owner: RendererPagePromiseRejectionOwner {
                         root_document: self.root_document,
                         execution_context,
                     },
@@ -450,6 +486,21 @@ impl RendererPageDomManipulationSender {
 
     pub(crate) fn file_entry_file_callback(&self) -> RendererPageFileEntryFileCallbackSender {
         RendererPageFileEntryFileCallbackSender::new(self.route.clone(), self.root_document)
+    }
+    pub(crate) fn send_html_fragment_script(
+        &self,
+        target: WindowDocumentTaskTarget,
+        stream: u64,
+        kind: HtmlFragmentScriptTaskKind,
+    ) -> Result<(), RendererPageDomManipulationRouteClosed> {
+        self.route
+            .send(RendererPageDomManipulationTask::HtmlFragmentScript(
+                HtmlFragmentScriptTask {
+                    owner: RendererPageWindowDocumentTaskOwner::new(self.root_document, target),
+                    stream,
+                    kind,
+                },
+            ))
     }
 
     pub(crate) fn script_preparation_error(&self) -> RendererPageScriptPreparationErrorSender {

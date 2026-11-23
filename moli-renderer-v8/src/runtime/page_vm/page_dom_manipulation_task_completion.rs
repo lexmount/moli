@@ -61,7 +61,8 @@ impl PageVm {
             }
             | PageDomManipulationTurnAction::CrashReportInitialization {
                 settled: dispatched,
-            } => {
+            }
+            | PageDomManipulationTurnAction::HtmlFragmentScript { dispatched } => {
                 if dispatched {
                     PageTaskCompletion::CallbackCompletion
                 } else {
