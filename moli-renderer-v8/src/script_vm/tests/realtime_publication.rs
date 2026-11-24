@@ -98,7 +98,7 @@ async fn realtime_publication_hover_refreshes_screen_after_temporary_viewport() 
             assert!(
                 vm._context_host
                     .borrow_mut()
-                    .set_hovered_element_for_input(hit.target)
+                    .set_hovered_element_for_input(hit.hover_source())
             );
             assert_eq!(vm.eval("String(target.offsetWidth)").unwrap(), "160");
             assert_eq!(&paint(&mut vm).rgba[..4], [0, 255, 0, 255]);

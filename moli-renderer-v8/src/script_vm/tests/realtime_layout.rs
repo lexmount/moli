@@ -1703,7 +1703,10 @@ async fn realtime_scroll_reuses_layout_for_paint_only_hover_damage() {
             };
             let update_hover_under_pointer = |vm: &StandaloneScriptVmHarness| {
                 let hit = vm.mouse_input_surface_hit(16., 16., "mousemove").unwrap();
-                assert!(host.borrow_mut().set_hovered_element_for_input(hit.target));
+                assert!(
+                    host.borrow_mut()
+                        .set_hovered_element_for_input(hit.hover_source())
+                );
             };
             paint(&mut vm);
             let publications = vm.layout_pass_observability_for_test().1;
