@@ -2000,3 +2000,25 @@ fn select_add_and_collection_setters_parse_webidl_arguments() {
         "throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:RangeError|front,a,middle,b,c,end|x|throw:TypeError|3|3|3|3|2|throw:TypeError|2|10002|large|10002|replace"
     );
 }
+
+#[test]
+fn select_options_length_uses_the_select_owner_document() {
+    let mut vm = new_storage_test_vm("https://select-options-owner.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const first = document.implementation.createHTMLDocument('');
+  const second = document.implementation.createHTMLDocument('');
+  const select = first.createElement('select');
+  select.options.length = 1;
+  const before = select.options[0].ownerDocument === first;
+  second.adoptNode(select);
+  select.options.length = 3;
+  return before && [...select.options].every(option => option.ownerDocument === second);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
