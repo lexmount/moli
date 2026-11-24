@@ -1938,7 +1938,6 @@ dom/events/event-global-is-still-set-when-reporting-exception-onerror.html
 dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html
 dom/events/webkit-animation-end-event.html
 dom/events/webkit-animation-iteration-event.html
-dom/events/webkit-animation-start-event.html
 dom/events/webkit-transition-end-event.html
 dom/lists/DOMTokenList-coverage-for-attributes.html
 dom/nodes/ParentNode-querySelector-escapes.html
