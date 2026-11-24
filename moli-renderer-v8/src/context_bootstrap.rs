@@ -282,10 +282,6 @@ pub(crate) use navigation_events::{
     dispatch_beforeunload_for_runtime_owner, dispatch_pagehide_for_runtime_owner,
     dispatch_pageswap_for_runtime_owner,
 };
-pub(crate) use navigation_events::{
-    dispatch_cross_document_navigation_navigate_event_for_window_with_form_data,
-    dispatch_cross_document_navigation_navigate_event_for_window_with_type_and_form_data,
-};
 pub(crate) use navigation_history_pruning::{
     NavigationHistoryPrunePlan, apply_navigation_history_prune_plan,
     finalize_navigation_history_prune, plan_navigation_history_prune,
@@ -681,9 +677,8 @@ pub(crate) use self::window_events::{
     WINDOW_EVENT_HANDLER_PROPERTIES, clear_simple_window_event_handler_values,
     dispatch_window_callback_exception, dispatch_window_error_event,
     dispatch_window_error_event_with_details, dispatch_window_promise_rejection_event,
-    dispatch_window_report_error_message, event_handler_property_is_exposed,
-    install_simple_window_event_handlers, is_window_event_handler_property,
-    window_event_handler_properties,
+    dispatch_window_report_error_message, install_simple_window_event_handlers,
+    is_window_event_handler_property, window_event_handler_properties,
 };
 #[cfg(test)]
 pub(crate) use self::window_lazy_surface::window_lazy_surface_diagnostics;

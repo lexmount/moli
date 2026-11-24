@@ -171,11 +171,10 @@ pub(crate) use error::{
     dispatch_window_callback_exception, dispatch_window_error_event,
     dispatch_window_error_event_with_details, dispatch_window_report_error_message,
 };
+pub(crate) use install::realm_touch_events_enabled;
 pub(crate) use install::{
-    clear_simple_window_event_handler_values, install_secure_window_event_handler_accessors,
-    install_simple_window_event_handlers,
+    clear_simple_window_event_handler_values, install_simple_window_event_handlers,
 };
-pub(crate) use install::{event_handler_property_is_exposed, realm_touch_events_enabled};
 pub(super) use install::{filter_touch_event_handlers, install_window_event_handler_templates};
 pub(crate) use promise::dispatch_window_promise_rejection_event;
 

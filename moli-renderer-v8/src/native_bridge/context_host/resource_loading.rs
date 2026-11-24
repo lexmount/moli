@@ -1870,7 +1870,7 @@ impl PageScriptHost {
                 self.window_execution_context_identity_is_current(target)
             }
             AsyncSubresourceFetchEventTarget::ResponseLinks { owner, loader } => {
-                self.window_document_owner_is_current(owner)
+                self.window_document_task_target_for_owner(owner).is_some()
                     && self
                         .document_resource_loaders
                         .get(owner)

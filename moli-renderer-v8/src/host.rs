@@ -19,16 +19,13 @@ mod timers;
 mod window_callbacks;
 
 pub(crate) use self::document::*;
-pub(crate) use self::events::{HandlerValue, ListenerTarget};
+pub(crate) use self::events::{EventHandlerCspAdmission, UncompiledEventHandler};
+pub(crate) use self::events::{HandlerValue, ListenerDispatch, ListenerTarget, describe_listener};
 pub(super) use self::events::{
-    DispatchStatus, HostEventTargetRegistry, PublicEventDispatchResult, create_animation_event,
+    HostEventTargetRegistry, PublicEventDispatchResult, create_animation_event,
     create_animation_playback_event, create_host_event, create_transition_event,
-    dispatch_host_event, event_dispatch_status, event_target_value, host_event_defaults,
-    invoke_prepared_before_unload_event_handler, invoke_prepared_event_callback,
-    report_event_callback_exception, report_event_listener_exception,
-};
-pub(crate) use self::events::{
-    EventHandlerCspAdmission, EventHandlerPropertyState, ListenerFilter, UncompiledEventHandler,
+    dispatch_host_event, event_target_value, host_event_defaults, report_event_callback_exception,
+    report_event_listener_exception,
 };
 pub(super) use self::scripts::{
     CommittedInlineClassicScript, FailedDynamicScript, HostScriptScheduler, ModuleFailurePolicy,

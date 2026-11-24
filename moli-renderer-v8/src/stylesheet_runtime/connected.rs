@@ -2506,7 +2506,7 @@ impl DocumentRuntime {
             return false;
         };
         if !host.child_browsing_context_scripting_enabled(child)
-            || connected_modulepreload_has_non_matching_media(&self.dom_host, handle)
+            || self.connected_modulepreload_has_non_matching_media(handle)
         {
             return true;
         }

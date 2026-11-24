@@ -283,23 +283,19 @@ pub(crate) use details_dialog::{
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
 use event_handlers::install_node_event_handler_template_bindings;
 pub(crate) use event_handlers::{
-    EventAttributeHandlerScope, GlobalEventHandlerOwner, ParserAddedEventHandlers,
-    compile_event_attribute_handler_for_owner, compile_node_content_attribute_for_dispatch,
-    compile_window_body_event_attribute, event_handler_content_attribute_name,
-    event_handler_content_attribute_names, initialize_parser_inserted_body_window_event_handlers,
-    initialize_parser_inserted_event_handlers, invalidate_event_handler_content_attribute,
-    is_body_window_event_handler_attribute, is_global_event_handler_attribute,
+    GlobalEventHandlerOwner, ParserAddedEventHandlers, body_or_frameset_reflects_window_event_type,
+    canonical_event_handler_event_type, compile_inline_handler,
+    compile_window_event_attribute_handler, element_event_handler_content_attribute_applies,
+    event_handler_content_attribute_name, event_handler_content_attribute_names,
+    initialize_parser_inserted_event_handlers, legacy_lenient_this_event_handler,
     node_event_handler_getter_function, node_event_handler_setter_function,
-    node_event_handler_value_from_wrapper,
+    resolve_window_event_handler_content_attribute,
 };
 use event_handlers::{
     HtmlBodyWindowEventHandlersDeclaration, HtmlFrameSetWindowEventHandlersDeclaration,
 };
-use event_handlers::{
-    body_onerror_getter_function, body_onerror_setter_function, body_onload_getter_function,
-    body_onload_setter_function, body_onmessageerror_getter_function,
-    body_onmessageerror_setter_function,
-};
+pub(crate) use events::ClickEventSource;
+use events::construct_click_event;
 pub(crate) use events::construct_clipboard_event;
 #[cfg(test)]
 pub(crate) use events::construct_focus_event;
@@ -468,7 +464,6 @@ pub(in crate::native_bridge) use rendered_state::can_load_embedded_document;
 pub(crate) use rendered_state::selection_text_style;
 use rendered_state::{node_check_visibility_callback, node_current_css_zoom_getter_function};
 
-use form_controls::SvgAElementRelListPrototypeDeclaration;
 pub use geometry::ClientRect;
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::observable_input_hit_test;
@@ -1640,7 +1635,6 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
 ) {
     let owner = match interface_name {
         "Document" => GlobalEventHandlerOwner::Document,
-        "ShadowRoot" => GlobalEventHandlerOwner::ShadowRoot,
         "HTMLElement" | "SVGElement" | "MathMLElement" => GlobalEventHandlerOwner::Element,
         _ => return,
     };
@@ -1705,10 +1699,12 @@ pub(crate) fn install_element_template_bindings<'s>(
             HtmlBodyWindowEventHandlersDeclaration,
             HtmlBodyElementLegacyPrototypeDeclaration,
         ),
-        "HTMLFrameSetElement" => install!(
-            HtmlFrameSetWindowEventHandlersDeclaration,
-            HtmlFrameSetElementLegacyPrototypeDeclaration,
-        ),
+        "HTMLFrameSetElement" => {
+            install!(
+                HtmlFrameSetWindowEventHandlersDeclaration,
+                HtmlFrameSetElementLegacyPrototypeDeclaration,
+            );
+        }
         "HTMLHRElement" => install!(HtmlHrElementLegacyPrototypeDeclaration),
         "HTMLFontElement" => install!(HtmlFontElementLegacyPrototypeDeclaration),
         "HTMLMapElement" => install!(HtmlMapElementPrototypeDeclaration),
@@ -2287,61 +2283,6 @@ fn aria_element_reference_attribute_setter_callback<'s>(
     rv.set_undefined();
 }
 
-fn element_reference_is_in_valid_scope(
-    runtime: &PageScriptHost,
-    owner: DomHandle,
-    candidate: DomHandle,
-) -> bool {
-    if !node_is_element(runtime, candidate) {
-        return false;
-    }
-    let Some(candidate_root) = runtime.dom_host().root_node_handle(candidate) else {
-        return false;
-    };
-    let Some(mut owner_root) = runtime.dom_host().root_node_handle(owner) else {
-        return false;
-    };
-    loop {
-        if candidate_root == owner_root {
-            return true;
-        }
-        if !runtime.dom_host().is_shadow_root(owner_root) {
-            return false;
-        }
-        let Some(host) = runtime.dom_host().shadow_root_host(owner_root) else {
-            return false;
-        };
-        let Some(next_root) = runtime.dom_host().root_node_handle(host) else {
-            return false;
-        };
-        owner_root = next_root;
-    }
-}
-
-fn element_by_id_including_disconnected(
-    runtime: &PageScriptHost,
-    owner: DomHandle,
-    id: &str,
-) -> Option<DomHandle> {
-    if id.is_empty() {
-        return None;
-    }
-    let root = runtime.dom_host().root_node_handle(owner)?;
-    let mut stack = runtime
-        .dom_host()
-        .child_handles_reversed(root)
-        .collect::<Vec<_>>();
-    while let Some(candidate) = stack.pop() {
-        if node_is_element(runtime, candidate)
-            && runtime.dom_host().get_attribute(candidate, "id").as_deref() == Some(id)
-        {
-            return Some(candidate);
-        }
-        stack.extend(runtime.dom_host().child_handles_reversed(candidate));
-    }
-    None
-}
-
 pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
     runtime: &PageScriptHost,
     owner: DomHandle,
@@ -2353,13 +2294,15 @@ pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
     {
         Some(references) => references.into_iter().next()?,
         None => {
-            let id = runtime.dom_host().get_attribute(owner, attribute)?;
-            element_by_id_including_disconnected(runtime, owner, &id)?
+            let id = runtime
+                .dom_host()
+                .get_attribute_ns(owner, None, attribute)?;
+            aria_element_by_id_including_disconnected(runtime, owner, &id)?
         }
     };
     // IDL getters reflect the host even if its shadow target is missing.
     // Only actions that use the reference follow the target chain.
-    element_reference_is_in_valid_scope(runtime, owner, candidate).then_some(candidate)
+    aria_element_reference_is_in_valid_scope(runtime, owner, candidate).then_some(candidate)
 }
 
 pub(in crate::native_bridge::element) fn resolved_reflected_element_attribute_handle(

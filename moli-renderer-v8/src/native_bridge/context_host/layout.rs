@@ -392,6 +392,7 @@ impl PageScriptHost {
         }
     }
 
+    #[cfg(debug_assertions)]
     pub(crate) fn style_viewport_generation(&self) -> u64 {
         self.style_viewport_generation.get()
     }
