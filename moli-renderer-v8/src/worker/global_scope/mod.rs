@@ -178,6 +178,7 @@ pub(crate) use content_security_policy::{
 };
 pub(super) use content_security_policy::{
     dispatch_worker_csp_violation_event, dispatch_worker_csp_violation_event_to_global,
+    send_worker_content_security_policy_reports_for_state,
 };
 use event_handlers::install_worker_global_event_handler_accessors;
 pub(super) use event_handlers::service_worker_fetch_handler_type;

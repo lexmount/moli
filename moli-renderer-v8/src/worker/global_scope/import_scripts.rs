@@ -320,9 +320,10 @@ impl WorkerImportScriptCsp {
                 }
                 let _ = self
                     .wake_tx
-                    .send(WorkerMessage::DispatchContentSecurityPolicyViolation(
-                        Box::new(violation),
-                    ));
+                    .send(WorkerMessage::DispatchContentSecurityPolicyViolation {
+                        violation: Box::new(violation),
+                        report: true,
+                    });
             }
         }
         failure.map_or(Ok(()), Err)

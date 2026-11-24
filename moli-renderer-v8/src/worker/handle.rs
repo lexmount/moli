@@ -223,9 +223,11 @@ pub(crate) enum WorkerMessage {
     /// Settle an encoded OffscreenCanvas file on its owning worker event loop.
     RunCanvasBlobTask(u64),
     /// Dispatch a CSP violation queued while the current worker was still evaluating script.
-    DispatchContentSecurityPolicyViolation(
-        Box<crate::content_security_policy::ContentSecurityPolicyUrlViolation>,
-    ),
+    DispatchContentSecurityPolicyViolation {
+        violation: Box<crate::content_security_policy::ContentSecurityPolicyUrlViolation>,
+        /// Submit the report during this turn if it was not already queued.
+        report: bool,
+    },
     /// Deliver a local XHR failure after its already queued CSP violations.
     DispatchXhrFailure {
         xhr_id: u32,

@@ -2546,7 +2546,6 @@ mod exception_constructor_strings;
 
 mod child_removal;
 mod encrypted_media;
-mod exception_constructor_strings;
 mod hyperlink_null_url_protocol;
 mod idb_rejected_request;
 mod idb_sqlite_factory;
@@ -2648,6 +2647,7 @@ mod rtc_data_channel_close;
 mod rtc_data_channel_init;
 mod rtc_data_channel_send;
 mod rtc_dtmf_sender;
+mod rtc_encoded_frames;
 mod rtc_local_transports;
 mod rtc_platform_values;
 mod rtc_sctp_transports;
@@ -2754,7 +2754,6 @@ mod document_range_factory_realm;
 mod dom_rect_structured_clone;
 mod resize_observer_entries;
 
-
 mod file_value_receivers;
 
 mod detached_node_producer_host;
@@ -2766,7 +2765,6 @@ mod file_reader_handlers;
 mod streams_sync_protocol;
 
 mod performance_user_timing;
-mod rtc_encoded_frames;
 
 mod xml_serializer_receivers;
 
