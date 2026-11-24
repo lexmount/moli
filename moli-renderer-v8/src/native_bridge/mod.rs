@@ -12,18 +12,21 @@ mod current_input;
 pub use context_host::RendererScreencastPaintSession;
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::inspector_window_context_id;
+#[cfg(feature = "devtools")]
+pub(crate) use context_host::{BoundaryOrigin, BoundaryTransition};
 pub(crate) use context_host::{
     ChildDocumentFetch, CssImagePaintSnapshot, DecodedImageContent, DocumentDomainState,
     InputImageRequestId, LayoutPublicationRequest, NavigationImageDocumentCompletion,
     NavigationImageDocumentLoad, PageScriptHost, PageScriptHostTaskCapabilities,
-    PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase, SelectionBoundarySnapshot,
-    ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry,
-    WindowAccessOrigin, WindowDocumentTaskTarget, WindowOriginKey,
+    PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase,
+    SelectionBoundarySnapshot, ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext,
+    SharedResourceTimingBufferRegistry, WindowAccessOrigin, WindowDocumentTaskTarget,
+    WindowOriginKey,
 };
 #[cfg(feature = "devtools")]
-pub(crate) use context_host::{BoundaryOrigin, BoundaryTransition};
-#[cfg(feature = "devtools")]
-pub(crate) use context_host::{HoverSample, MouseReleaseFollowUp, PublishedFrameGeometry};
+pub(crate) use context_host::{
+    HoverSample, MouseReleaseFollowUp, PointerCaptureDispatchEvent, PublishedFrameGeometry,
+};
 #[cfg(feature = "devtools")]
 pub(crate) use current_input::CurrentInputEventScope;
 pub(crate) use current_input::{

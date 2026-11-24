@@ -1,46 +1,53 @@
 use super::mouse_click::in_shadow_including_subtree;
 use super::*;
 use crate::dom::native::{DomHost, DomMutationEffects};
+use crate::native_bridge::element::InputHit;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum BoundaryOrigin {
     #[default]
     None,
-    Hit(DomHandle),
+    Hit(InputHit),
     // The parent anchors the leave path. It must not get out, and a new
     // hit on it still needs over.
-    RemovedChildOf(DomHandle),
+    RemovedChildOf(InputHit),
 }
 
 pub(crate) struct BoundaryTransition {
     pub(crate) from: BoundaryOrigin,
-    pub(crate) to: Option<DomHandle>,
+    pub(crate) to: Option<InputHit>,
 }
 
 impl BoundaryOrigin {
-    pub(crate) fn target(self) -> Option<DomHandle> {
+    pub(crate) fn hit(self) -> Option<InputHit> {
         match self {
             Self::None => None,
             Self::Hit(node) | Self::RemovedChildOf(node) => Some(node),
         }
     }
 
+    pub(crate) fn target(self) -> Option<DomHandle> {
+        self.hit().map(|hit| hit.handle)
+    }
+
     // Commit before dispatch. Synchronous listeners can remove the new hit
     // and the resulting origin must survive the return from dispatch.
-    fn transition(&mut self, to: Option<DomHandle>) -> Option<BoundaryTransition> {
+    fn transition(&mut self, to: Option<InputHit>) -> Option<BoundaryTransition> {
         let next = to.map_or(Self::None, Self::Hit);
-        if *self == next {
-            return None;
-        }
+        // Refresh the frame projection even when the hit element is unchanged.
         let from = std::mem::replace(self, next);
-        Some(BoundaryTransition { from, to })
+        match (from, next) {
+            (Self::None, Self::None) => None,
+            (Self::Hit(a), Self::Hit(b)) if a.handle == b.handle => None,
+            _ => Some(BoundaryTransition { from, to }),
+        }
     }
 
     fn after_removal(self, dom: &DomHost, root: DomHandle, parent: DomHandle) -> Self {
-        if !self
-            .target()
-            .is_some_and(|node| in_shadow_including_subtree(dom, root, node))
-        {
+        let Some(hit) = self.hit() else {
+            return self;
+        };
+        if !in_shadow_including_subtree(dom, root, hit.handle) {
             return self;
         }
         std::iter::successors(Some(parent), |node| {
@@ -48,7 +55,9 @@ impl BoundaryOrigin {
                 .or_else(|| dom.shadow_root_host(*node))
         })
         .find(|node| dom.node(*node).is_some_and(|node| node.is_element()))
-        .map_or(Self::None, Self::RemovedChildOf)
+        .map_or(Self::None, |handle| {
+            Self::RemovedChildOf(InputHit { handle, ..hit })
+        })
     }
 }
 
@@ -62,7 +71,7 @@ impl PageScriptHost {
     pub(crate) fn move_pointer_boundary(
         &mut self,
         id: i32,
-        target: Option<DomHandle>,
+        target: Option<InputHit>,
     ) -> Option<BoundaryTransition> {
         self.pointers.get_mut(&id)?.origin.transition(target)
     }
@@ -73,7 +82,7 @@ impl PageScriptHost {
 
     pub(crate) fn move_mouse_boundary(
         &mut self,
-        target: Option<DomHandle>,
+        target: Option<InputHit>,
     ) -> Option<BoundaryTransition> {
         self.mouse_input.origin.transition(target)
     }

@@ -1034,7 +1034,7 @@ pub(super) struct ScriptVm {
     pub(crate) wheel_input: Rc<RefCell<crate::wheel_input::WheelInputController>>,
     pressed_mouse_buttons: i32,
     #[cfg(feature = "devtools")]
-    mouse_routed_frame: Option<crate::native_bridge::WindowDocumentTaskTarget>,
+    mouse_frame_captures: BTreeMap<i32, MouseFrameCapture>,
     active_touch_points: BTreeMap<i32, ActiveTouchPoint>,
     #[cfg(feature = "devtools")]
     touch_tap: Option<TouchTapState>,
@@ -1151,14 +1151,15 @@ pub(super) struct ActiveDragSession {
     /// An enter update already emitted source `drag`; its following over
     /// update must not emit it twice (Blink EventHandler's corresponding bit).
     pub only_drag_over_next: bool,
-    position: input_dispatch::InputPosition,
+    pub coordinates: crate::native_bridge::element::InputEventCoordinates,
     pub modifiers: u8,
 }
 
 #[cfg(feature = "devtools")]
 #[derive(Clone, Copy)]
 pub(super) struct PendingDragGesture {
-    pub handle: DomHandle,
+    pub press_target: DomHandle,
+    pub document: DomHandle,
     deferred_caret: Option<input_dispatch::PendingSelectionCollapse>,
     position: input_dispatch::InputPosition,
     pub x: f64,
@@ -2692,7 +2693,7 @@ impl ScriptVmDefaultWorldBootstrap {
             wheel_input: Default::default(),
             pressed_mouse_buttons: 0,
             #[cfg(feature = "devtools")]
-            mouse_routed_frame: None,
+            mouse_frame_captures: BTreeMap::new(),
             active_touch_points: BTreeMap::new(),
             #[cfg(feature = "devtools")]
             touch_tap: None,

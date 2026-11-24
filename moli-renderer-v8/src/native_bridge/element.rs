@@ -302,7 +302,11 @@ pub(crate) use events::construct_clipboard_event;
 #[cfg(test)]
 pub(crate) use events::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
+pub(crate) use events::construct_drag_event_with_related_target;
+#[cfg(any(test, feature = "devtools"))]
 pub(crate) use events::construct_keyboard_event;
+#[cfg(test)]
+pub(crate) use events::construct_pointer_event;
 pub(crate) use events::{
     InputEventCoordinates, NodePublicEventDispatchOutcome, TextEditInputType,
     construct_command_event, construct_form_data_event, construct_input_event,
@@ -311,13 +315,12 @@ pub(crate) use events::{
 };
 #[cfg(any(feature = "devtools", test))]
 pub(crate) use events::{TouchEventPoint, construct_touch_event_with_points};
-#[cfg(any(test, feature = "devtools"))]
-pub(crate) use events::{construct_drag_event_with_related_target, construct_pointer_event};
 #[cfg(feature = "devtools")]
 pub(crate) use events::{
-    construct_drop_input_event, construct_mouse_event_for_target,
-    construct_mouse_event_with_detail_for_target,
-    construct_mouse_event_with_related_target_for_target, construct_wheel_event_for_target,
+    construct_drop_input_event, construct_mouse_event_with_detail_for_target,
+    construct_mouse_event_with_related_target_for_target,
+    construct_pointer_event_with_related_target_for_target,
+    construct_sampled_pointer_event_for_target, construct_wheel_event_for_target,
 };
 pub(crate) use events::{construct_element_focus_event, construct_window_focus_event};
 #[cfg(feature = "devtools")]
@@ -473,11 +476,11 @@ pub(crate) use geometry::observable_input_hit_test;
 pub(crate) use geometry::observable_scrollbar_hit_test;
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::{
-    InputHitTestMode, InputHitTestPolicy, InputSurfaceHit, WheelScrollTarget,
-    apply_scroll_observable_effects, input_surface_hit_test, input_target_in_document,
-    observable_geometry_query, perform_latched_wheel_scroll_default_action,
-    perform_scrollbar_scroll_default_action, perform_wheel_scroll_default_action,
-    select_wheel_scroll_target,
+    InputHit, InputHitTestMode, InputHitTestPolicy, InputSurfaceHit, WheelScrollTarget,
+    apply_scroll_observable_effects, captured_frame_input_surface_hit_test,
+    drag_start_frame_input_surface_hit_test, draggable_source_at_point, input_surface_hit_test, input_target_in_document,
+    observable_geometry_query, perform_latched_wheel_scroll_default_action, perform_scrollbar_scroll_default_action,
+    perform_wheel_scroll_default_action, select_wheel_scroll_target,
 };
 pub(crate) use geometry::{
     clamp_scroll_position, observable_caret_position, observable_document_metrics,
