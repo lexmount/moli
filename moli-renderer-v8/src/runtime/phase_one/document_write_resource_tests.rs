@@ -755,13 +755,13 @@ fn document_write_publishes_parser_inline_import_before_resuming_script() {
             let html = format!(
                 r#"<!doctype html><html><head><script>
 document.write(`<style id="written-style" onload="globalThis.styleLoaded = true">@import url("{css}");</style>
-<script>
+<script>globalThis.nestedScriptRan = true;<\/script>`);
+</script><script>
 const sheet = document.getElementById('written-style').sheet;
 globalThis.importAtScript = JSON.stringify({{
   color: sheet.cssRules[0].styleSheet?.cssRules[0]?.style.color,
   loadDispatched: !!globalThis.styleLoaded
 }});
-<\/script>`);
 </script></head><body></body></html>"#,
             );
             let pending = start_standalone_parser_page(
@@ -780,9 +780,12 @@ globalThis.importAtScript = JSON.stringify({{
                 Some((1, true)),
                 "the inline import must bind its live root to the parser's operation"
             );
-            let (pending, result) =
-                evaluate_pending_on_owner_local_task(pending, "typeof importAtScript").await;
-            assert_eq!(result["value"], "undefined");
+            let (pending, result) = evaluate_pending_on_owner_local_task(
+                pending,
+                "JSON.stringify({nested: !!globalThis.nestedScriptRan, following: typeof importAtScript})",
+            )
+            .await;
+            assert_eq!(result["value"], r#"{"nested":true,"following":"undefined"}"#);
 
             release_css.send(()).expect("release imported stylesheet");
             let (outcome, wake) = resume_after_stylesheet_completion(pending, false).await;

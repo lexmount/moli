@@ -324,6 +324,8 @@ impl DocumentRuntime {
                     load.inline_source().cloned(),
                     host_ptr,
                     load.event_admission(),
+                    load.document_referrer_policy().map(str::to_owned),
+                    load.request_source().cloned(),
                 ));
             } else {
                 self.stylesheet_lifecycle

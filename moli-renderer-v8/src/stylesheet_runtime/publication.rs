@@ -33,15 +33,21 @@ impl ReadyStylesheetPublication {
         &mut self,
         host: &mut PageScriptHost,
     ) -> bool {
+        // Preload clients have already queued their native load/error tasks.
+        self.client_terminals
+            .retain(|client| client.load().installs_stylesheet());
         if let Some(owner) = host.current_main_document_task_owner()
-            && let Some(target) = host
-                .current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
+            && let Some(target) =
+                host.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
         {
-            // These results have no stylesheet to install. The Window can
-            // publish their Resource Timing entries after its first script.
+            // Physical stylesheet results with a fetch have separate clients
+            // for CSSOM installation. These observations can be published
+            // before the Window needs its first realm.
             for mut result in self.network_results.extract_if(.., |result| {
                 result.document_owner == Some(owner)
-                    && result.resource_type != SubresourceResourceType::Stylesheet
+                    && result.parsed_stylesheet.is_none()
+                    && (result.resource_type != SubresourceResourceType::Stylesheet
+                        || result.stylesheet_fetch.is_some())
             }) {
                 if let Some(entry) = result.take_resource_performance_entry() {
                     host.queue_document_resource_timing(target, entry);
@@ -58,14 +64,18 @@ impl ConnectedLoadNetworkResult {
             return None;
         }
         let has_connected_link_timing = self.resource_timing.is_some();
-        let mut entry = self.resource_timing.take().map(|entry| *entry).unwrap_or_else(|| {
-            ResourcePerformanceEntry::from_network_result(
-                self.request_url.as_str(),
-                self.resource_timing_initiator_type,
-                self.start_unix_millis,
-                &self.result,
-            )
-        });
+        let mut entry = self
+            .resource_timing
+            .take()
+            .map(|entry| *entry)
+            .unwrap_or_else(|| {
+                ResourcePerformanceEntry::from_network_result(
+                    self.request_url.as_str(),
+                    self.resource_timing_initiator_type,
+                    self.start_unix_millis,
+                    &self.result,
+                )
+            });
         if let Some(fetch) = &self.stylesheet_fetch {
             entry.track_render_blocking(fetch.render_blocking_timing());
         } else if self.render_blocking {
