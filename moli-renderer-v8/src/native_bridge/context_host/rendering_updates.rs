@@ -210,7 +210,14 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         event_target: EventTargetHandle,
+        event_type: &(impl crate::event_type::EventTypeKey + ?Sized),
     ) -> bool {
+        if !matches!(
+            event_type.as_str(),
+            Some("animationstart" | "webkitAnimationStart")
+        ) {
+            return false;
+        }
         let target = match event_target {
             EventTargetHandle::Window => self.current_window_document_task_target(scope),
             EventTargetHandle::Node(handle) => {

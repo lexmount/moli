@@ -77,6 +77,24 @@ impl PreparedRenderingEvent {
 
 impl RenderingEvents {
     fn queue(&mut self, event: PreparedRenderingEvent) {
+        if let RenderingEvent::AnimationStartScan(handle) = event.payload {
+            let scans_document = handle == EventTargetHandle::Window;
+            let same_scan = |pending: &PreparedRenderingEvent| {
+                pending.target == event.target && pending.payload.kind() == event.payload.kind()
+            };
+            let document_scan = RenderingEvent::AnimationStartScan(EventTargetHandle::Window);
+            if let Some(index) = self.pending.iter().position(|pending| {
+                same_scan(pending) && (scans_document || pending.payload == document_scan)
+            }) {
+                if scans_document {
+                    self.pending[index].payload = document_scan;
+                    self.pending
+                        .extract_if(index + 1.., |pending| same_scan(pending))
+                        .for_each(drop);
+                }
+                return;
+            }
+        }
         if !self.pending.contains(&event) {
             self.pending.push(event);
         }
