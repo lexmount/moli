@@ -6766,6 +6766,7 @@ html/dom/documents/resource-metadata-management/document-lastModified-01.html
 html/dom/documents/resource-metadata-management/document-lastModified.html
 html/dom/documents/resource-metadata-management/document-readyState.html
 html/dom/elements/elements-in-the-dom/historical.html
+html/dom/elements/global-attributes/cdata-dir_auto.html
 html/dom/elements/global-attributes/classlist-nonstring.html
 html/dom/elements/global-attributes/custom-attrs.html
 html/dom/elements/global-attributes/data_unicode_attr.html
