@@ -26,7 +26,6 @@ pub(in crate::native_bridge::document) use elements::{
     generic_html_element_proxy, remove_detached_element_instance_selector_matching_methods,
     select_html_element_proxy,
 };
-pub(crate) use names::is_valid_pi_target;
 pub(in crate::native_bridge::document) use names::{
     html_element_constructor_name, html_element_to_string_tag, qualified_name_parts,
     svg_element_constructor_name, svg_element_to_string_tag,
