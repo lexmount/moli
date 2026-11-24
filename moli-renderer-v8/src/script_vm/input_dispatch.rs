@@ -1052,6 +1052,37 @@ impl ScriptVm {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn dispatch_mouse_event_at_point_with_pointer_and_modifiers(
+        &mut self,
+        x: f64,
+        y: f64,
+        event_name: &str,
+        button: i32,
+        buttons: Option<i32>,
+        click_count: i32,
+        delta_x: f64,
+        delta_y: f64,
+        pointer: RendererPointerEventProperties,
+        modifiers: u8,
+        intercept_drags: bool,
+    ) -> Result<RendererInputDispatchOutcome> {
+        self.dispatch_mouse_input(
+            x,
+            y,
+            event_name,
+            button,
+            buttons,
+            click_count,
+            delta_x,
+            delta_y,
+            pointer,
+            modifiers,
+            intercept_drags,
+            MouseDispatchCompletion::FinishTurn,
+        )
+    }
+
     pub(crate) fn dispatch_mouse_input(
         &mut self,
         x: f64,
@@ -1686,7 +1717,7 @@ impl ScriptVm {
             }
         }
 
-        if event_name == "mousedown" && button == 0 {
+        if event_name == "mousedown" && button == 0 && buttons & 1 != 0 && click_count <= 1 {
             let runtime = self._context_host.borrow();
             let document = runtime.dom_host().owner_document_handle(initial_target);
             let root_to_frame = document
@@ -2252,9 +2283,9 @@ impl ScriptVm {
                         && dispatch_click_event(
                                 scope,
                                 runtime_ptr,
-                                handle,
+                                pointer_dispatch_handle,
                                 "contextmenu",
-                                coordinates_for(handle),
+                                coordinates_for(pointer_dispatch_handle),
                                 0,
                                 button,
                                 buttons,
@@ -2268,8 +2299,8 @@ impl ScriptVm {
                             context_menu = crate::native_bridge::element::viewport_context_menu(
                                 scope,
                                 runtime_ptr,
-                                handle,
-                                coordinates_for(handle),
+                                pointer_dispatch_handle,
+                                coordinates_for(pointer_dispatch_handle),
                             );
                         }
                     }
@@ -2885,7 +2916,8 @@ impl ScriptVm {
                     &active_event_points,
                     &changed_event_points,
                 ) {
-                    if !dispatch_public_event(scope, runtime_ptr, event_target, event).allows_default()
+                    if !dispatch_public_event(scope, runtime_ptr, event_target, event)
+                        .allows_default()
                     {
                         tap = None;
                     }
@@ -3579,7 +3611,7 @@ impl ScriptVm {
     }
 }
 
-fn mouse_button_mask(button: i32) -> i32 {
+pub(super) fn mouse_button_mask(button: i32) -> i32 {
     match button {
         0 => 1,
         1 => 4,

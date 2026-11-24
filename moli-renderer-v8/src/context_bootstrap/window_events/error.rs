@@ -173,12 +173,8 @@ fn emit_window_exception_diagnostic<'s>(
 pub(crate) fn dispatch_window_error_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    message: &str,
-    filename: &str,
-    lineno: u32,
-    colno: u32,
-    error_value: Option<v8::Local<'s, v8::Value>>,
-) -> std::result::Result<Option<v8::Local<'s, v8::Object>>, String> {
+    event: v8::Local<'s, v8::Object>,
+) -> std::result::Result<(), String> {
     let current_context = scope.get_current_context();
     let reporting_owner = unsafe { &*host_ptr }
         .window_execution_context_identity_for_v8_context(scope, current_context)
@@ -187,7 +183,7 @@ pub(crate) fn dispatch_window_error_event<'s>(
         let Some(reporting_scope) =
             (unsafe { &mut *host_ptr }).enter_window_error_reporting_scope(owner)
         else {
-            return Ok(None);
+            return Ok(());
         };
         Some(reporting_scope)
     } else {
@@ -195,13 +191,6 @@ pub(crate) fn dispatch_window_error_event<'s>(
     };
 
     let popup_id = crate::native_bridge::active_lightweight_popup_id(scope);
-    let error_value = error_value.unwrap_or_else(|| v8::null(scope).into());
-
-    let Some(event) =
-        construct_original_error_event(scope, message, filename, lineno, colno, error_value)
-    else {
-        return Ok(None);
-    };
     mark_event_trusted(scope, event);
 
     let runtime = unsafe { &mut *host_ptr };

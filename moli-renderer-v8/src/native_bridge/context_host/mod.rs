@@ -271,9 +271,11 @@ pub(crate) use child_documents::{
 };
 use child_documents::{ChildDocumentParserStore, PendingChildDocumentNavigation};
 use child_frame_runtime::ChildWindowProxyRecords;
+#[cfg(feature = "devtools")]
+pub(crate) use child_frame_runtime::inspector_window_context_id;
 pub(crate) use child_frame_runtime::{
-    caller_can_access_window, cross_origin_lightweight_popup_id, inspector_window_context_id,
-    is_cross_origin_location_proxy, is_cross_origin_top_window_proxy, is_cross_origin_window_proxy,
+    cross_origin_lightweight_popup_id, is_cross_origin_location_proxy,
+    is_cross_origin_top_window_proxy, is_cross_origin_window_proxy,
     throw_cross_origin_location_security_error, throw_cross_origin_type_error,
 };
 #[cfg(feature = "devtools")]
@@ -1274,11 +1276,6 @@ pub(crate) struct PageScriptHost {
     completed_child_document_networks:
         Vec<crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot>,
     active_child_subresource_request_scopes: Vec<DomHandle>,
-    child_window_event_listeners: HashMap<
-        DomHandle,
-        IndexMap<crate::event_type::EventType, Vec<ChildWindowEventListenerEntry>>,
-    >,
-    next_child_window_event_registration_id: u64,
     event_callbacks: event_callbacks::EventCallbackRegistry,
     active_window_error_report_owners: HashSet<WindowExecutionContextOwner>,
     browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,

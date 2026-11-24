@@ -217,9 +217,10 @@ pub(crate) fn check_worker_websocket_csp(
         .into_iter()
         .flatten()
     {
-        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation(
-            Box::new(violation),
-        ));
+        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation {
+            violation: Box::new(violation),
+            report: true,
+        });
     }
     Some(outcome)
 }

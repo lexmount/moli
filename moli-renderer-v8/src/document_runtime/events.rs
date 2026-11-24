@@ -25,9 +25,9 @@ impl DocumentRuntime {
         use crate::host::ListenerTarget;
         let dom_host = &self.dom_host;
         self.events.clear_targets_matching(|target| match target {
-            EventTargetHandle::Window => clear_window,
-            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => clear_window,
-            EventTargetHandle::Node(handle) => {
+            ListenerTarget::Window => clear_window,
+            ListenerTarget::ChildWindow(..) | ListenerTarget::PopupWindow(_) => false,
+            ListenerTarget::Node(handle) => {
                 // Retiring a browsing context can disconnect the native tree
                 // without removing its Document/child relationships.
                 let mut current = Some(handle);
@@ -390,71 +390,6 @@ impl DocumentRuntime {
         self.timeouts.next_html_timer_deadline()
     }
 
-    pub(crate) fn event_listener_callback_ids(
-        &self,
-        target: EventTargetHandle,
-        event_type: &(impl EventTypeKey + ?Sized),
-        capture: bool,
-    ) -> Vec<crate::native_bridge::EventCallbackId> {
-        self.events
-            .listener_callback_ids(target, event_type, capture)
-    }
-
-    #[cfg(feature = "devtools")]
-    pub(crate) fn inspector_event_listener_snapshots(
-        &self,
-        target: EventTargetHandle,
-    ) -> Vec<crate::host::EventListenerInspectorSnapshot> {
-        self.events.inspector_listener_snapshots(target)
-    }
-
-    pub(crate) fn insert_event_listener(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &(impl EventTypeKey + ?Sized),
-        registration: crate::host::EventListenerRegistration,
-    ) {
-        self.events
-            .insert_listener(target, event_type, registration);
-    }
-
-    pub(crate) fn remove_event_listener_by_id(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &(impl EventTypeKey + ?Sized),
-        callback_id: crate::native_bridge::EventCallbackId,
-        capture: bool,
-    ) -> bool {
-        self.events
-            .remove_listener_by_id(target, event_type, callback_id, capture)
-    }
-
-    pub(crate) fn remove_event_callback_registrations(
-        &mut self,
-        retired: &std::collections::HashSet<crate::native_bridge::EventCallbackId>,
-    ) {
-        self.events.remove_callback_registrations(retired);
-    }
-
-    pub(crate) fn set_event_handler_property(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &(impl EventTypeKey + ?Sized),
-        callback_id: Option<crate::native_bridge::EventCallbackId>,
-    ) -> Option<crate::native_bridge::EventCallbackId> {
-        self.events
-            .set_event_handler_property(target, event_type, callback_id)
-    }
-
-    pub(crate) fn event_handler_property_callback_id(
-        &self,
-        target: EventTargetHandle,
-        event_type: &(impl EventTypeKey + ?Sized),
-    ) -> Option<Option<crate::native_bridge::EventCallbackId>> {
-        self.events
-            .event_handler_property_callback_id(target, event_type)
-    }
-
     pub(crate) fn has_event_listener(
         &self,
         target: EventTargetHandle,
@@ -723,4 +658,181 @@ fn source_target_for_reference_event(
     let (runtime_ptr, handle) =
         crate::native_bridge::node_runtime_and_handle_from_object(scope, object).ok()?;
     (runtime_ptr == host_ptr).then_some(EventTargetHandle::Node(handle))
+}
+
+impl DocumentRuntime {
+    pub(crate) fn sync_event_handler_content_attribute(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        name: &str,
+        namespace: Option<&str>,
+        value: Option<std::sync::Arc<crate::dom::native::DomStringValue>>,
+    ) -> Option<crate::native_bridge::EventCallbackId> {
+        if namespace.is_some()
+            || !crate::native_bridge::element::element_event_handler_content_attribute_applies(
+                self.dom_host(),
+                handle,
+                name,
+            )
+        {
+            return None;
+        }
+        let event_type = name
+            .strip_prefix("on")
+            .filter(|event_type| !event_type.is_empty())?;
+        let event_type =
+            crate::native_bridge::element::canonical_event_handler_event_type(event_type);
+        let is_body_or_frameset = self.dom_host().node(handle).is_some_and(|node| {
+            node.is_html_element_named("body") || node.is_html_element_named("frameset")
+        });
+        let reflects_window = is_body_or_frameset
+            && crate::native_bridge::element::body_or_frameset_reflects_window_event_type(
+                event_type,
+            );
+        let owner = unsafe { &*host_ptr }.owner_dispatch_scope_for_node(handle);
+        if reflects_window && owner.is_none() {
+            return None;
+        }
+        let target = if reflects_window {
+            EventTargetHandle::Window
+        } else {
+            EventTargetHandle::Node(handle)
+        };
+        let csp_allowed = value.as_ref().and_then(|source| {
+            let host = unsafe { &mut *host_ptr };
+            if let Some(owner) = owner {
+                Some(host.allows_inline_event_handler_by_csp(
+                    scope,
+                    owner,
+                    Some(handle),
+                    source.as_str_lossy(),
+                ))
+            } else {
+                host.windowless_inline_event_handler_csp_admission(
+                    scope,
+                    handle,
+                    source.as_str_lossy(),
+                )
+            }
+        });
+        if csp_allowed == Some(false) {
+            // A blocked change leaves an existing handler and its listener
+            // position intact. A fresh blocked attribute must also prevent the
+            // legacy prebuilt-DOM fallback from compiling its DOM value later.
+            if (!reflects_window || owner == Some(crate::native_bridge::OwnerDispatchScope::Top))
+                && self.events.handler(target, event_type, None).is_none()
+            {
+                self.events.set_handler(target, event_type, None, None);
+            }
+            return None;
+        }
+        // Admission is fixed at the attribute change, using the node
+        // Document's global. Uncommitted navigation projections retain the
+        // fallback until their actual settings are available.
+        let csp_admission = if csp_allowed == Some(true) {
+            crate::host::EventHandlerCspAdmission::Allowed
+        } else {
+            crate::host::EventHandlerCspAdmission::Pending
+        };
+        let handler = value.map(|source| crate::host::UncompiledEventHandler {
+            source,
+            source_location: crate::host::UncompiledEventHandler::capture_source_location(
+                scope,
+                self.dom_host(),
+                handle,
+                name,
+            ),
+            csp_admission,
+        });
+        if reflects_window {
+            match owner {
+                Some(crate::native_bridge::OwnerDispatchScope::Top) => {}
+                Some(crate::native_bridge::OwnerDispatchScope::Child(child_handle)) => {
+                    return unsafe { &mut *host_ptr }
+                        .set_child_window_event_handler_content_attribute(
+                            child_handle,
+                            event_type,
+                            handler,
+                        );
+                }
+                Some(crate::native_bridge::OwnerDispatchScope::LightweightPopup(popup_id)) => {
+                    unsafe { &mut *host_ptr }
+                        .set_lightweight_popup_event_handler_content_attribute(
+                            scope, popup_id, event_type, handler,
+                        );
+                    return None;
+                }
+                None => return None,
+            };
+        }
+        self.events
+            .set_event_handler_content_attribute(target, event_type, handler)
+    }
+
+    pub(crate) fn initialize_cloned_event_handler_content_attributes(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        root: DomHandle,
+    ) {
+        let mut stack = vec![root];
+        while let Some(handle) = stack.pop() {
+            stack.extend(self.dom_host.child_handles(handle));
+            stack.extend(self.dom_host.shadow_root_handle(handle));
+            let Some(element) = self.dom_host.node(handle).and_then(Node::as_element) else {
+                continue;
+            };
+            stack.extend(element.template_contents());
+            let names = element
+                .attributes()
+                .iter()
+                .filter(|attribute| {
+                    attribute.namespace().is_empty()
+                        && crate::native_bridge::element::element_event_handler_content_attribute_applies(
+                            &self.dom_host,
+                            handle,
+                            attribute.local_name(),
+                        )
+                })
+                .map(|attribute| attribute.local_name().to_owned())
+                .collect::<Vec<_>>();
+            for name in names {
+                let Some(source) = self
+                    .dom_host
+                    .dom()
+                    .get_attribute_ns_dom_string_value(handle, None, &name)
+                else {
+                    continue;
+                };
+                let location = crate::host::UncompiledEventHandler::capture_source_location(
+                    scope,
+                    &self.dom_host,
+                    handle,
+                    &name,
+                );
+                self.set_attribute_source_location(handle, None, &name, Some(location));
+                if let Some(previous) = self.sync_event_handler_content_attribute(
+                    scope,
+                    host_ptr,
+                    handle,
+                    &name,
+                    None,
+                    Some(std::sync::Arc::new(source)),
+                ) {
+                    unsafe { &mut *host_ptr }.release_event_callback(previous);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn uncompiled_event_handler_content_attribute(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) -> Option<crate::host::UncompiledEventHandler> {
+        self.events
+            .uncompiled_event_handler_content_attribute(target, event_type)
+    }
 }

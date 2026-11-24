@@ -102,7 +102,7 @@ impl DocumentRuntime {
         {
             return None;
         }
-        (element.attribute(&attribute).is_some()).then_some(handle)
+        element.has_attribute_ns("", &attribute).then_some(handle)
     }
 
     pub(crate) fn dispatch_native_event_in_scope(

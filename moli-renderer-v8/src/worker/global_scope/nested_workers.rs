@@ -354,16 +354,18 @@ pub(crate) fn check_and_queue_nested_worker_constructor_csp(
     };
 
     if let Some(violation) = report_only_violation {
-        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation(
-            Box::new(violation),
-        ));
+        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation {
+            violation: Box::new(violation),
+            report: true,
+        });
     }
     let Some(violation) = enforce_violation else {
         return Ok(());
     };
     let message = worker_content_security_policy_error_message(&violation, "Worker");
-    let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation(
-        Box::new(violation),
-    ));
+    let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation {
+        violation: Box::new(violation),
+        report: true,
+    });
     Err(message)
 }

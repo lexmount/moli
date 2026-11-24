@@ -6,6 +6,7 @@ use super::{
     TOUCH_EVENT_HANDLER_PROPERTIES, WINDOW_EVENT_HANDLER_PROPERTIES,
 };
 use crate::util::{get_private_value, set_private_value, v8str};
+use moli_webapi_declare::WebApiObject;
 
 #[derive(WebApiObject)]
 #[webapi(fragment, receiver = crate::context_bootstrap::is_window_receiver)]
@@ -75,46 +76,6 @@ pub(crate) fn clear_simple_window_event_handler_values<'s>(
     }
 }
 
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Window", receiver = crate::context_bootstrap::is_window_receiver)]
-struct WindowGlobalEventHandlerAccessorsDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = window_onmessageerror_getter_function,
-        setter = window_onmessageerror_setter_function,
-        access_policy = crate::context_bootstrap::require_same_origin_window_receiver,
-        enumerable
-    )]
-    onmessageerror: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onerror_getter_function,
-        setter = window_onerror_setter_function,
-        access_policy = crate::context_bootstrap::require_same_origin_window_receiver,
-        enumerable
-    )]
-    onerror: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onunhandledrejection_getter_function,
-        setter = window_onunhandledrejection_setter_function,
-        access_policy = crate::context_bootstrap::require_same_origin_window_receiver,
-        enumerable
-    )]
-    onunhandledrejection: (),
-
-    #[webapi(
-        accessor_property,
-        getter = window_onrejectionhandled_getter_function,
-        setter = window_onrejectionhandled_setter_function,
-        access_policy = crate::context_bootstrap::require_same_origin_window_receiver,
-        enumerable
-    )]
-    onrejectionhandled: (),
-}
-
 pub(in crate::context_bootstrap) fn install_window_global_accessors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
@@ -122,12 +83,6 @@ pub(in crate::context_bootstrap) fn install_window_global_accessors<'s>(
     let touch = realm_touch_events_enabled(scope);
     for name in WINDOW_EVENT_HANDLER_PROPERTIES {
         if !touch && TOUCH_EVENT_HANDLER_PROPERTIES.contains(name) {
-            continue;
-        }
-        if matches!(
-            *name,
-            "onerror" | "onmessageerror" | "onunhandledrejection" | "onrejectionhandled"
-        ) {
             continue;
         }
         install_window_event_handler_accessor(scope, global, name);
