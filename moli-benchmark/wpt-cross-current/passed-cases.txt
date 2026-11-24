@@ -8481,6 +8481,8 @@ import-maps/script-supports-importmap.html
 import-maps/static-after-innerText.html
 import-maps/static-integrity.html
 inert/inert-and-contenteditable.html
+inert/inert-and-find-flat-tree.html
+inert/inert-and-find.html
 inert/inert-canvas-fallback-content.html
 inert/inert-computed-style.html
 inert/inert-does-not-match-disabled-selector.html
@@ -8490,6 +8492,7 @@ inert/inert-node-is-unselectable.html
 inert/inert-on-slots.html
 inert/inert-with-modal-dialog-001.html
 inert/inert-with-modal-dialog-002.html
+inert/inert-with-modal-dialog-003.html
 inert/nested-inert-unfocusable.html
 infrastructure/assumptions/cookie.html
 infrastructure/assumptions/document-fonts-ready.html
