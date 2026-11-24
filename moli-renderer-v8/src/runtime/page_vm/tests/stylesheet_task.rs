@@ -813,7 +813,7 @@ document.head.append(link);
             for stage in 0..2 {
                 page_vm
                     .vm_mut()
-                    .prime_document_lifecycle_processing_and_record_stylesheet_network_results();
+                    .prime_document_lifecycle_and_publish_stylesheets();
                 wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask)
                     .await;
                 assert!(
@@ -904,7 +904,7 @@ document.head.append(link);
 "ready"
 "#,
         ))?;
-        page_vm.vm_mut().prime_document_lifecycle_processing_and_record_stylesheet_network_results();
+        page_vm.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
         wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask).await;
         assert!(page_vm.run_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::StylesheetCompletion, &loader).await?);
         let event = take_next_link_element_event_task_for_test(&mut page_vm).expect("initial load event");
@@ -915,7 +915,7 @@ document.head.append(link);
             "const old = link.sheet; __reloadEvents.length = 0; link.href = {next_href}; link.sheet === old && old.ownerNode === link"
         ))?, "true");
 
-        page_vm.vm_mut().prime_document_lifecycle_processing_and_record_stylesheet_network_results();
+        page_vm.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
         wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask).await;
         assert_eq!(page_vm.vm_mut().eval(
             "link.remove(); [link.sheet === null, old.ownerNode === null, document.styleSheets.length].join('|')"

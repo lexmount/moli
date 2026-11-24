@@ -1,5 +1,5 @@
 use super::*;
-use crate::native_bridge::element::select_wheel_scroll_target;
+use crate::native_bridge::{WindowDocumentTaskTarget, element::select_wheel_scroll_target};
 use crate::wheel_input::{WheelEventTarget, WheelInput, WheelPhase, WheelSource};
 
 impl ScriptVm {
@@ -63,15 +63,12 @@ impl ScriptVm {
                 if prepared.scroll_target.is_none() && input.delta != (0.0, 0.0) {
                     prepared.scroll_target = Some(select_wheel_scroll_target(
                         &self._context_host.borrow(),
-                        target,
+                        target.handle,
                         input.delta.0,
                         input.delta.1,
                     )?);
                 }
-                InputSurfaceHit {
-                    target: Some(target),
-                    ..Default::default()
-                }
+                InputSurfaceHit::target(target.handle, target.root_to_frame)
             }
         };
         self.dispatch_mouse_input_to_target(
@@ -96,31 +93,41 @@ impl ScriptVm {
         event_target: &mut Option<WheelEventTarget>,
         x: f64,
         y: f64,
-    ) -> Result<Option<DomHandle>> {
+    ) -> Result<Option<InputHit>> {
         let runtime = self._context_host.borrow();
         let ancestors = |target| {
             std::iter::successors(Some(target), |node| {
                 runtime.dom_host().flat_tree_parent(*node)
             })
         };
-        if let Some(target) = event_target.as_ref().filter(|target| {
-            runtime
-                .input_document_for_owner(target.owner)
-                .is_some_and(|document| {
-                    runtime.dom_host().is_connected(target.node)
-                        && runtime.dom_host().owner_document_handle(target.node) == Some(document)
-                        && ancestors(target.node).eq(target.ancestors.iter().copied())
-                })
-        }) {
-            return Ok(Some(target.node));
+        if let Some(target) = event_target.as_ref()
+            && let Some(document) = runtime.input_document_for_owner(target.owner)
+            && runtime.dom_host().is_connected(target.node)
+            && runtime.dom_host().owner_document_handle(target.node) == Some(document)
+            && ancestors(target.node).eq(target.ancestors.iter().copied())
+            && let Some(root_to_frame) = runtime.input_frame_transform(document, None)
+        {
+            return Ok(Some(InputHit {
+                handle: target.node,
+                root_to_frame,
+            }));
         }
-        let Some(node) = self
+        let Some(hit) = self
             .mouse_input_surface_hit(x, y, "wheel")?
-            .target
-            .or_else(|| runtime.dom_host().document_element_handle())
+            .document_or_element()
+            .or_else(|| {
+                runtime
+                    .dom_host()
+                    .document_element_handle()
+                    .map(|handle| InputHit {
+                        handle,
+                        root_to_frame: LayoutTransform2D::IDENTITY,
+                    })
+            })
         else {
             return Ok(None);
         };
+        let node = hit.handle;
         let Some(owner) = runtime
             .dom_host()
             .owner_document_handle(node)
@@ -133,6 +140,6 @@ impl ScriptVm {
             owner,
             ancestors: ancestors(node).collect(),
         });
-        Ok(Some(node))
+        Ok(Some(hit))
     }
 }

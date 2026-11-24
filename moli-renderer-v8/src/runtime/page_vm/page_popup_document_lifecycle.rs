@@ -51,7 +51,7 @@ impl PageVm {
         self.vm_mut().finish_popup_document_lifecycle_turn(result)?;
         self.absorb_parser_no_execution_runs();
         self.vm_mut()
-            .prime_document_lifecycle_processing_and_record_stylesheet_network_results();
+            .prime_document_lifecycle_and_publish_stylesheets();
         Ok(())
     }
 

@@ -39,9 +39,9 @@ use crate::dom::{
     native::{ContentEditableState, Node, SelectedFile},
 };
 use crate::native_bridge::element::{
-    InputEventCoordinates, InputHitTestMode, InputHitTestPolicy, InputSurfaceHit,
-    NodePublicEventDispatchOutcome, TextEditInputType, TextInputSource, TouchEventPoint, WheelScrollTarget,
-    activate_handle_after_pointer_release, activate_handle_after_touch_release,
+    InputEventCoordinates, InputHit, InputHitTestMode, InputHitTestPolicy, InputSurfaceHit,
+    NodePublicEventDispatchOutcome, TextEditInputType, TextInputSource, TouchEventPoint,
+    WheelScrollTarget, activate_handle_after_pointer_release, activate_handle_after_touch_release,
     activate_handle_via_keyboard, cache_input_files_from_selected_files,
     captured_frame_input_surface_hit_test, construct_activation_pointer_event,
     construct_drag_event_with_related_target, construct_keyboard_event,
@@ -50,12 +50,12 @@ use crate::native_bridge::element::{
     construct_pointer_event_with_related_target_for_target, construct_simple_event,
     construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_public_event, drag_start_frame_input_surface_hit_test,
-    draggable_source_at_point, input_surface_hit_test, input_target_in_document, is_disabled_form_control,
+    draggable_source_at_point, input_surface_hit_test, is_disabled_form_control,
     observable_input_hit_test, perform_auxiliary_link_default_action,
     perform_clipboard_key_default_action, perform_drop_default_action,
-    perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action, perform_mouse_focus_default_action,
-    perform_scrollbar_scroll_default_action, perform_text_input,
-    perform_wheel_scroll_default_action, replace_contenteditable_selection,
+    perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action,
+    perform_mouse_focus_default_action, perform_scrollbar_scroll_default_action,
+    perform_text_input, perform_wheel_scroll_default_action, replace_contenteditable_selection,
     replace_text_control_selection, select_contenteditable_contents,
     text_control_set_selection_range_internal,
     text_control_set_selection_range_with_direction_internal, text_control_value, update_focus,
@@ -1479,7 +1479,13 @@ impl ScriptVm {
             };
             (
                 self.pointer_mouse_input_surface_hit(
-                    x, y, event_name, button, buttons, pointer.pointer_id, capture_main_frame,
+                    x,
+                    y,
+                    event_name,
+                    button,
+                    buttons,
+                    pointer.pointer_id,
+                    capture_main_frame,
                 )?,
                 None,
             )
@@ -1544,7 +1550,9 @@ impl ScriptVm {
             MouseDispatchCompletion::FinishTurn => self.finish_input_event_dispatch_turn(result),
             MouseDispatchCompletion::DeferToBatch => result,
             #[cfg(feature = "molio")]
-            MouseDispatchCompletion::FinishViewportTurn => self.finish_input_event_dispatch_turn(result),
+            MouseDispatchCompletion::FinishViewportTurn => {
+                self.finish_input_event_dispatch_turn(result)
+            }
         };
         if let Some(prepared) = prepared_wheel {
             let document = self.wheel_document_owner();

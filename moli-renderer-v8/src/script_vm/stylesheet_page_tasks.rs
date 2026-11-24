@@ -16,7 +16,8 @@ use crate::{
 
 impl ScriptVm {
     pub(crate) fn publish_ready_stylesheet_results(&mut self) {
-        let Some(mut publication) = self.document_runtime.take_ready_stylesheet_publication() else {
+        let Some(mut publication) = self.document_runtime.take_ready_stylesheet_publication()
+        else {
             return;
         };
         if self.current_main_world().is_none()
