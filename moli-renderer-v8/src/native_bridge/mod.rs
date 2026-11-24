@@ -21,7 +21,9 @@ pub(crate) use context_host::{
     WindowAccessOrigin, WindowDocumentTaskTarget, WindowOriginKey,
 };
 #[cfg(feature = "devtools")]
-pub(crate) use context_host::{MouseReleaseFollowUp, PublishedFrameGeometry};
+pub(crate) use context_host::{
+    MouseReleaseFollowUp, PointerCaptureDispatchEvent, PublishedFrameGeometry,
+};
 #[cfg(feature = "devtools")]
 pub(crate) use current_input::CurrentInputEventScope;
 pub(crate) use current_input::{
