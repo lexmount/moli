@@ -7,6 +7,7 @@ use crate::context_bootstrap::window_accessors::{
     prepare_window_viewport_read, window_current_dispatch_scope,
 };
 use crate::context_bootstrap::{MEDIA_QUERY_LIST_MEDIA_SLOT, MEDIA_QUERY_LIST_ONCHANGE_SLOT};
+use crate::event_type::EventTypeKey;
 use crate::native_bridge::{
     PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
 };

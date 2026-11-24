@@ -2405,7 +2405,7 @@ async fn worker_main(
                 pending_bootstrap_messages.iter().position(|message| {
                     matches!(
                         message,
-                        WorkerMessage::DispatchContentSecurityPolicyViolation(_)
+                        WorkerMessage::DispatchContentSecurityPolicyViolation { .. }
                     )
                 })
             })
@@ -3298,14 +3298,14 @@ async fn worker_main(
                 });
             }
             WorkerLoopWake::Message(Some(
-                WorkerMessage::DispatchContentSecurityPolicyViolation(violation),
+                WorkerMessage::DispatchContentSecurityPolicyViolation { violation, report },
             )) => {
                 if pending_module_bootstrap
                     .as_ref()
                     .is_some_and(|bootstrap| !bootstrap.is_waiting_for_evaluation())
                 {
                     pending_bootstrap_messages.push_back(
-                        WorkerMessage::DispatchContentSecurityPolicyViolation(violation),
+                        WorkerMessage::DispatchContentSecurityPolicyViolation { violation, report },
                     );
                     continue;
                 }
@@ -3314,6 +3314,11 @@ async fn worker_main(
                 let ctx = v8::Local::new(scope, &context);
                 let scope = &mut v8::ContextScope::new(scope, ctx);
                 run_worker_task(scope, |scope| {
+                    if report {
+                        super::global_scope::send_worker_content_security_policy_reports_for_state(
+                            &state, &violation,
+                        );
+                    }
                     super::global_scope::dispatch_worker_csp_violation_event_to_global(
                         scope, &violation,
                     );

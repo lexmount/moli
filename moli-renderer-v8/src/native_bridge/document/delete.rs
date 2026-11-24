@@ -7,7 +7,7 @@ use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
     element::{
         TextEditInputType, construct_input_event, dispatch_public_event,
-        dispatch_text_control_event, queue_text_control_document_selection_change_event,
+        dispatch_text_control_event, queue_text_control_selection_change_event,
         restore_focused_text_control_selection, text_control_value_dom_string,
     },
     node_owner_document_relevant_context,
@@ -136,7 +136,9 @@ fn exec_command_delete_text_control(
     if changed || selection_changed {
         restore_focused_text_control_selection(scope, runtime_ptr, handle);
         dispatch_text_control_event(scope, runtime_ptr, handle, "input");
-        queue_text_control_document_selection_change_event(scope, runtime_ptr, handle);
+    }
+    if selection_changed {
+        queue_text_control_selection_change_event(scope, runtime_ptr, handle);
     }
     changed || selection_changed
 }
