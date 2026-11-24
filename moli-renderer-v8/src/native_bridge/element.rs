@@ -101,7 +101,9 @@ mod popover;
 mod query;
 mod reflection;
 mod rendered_state;
-pub(crate) use rendered_state::{element_is_being_rendered, text_source_is_in_rendered_content};
+pub(crate) use rendered_state::{
+    element_is_being_rendered, rendered_text_sources, svg_local_name_is_non_rendered_container,
+};
 mod script_execution;
 mod shadow_dom;
 mod shared;
@@ -281,10 +283,9 @@ pub(super) use dataset::{build_dom_string_map_wrapper_template, node_dataset_get
 use details_dialog::{
     close_dialog_element, details_open_getter_function, details_open_setter_function,
     dialog_close_callback, dialog_closed_by_getter_function, dialog_closed_by_setter_function,
-    dialog_open_getter_function, dialog_open_setter_function,
-    dialog_request_close_callback, dialog_return_value_getter_function,
-    dialog_return_value_setter_function, dialog_show_callback, dialog_show_modal_callback,
-    perform_summary_click_default_action,
+    dialog_open_getter_function, dialog_open_setter_function, dialog_request_close_callback,
+    dialog_return_value_getter_function, dialog_return_value_setter_function, dialog_show_callback,
+    dialog_show_modal_callback, perform_summary_click_default_action,
 };
 pub(crate) use details_dialog::{
     perform_dialog_escape_default_action_for_dispatched_event,
@@ -305,13 +306,14 @@ pub(crate) use event_handlers::{
 use event_handlers::{
     HtmlBodyWindowEventHandlersDeclaration, HtmlFrameSetWindowEventHandlersDeclaration,
 };
+pub(crate) use events::ClickEventSource;
+use events::construct_click_event;
+pub(crate) use events::construct_clipboard_event;
+#[cfg(any(test, feature = "devtools"))]
+pub(crate) use events::construct_drag_event_with_related_target;
 pub(crate) use events::construct_element_focus_event;
 #[cfg(test)]
 pub(crate) use events::construct_focus_event;
-pub(crate) use events::ClickEventSource;
-use events::construct_click_event;
-#[cfg(any(test, feature = "devtools"))]
-pub(crate) use events::construct_drag_event_with_related_target;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use events::construct_keyboard_event;
 #[cfg(test)]
@@ -324,7 +326,6 @@ pub(crate) use events::{
 };
 #[cfg(any(feature = "devtools", test))]
 pub(crate) use events::{TouchEventPoint, construct_touch_event_with_points};
-pub(crate) use events::construct_clipboard_event;
 #[cfg(feature = "devtools")]
 pub(crate) use events::{
     construct_drop_input_event, construct_mouse_event_with_detail_for_target,
@@ -338,13 +339,15 @@ use focus::is_focusable;
 #[cfg(feature = "devtools")]
 pub(crate) use focus::perform_mouse_focus_default_action;
 pub(crate) use focus::{
-    apply_document_focus_fixup,
-    clear_focused_element_if_unavailable, contenteditable_editing_host, focus_element,
-    dispatch_system_focus_change, focus_element_preserving_selection, focus_window_document, focused_target_remains_focusable,
+    apply_document_focus_fixup, clear_focused_element_if_unavailable, contenteditable_editing_host,
+    dispatch_system_focus_change, focus_element, focus_element_preserving_selection,
+    focus_window_document, focused_target_remains_focusable,
     perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
-    process_post_parse_autofocus, reset_document_navigation_focus, reset_focus_from_previous_handle, schedule_focus_blur_if_needed, schedule_focused_element_check, update_focus,
+    process_post_parse_autofocus, reset_document_navigation_focus,
+    reset_focus_from_previous_handle, schedule_focus_blur_if_needed,
+    schedule_focused_element_check, update_focus,
 };
 pub(super) use focus::{node_blur_callback, node_focus_callback};
 #[cfg(feature = "devtools")]
@@ -455,10 +458,9 @@ pub(super) use forms::{
 };
 pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
 pub(crate) use forms::{
-    dispatch_text_control_event, is_text_control,
-    queue_text_control_selection_change_event,
-    replace_text_control_selection_for_insert_html, restore_focused_text_control_selection, text_control_set_selection_range_internal,
-    text_control_value, text_control_value_dom_string,
+    dispatch_text_control_event, is_text_control, queue_text_control_selection_change_event,
+    replace_text_control_selection_for_insert_html, restore_focused_text_control_selection,
+    text_control_set_selection_range_internal, text_control_value, text_control_value_dom_string,
 };
 pub(crate) use forms::{form_control_is_effectively_disabled, input_files_for_object};
 pub(crate) use forms::{
@@ -466,8 +468,7 @@ pub(crate) use forms::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use forms::{
-    replace_text_control_selection,
-    text_control_set_selection_range_with_direction_internal,
+    replace_text_control_selection, text_control_set_selection_range_with_direction_internal,
 };
 pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
@@ -490,15 +491,16 @@ pub(crate) use geometry::observable_scrollbar_hit_test;
 pub(crate) use geometry::{
     InputHit, InputHitTestMode, InputHitTestPolicy, InputSurfaceHit, WheelScrollTarget,
     apply_scroll_observable_effects, captured_frame_input_surface_hit_test,
-    drag_start_frame_input_surface_hit_test, draggable_source_at_point, input_surface_hit_test, input_target_in_document,
-    observable_geometry_query, perform_latched_wheel_scroll_default_action, perform_scrollbar_scroll_default_action,
+    drag_start_frame_input_surface_hit_test, draggable_source_at_point, input_surface_hit_test,
+    input_target_in_document, observable_geometry_query,
+    perform_latched_wheel_scroll_default_action, perform_scrollbar_scroll_default_action,
     perform_wheel_scroll_default_action, select_wheel_scroll_target,
 };
 pub(crate) use geometry::{
     clamp_scroll_position, observable_caret_position, observable_document_metrics,
     observable_event_relative_position, observable_geometry_batch, observable_hit_test,
-    observable_hit_test_all, observable_sources_with_fragments, published_geometry_batch,
-    queue_scroll_observable_effects, scroll_node_into_view_at_start, throw_scroll_layout_error,
+    observable_hit_test_all, published_geometry_batch, queue_scroll_observable_effects,
+    scroll_node_into_view_at_start, throw_scroll_layout_error,
 };
 pub(super) use geometry::{element_for_hit_source, live_interaction_target, live_point_target};
 pub(super) use geometry::{
@@ -520,21 +522,21 @@ use global_attributes::canonical_fetch_priority_value;
 pub(super) use global_attributes::{
     anchor_target_getter_function, anchor_target_setter_function, area_no_href_setter_function,
     area_target_getter_function, area_target_setter_function, base_target_getter_function,
-    base_target_setter_function, canonical_loading_value,
-    canonical_preload_value, dom_string_reflection_getter_function,
-    dom_string_reflection_setter_function, html_align_getter_function, html_align_setter_function,
-    html_alt_getter_function, html_as_getter_function, html_bg_color_getter_function,
-    html_border_getter_function, html_charset_getter_function, html_cite_getter_function,
-    html_color_getter_function, html_compact_getter_function, html_compact_setter_function,
-    html_coords_getter_function, html_date_time_getter_function, html_decoding_getter_function,
-    html_download_getter_function, html_fetch_priority_getter_function,
-    html_frame_border_getter_function, html_height_getter_function, html_hreflang_getter_function,
-    html_hspace_getter_function, html_label_getter_function, html_long_desc_getter_function,
-    html_lowsrc_getter_function, html_margin_height_getter_function,
-    html_margin_width_getter_function, html_media_getter_function, html_name_getter_function,
-    html_name_setter_function, html_no_href_getter_function, html_no_resize_getter_function,
-    html_no_resize_setter_function, html_no_shade_getter_function, html_no_shade_setter_function,
-    html_ping_getter_function, html_ping_setter_function, html_rel_getter_function, html_rel_setter_function,
+    base_target_setter_function, canonical_loading_value, canonical_preload_value,
+    dom_string_reflection_getter_function, dom_string_reflection_setter_function,
+    html_align_getter_function, html_align_setter_function, html_alt_getter_function,
+    html_as_getter_function, html_bg_color_getter_function, html_border_getter_function,
+    html_charset_getter_function, html_cite_getter_function, html_color_getter_function,
+    html_compact_getter_function, html_compact_setter_function, html_coords_getter_function,
+    html_date_time_getter_function, html_decoding_getter_function, html_download_getter_function,
+    html_fetch_priority_getter_function, html_frame_border_getter_function,
+    html_height_getter_function, html_hreflang_getter_function, html_hspace_getter_function,
+    html_label_getter_function, html_long_desc_getter_function, html_lowsrc_getter_function,
+    html_margin_height_getter_function, html_margin_width_getter_function,
+    html_media_getter_function, html_name_getter_function, html_name_setter_function,
+    html_no_href_getter_function, html_no_resize_getter_function, html_no_resize_setter_function,
+    html_no_shade_getter_function, html_no_shade_setter_function, html_ping_getter_function,
+    html_ping_setter_function, html_rel_getter_function, html_rel_setter_function,
     html_scrolling_getter_function, html_shape_getter_function, html_size_getter_function,
     html_sizes_getter_function, html_true_speed_getter_function, html_true_speed_setter_function,
     html_type_getter_function, html_use_map_getter_function, html_value_getter_function,
@@ -584,19 +586,19 @@ use html_elements::{
     table_caption_setter_function, table_cell_col_span_getter_function,
     table_cell_col_span_setter_function, table_cell_index_getter_function,
     table_cell_row_span_getter_function, table_cell_row_span_setter_function,
-    table_col_span_getter_function, table_col_span_setter_function,
-    table_create_caption_callback, table_create_t_body_callback, table_create_t_foot_callback,
-    table_create_t_head_callback, table_delete_caption_callback, table_delete_row_callback,
-    table_delete_t_foot_callback, table_delete_t_head_callback, table_insert_row_callback,
-    table_row_cells_getter_function, table_row_delete_cell_callback,
-    table_row_index_getter_function, table_row_insert_cell_callback, table_rows_getter_function,
-    table_section_delete_row_callback, table_section_insert_row_callback,
-    table_section_row_index_getter_function, table_section_rows_getter_function,
-    table_t_bodies_getter_function, table_t_foot_getter_function, table_t_foot_setter_function,
-    table_t_head_getter_function, table_t_head_setter_function, track_default_getter_function,
-    track_default_setter_function, track_kind_getter_function, track_kind_setter_function,
-    track_ready_state_getter_function, track_src_getter_function, track_src_setter_function,
-    track_srclang_getter_function, track_srclang_setter_function,
+    table_col_span_getter_function, table_col_span_setter_function, table_create_caption_callback,
+    table_create_t_body_callback, table_create_t_foot_callback, table_create_t_head_callback,
+    table_delete_caption_callback, table_delete_row_callback, table_delete_t_foot_callback,
+    table_delete_t_head_callback, table_insert_row_callback, table_row_cells_getter_function,
+    table_row_delete_cell_callback, table_row_index_getter_function,
+    table_row_insert_cell_callback, table_rows_getter_function, table_section_delete_row_callback,
+    table_section_insert_row_callback, table_section_row_index_getter_function,
+    table_section_rows_getter_function, table_t_bodies_getter_function,
+    table_t_foot_getter_function, table_t_foot_setter_function, table_t_head_getter_function,
+    table_t_head_setter_function, track_default_getter_function, track_default_setter_function,
+    track_kind_getter_function, track_kind_setter_function, track_ready_state_getter_function,
+    track_src_getter_function, track_src_setter_function, track_srclang_getter_function,
+    track_srclang_setter_function,
 };
 use html_elements::{
     marquee_loop_getter_function, marquee_loop_setter_function,
@@ -609,8 +611,7 @@ pub(crate) use images::{
     apply_authorized_image_load_event_in_context, apply_image_attribute_mutation_plan,
     apply_image_relevant_mutations, image_intrinsic_dimensions, image_selected_request_key,
     plan_image_attribute_mutation, plan_image_attribute_ns_mutation,
-    queue_image_load_event_after_document_adoption,
-    queue_image_load_event_if_needed,
+    queue_image_load_event_after_document_adoption, queue_image_load_event_if_needed,
     queue_image_load_event_if_needed_with_initiator, queue_image_load_network_terminal_followup,
     queue_revealed_lazy_image_load, queue_revealed_lazy_image_loads, reset_image_load_dispatch,
     revealed_lazy_image_load_candidates,
