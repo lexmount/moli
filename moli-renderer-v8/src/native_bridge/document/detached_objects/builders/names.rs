@@ -32,8 +32,3 @@ pub(in crate::native_bridge::document) fn svg_element_constructor_name(
 ) -> Option<&'static str> {
     Some(svg_element_interface_name(local_name))
 }
-
-pub(crate) fn is_valid_pi_target(target: &str) -> bool {
-    let mut stream = xmlparser::Stream::from(target);
-    stream.consume_name().is_ok() && stream.at_end()
-}
