@@ -340,6 +340,7 @@ impl NativeDom {
             let child_node = self.tree_node_mut(child);
             child_node.adopt_into(parent, previous, reference_child);
         }
+        self.record_tree_mutation();
 
         match previous {
             Some(previous) => {
@@ -435,6 +436,7 @@ impl NativeDom {
         self.svg_user_transform_before_detach(child);
         self.unlink_child(parent, child);
         self.title_children_changed(parent, &[child]);
+        self.record_tree_mutation();
         let changes = self.retarget_subtree_and_unregister_stylesheet_candidates(
             child,
             owner_document,
