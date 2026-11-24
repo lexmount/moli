@@ -30,9 +30,9 @@ struct DetachedDocumentCreateProcessingInstructionArgs {
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Document.createCDATASection")]
-struct DocumentCreateCdataSectionArgs {
+pub(in crate::native_bridge::document) struct DocumentCreateCdataSectionArgs {
     #[webidl(required, converter = "raw")]
-    data: webidl::DomString16,
+    pub(in crate::native_bridge::document) data: webidl::DomString16,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -144,26 +144,10 @@ pub(in crate::native_bridge) fn bridge_detached_create_cdata_section_callback<'s
     else {
         return;
     };
-    if parsed
-        .data
-        .0
-        .as_slice()
-        .windows(3)
-        .any(|units| units == [0x5d, 0x5d, 0x3e])
-    {
-        throw_dom_exception(
-            scope,
-            "InvalidCharacterError",
-            5,
-            "String contains an invalid character",
-        );
+    let Some(data) = prepare_cdata_section_data(scope, parsed.data.0.as_slice(), false) else {
         return;
-    }
-    match build_detached_cdata_section_object(
-        scope,
-        document,
-        moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
-    ) {
+    };
+    match build_detached_cdata_section_object(scope, document, data) {
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),
     }
@@ -177,13 +161,33 @@ pub(in crate::native_bridge) fn bridge_create_cdata_section_not_supported_callba
     let Some(parsed) = webidl::parse_args::<DocumentCreateCdataSectionArgs>(scope, &args) else {
         return;
     };
-    let _ = parsed.data;
-    throw_dom_exception(
-        scope,
-        "NotSupportedError",
-        9,
-        "This operation is not supported for HTML documents",
-    );
+    let _ = prepare_cdata_section_data(scope, parsed.data.0.as_slice(), true);
+}
+
+pub(in crate::native_bridge::document) fn prepare_cdata_section_data(
+    scope: &mut v8::PinScope<'_, '_>,
+    data: &[u16],
+    html_document: bool,
+) -> Option<moli_dom::native::DomStringValue> {
+    if html_document {
+        throw_dom_exception(
+            scope,
+            "NotSupportedError",
+            9,
+            "This operation is not supported for HTML documents",
+        );
+        return None;
+    }
+    if data.windows(3).any(|units| units == [0x5d, 0x5d, 0x3e]) {
+        throw_dom_exception(
+            scope,
+            "InvalidCharacterError",
+            5,
+            "String contains an invalid character",
+        );
+        return None;
+    }
+    Some(moli_dom::native::DomStringValue::from_utf16(data))
 }
 
 pub(in crate::native_bridge::document) fn create_detached_element_for_document<'s>(
