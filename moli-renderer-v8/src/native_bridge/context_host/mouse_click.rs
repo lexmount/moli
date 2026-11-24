@@ -59,15 +59,6 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn mouse_button_press_handle(&self, button: i32) -> Option<DomHandle> {
-        self.mouse_input.presses.get(&button).copied()
-    }
-
-    #[cfg(feature = "molio")]
-    pub(crate) fn any_mouse_press_handle(&self) -> Option<DomHandle> {
-        self.mouse_input.presses.values().next().copied()
-    }
-
     #[cfg(test)]
     pub(crate) fn has_mouse_press(&self) -> bool {
         !self.mouse_input.presses.is_empty()
@@ -148,6 +139,10 @@ impl PageScriptHost {
         {
             *slot = owner;
         }
+    }
+
+    pub(crate) fn mouse_press_target(&self, button: i32) -> Option<DomHandle> {
+        self.mouse_input.presses.get(&button).copied()
     }
 
     #[cfg(feature = "molio")]

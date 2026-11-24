@@ -12,7 +12,7 @@ use super::{
 };
 use crate::layout_renderer::layout_viewport_for_surface;
 use crate::native_bridge::{HoverSample, LayoutPublicationRequest, element::WheelScrollTarget};
-use crate::script_vm::{MousePointerInput, WheelDispatchOptions};
+use crate::script_vm::{MouseDispatchCompletion, MousePointerInput, WheelDispatchOptions};
 use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
 
 mod types;
@@ -376,7 +376,7 @@ impl PageVm {
         if !self.accepts_viewport_input(input.document, input.viewport_revision) {
             return Ok(None);
         }
-        match self.dispatch_mouse_event_at_point_with_pointer(
+        match self.dispatch_mouse_input(
             input.position.0,
             input.position.1,
             input.event,
@@ -388,6 +388,7 @@ impl PageVm {
             pointer,
             input.modifiers,
             false,
+            MouseDispatchCompletion::FinishViewportTurn,
         ) {
             Ok(outcome) => Ok(Some(outcome)),
             // A document can lose its geometry after the last frame was painted.

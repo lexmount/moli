@@ -23,21 +23,14 @@ impl ScriptVm {
             Err(moli_layout::LayoutError::NoLayoutSnapshot) => InputSurfaceHit::default(),
             result => result?,
         };
-        let next = hit.target.map_or(BoundaryOrigin::None, BoundaryOrigin::Hit);
+        let next = hit.input.map_or(BoundaryOrigin::None, BoundaryOrigin::Hit);
         let changed = host.pointer_origin(id) != next || host.mouse_origin() != next;
         let sample = changed.then(|| sample.clone());
         unsafe { &mut *runtime_ptr }.set_stationary_hover(hit.hover_source());
         let Some(sample) = sample else {
             return Ok(false);
         };
-        let host = unsafe { &mut *runtime_ptr };
-        if let Some(document) = hit
-            .target
-            .and_then(|target| InputDocument::for_target(host, target))
-        {
-            host.set_pointer_active_document(id, document.owner);
-        }
-        Self::dispatch_hover_boundaries(scope, runtime_ptr, &sample, hit.target);
+        Self::dispatch_hover_boundaries(scope, runtime_ptr, &sample, hit.input);
         Ok(true)
     }
 
@@ -45,24 +38,22 @@ impl ScriptVm {
         scope: &mut v8::PinScope<'_, '_>,
         runtime_ptr: *mut PageScriptHost,
         sample: &HoverSample,
-        target: Option<DomHandle>,
+        target: Option<InputHit>,
     ) {
         let position = InputPosition::headless(sample.position.0, sample.position.1);
-        let geometry = unsafe { &*runtime_ptr }.published_frame_geometry();
-        let pointer = PreparedPointerEvent {
-            coordinates: position.coordinates(None),
+        let pointer = HoveringPointerInput {
+            position,
             button: -1,
             buttons: sample.buttons,
             pointer: &sample.pointer,
             modifiers: sample.modifiers,
         };
-        pointer.update_boundary(scope, runtime_ptr, target, position, geometry.as_deref());
+        pointer.update_boundary(scope, runtime_ptr, target);
         update_mouse_boundary(
             scope,
             runtime_ptr,
             target,
             position,
-            geometry.as_deref(),
             0,
             sample.buttons,
             sample.modifiers,
