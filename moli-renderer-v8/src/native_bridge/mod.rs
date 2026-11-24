@@ -14,11 +14,11 @@ pub use context_host::RendererScreencastPaintSession;
 pub(crate) use context_host::inspector_window_context_id;
 pub(crate) use context_host::{
     ChildDocumentFetch, CssImagePaintSnapshot, DecodedImageContent, DocumentDomainState,
-    InputImageRequestId, LayoutPublicationRequest, NavigationImageDocumentCompletion,
-    NavigationImageDocumentLoad, PageScriptHost, PageScriptHostTaskCapabilities,
-    PendingScrollObservableEffects, PostParseAutofocusAdmission, SelectionBoundarySnapshot,
-    ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext, SharedResourceTimingBufferRegistry,
-    WindowAccessOrigin, WindowOriginKey,
+    DocumentSelectionSnapshot, InputImageRequestId, LayoutPublicationRequest,
+    NavigationImageDocumentCompletion, NavigationImageDocumentLoad, PageScriptHost,
+    PageScriptHostTaskCapabilities, PendingScrollObservableEffects, PostParseAutofocusAdmission,
+    SelectionBoundarySnapshot, ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext,
+    SharedResourceTimingBufferRegistry, WindowAccessOrigin, WindowOriginKey,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::{
