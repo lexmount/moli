@@ -802,14 +802,8 @@ pub(in crate::native_bridge) fn resize_select_options(
             return;
         };
         for _ in current_len..next_len {
-            let option = unsafe { &mut *runtime_ptr }
-                .dom_host_mut()
-                .create_element_without_attributes_for_document(
-                    document,
-                    "option".to_owned(),
-                    crate::native_bridge::document::XHTML_NS.to_owned(),
-                    None,
-                );
+            let option =
+                unsafe { &mut *runtime_ptr }.create_html_element_for_document(document, "option");
             let _ =
                 append_child_to_current_reaction_queue(scope, runtime_ptr, select_handle, option);
         }
