@@ -1634,3 +1634,28 @@ fn table_native_span_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn table_mutators_create_children_for_a_windowless_document() {
+    let mut vm = new_storage_test_vm("https://table-owner-document.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const owner = document.implementation.createHTMLDocument('');
+  const table = owner.createElement('table');
+  const first = table.insertRow();
+  const next = table.insertRow();
+  const section = table.createTBody();
+  const sectionRow = section.insertRow();
+  const cell = first.insertCell();
+  const nodes = [table.createCaption(), table.createTHead(), table.createTFoot(),
+                 first.parentNode, first, next, section, sectionRow, cell];
+  return nodes.every(node =>
+    node.ownerDocument === owner && owner.adoptNode(node.cloneNode()) !== null);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
