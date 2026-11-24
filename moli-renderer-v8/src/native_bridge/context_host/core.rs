@@ -548,7 +548,7 @@ impl PageScriptHost {
             pending_selectedcontent_updates: HashSet::new(),
             user_interaction_tasks:
                 super::user_interaction_tasks::UserInteractionTaskState::default(),
-            image_loaders: HashMap::new(),
+            pending_image_load_events: HashMap::new(),
             next_image_load_event_id: 1,
             current_image_requests: HashMap::new(),
             pending_media_load_sequences: HashMap::new(),
@@ -1962,6 +1962,58 @@ impl PageScriptHost {
         self.pending_selectedcontent_updates.remove(&select)
     }
 
+    pub(crate) fn pending_image_load_event(
+        &self,
+        handle: DomHandle,
+    ) -> Option<super::PendingImageLoadEvent> {
+        self.pending_image_load_events.get(&handle).cloned()
+    }
+
+    pub(crate) fn next_image_load_event_id(&mut self) -> super::ImageLoadEventId {
+        let id = super::ImageLoadEventId::new(self.next_image_load_event_id);
+        self.next_image_load_event_id = self
+            .next_image_load_event_id
+            .checked_add(1)
+            .expect("image load-event id space exhausted");
+        id
+    }
+
+    pub(crate) fn insert_pending_image_load_event(
+        &mut self,
+        handle: DomHandle,
+        pending: super::PendingImageLoadEvent,
+    ) -> bool {
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            self.pending_image_load_events.entry(handle)
+        else {
+            return false;
+        };
+        entry.insert(pending);
+        true
+    }
+
+    pub(crate) fn take_pending_image_load_event(
+        &mut self,
+        handle: DomHandle,
+    ) -> Option<super::PendingImageLoadEvent> {
+        self.pending_image_load_events.remove(&handle)
+    }
+
+    pub(crate) fn take_pending_image_load_event_if_matches(
+        &mut self,
+        handle: DomHandle,
+        id: super::ImageLoadEventId,
+    ) -> Option<super::PendingImageLoadEvent> {
+        if !self
+            .pending_image_load_events
+            .get(&handle)
+            .is_some_and(|pending| pending.id() == id)
+        {
+            return None;
+        }
+        self.pending_image_load_events.remove(&handle)
+    }
+
     pub(crate) fn pending_media_load_sequence(
         &self,
         handle: DomHandle,
@@ -2070,9 +2122,15 @@ impl PageScriptHost {
     }
 
     pub(crate) fn current_image_request_url(&self, handle: DomHandle) -> Option<&str> {
-        self.current_image_requests
-            .get(&handle)
+        self.current_image_request(handle)
             .map(crate::types::ImageRequestKey::url)
+    }
+
+    pub(crate) fn current_image_request(
+        &self,
+        handle: DomHandle,
+    ) -> Option<&crate::types::ImageRequestKey> {
+        self.current_image_requests.get(&handle)
     }
 
     pub(crate) fn begin_form_data_construction(&mut self, form_handle: DomHandle) -> bool {
