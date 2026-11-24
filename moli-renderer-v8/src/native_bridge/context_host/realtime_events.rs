@@ -47,6 +47,24 @@ impl PreparedRealtimeRenderingEvent {
 
 impl RealtimeRenderingEvents {
     fn queue(&mut self, event: PreparedRealtimeRenderingEvent) {
+        if let RealtimeEventPayload::AnimationStartScan(handle) = event.payload {
+            let scans_document = handle == EventTargetHandle::Window;
+            let same_scan = |pending: &PreparedRealtimeRenderingEvent| {
+                pending.target == event.target && pending.kind == event.kind
+            };
+            let document_scan = RealtimeEventPayload::AnimationStartScan(EventTargetHandle::Window);
+            if let Some(index) = self.pending.iter().position(|pending| {
+                same_scan(pending) && (scans_document || pending.payload == document_scan)
+            }) {
+                if scans_document {
+                    self.pending[index].payload = document_scan;
+                    self.pending
+                        .extract_if(index + 1.., |pending| same_scan(pending))
+                        .for_each(drop);
+                }
+                return;
+            }
+        }
         if !self.pending.contains(&event) {
             self.pending.push(event);
         }

@@ -51,6 +51,28 @@ pub(super) type RenderingUpdateState = ExactWindowDocumentTaskLedger<
     PendingRenderingUpdatePayload,
 >;
 
+fn coalesce_animation_start_scan(
+    updates: &mut RenderingUpdateState,
+    target: WindowDocumentTaskTarget,
+    event_target: EventTargetHandle,
+    window_scan: PendingRenderingUpdatePayload,
+) -> bool {
+    let kind = RendererPageRenderingUpdateTaskKind::AnimationStartScan;
+    let scans_document = event_target == EventTargetHandle::Window;
+    let Some(key) = updates.find_key(target, kind, |pending| {
+        scans_document || pending == &window_scan
+    }) else {
+        return false;
+    };
+    if scans_document {
+        *updates.payload_mut(key).expect("found a live rendering update") = window_scan;
+        updates.retain_with_key(|pending_key, pending| {
+            pending.target() != target || pending.kind() != kind || pending_key == key
+        });
+    }
+    true
+}
+
 impl PageScriptHost {
     /// Request an initial opportunity from a completed Document lifecycle, not
     /// from Window registration. Native rendering work never acquires a timer.
@@ -132,7 +154,7 @@ impl PageScriptHost {
         }
         if self
             .rendering_updates
-            .find_slot_index(
+            .find_key(
                 target,
                 RendererPageRenderingUpdateTaskKind::DocumentReveal,
                 |_| true,
@@ -176,7 +198,14 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         event_target: EventTargetHandle,
+        event_type: &(impl crate::event_type::EventTypeKey + ?Sized),
     ) -> bool {
+        if !matches!(
+            event_type.as_str(),
+            Some("animationstart" | "webkitAnimationStart")
+        ) {
+            return false;
+        }
         let target = match event_target {
             EventTargetHandle::Window => self.current_window_document_task_target(scope),
             EventTargetHandle::Node(handle) => {
@@ -347,6 +376,16 @@ impl PageScriptHost {
             )
         {
             return self.queue_realtime_rendering_update(target, kind, payload);
+        }
+        if let PendingRenderingUpdatePayload::AnimationStartScan(event_target) = payload
+            && coalesce_animation_start_scan(
+                &mut self.rendering_updates,
+                target,
+                event_target,
+                PendingRenderingUpdatePayload::AnimationStartScan(EventTargetHandle::Window),
+            )
+        {
+            return true;
         }
         if self
             .rendering_updates
