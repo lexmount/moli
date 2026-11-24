@@ -807,8 +807,11 @@ globalThis.importAtScript = JSON.stringify({{
                 Some((1, true)),
                 "the inline import must bind its live root to the parser's operation"
             );
-            let (pending, result) =
-                evaluate_pending_on_owner_local_task(pending, "typeof importAtScript").await;
+            let (pending, result) = evaluate_pending_on_owner_local_task(
+                pending,
+                "typeof importAtScript",
+            )
+            .await;
             assert_eq!(result["value"], "undefined");
 
             release_css.send(()).expect("release imported stylesheet");

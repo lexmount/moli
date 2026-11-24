@@ -295,7 +295,7 @@ impl DomHost {
         self.name_index.borrow_mut().take();
         *self.element_query_index.borrow_mut() = ElementQueryIndex::default();
         self.shadow_slot_name_indexes.borrow_mut().clear();
-        self.record_mutation(MutationScope::QueryState);
+        self.record_mutation(MutationScope::QueryState, []);
     }
 }
 

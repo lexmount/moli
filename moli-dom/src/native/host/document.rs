@@ -1458,7 +1458,7 @@ impl DomHost {
             return false;
         }
         document.set_scripting_enabled(scripting_enabled);
-        self.record_mutation(MutationScope::LocalState);
+        self.record_mutation(MutationScope::LocalState, [document_handle]);
         true
     }
 
@@ -1695,7 +1695,7 @@ impl DomHost {
             return false;
         }
         document.set_visibility_hidden(hidden);
-        self.record_mutation(MutationScope::LocalState);
+        self.record_mutation(MutationScope::LocalState, [document_handle]);
         true
     }
 
