@@ -8922,6 +8922,7 @@ navigation-api/updateCurrentEntry-method/opaque-origin.html
 navigation-api/updateCurrentEntry-method/same-document-away-and-back-location-api.html
 navigation-api/updateCurrentEntry-method/unserializable.html
 navigation-timing/nav2-test-attributes-exist.html
+navigation-timing/nav2-test-attributes-values.html
 navigation-timing/nav2-test-document-open.html
 navigation-timing/nav2-test-document-replaced.html
 navigation-timing/nav2-test-frame-removed.html
