@@ -83,6 +83,48 @@ fn cached_dom_wrapper_adoption_preserves_identity_and_prototype() {
 }
 
 #[test]
+fn unwrapped_nodes_keep_their_creation_realm_across_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://wrapper-unwrapped-adoption.test/",
+        "<!doctype html><html><body></body></html>",
+    );
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+          const sourceFrame = document.body.appendChild(document.createElement("iframe"));
+          const source = sourceFrame.contentWindow;
+          const target = document.body.appendChild(document.createElement("iframe")).contentWindow;
+          const paragraphType = source.HTMLParagraphElement;
+          const sourceTextType = source.Text;
+          const container = source.document.createElement("div");
+          source.document.body.appendChild(container);
+          container.innerHTML = "<p id='before'>old text</p>";
+          sourceFrame.remove();
+
+          document.body.appendChild(container);
+          const oldParagraph = document.getElementById("before");
+          const oldText = oldParagraph.firstChild;
+
+          container.insertAdjacentHTML("beforeend", "<p id='after'>new text</p>");
+          target.document.body.appendChild(target.document.adoptNode(container));
+          const newParagraph = target.document.getElementById("after");
+          const newText = newParagraph.firstChild;
+
+          return [oldParagraph instanceof paragraphType, oldText instanceof sourceTextType,
+                  oldParagraph.ownerDocument === target.document,
+                  oldParagraph === target.document.getElementById("before"),
+                  newParagraph instanceof HTMLParagraphElement, newText instanceof Text,
+                  newParagraph.ownerDocument === target.document,
+                  newParagraph === container.querySelector("#after")].join(":");
+        })()
+    "##,
+        )
+        .expect("lazy wrappers should use the document that created their native node");
+    assert_eq!(result, "true:true:true:true:true:true:true:true");
+}
+
+#[test]
 fn new_dom_wrappers_use_child_realm_prototypes() {
     let mut vm = new_storage_test_vm("https://wrapper-initialization.test/");
     let result = vm.eval(r##"
