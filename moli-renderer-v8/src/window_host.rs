@@ -306,14 +306,17 @@ fn register_dom_event_target_listener<'s>(
         );
     }
     if !matches!(target, EventTargetHandle::ChildWindow(_))
-        && call.event_type.is_type("animationstart")
+        && matches!(
+            call.event_type.as_str(),
+            Some("animationstart" | "webkitAnimationStart")
+        )
     {
         queue_animation_start_for_listener_target(scope, host_ptr, target);
     }
-    if child_window_target.is_none()
+    if !matches!(target, EventTargetHandle::ChildWindow(_))
         && matches!(
-            call.event_type.as_str_lossy(),
-            "transitionrun" | "transitionstart" | "transitionend" | "transitioncancel"
+            call.event_type.as_str(),
+            Some("transitionrun" | "transitionstart" | "transitionend" | "transitioncancel")
         )
     {
         unsafe { &mut *host_ptr }.queue_animation_transition_scan();
