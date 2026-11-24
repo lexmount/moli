@@ -39,7 +39,6 @@ dom/events/EventListener-invoke-legacy.html
 dom/events/scrolling/scrollend-fires-to-text-input.html
 dom/events/webkit-animation-end-event.html
 dom/events/webkit-animation-iteration-event.html
-dom/events/webkit-animation-start-event.html
 dom/events/webkit-transition-end-event.html
 dom/nodes/NodeList-static-length-getter-tampered-1.html
 dom/nodes/NodeList-static-length-getter-tampered-2.html
