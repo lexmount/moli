@@ -724,11 +724,8 @@ fn auto_direction_for_element(host: &DomHost, root: NodeId) -> Option<CssDirecti
                 let Some(node) = host.node(handle) else {
                     continue;
                 };
-                if let Some(text) = node.as_text() {
-                    if let Some(direction) = first_strong_text_direction(text.data()) {
-                        return Some(direction);
-                    }
-                    continue;
+                if let Some(direction) = first_strong_text_node_direction(node) {
+                    return Some(direction);
                 }
                 let Some(element) = node.as_element() else {
                     continue;
@@ -757,11 +754,8 @@ fn contained_text_auto_directionality(host: &DomHost, root: NodeId) -> Option<Cs
         let Some(node) = host.node(handle) else {
             continue;
         };
-        if let Some(text) = node.as_text() {
-            if let Some(direction) = first_strong_text_direction(text.data()) {
-                return Some(direction);
-            }
-            continue;
+        if let Some(direction) = first_strong_text_node_direction(node) {
+            return Some(direction);
         }
         let Some(element) = node.as_element() else {
             continue;
@@ -782,6 +776,13 @@ fn contained_text_auto_directionality(host: &DomHost, root: NodeId) -> Option<Cs
         stack.extend(children);
     }
     None
+}
+
+fn first_strong_text_node_direction(node: &Node) -> Option<CssDirection> {
+    node.as_text()
+        .map(|text| text.data())
+        .or_else(|| node.as_cdata_section().map(|section| section.data()))
+        .and_then(first_strong_text_direction)
 }
 
 fn descendant_is_directionally_isolated_for_auto(
