@@ -11,8 +11,7 @@ use super::super::{
 use super::{
     DocumentCreateElementArgs, DocumentCreateElementNsArgs, XHTML_NS,
     clone_js_node_like_into_document_object, flatten_create_element_options,
-    initialize_non_html_element, is_html_document, is_valid_pi_target, new_document_attr_object,
-    normalize_namespace,
+    initialize_non_html_element, is_html_document, new_document_attr_object, normalize_namespace,
 };
 use super::{
     detached_create_attribute_method_callback, detached_create_attribute_ns_method_callback,
@@ -52,9 +51,10 @@ pub(super) fn validate_processing_instruction(
     target: &[u16],
     data: &[u16],
 ) -> Option<String> {
-    let target = String::from_utf16(target)
-        .ok()
-        .filter(|target| is_valid_pi_target(target));
+    let target = String::from_utf16(target).ok().filter(|target| {
+        let mut stream = xmlparser::Stream::from(target.as_str());
+        stream.consume_name().is_ok() && stream.at_end()
+    });
     if target.is_none() || data.windows(2).any(|units| units == [0x3f, 0x3e]) {
         throw_dom_exception(
             scope,
