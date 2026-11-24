@@ -612,7 +612,7 @@ use html_elements::{
 pub(crate) use images::image_selected_source;
 pub(crate) use images::{
     apply_authorized_image_load_event_in_context, apply_image_attribute_mutation_plan,
-    apply_image_relevant_mutations, image_intrinsic_dimensions, image_selected_request_key,
+    apply_image_relevant_mutations, image_intrinsic_dimensions, image_selected_request_key, image_uses_lazy_loading,
     plan_image_attribute_mutation, plan_image_attribute_ns_mutation,
     queue_image_load_event_after_document_adoption,
     queue_image_load_event_if_needed,
