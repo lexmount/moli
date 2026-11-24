@@ -16,10 +16,10 @@ pub(crate) use context_host::inspector_window_context_id;
 pub(crate) use context_host::{BoundaryOrigin, BoundaryTransition};
 pub(crate) use context_host::{
     ChildDocumentFetch, CssImagePaintSnapshot, DecodedImageContent, DocumentDomainState,
-    InputImageRequestId, LayoutPublicationRequest, NavigationImageDocumentCompletion,
-    NavigationImageDocumentLoad, PageScriptHost, PageScriptHostTaskCapabilities,
-    PendingScrollObservableEffects, PostParseAutofocusAdmission, RenderingEventPhase,
-    SelectionBoundarySnapshot, ServiceWorkerWindowRequestContext,
+    DocumentSelectionSnapshot, InputImageRequestId, LayoutPublicationRequest,
+    NavigationImageDocumentCompletion, NavigationImageDocumentLoad, PageScriptHost,
+    PageScriptHostTaskCapabilities, PendingScrollObservableEffects, PostParseAutofocusAdmission,
+    RenderingEventPhase, SelectionBoundarySnapshot, ServiceWorkerWindowRequestContext,
     SharedResourceTimingBufferRegistry, WindowAccessOrigin, WindowDocumentTaskTarget,
     WindowOriginKey,
 };
