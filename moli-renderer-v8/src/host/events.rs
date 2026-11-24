@@ -14,7 +14,9 @@ use crate::{
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
-use moli_webapi::events::{init::EventInit, state::set_event_target, construct_native_event_with_type};
+use moli_webapi::events::{
+    construct_native_event_with_type, init::EventInit, state::set_event_target,
+};
 use std::collections::HashSet;
 
 struct EventListenerEntry {

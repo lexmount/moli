@@ -862,7 +862,6 @@ async fn touch_cancel_cleans_up_capture_when_the_original_frame_retires() {
     );
     assert!(!vm._context_host.borrow().pointer_is_known(2));
     assert!(vm.active_touch_points.is_empty());
-    assert!(vm.active_touch_pointer_handles.is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]

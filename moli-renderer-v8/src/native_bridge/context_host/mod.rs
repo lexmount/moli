@@ -197,6 +197,8 @@ mod navigation_permissions;
 mod navigator_overrides;
 mod permissions;
 mod pointer_capture;
+#[cfg(feature = "devtools")]
+pub(crate) use pointer_capture::PointerCaptureDispatchEvent;
 mod popups;
 mod range_records;
 mod resource_loading;
