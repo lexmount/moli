@@ -2345,9 +2345,13 @@ async fn realtime_inline_svg_outer_boxes_defer_scene_decoding() {
         page_vm.vm_mut().eval(
             r#"
             document.getElementById('html').textContent = 'Body text';
-            const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-            title.textContent = 'Icon label';
-            document.getElementById('scene').prepend(title);
+            const scene = document.getElementById('scene');
+            for (const name of ['title', 'desc', 'metadata']) {
+                const node = document.createElementNS(scene.namespaceURI, name);
+                node.textContent = name;
+                node.style.setProperty('display', 'block', 'important');
+                scene.prepend(node);
+            }
         "#,
         )?;
         let parsed = crate::layout_renderer::svg_scene_count();
