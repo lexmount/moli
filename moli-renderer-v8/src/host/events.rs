@@ -8,6 +8,7 @@ use crate::{
         event_target_dispatch::finish_dispatch, mark_event_trusted, set_event_composed_path,
         set_event_source_value,
     },
+    document_runtime::DocumentRuntime,
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
     native_bridge::IsolatedWindowWorldId,
     util::{
@@ -113,18 +114,203 @@ impl EventListenerRegistration {
     }
 }
 
-#[derive(Clone, Copy)]
-enum EventHandlerPropertyEntry {
-    Callback {
-        callback_id: crate::native_bridge::EventCallbackId,
-        registration_id: u64,
-    },
+#[derive(Clone)]
+pub(crate) struct UncompiledEventHandler {
+    // The handler keeps the source from its last attribute change. Its target
+    // already owns the handler state; adopting the source element must not
+    // make a Window read that element's new attribute or node Document.
+    pub(crate) source: std::sync::Arc<crate::dom::native::DomStringValue>,
+    pub(crate) source_location: std::sync::Arc<crate::dom::native::SourceLocation>,
+    pub(crate) csp_admission: EventHandlerCspAdmission,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EventHandlerCspAdmission {
+    // Prebuilt DOM snapshots and unmodeled document owners have not run CSP
+    // admission. Keep their existing compilation-time check until that happens.
+    Pending,
+    Allowed,
+}
+
+impl UncompiledEventHandler {
+    pub(crate) fn from_attribute(
+        dom_host: &crate::dom::native::DomHost,
+        owner: DomHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) -> Option<Self> {
+        let name = crate::native_bridge::element::event_handler_content_attribute_name(
+            event_type.as_str()?,
+        )?;
+        let source = dom_host
+            .dom()
+            .get_attribute_ns_dom_string_value(owner, None, &name)?;
+        Some(Self {
+            source: std::sync::Arc::new(source),
+            source_location: Self::attribute_source_location(dom_host, owner, &name)
+                .unwrap_or_else(|| Self::document_source_location(dom_host, owner)),
+            csp_admission: EventHandlerCspAdmission::Pending,
+        })
+    }
+
+    fn attribute_source_location(
+        dom_host: &crate::dom::native::DomHost,
+        owner: DomHandle,
+        name: &str,
+    ) -> Option<std::sync::Arc<crate::dom::native::SourceLocation>> {
+        dom_host
+            .node(owner)
+            .and_then(crate::dom::native::Node::as_element)
+            .and_then(|element| element.attribute_source_location("", name))
+            .cloned()
+    }
+
+    fn document_source_location(
+        dom_host: &crate::dom::native::DomHost,
+        owner: DomHandle,
+    ) -> std::sync::Arc<crate::dom::native::SourceLocation> {
+        let resource_name = dom_host
+            .owner_document_handle(owner)
+            .and_then(|document| dom_host.document_url_for_handle(document))
+            .map_or("", url::Url::as_str);
+        std::sync::Arc::new(crate::dom::native::SourceLocation::new(resource_name, 1, 1))
+    }
+
+    pub(crate) fn capture_source_location(
+        scope: &mut v8::PinScope<'_, '_>,
+        dom_host: &crate::dom::native::DomHost,
+        owner: DomHandle,
+        name: &str,
+    ) -> std::sync::Arc<crate::dom::native::SourceLocation> {
+        if let Some(location) = Self::attribute_source_location(dom_host, owner, name) {
+            return location;
+        }
+        // Borrowing a DOM binding can enter another realm before these steps.
+        // Capture the triggering script in its incumbent realm so V8 does not
+        // filter its frames against the binding realm's security token.
+        let context = scope
+            .get_incumbent_context()
+            .unwrap_or_else(|| scope.get_current_context());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let frame = v8::StackTrace::current_stack_trace(scope, 1)
+            .filter(|stack| stack.get_frame_count() != 0)
+            .and_then(|stack| stack.get_frame(scope, 0));
+        if let Some(frame) = frame
+            && let Some(resource_name) = frame.get_script_name_or_source_url(scope)
+        {
+            let resource_name = resource_name.to_rust_string_lossy(scope);
+            if !resource_name.is_empty() {
+                return std::sync::Arc::new(crate::dom::native::SourceLocation::new(
+                    resource_name,
+                    u64::try_from(frame.get_line_number()).unwrap_or(0),
+                    u64::try_from(frame.get_column()).unwrap_or(0),
+                ));
+            }
+        }
+        Self::document_source_location(dom_host, owner)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum EventHandlerPropertyState {
+    Uncompiled(UncompiledEventHandler),
+    Callback(crate::native_bridge::EventCallbackId),
     Null,
+}
+
+impl EventHandlerPropertyState {
+    pub(crate) fn callback_id(&self) -> Option<crate::native_bridge::EventCallbackId> {
+        match self {
+            Self::Callback(callback_id) => Some(*callback_id),
+            Self::Uncompiled(_) | Self::Null => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct EventHandlerPropertyEntry {
+    listener_id: Option<u64>,
+    state: EventHandlerPropertyState,
+}
+
+fn event_handler_callback_id(
+    entry: EventHandlerPropertyEntry,
+) -> Option<crate::native_bridge::EventCallbackId> {
+    entry.state.callback_id()
 }
 
 enum EventHandlerPropertyValue {
     Callback(crate::native_bridge::EventCallbackId),
     Null,
+}
+
+struct EventListenerSnapshot {
+    id: u64,
+    callback_id: crate::native_bridge::EventCallbackId,
+    function_name: String,
+    script_id: i32,
+    script_url: Option<String>,
+    line_number: Option<u32>,
+    column_number: Option<u32>,
+    capture: bool,
+    once: bool,
+    passive: bool,
+}
+
+enum EventDispatchEntry {
+    Listener(EventListenerSnapshot),
+    Handler { id: u64 },
+}
+
+impl EventDispatchEntry {
+    fn id(&self) -> u64 {
+        match self {
+            Self::Listener(listener) => listener.id,
+            Self::Handler { id } => *id,
+        }
+    }
+}
+
+pub(crate) fn event_handler_content_attribute(
+    runtime: &DocumentRuntime,
+    target: EventTargetHandle,
+    event_type: &(impl EventTypeKey + ?Sized),
+) -> Option<UncompiledEventHandler> {
+    let event_type = event_type.as_str()?;
+    let attribute_name =
+        crate::native_bridge::element::event_handler_content_attribute_name(event_type)?;
+    let handle = match target {
+        EventTargetHandle::Node(handle) => {
+            if crate::native_bridge::element::body_or_frameset_reflects_window_event_type(
+                event_type,
+            ) && runtime.dom_host().node(handle).is_some_and(|node| {
+                node.is_html_element_named("body") || node.is_html_element_named("frameset")
+            }) {
+                return None;
+            }
+            handle
+        }
+        EventTargetHandle::Window
+            if crate::native_bridge::element::body_or_frameset_reflects_window_event_type(
+                event_type,
+            ) =>
+        {
+            let document_handle = runtime.document_handle();
+            let dom = runtime.dom_host().dom();
+            dom.node(document_handle)
+                .and_then(crate::dom::native::Node::as_document)
+                .and_then(|document| document.body_or_frameset_handle(dom, document_handle))?
+        }
+        EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => return None,
+        EventTargetHandle::Window => return None,
+    };
+    if !crate::native_bridge::element::element_event_handler_content_attribute_applies(
+        runtime.dom_host(),
+        handle,
+        &attribute_name,
+    ) {
+        return None;
+    }
+    UncompiledEventHandler::from_attribute(runtime.dom_host(), handle, event_type)
 }
 
 pub(crate) struct HostEventTargetRegistry {
@@ -504,255 +690,54 @@ fn invoke_event_handler_property<'s>(
     host_ptr: *mut PageScriptHost,
     target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
-    target_object: v8::Local<'s, v8::Object>,
+    _target_object: v8::Local<'s, v8::Object>,
     event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
 ) {
-    let Some(native_event_type) = event_type.as_str() else {
+    if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
         return;
-    };
-    let Some(handler_name) =
-        crate::native_bridge::element::event_handler_content_attribute_name(native_event_type)
-    else {
-        return;
-    };
-    let (callback_id, temporary) = match registry.event_handler_property_value(target, event_type) {
-        Some(EventHandlerPropertyValue::Callback(callback_id)) => (callback_id, false),
-        Some(EventHandlerPropertyValue::Null) => {
-            return;
-        }
-        None => {
-            if !crate::context_bootstrap::event_handler_property_is_exposed(
-                scope,
-                target_object,
-                &handler_name,
-            ) {
-                return;
-            }
-            let wrapper_handler = matches!(target, EventTargetHandle::Node(_))
-                .then(|| {
-                    crate::native_bridge::element::node_event_handler_value_from_wrapper(
-                        scope,
-                        target_object,
-                        &handler_name,
-                    )
-                })
-                .flatten();
-            let native_inline = if wrapper_handler.is_some() {
-                None
-            } else {
-                match target {
-                EventTargetHandle::Window if matches!(native_event_type, "load" | "pageshow") => Some(
-                    crate::native_bridge::element::compile_window_body_event_attribute(
-                        scope, host_ptr, native_event_type,
-                    ),
-                ),
-                EventTargetHandle::Node(handle)
-                    if crate::native_bridge::element::is_global_event_handler_attribute(
-                        &handler_name,
-                    ) && unsafe { &*host_ptr }
-                        .dom_host()
-                        .node(handle)
-                        .and_then(|node| node.as_element())
-                        .is_some_and(|element| {
-                            element.namespace() == "http://www.w3.org/1999/xhtml"
-                        }) =>
-                {
-                    Some(
-                        crate::native_bridge::element::compile_node_content_attribute_for_dispatch(
-                            scope, host_ptr, handle, native_event_type,
-                        ),
+    }
+    let callback_id =
+        match registry.event_handler_property_value(target, event_type) {
+            Some(EventHandlerPropertyValue::Callback(callback_id)) => callback_id,
+            Some(EventHandlerPropertyValue::Null) => return,
+            None => {
+                let Some(event_type_str) = event_type.as_str() else {
+                    return;
+                };
+                let compiled = match target {
+                EventTargetHandle::Window => {
+                    crate::native_bridge::element::resolve_window_event_handler_content_attribute(
+                        scope, host_ptr, event_type_str,
+                    ).and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+                }
+                EventTargetHandle::Node(handle) => {
+                    crate::native_bridge::element::compile_node_content_attribute_for_dispatch(
+                        scope, host_ptr, handle, event_type_str,
                     )
                 }
-                _ => None,
-            }
+                EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => None,
             };
-            let (handler, persistent) = if let Some(value) = wrapper_handler {
-                let Ok(handler) = v8::Local::<v8::Function>::try_from(value) else {
+                if compiled.is_none() {
                     return;
-                };
-                // A foreign wrapper can still be updated in its producer realm.
-                // Do not cache a second registration in its new document.
-                (handler, false)
-            } else if let Some(handler) = native_inline {
-                let Some(handler) = handler else {
-                    return;
-                };
-                (handler, true)
-            } else {
-                let Some(key) = v8_string(scope, &handler_name) else {
-                    return;
-                };
-                let handler = target_object
-                    .get(scope, key.into())
-                    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok());
-                match handler {
-                    Some(handler) => (handler, false),
-                    None if target == EventTargetHandle::Window && event_type.is_type("messageerror") => {
-                        let Some(handler) = crate::native_bridge::element::compile_window_body_onmessageerror_attribute(
-                            scope, host_ptr,
-                        ) else { return; };
-                        (handler, true)
-                    }
-                    None => return,
                 }
-            };
-            // Native inline compilation already installed its exact callback
-            // and realm. Reuse that identity rather than registering a second
-            // temporary callback for the same function.
-            if persistent
-                && let Some(EventHandlerPropertyValue::Callback(callback_id)) =
+                let Some(EventHandlerPropertyValue::Callback(callback_id)) =
                     registry.event_handler_property_value(target, event_type)
-            {
-                (callback_id, false)
-            } else {
-                let callback = v8::Local::<v8::Object>::from(handler);
-                let relevant_context = callback
-                    .get_creation_context(scope)
-                    .unwrap_or_else(|| scope.get_current_context());
-                let incumbent_context = scope
-                    .get_incumbent_context()
-                    .unwrap_or_else(|| scope.get_current_context());
-                let callback_id = unsafe { &mut *host_ptr }.register_event_callback(
-                    scope,
-                    callback,
-                    relevant_context,
-                    incumbent_context,
-                );
-                if persistent {
-                    if let Some(previous) =
-                        registry.set_event_handler_property(target, event_type, Some(callback_id))
-                    {
-                        unsafe { &mut *host_ptr }.release_event_callback(previous);
-                    }
-                    (callback_id, false)
-                } else {
-                    (callback_id, true)
-                }
+                else {
+                    return;
+                };
+                callback_id
             }
-        }
-    };
-    let Some(prepared) = unsafe { &*host_ptr }.prepare_event_callback(scope, callback_id) else {
-        if temporary {
-            unsafe { &mut *host_ptr }.release_event_callback(callback_id);
-        }
-    }
-}
-
-    let timing_started = moli_trace::cdp_nav_timing_enabled().then(Instant::now);
-    if target == EventTargetHandle::Window
-        && event_type.is_type("error")
-        && let Some(arguments) = error_event_handler_arguments(scope, event)
-    {
-        let returned = invoke_prepared_event_callback(
-            scope,
-            host_ptr,
-            invocation_target_in_shadow_tree,
-            event_type,
-            &handler_name,
-            prepared,
-            target,
-            event,
-            &arguments,
-        );
-        if temporary {
-            unsafe { &mut *host_ptr }.release_event_callback(callback_id);
-        }
-        if let Some(returned) = returned {
-            let returned = v8::Local::new(scope, returned);
-            apply_event_handler_return_value(
-                scope,
-                event,
-                returned,
-                EventHandlerType::OnErrorEventHandler,
-            );
-        }
-        if let Some(timing_started) = timing_started {
-            tracing::info!(
-                target: "moli_cdp_nav_timing",
-                stage = "event_handler_property_invoked",
-                event_type = %event_type,
-                handler_name,
-                ?target,
-                elapsed_ms = timing_started.elapsed().as_millis(),
-            );
-        }
-        return;
-    }
-
-    let returned = if target == EventTargetHandle::Window && event_type.is_type("beforeunload") {
-        invoke_prepared_before_unload_event_handler(
-            scope,
-            host_ptr,
-            target,
-            invocation_target_in_shadow_tree,
-            event_type,
-            &handler_name,
-            prepared,
-            event,
-        );
-        None
-    } else {
-        invoke_prepared_event_callback(
-            scope,
-            host_ptr,
-            invocation_target_in_shadow_tree,
-            event_type,
-            &handler_name,
-            prepared,
-            target,
-            event,
-            &[event.into()],
-        )
-    };
-    if temporary {
-        unsafe { &mut *host_ptr }.release_event_callback(callback_id);
-    }
-    if let Some(returned) = returned {
-        let returned = v8::Local::new(scope, returned);
-        apply_event_handler_return_value(scope, event, returned, EventHandlerType::EventHandler);
-    }
-    if let Some(timing_started) = timing_started {
-        tracing::info!(
-            target: "moli_cdp_nav_timing",
-            stage = "event_handler_property_invoked",
-            event_type = %event_type,
-            handler_name,
-            ?target,
-            elapsed_ms = timing_started.elapsed().as_millis(),
-        );
-    }
-}
-
-// Snapshot positions, not callbacks. Script can remove a registration or
-// replace a handler in place. Never keep a registry borrow across a call to JS.
-fn invoke_listener_phase<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    dispatch: &ListenerDispatch,
-    path_target: EventTargetHandle,
-    invocation_target_in_shadow_tree: bool,
-    target_object: v8::Local<'s, v8::Object>,
-    event_type: &(impl EventTypeKey + ?Sized),
-    event: v8::Local<'s, v8::Object>,
-    filter: ListenerFilter,
-    at_target: bool,
-) -> DispatchStatus {
-    let (host_ptr, target) = dispatch.location(path_target);
-    if !event_target_is_current(host_ptr, target) {
-        return DispatchStatus::StopPropagation;
-    }
-    if filter != ListenerFilter::Capturing {
-        unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
-    }
-    invoke_event_handler_property(
+        };
+    invoke_registered_event_handler(
         registry,
         scope,
         host_ptr,
         target,
         invocation_target_in_shadow_tree,
-        target_object,
         event_type,
         event,
+        callback_id,
     );
 }
 
@@ -1131,49 +1116,69 @@ impl PublicEventDispatchResult {
     }
 }
 
-pub(crate) fn describe_listener(
-    scope: &mut v8::PinScope<'_, '_>,
-    callback: v8::Local<'_, v8::Object>,
-) -> (String, i32, Option<String>, Option<u32>, Option<u32>) {
-    let Ok(listener) = v8::Local::<v8::Function>::try_from(callback) else {
-        return ("handleEvent".to_owned(), -1, None, None, None);
-    };
-    let function_name = v8::Local::<v8::String>::try_from(listener.get_name(scope))
-        .map(|name| name.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    let script_id = listener.script_id();
-    let script_url = listener
-        .get_script_origin(scope)
-        .resource_name()
-        .map(|value| value.to_rust_string_lossy(scope))
-        .filter(|value| !value.is_empty());
-    let line_number = listener.get_script_line_number();
-    let column_number = listener.get_script_column_number();
-    (
-        function_name,
-        script_id,
-        script_url,
-        line_number,
-        column_number,
-    )
-}
+impl HostEventTargetRegistry {
+    pub(crate) fn clear_targets_matching(
+        &mut self,
+        mut should_clear: impl FnMut(EventTargetHandle) -> bool,
+    ) -> HashSet<crate::native_bridge::EventCallbackId> {
+        let mut retired = HashSet::new();
+        let targets_to_clear = self
+            .listeners
+            .keys()
+            .chain(self.handler_properties.keys())
+            .chain(self.event_type_registration_ids.keys())
+            .copied()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter(|target| should_clear(*target))
+            .collect::<HashSet<_>>();
+        self.listeners.retain(|target, listeners| {
+            if targets_to_clear.contains(target) {
+                retired.extend(listeners.values().flatten().map(|entry| entry.callback_id));
+                false
+            } else {
+                true
+            }
+        });
+        for (target, handlers) in &mut self.handler_properties {
+            if targets_to_clear.contains(target) {
+                for handler in handlers.values_mut() {
+                    if let EventHandlerPropertyState::Callback(callback_id) = &handler.state {
+                        retired.insert(*callback_id);
+                    }
+                    handler.listener_id = None;
+                    handler.state = EventHandlerPropertyState::Null;
+                }
+            }
+        }
+        self.event_type_registration_ids
+            .retain(|target, _| !targets_to_clear.contains(target));
+        retired
+    }
 
-pub(crate) fn dispatch_public_event<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i>,
-    host_ptr: *mut PageScriptHost,
-    dispatch_target: EventTargetHandle,
-    propagation_path: &[EventTargetHandle],
-    event: v8::Local<'s, v8::Object>,
-) -> std::result::Result<PublicEventDispatchResult, String> {
-    dispatch_public_event_with_original_target(
-        scope,
-        host_ptr,
-        dispatch_target,
-        dispatch_target,
-        propagation_path,
-        event,
-    )
-}
+    fn describe_listener(
+        scope: &mut v8::PinScope<'_, '_>,
+        listener: v8::Local<'_, v8::Function>,
+    ) -> (String, i32, Option<String>, Option<u32>, Option<u32>) {
+        let function_name = v8::Local::<v8::String>::try_from(listener.get_name(scope))
+            .map(|name| name.to_rust_string_lossy(scope))
+            .unwrap_or_default();
+        let script_id = listener.script_id();
+        let script_url = listener
+            .get_script_origin(scope)
+            .resource_name()
+            .map(|value| value.to_rust_string_lossy(scope))
+            .filter(|value| !value.is_empty());
+        let line_number = listener.get_script_line_number();
+        let column_number = listener.get_script_column_number();
+        (
+            function_name,
+            script_id,
+            script_url,
+            line_number,
+            column_number,
+        )
+    }
 
     pub(crate) fn set_event_handler_property(
         &mut self,
@@ -1181,38 +1186,25 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
         event_type: &(impl EventTypeKey + ?Sized),
         callback_id: Option<crate::native_bridge::EventCallbackId>,
     ) -> Option<crate::native_bridge::EventCallbackId> {
-        let existing_registration_id = self
+        let existing_listener_id = self
             .handler_properties
             .get(&target)
             .and_then(|handlers| handlers.get(event_type))
-            .and_then(|entry| match entry {
-                EventHandlerPropertyEntry::Callback {
-                    registration_id, ..
-                } => Some(*registration_id),
-                EventHandlerPropertyEntry::Null => None,
-            });
-        let entry = match callback_id {
-            Some(callback_id) => {
-                let registration_id =
-                    existing_registration_id.unwrap_or_else(|| self.allocate_listener_id());
-                self.ensure_event_type_registration_id(target, event_type, registration_id);
-                EventHandlerPropertyEntry::Callback {
-                    callback_id,
-                    registration_id,
-                }
-            }
-            None => EventHandlerPropertyEntry::Null,
-        };
-        let previous = self
-            .handler_properties
-            .entry(target)
-            .or_default()
-            .insert(event_type.to_event_type(), entry);
-        let previous_callback = match previous {
-            Some(EventHandlerPropertyEntry::Callback { callback_id, .. }) => Some(callback_id),
-            Some(EventHandlerPropertyEntry::Null) | None => None,
-        };
-        if callback_id.is_none() {
+            .and_then(|entry| entry.listener_id);
+        let listener_id = callback_id
+            .map(|_| existing_listener_id.unwrap_or_else(|| self.allocate_listener_id()));
+        if let Some(listener_id) = listener_id {
+            self.ensure_event_type_registration_id(target, event_type, listener_id);
+        }
+        let state = callback_id
+            .map(EventHandlerPropertyState::Callback)
+            .unwrap_or(EventHandlerPropertyState::Null);
+        let previous = self.handler_properties.entry(target).or_default().insert(
+            event_type.to_event_type(),
+            EventHandlerPropertyEntry { listener_id, state },
+        );
+        let previous_callback = previous.and_then(event_handler_callback_id);
+        if listener_id.is_none() {
             self.remove_event_type_registration_id_if_unused(target, event_type);
         }
         previous_callback
@@ -1220,44 +1212,22 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
     result
 }
 
-    pub(crate) fn clear_event_handler_property(
-        &mut self,
-        target: EventTargetHandle,
-        event_type: &(impl EventTypeKey + ?Sized),
-    ) -> Option<crate::native_bridge::EventCallbackId> {
-        let removed = self
-            .handler_properties
-            .get_mut(&target)
-            .and_then(|handlers| handlers.shift_remove(event_type));
-        let remove_target = self
-            .handler_properties
-            .get(&target)
-            .is_some_and(indexmap::IndexMap::is_empty);
-        if remove_target {
-            self.handler_properties.remove(&target);
-        }
-        let callback_id = match removed {
-            Some(EventHandlerPropertyEntry::Callback { callback_id, .. }) => Some(callback_id),
-            Some(EventHandlerPropertyEntry::Null) | None => None,
-        };
-        self.remove_event_type_registration_id_if_unused(target, event_type);
-        callback_id
-    }
-
     fn event_handler_property_value(
         &self,
         target: EventTargetHandle,
         event_type: &(impl EventTypeKey + ?Sized),
     ) -> Option<EventHandlerPropertyValue> {
-        match self
+        match &self
             .handler_properties
             .get(&target)
             .and_then(|target_handlers| target_handlers.get(event_type))?
+            .state
         {
-            EventHandlerPropertyEntry::Callback { callback_id, .. } => {
+            EventHandlerPropertyState::Uncompiled(_) => None,
+            EventHandlerPropertyState::Callback(callback_id) => {
                 Some(EventHandlerPropertyValue::Callback(*callback_id))
             }
-            EventHandlerPropertyEntry::Null => Some(EventHandlerPropertyValue::Null),
+            EventHandlerPropertyState::Null => Some(EventHandlerPropertyValue::Null),
         }
     }
 
@@ -1266,13 +1236,15 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
         target: EventTargetHandle,
         event_type: &(impl EventTypeKey + ?Sized),
     ) -> Option<Option<crate::native_bridge::EventCallbackId>> {
-        match self
+        match &self
             .handler_properties
             .get(&target)
             .and_then(|target_handlers| target_handlers.get(event_type))?
+            .state
         {
-            EventHandlerPropertyEntry::Callback { callback_id, .. } => Some(Some(*callback_id)),
-            EventHandlerPropertyEntry::Null => Some(None),
+            EventHandlerPropertyState::Uncompiled(_) => None,
+            EventHandlerPropertyState::Callback(callback_id) => Some(Some(*callback_id)),
+            EventHandlerPropertyState::Null => Some(None),
         }
     }
 
@@ -1320,11 +1292,10 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
         }
         if let Some(target_handlers) = self.handler_properties.get(&target) {
             for (event_type, entry) in target_handlers {
-                let EventHandlerPropertyEntry::Callback {
-                    callback_id,
-                    registration_id,
-                } = *entry
-                else {
+                let EventHandlerPropertyState::Callback(callback_id) = entry.state else {
+                    continue;
+                };
+                let Some(registration_id) = entry.listener_id else {
                     continue;
                 };
                 snapshots.push((
@@ -1436,13 +1407,14 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
         for target_handlers in self.handler_properties.values_mut() {
             for entry in target_handlers.values_mut() {
                 if matches!(
-                    entry,
-                    EventHandlerPropertyEntry::Callback { callback_id, .. }
-                        if retired.contains(callback_id)
+                    entry.state,
+                    EventHandlerPropertyState::Callback(callback_id)
+                        if retired.contains(&callback_id)
                 ) {
                     // Absence enables the legacy wrapper fallback, which can
                     // rediscover a callback from its retired realm.
-                    *entry = EventHandlerPropertyEntry::Null;
+                    entry.listener_id = None;
+                    entry.state = EventHandlerPropertyState::Null;
                 }
             }
         }
@@ -1454,10 +1426,15 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
         target: EventTargetHandle,
         event_type: &(impl EventTypeKey + ?Sized),
     ) -> bool {
-        self.listeners
+        self.handler_properties
             .get(&target)
-            .and_then(|target_listeners| target_listeners.get(event_type))
-            .is_some_and(|entries| entries.iter().any(|entry| !entry.removed))
+            .and_then(|handlers| handlers.get(event_type))
+            .is_some_and(|entry| entry.listener_id.is_some())
+            || self
+                .listeners
+                .get(&target)
+                .and_then(|target_listeners| target_listeners.get(event_type))
+                .is_some_and(|entries| entries.iter().any(|entry| !entry.removed))
     }
 
     pub(crate) fn has_listener_in_dispatch_path(
@@ -1523,7 +1500,7 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
                 .handler_properties
                 .get(&target)
                 .and_then(|handlers| handlers.get(event_type))
-                .is_some_and(|entry| matches!(entry, EventHandlerPropertyEntry::Callback { .. }))
+                .is_some_and(|entry| entry.listener_id.is_some())
     }
 
     fn remove_event_type_registration_id_if_unused(
@@ -1556,9 +1533,7 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
                         || handler_properties
                             .get(target)
                             .and_then(|handlers| handlers.get(event_type))
-                            .is_some_and(|entry| {
-                                matches!(entry, EventHandlerPropertyEntry::Callback { .. })
-                            })
+                            .is_some_and(|entry| entry.listener_id.is_some())
                 });
                 !event_types.is_empty()
             });
@@ -1575,48 +1550,53 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
         filter: ListenerFilter,
         at_target: bool,
     ) -> std::result::Result<DispatchStatus, String> {
-        let snapshot: Vec<(
-            u64,
-            crate::native_bridge::EventCallbackId,
-            String,
-            i32,
-            Option<String>,
-            Option<u32>,
-            Option<u32>,
-            bool,
-            bool,
-            bool,
-        )> = {
-            let Some(target_map) = self.listeners.get(&target) else {
-                return Ok(DispatchStatus::Continue);
-            };
-            let Some(entries) = target_map.get(event_type) else {
-                return Ok(DispatchStatus::Continue);
-            };
-            entries
-                .iter()
-                .filter(|entry| !entry.removed)
-                .filter(|entry| match filter {
-                    ListenerFilter::Capturing => entry.capture,
-                    ListenerFilter::Bubbling => !entry.capture,
-                    ListenerFilter::All => true,
+        if !self.has_event_handler_property_entry(target, event_type) {
+            let content_attribute_owner =
+                event_handler_content_attribute(unsafe { &*host_ptr }, target, event_type);
+            self.ensure_event_handler_content_attribute(
+                target,
+                event_type,
+                content_attribute_owner,
+            );
+        }
+
+        let mut snapshot = self
+            .listeners
+            .get(&target)
+            .and_then(|target_map| target_map.get(event_type))
+            .into_iter()
+            .flatten()
+            .filter(|entry| !entry.removed)
+            .filter(|entry| match filter {
+                ListenerFilter::Capturing => entry.capture,
+                ListenerFilter::Bubbling => !entry.capture,
+                ListenerFilter::All => true,
+            })
+            .map(|entry| {
+                EventDispatchEntry::Listener(EventListenerSnapshot {
+                    id: entry.id,
+                    callback_id: entry.callback_id,
+                    function_name: entry.function_name.clone(),
+                    script_id: entry.script_id,
+                    script_url: entry.script_url.clone(),
+                    line_number: entry.line_number,
+                    column_number: entry.column_number,
+                    capture: entry.capture,
+                    once: entry.once,
+                    passive: entry.passive,
                 })
-                .map(|entry| {
-                    (
-                        entry.id,
-                        entry.callback_id,
-                        entry.function_name.clone(),
-                        entry.script_id,
-                        entry.script_url.clone(),
-                        entry.line_number,
-                        entry.column_number,
-                        entry.capture,
-                        entry.once,
-                        entry.passive,
-                    )
-                })
-                .collect()
-        };
+            })
+            .collect::<Vec<_>>();
+        if !matches!(filter, ListenerFilter::Capturing)
+            && let Some(id) = self
+                .handler_properties
+                .get(&target)
+                .and_then(|handlers| handlers.get(event_type))
+                .and_then(|entry| entry.listener_id)
+        {
+            snapshot.push(EventDispatchEntry::Handler { id });
+        }
+        snapshot.sort_by_key(EventDispatchEntry::id);
 
         if snapshot.is_empty() {
             return Ok(DispatchStatus::Continue);
@@ -1634,116 +1614,136 @@ pub(crate) fn dispatch_public_event<'s, 'i>(
                 listener_count = snapshot.len(),
             );
         }
-        for (
-            listener_index,
-            (
-                listener_id,
-                callback_id,
-                function_name,
-                script_id,
-                script_url,
-                line_number,
-                column_number,
-                capture_flag,
-                is_once,
-                is_passive,
-            ),
-        ) in snapshot.into_iter().enumerate()
-        {
+        for (listener_index, entry) in snapshot.into_iter().enumerate() {
             if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
                 return Ok(DispatchStatus::StopImmediate);
             }
-            let still_registered = self
-                .listeners
-                .get(&target)
-                .and_then(|listeners| listeners.get(event_type))
-                .is_some_and(|entries| {
-                    entries.iter().any(|entry| {
-                        !entry.removed
-                            && entry.capture == capture_flag
-                            && entry.callback_id == callback_id
-                    })
-                });
-
-            if !still_registered {
-                continue;
-            }
-
-            let Some(prepared) = unsafe { &*host_ptr }.prepare_event_callback(scope, callback_id)
-            else {
-                self.remove_listener_by_id(target, event_type, callback_id, capture_flag);
-                unsafe {
-                    (&mut *host_ptr).unregister_abort_target_listener(callback_id);
-                    (&mut *host_ptr).release_event_callback(callback_id);
+            match entry {
+                EventDispatchEntry::Handler { id } => {
+                    let still_registered = self
+                        .handler_properties
+                        .get(&target)
+                        .and_then(|handlers| handlers.get(event_type))
+                        .is_some_and(|entry| entry.listener_id == Some(id));
+                    if !still_registered {
+                        continue;
+                    }
+                    set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, false);
+                    let target_object = event_target_object(scope, host_ptr, target)?;
+                    invoke_event_handler_property(
+                        self,
+                        scope,
+                        host_ptr,
+                        target,
+                        invocation_target_in_shadow_tree,
+                        target_object,
+                        event_type,
+                        event,
+                    );
                 }
-                tracing::debug!(
-                    listener_id,
-                    ?target,
-                    event_type,
-                    "skipped event listener owned by a retired execution context"
-                );
-                continue;
-            };
+                EventDispatchEntry::Listener(listener) => {
+                    let still_registered = self
+                        .listeners
+                        .get(&target)
+                        .and_then(|listeners| listeners.get(event_type))
+                        .is_some_and(|entries| {
+                            entries
+                                .iter()
+                                .any(|entry| !entry.removed && entry.id == listener.id)
+                        });
+                    if !still_registered {
+                        continue;
+                    }
 
-            if is_once {
-                self.remove_listener_by_id(target, event_type, callback_id, capture_flag);
-                unsafe {
-                    (&mut *host_ptr).unregister_abort_target_listener(callback_id);
-                    (&mut *host_ptr).release_event_callback(callback_id);
+                    let callback_id = listener.callback_id;
+                    let Some(prepared) =
+                        unsafe { &*host_ptr }.prepare_event_callback(scope, callback_id)
+                    else {
+                        self.remove_listener_by_id(
+                            target,
+                            event_type,
+                            callback_id,
+                            listener.capture,
+                        );
+                        unsafe {
+                            (&mut *host_ptr).unregister_abort_target_listener(callback_id);
+                            (&mut *host_ptr).release_event_callback(callback_id);
+                        }
+                        tracing::debug!(
+                            listener_id = listener.id,
+                            ?target,
+                            event_type = %event_type,
+                            "skipped event listener owned by a retired execution context"
+                        );
+                        continue;
+                    };
+
+                    if listener.once {
+                        self.remove_listener_by_id(
+                            target,
+                            event_type,
+                            callback_id,
+                            listener.capture,
+                        );
+                        unsafe {
+                            (&mut *host_ptr).unregister_abort_target_listener(callback_id);
+                            (&mut *host_ptr).release_event_callback(callback_id);
+                        }
+                    }
+
+                    let listener_name = format!("{event_type} listener");
+                    set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, listener.passive);
+                    let listener_started = timing_enabled.then(Instant::now);
+                    let layout_trace_before = timing_enabled
+                        .then(|| unsafe { &*host_ptr }.layout_metric_trace_snapshot());
+                    let _ = invoke_prepared_event_callback(
+                        scope,
+                        host_ptr,
+                        invocation_target_in_shadow_tree,
+                        event_type,
+                        &listener_name,
+                        prepared,
+                        target,
+                        event,
+                        &[event.into()],
+                    );
+                    if let Some(listener_started) = listener_started {
+                        let layout_trace = layout_trace_before
+                            .map(|before| {
+                                unsafe { &*host_ptr }
+                                    .layout_metric_trace_snapshot()
+                                    .saturating_delta(before)
+                            })
+                            .unwrap_or_default();
+                        tracing::info!(
+                            target: "moli_cdp_nav_timing",
+                            stage = "event_listener_invoked",
+                            listener_id = listener.id,
+                            event_type = %event_type,
+                            ?target,
+                            ?filter,
+                            at_target,
+                            listener_index,
+                            function_name = listener.function_name.as_str(),
+                            script_id = listener.script_id,
+                            script_url = listener.script_url.as_deref().unwrap_or(""),
+                            line_number = listener.line_number.map(u64::from),
+                            column_number = listener.column_number.map(u64::from),
+                            capture_flag = listener.capture,
+                            is_once = listener.once,
+                            is_passive = listener.passive,
+                            layout_client_rect_count = layout_trace.client_rect_count,
+                            layout_client_rect_ms = layout_trace.client_rect_ms(),
+                            layout_offset_parent_count = layout_trace.offset_parent_count,
+                            layout_offset_parent_ms = layout_trace.offset_parent_ms(),
+                            layout_offset_position_count = layout_trace.offset_position_count,
+                            layout_offset_position_ms = layout_trace.offset_position_ms(),
+                            elapsed_ms = listener_started.elapsed().as_millis(),
+                        );
+                    }
+                    set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, false);
                 }
             }
-
-            let listener_name = format!("{event_type} listener");
-            set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, is_passive);
-            let listener_started = timing_enabled.then(Instant::now);
-            let layout_trace_before =
-                timing_enabled.then(|| unsafe { &*host_ptr }.layout_metric_trace_snapshot());
-            let _ = invoke_prepared_event_callback(
-                scope,
-                host_ptr,
-                invocation_target_in_shadow_tree,
-                event_type,
-                &listener_name,
-                prepared,
-                target,
-                event,
-                &[event.into()],
-            );
-            if let Some(listener_started) = listener_started {
-                let layout_trace = layout_trace_before
-                    .map(|before| {
-                        unsafe { &*host_ptr }
-                            .layout_metric_trace_snapshot()
-                            .saturating_delta(before)
-                    })
-                    .unwrap_or_default();
-                tracing::info!(
-                    target: "moli_cdp_nav_timing",
-                    stage = "event_listener_invoked",
-                    listener_id,
-                    event_type,
-                    ?target,
-                    ?filter,
-                    at_target,
-                    listener_index,
-                    function_name = function_name.as_str(),
-                    script_id,
-                    script_url = script_url.as_deref().unwrap_or(""),
-                    line_number = line_number.map(u64::from),
-                    column_number = column_number.map(u64::from),
-                    capture_flag,
-                    is_once,
-                    is_passive,
-                    layout_client_rect_count = layout_trace.client_rect_count,
-                    layout_client_rect_ms = layout_trace.client_rect_ms(),
-                    layout_offset_parent_count = layout_trace.offset_parent_count,
-                    layout_offset_parent_ms = layout_trace.offset_parent_ms(),
-                    layout_offset_position_count = layout_trace.offset_position_count,
-                    layout_offset_position_ms = layout_trace.offset_position_ms(),
-                    elapsed_ms = listener_started.elapsed().as_millis(),
-                );
-            }
-            set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, false);
 
             if event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT) {
                 return Ok(DispatchStatus::StopImmediate);
@@ -1832,6 +1832,9 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         match dispatch_target {
             EventTargetHandle::Node(handle) => host.dom_host().owner_document_handle(handle),
             EventTargetHandle::Window => Some(host.document_handle()),
+            EventTargetHandle::PopupWindow(window) => {
+                host.lightweight_popup_document_handle(window.document_owner.popup_id())
+            }
             EventTargetHandle::ChildWindow(window) => {
                 host.child_browsing_context_document_handle(window.child_handle())
             }
@@ -1879,49 +1882,6 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         .filter(|target| invocation_target_is_in_shadow_tree(host_ptr, *target))
         .collect::<Vec<_>>();
 
-    // Materialize the path at the first phase with listeners. In light DOM
-    // the same private array serves every phase. composedPath() returns a
-    // fresh copy to script. Shadow visibility still depends on currentTarget.
-    let mut path_installed = false;
-    let mut prepare_invocation = |scope: &mut v8::PinScope<'s, 'i>,
-                                  current: EventTargetHandle,
-                                  phase: u32|
-     -> std::result::Result<(), String> {
-        let object = if current == dispatch_target {
-            target_object
-        } else {
-            event_target_object(scope, host_ptr, current)?
-        };
-        set_event_current_target(scope, event, object.into());
-        set_event_target_for_current_target(scope, host_ptr, event, original_target, current)?;
-        set_event_related_target_for_current_target(
-            scope,
-            host_ptr,
-            event,
-            original_related_target,
-            current,
-        )?;
-        set_event_source_for_current_target(
-            scope,
-            host_ptr,
-            event,
-            original_source_target,
-            current,
-        )?;
-        if !path_installed || !invocation_targets_in_shadow_tree.is_empty() {
-            set_event_composed_path_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                propagation_path,
-                current,
-            )?;
-            path_installed = true;
-        }
-        set_event_phase(scope, event, phase);
-        Ok(())
-    };
-
     set_event_internal_flag(scope, event, EVENT_DISPATCHING_SLOT, true);
     // Per DOM spec § "event dispatch": each invocation of the inner-invoke
     // algorithm bails out when the stop-propagation (or stop-immediate-
@@ -1938,14 +1898,42 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                 stopped = true;
                 break;
             }
-            if !dispatch.has_listeners(*ancestor, &event_type, Some(ListenerFilter::Capturing)) {
-                continue;
-            }
-            prepare_invocation(
+            let ancestor_obj = event_target_object(scope, host_ptr, *ancestor)?;
+            set_event_current_target(scope, event, ancestor_obj.into());
+            set_event_target_for_current_target(
                 scope,
+                host_ptr,
+                event,
+                original_target,
                 *ancestor,
-                event_phase_for_current_target(host_ptr, original_target, *ancestor, 1),
             )?;
+            set_event_related_target_for_current_target(
+                scope,
+                host_ptr,
+                event,
+                original_related_target,
+                *ancestor,
+            )?;
+            set_event_source_for_current_target(
+                scope,
+                host_ptr,
+                event,
+                original_source_target,
+                *ancestor,
+            )?;
+            set_event_composed_path_for_current_target(
+                scope,
+                host_ptr,
+                event,
+                propagation_path,
+                *ancestor,
+            )?;
+            set_event_phase(
+                scope,
+                event,
+                event_phase_for_current_target(host_ptr, original_target, *ancestor, 1),
+            );
+
             let status = invoke_listener_phase(
                 scope,
                 &dispatch,
@@ -1963,18 +1951,98 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         }
     }
 
-    if !stopped
-        && !propagation_path.is_empty()
-        && dispatch.has_listeners(dispatch_target, &event_type, None)
-    {
-        prepare_invocation(scope, dispatch_target, 2)?;
-        stopped = dispatch.invoke_at_target(
+    if !stopped && !propagation_path.is_empty() {
+        set_event_current_target(scope, event, target_object.into());
+        set_event_target_for_current_target(
             scope,
-            dispatch_target,
-            invocation_targets_in_shadow_tree.contains(&dispatch_target),
-            &event_type,
+            host_ptr,
             event,
-        ) != DispatchStatus::Continue;
+            original_target,
+            dispatch_target,
+        )?;
+        set_event_related_target_for_current_target(
+            scope,
+            host_ptr,
+            event,
+            original_related_target,
+            dispatch_target,
+        )?;
+        set_event_source_for_current_target(
+            scope,
+            host_ptr,
+            event,
+            original_source_target,
+            dispatch_target,
+        )?;
+        set_event_composed_path_for_current_target(
+            scope,
+            host_ptr,
+            event,
+            propagation_path,
+            dispatch_target,
+        )?;
+        set_event_phase(scope, event, 2);
+
+        let stop_immediate = event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT);
+        let stop_prop = event_internal_bool_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT);
+        if !stop_immediate && dispatch_target == EventTargetHandle::Window {
+            // A Window dispatches to itself once, in registration order. DOM
+            // Node paths retain their capture/bubble and retargeting passes.
+            let status = registry.call_listeners_filtered(
+                scope,
+                host_ptr,
+                dispatch_target,
+                invocation_targets_in_shadow_tree.contains(&dispatch_target),
+                &event_type,
+                event,
+                ListenerFilter::All,
+                true,
+            )?;
+            stopped = matches!(
+                status,
+                DispatchStatus::StopPropagation | DispatchStatus::StopImmediate
+            );
+        } else if !stop_immediate {
+            if stop_prop {
+                stopped = true;
+            }
+            let status = call_event_target_listeners_filtered(
+                registry,
+                scope,
+                host_ptr,
+                dispatch_target,
+                invocation_targets_in_shadow_tree.contains(&dispatch_target),
+                &event_type,
+                event,
+                true,
+                true,
+            )?;
+            if status == DispatchStatus::StopPropagation {
+                stopped = true;
+            }
+            if status == DispatchStatus::StopImmediate {
+                stopped = true;
+            } else if !stopped {
+                let status = call_event_target_listeners_filtered(
+                    registry,
+                    scope,
+                    host_ptr,
+                    dispatch_target,
+                    invocation_targets_in_shadow_tree.contains(&dispatch_target),
+                    &event_type,
+                    event,
+                    false,
+                    true,
+                )?;
+                if status == DispatchStatus::StopImmediate
+                    || status == DispatchStatus::StopPropagation
+                {
+                    stopped = true;
+                }
+            }
+        } else {
+            stopped = true;
+        }
     }
 
     if !stopped && propagation_path.len() > 1 {
@@ -2000,21 +2068,54 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
             {
                 break;
             }
-            if !dispatch.has_listeners(*ancestor, &event_type, Some(ListenerFilter::Bubbling)) {
-                continue;
-            }
-            prepare_invocation(scope, *ancestor, phase)?;
-            let status = invoke_listener_phase(
+            let ancestor_obj = event_target_object(scope, host_ptr, *ancestor)?;
+            set_event_current_target(scope, event, ancestor_obj.into());
+            set_event_target_for_current_target(
                 scope,
-                &dispatch,
+                host_ptr,
+                event,
+                original_target,
+                *ancestor,
+            )?;
+            set_event_related_target_for_current_target(
+                scope,
+                host_ptr,
+                event,
+                original_related_target,
+                *ancestor,
+            )?;
+            set_event_source_for_current_target(
+                scope,
+                host_ptr,
+                event,
+                original_source_target,
+                *ancestor,
+            )?;
+            set_event_composed_path_for_current_target(
+                scope,
+                host_ptr,
+                event,
+                propagation_path,
+                *ancestor,
+            )?;
+            set_event_phase(scope, event, phase);
+
+            if event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT) {
+                break;
+            }
+            let status = call_event_target_listeners_filtered(
+                registry,
+                scope,
+                host_ptr,
                 *ancestor,
                 invocation_targets_in_shadow_tree.contains(ancestor),
                 &event_type,
                 event,
-                ListenerFilter::Bubbling,
-                phase == 2,
-            );
-            if status != DispatchStatus::Continue
+                false,
+                false,
+            )?;
+            if status == DispatchStatus::StopImmediate
+                || status == DispatchStatus::StopPropagation
                 || event_internal_bool_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT)
             {
                 break;
@@ -2124,21 +2225,9 @@ fn run_host_event_dispatch<'s>(
     host_ptr: *mut PageScriptHost,
     dispatch_target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
-    target_object: v8::Local<'s, v8::Object>,
     event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
 ) -> std::result::Result<(), String> {
-    invoke_event_handler_property(
-        registry,
-        scope,
-        host_ptr,
-        dispatch_target,
-        invocation_target_in_shadow_tree,
-        target_object,
-        event_type,
-        event,
-    );
-
     if dispatch_target == EventTargetHandle::Window {
         registry.call_listeners_filtered(
             scope,
@@ -2831,7 +2920,9 @@ fn retarget_event_target(
     };
     let against = match current_target {
         EventTargetHandle::Node(handle) => Some(handle),
-        _ => None,
+        EventTargetHandle::Window
+        | EventTargetHandle::ChildWindow(_)
+        | EventTargetHandle::PopupWindow(_) => None,
     };
     let runtime = unsafe { &*host_ptr };
     EventTargetHandle::Node(runtime.dom_host().retarget(candidate, against))
@@ -2905,4 +2996,218 @@ fn event_bool_property(
     crate::context_bootstrap::event_backing(scope, event)
         .get(scope, key.into())
         .is_some_and(|value| value.boolean_value(scope))
+}
+
+impl HostEventTargetRegistry {
+    pub(crate) fn set_compiled_event_handler_property(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+        callback_id: Option<crate::native_bridge::EventCallbackId>,
+    ) -> Option<crate::native_bridge::EventCallbackId> {
+        let listener_id = self
+            .handler_properties
+            .get(&target)
+            .and_then(|handlers| handlers.get(event_type))
+            .and_then(|entry| entry.listener_id)
+            .unwrap_or_else(|| self.allocate_listener_id());
+        self.ensure_event_type_registration_id(target, event_type, listener_id);
+        let state = callback_id
+            .map(EventHandlerPropertyState::Callback)
+            .unwrap_or(EventHandlerPropertyState::Null);
+        let previous = self.handler_properties.entry(target).or_default().insert(
+            event_type.to_event_type(),
+            EventHandlerPropertyEntry {
+                listener_id: Some(listener_id),
+                state,
+            },
+        );
+        previous.and_then(event_handler_callback_id)
+    }
+
+    pub(crate) fn set_event_handler_content_attribute(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+        handler: Option<UncompiledEventHandler>,
+    ) -> Option<crate::native_bridge::EventCallbackId> {
+        let Some(handler) = handler else {
+            let removed = self
+                .handler_properties
+                .get_mut(&target)
+                .and_then(|handlers| handlers.shift_remove(event_type));
+            let remove_target = self
+                .handler_properties
+                .get(&target)
+                .is_some_and(indexmap::IndexMap::is_empty);
+            if remove_target {
+                self.handler_properties.remove(&target);
+            }
+            let callback_id = removed.and_then(event_handler_callback_id);
+            self.remove_event_type_registration_id_if_unused(target, event_type);
+            return callback_id;
+        };
+        let listener_id = self
+            .handler_properties
+            .get(&target)
+            .and_then(|handlers| handlers.get(event_type))
+            .and_then(|entry| entry.listener_id)
+            .unwrap_or_else(|| self.allocate_listener_id());
+        self.ensure_event_type_registration_id(target, event_type, listener_id);
+        let previous = self.handler_properties.entry(target).or_default().insert(
+            event_type.to_event_type(),
+            EventHandlerPropertyEntry {
+                listener_id: Some(listener_id),
+                state: EventHandlerPropertyState::Uncompiled(handler),
+            },
+        );
+        previous.and_then(event_handler_callback_id)
+    }
+
+    pub(crate) fn has_event_handler_property_entry(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) -> bool {
+        self.handler_properties
+            .get(&target)
+            .is_some_and(|handlers| handlers.contains_key(event_type))
+    }
+
+    pub(crate) fn ensure_event_handler_content_attribute(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+        handler: Option<UncompiledEventHandler>,
+    ) {
+        if let Some(handler) = handler
+            && self
+                .handler_properties
+                .get(&target)
+                .and_then(|handlers| handlers.get(event_type))
+                .is_none()
+        {
+            let _ = self.set_event_handler_content_attribute(target, event_type, Some(handler));
+        }
+    }
+
+    pub(crate) fn uncompiled_event_handler_content_attribute(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) -> Option<UncompiledEventHandler> {
+        match &self
+            .handler_properties
+            .get(&target)
+            .and_then(|target_handlers| target_handlers.get(event_type))?
+            .state
+        {
+            EventHandlerPropertyState::Uncompiled(handler) => Some(handler.clone()),
+            EventHandlerPropertyState::Callback(_) | EventHandlerPropertyState::Null => None,
+        }
+    }
+}
+
+fn invoke_registered_event_handler<'s>(
+    _registry: &mut HostEventTargetRegistry,
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    target: EventTargetHandle,
+    invocation_target_in_shadow_tree: bool,
+    event_type: &(impl EventTypeKey + ?Sized),
+    event: v8::Local<'s, v8::Object>,
+    callback_id: crate::native_bridge::EventCallbackId,
+) {
+    let handler_name = format!("on{event_type}");
+    let Some(prepared) = unsafe { &*host_ptr }.prepare_event_callback(scope, callback_id) else {
+        return;
+    };
+
+    let timing_started = moli_trace::cdp_nav_timing_enabled().then(Instant::now);
+    if target == EventTargetHandle::Window
+        && event_type.is_type("error")
+        && let Some(arguments) = error_event_handler_arguments(scope, event)
+    {
+        let returned = invoke_prepared_event_callback(
+            scope,
+            host_ptr,
+            invocation_target_in_shadow_tree,
+            event_type,
+            &handler_name,
+            prepared,
+            target,
+            event,
+            &arguments,
+        );
+        if let Some(returned) = returned {
+            let returned = v8::Local::new(scope, returned);
+            apply_event_handler_return_value(
+                scope,
+                event,
+                returned,
+                EventHandlerType::OnErrorEventHandler,
+            );
+        }
+        if let Some(timing_started) = timing_started {
+            tracing::info!(
+                target: "moli_cdp_nav_timing",
+                stage = "event_handler_property_invoked",
+                event_type = %event_type,
+                handler_name,
+                ?target,
+                elapsed_ms = timing_started.elapsed().as_millis(),
+            );
+        }
+        return;
+    }
+
+    if event_type.is_type("beforeunload") {
+        invoke_prepared_before_unload_event_handler(
+            scope,
+            host_ptr,
+            target,
+            invocation_target_in_shadow_tree,
+            event_type,
+            &handler_name,
+            prepared,
+            event,
+        );
+        if let Some(timing_started) = timing_started {
+            tracing::info!(
+                target: "moli_cdp_nav_timing",
+                stage = "event_handler_property_invoked",
+                event_type = %event_type,
+                handler_name,
+                ?target,
+                elapsed_ms = timing_started.elapsed().as_millis(),
+            );
+        }
+        return;
+    }
+
+    let returned = invoke_prepared_event_callback(
+        scope,
+        host_ptr,
+        invocation_target_in_shadow_tree,
+        event_type,
+        &handler_name,
+        prepared,
+        target,
+        event,
+        &[event.into()],
+    );
+    if let Some(returned) = returned {
+        let returned = v8::Local::new(scope, returned);
+        apply_event_handler_return_value(scope, event, returned, EventHandlerType::EventHandler);
+    }
+    if let Some(timing_started) = timing_started {
+        tracing::info!(
+            target: "moli_cdp_nav_timing",
+            stage = "event_handler_property_invoked",
+            event_type = %event_type,
+            handler_name,
+            ?target,
+            elapsed_ms = timing_started.elapsed().as_millis(),
+        );
+    }
 }

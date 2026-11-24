@@ -4,12 +4,10 @@ use std::rc::Rc;
 use url::Url;
 
 use crate::content_security_policy::{
-    ContentSecurityPolicy,
+    ContentSecurityPolicy, ContentSecurityPolicyDisposition, ContentSecurityPolicyNonUrlKind,
+    ContentSecurityPolicyRedirectStatus, ContentSecurityPolicyResourceKind,
+    ContentSecurityPolicyUrlViolation, ContentSecurityPolicyViolationEventFields,
     content_security_policy_non_url_violation_with_source,
-    ContentSecurityPolicyNonUrlKind,
-    ContentSecurityPolicyDisposition, ContentSecurityPolicyRedirectStatus,
-    ContentSecurityPolicyResourceKind, ContentSecurityPolicyUrlViolation,
-    ContentSecurityPolicyViolationEventFields,
     content_security_policy_trusted_types_policy_violation_with_disposition_and_reporting_endpoints,
     content_security_policy_trusted_types_sink_violation_with_disposition_and_reporting_endpoints,
     content_security_policy_url_violation_for_checked_url_with_redirect_status_disposition_and_reporting_endpoints,
@@ -115,12 +113,12 @@ pub(super) fn check_worker_request_csp(
     for mut violation in first.into_iter().chain(second) {
         location.apply_to(&mut violation);
         // Admit the native keepalive report before a rejection handler can
-        // close this worker. Event delivery remains a separate task; the
-        // per-worker report history suppresses another transport submission.
+        // close this worker. Event delivery remains a separate task.
         send_worker_content_security_policy_reports_for_state(state, &violation);
-        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation(
-            Box::new(violation),
-        ));
+        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation {
+            violation: Box::new(violation),
+            report: false,
+        });
     }
     message
 }
@@ -312,9 +310,10 @@ fn queue_worker_trusted_types_violations(
             violation.line_number = *line_number;
             violation.column_number = *column_number;
         }
-        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation(
-            Box::new(violation),
-        ));
+        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation {
+            violation: Box::new(violation),
+            report: true,
+        });
     }
 }
 
@@ -329,7 +328,7 @@ fn create_worker_content_security_policy_violation_event<'s>(
     create_security_policy_violation_event(scope, &fields)
 }
 
-fn send_worker_content_security_policy_reports_for_state(
+pub(in crate::worker) fn send_worker_content_security_policy_reports_for_state(
     state: &Rc<RefCell<WorkerGlobalState>>,
     violation: &ContentSecurityPolicyUrlViolation,
 ) {
@@ -665,11 +664,10 @@ fn worker_allows_compilation_by_csp(
         // A violation event can close the worker before later event tasks run.
         // Submit each keepalive report while the compilation's worker is live.
         send_worker_content_security_policy_reports_for_state(&state, &violation);
-        let _ = wake_tx.send(
-            crate::worker::handle::WorkerMessage::DispatchContentSecurityPolicyViolation(Box::new(
-                violation,
-            )),
-        );
+        let _ = wake_tx.send(WorkerMessage::DispatchContentSecurityPolicyViolation {
+            violation: Box::new(violation),
+            report: false,
+        });
     }
     Some(allowed)
 }

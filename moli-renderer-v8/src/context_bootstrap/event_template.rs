@@ -4,7 +4,6 @@ use super::{
         event_init_event_callback, mouse_event_init_callback, text_event_init_callback,
     },
     events::{
-        composition_event_init_callback, ui_event_init_callback,
         event_bubbles_getter_function, event_cancel_bubble_getter_function,
         event_cancel_bubble_setter_function, event_cancelable_getter_function,
         event_composed_getter_function, event_composed_path_callback,
@@ -28,6 +27,7 @@ use crate::util::v8str;
 use crate::web_api_interfaces;
 use crate::{native_bridge::document, window_host};
 use moli_webapi::events::subclasses::EventTemplateDeclaration;
+use moli_webapi::events::ui::{composition_event_init_callback, ui_event_init_callback};
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
