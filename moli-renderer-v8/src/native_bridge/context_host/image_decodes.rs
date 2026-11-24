@@ -124,7 +124,13 @@ impl PageScriptHost {
         };
         let element = source.element;
         let previous_state = request.state;
-        if image_source_can_decode(self, element, source.request_key.url()) {
+        let pending_load = self
+            .pending_image_load_events
+            .get(&element)
+            .filter(|pending| self.pending_image_load_event_is_current(element, pending));
+        if !pending_load.is_some_and(|pending| pending.is_deferred())
+            && image_source_can_decode(self, element, source.request_key.url())
+        {
             // Only a cached result can settle on this microtask. Even
             // tiny cold images can be waiting on an independent producer.
             let result = match self.raster_request(element) {
@@ -142,21 +148,15 @@ impl PageScriptHost {
             self.settle_image_decode_request(scope, request, result);
             return;
         }
-        let waits_for_current_load = match self.pending_image_load_event(element) {
-            Some(pending)
-                if self.pending_image_load_event_is_current(element, &pending)
-                    && !pending.is_failed() =>
-            {
+        let waits_for_current_load = match pending_load {
+            Some(pending) if !pending.is_failed() => {
                 match pending.request_key() {
                     Some(key) => key == &source.request_key,
                     // Source selection can still reuse an in-flight image.
                     None => self
-                        .image_loaders
+                        .pending_image_load_events
                         .iter()
-                        .any(|(element, loader)| {
-                            let super::ImageLoader::Admitted(candidate) = loader else {
-                                return false;
-                            };
+                        .any(|(element, candidate)| {
                             self.pending_image_load_event_is_current(*element, candidate)
                                 && candidate.request_key() == Some(&source.request_key)
                                 && !candidate.is_failed()

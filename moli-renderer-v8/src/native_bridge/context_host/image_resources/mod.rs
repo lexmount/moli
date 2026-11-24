@@ -101,7 +101,6 @@ impl ImageResponseDescriptor {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ImageResponseCompletion {
     Ignored,
-    AwaitingImageUpdate,
     Accepted {
         followup: Option<RendererPageImageLoadEventKind>,
     },
@@ -109,16 +108,12 @@ pub(crate) enum ImageResponseCompletion {
 
 impl ImageResponseCompletion {
     pub(crate) const fn accepted(self) -> bool {
-        !matches!(self, Self::Ignored)
-    }
-
-    pub(crate) const fn needs_image_update(self) -> bool {
-        matches!(self, Self::AwaitingImageUpdate)
+        matches!(self, Self::Accepted { .. })
     }
 
     pub(crate) const fn followup(self) -> Option<RendererPageImageLoadEventKind> {
         match self {
-            Self::Ignored | Self::AwaitingImageUpdate => None,
+            Self::Ignored => None,
             Self::Accepted { followup } => followup,
         }
     }
@@ -213,27 +208,31 @@ impl super::PageScriptHost {
         });
     }
 
-    pub(crate) fn pending_image_request_matches_selection(&self, element: DomHandle) -> bool {
+    pub(crate) fn pending_image_request_matches_selection(
+        &self,
+        element: DomHandle,
+        selected: Option<&ImageRequestKey>,
+    ) -> bool {
         let Some(pending) = self.pending_image_load_event(element) else {
             return false;
         };
         if pending.terminal_source().is_some()
-            || !self.pending_image_load_event_is_current(element, pending)
+            || !self.pending_image_load_event_is_current(element, &pending)
         {
             return false;
         }
         let Some(identity) = self.image_resources.identity(element) else {
             return false;
         };
-        identity.sequence == pending.id()
-            && crate::native_bridge::element::image_selected_request_key(self, element)
-                .is_some_and(|selected| selected == identity.request_key)
+        identity.sequence == pending.id() && selected == Some(&identity.request_key)
     }
 
-    pub(in crate::native_bridge) fn reset_image_resource(&mut self, element: DomHandle) {
+    pub(in crate::native_bridge) fn reset_image_resource(
+        &mut self,
+        element: DomHandle,
+        has_candidate: bool,
+    ) {
         self.with_image_layout_input_change(element, |host| {
-            let has_candidate =
-                crate::native_bridge::element::image_selected_request_key(host, element).is_some();
             if !has_candidate || !host.dom_host().is_html_element_named(element, "img") {
                 host.set_current_image_request(element, None);
                 host.image_resources.retire_element(element);
@@ -635,21 +634,6 @@ impl super::PageScriptHost {
             .unwrap_or_default()
     }
 
-    pub(in crate::native_bridge) fn publish_pending_image_layout_size(
-        &mut self,
-        element: DomHandle,
-        sequence: super::ImageLoadEventId,
-    ) {
-        if let Some(pending) = self.pending_image_load_event(element)
-            && pending.id() == sequence
-            && self.pending_image_load_event_is_current(element, pending)
-        {
-            self.with_image_layout_input_change(element, |host| {
-                host.image_resources.publish_layout_size(element, sequence);
-            });
-        }
-    }
-
     pub(crate) fn complete_pending_image_load_local_result_if_matches(
         &mut self,
         element: DomHandle,
@@ -736,7 +720,7 @@ impl super::PageScriptHost {
         );
         if pending.id() != sequence
             || pending.network_state != expected_state
-            || !self.pending_image_load_event_is_current(element, pending)
+            || !self.pending_image_load_event_is_current(element, &pending)
         {
             tracing::debug!(
                 image = element.index(),
@@ -822,15 +806,9 @@ impl super::PageScriptHost {
                     encoded_bytes = encoded_len,
                     "queued bounded image resource decode"
                 );
-                // A local response can arrive inside the src setter. Wait for
-                // the image update microtask before exposing those dimensions
-                // to script. Parser and network responses can use them now.
-                if source == super::PendingImageLoadTerminalSource::Local
-                    && pending.request_initiator_type()
-                        == crate::types::SubresourceRequestInitiatorType::Script
-                {
-                    return ImageResponseCompletion::AwaitingImageUpdate;
-                }
+                // Script-initiated local responses already run in the image
+                // update microtask. Publish their dimensions here, like
+                // parser and network responses, without waiting for pixels.
                 self.image_resources.publish_layout_size(element, sequence);
                 return ImageResponseCompletion::Accepted { followup: None };
             }
