@@ -1,6 +1,5 @@
 use crate::document_runtime::{DocumentSubresourceCspKind, DomHandle};
 use crate::dom::native::Node;
-use crate::native_bridge::context_host::{ImageLoader, QueuedImageUpdate};
 use crate::native_bridge::{
     ImageLoadEventId, PageScriptHost, WindowDocumentTaskTarget, document::XLINK_NS,
 };
@@ -21,7 +20,7 @@ use super::super::{
     canonical_referrer_policy_value, construct_simple_event, dispatch_public_event,
     resolve_url_like_attribute,
 };
-use super::lazy::{image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed, revealed_lazy_image_handles};
+use super::lazy::{image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed, revealed_lazy_image_handles};
 
 const IMAGE_UPDATE_HANDLE_INDEX: u32 = 0;
 const IMAGE_UPDATE_ID_INDEX: u32 = 1;
@@ -33,7 +32,6 @@ enum ImageLoadQueueTrigger {
     SourceOrInsertion,
     LazyReveal,
     DocumentAdoption,
-    LazyUpdateMicrotask { after_document_adoption: bool },
 }
 
 pub(crate) fn queue_image_load_event_if_needed(
@@ -106,12 +104,35 @@ pub(crate) fn queue_revealed_lazy_image_load(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) {
+    let runtime = unsafe { &*runtime_ptr };
+    if !runtime.dom_host().owner_document_handle(handle)
+        .is_some_and(|document| lazy_image_is_revealed(runtime, document, handle))
+    {
+        return;
+    }
     queue_image_load_event(
         scope,
         runtime_ptr,
         handle,
         ImageLoadQueueTrigger::LazyReveal,
         SubresourceRequestInitiatorType::Other,
+    );
+}
+
+pub(crate) fn queue_image_load_event_for_loading_change(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) {
+    if image_uses_lazy_loading(unsafe { &*runtime_ptr }, handle) {
+        return;
+    }
+    queue_image_load_event(
+        scope,
+        runtime_ptr,
+        handle,
+        ImageLoadQueueTrigger::LazyReveal,
+        SubresourceRequestInitiatorType::Script,
     );
 }
 
@@ -127,29 +148,42 @@ fn queue_image_load_event(
         && !matches!(url.scheme(), "data" | "blob")
         && !runtime.embedded_image_network_enabled(handle)
     {
-        runtime.cancel_image_load(handle);
+        let _ = runtime.cancel_pending_image_load_event(handle);
         return;
     }
-    let loader = runtime.image_loader(handle);
-    if matches!(loader, Some(ImageLoader::Queued(_))) {
+    if image_load_is_suppressed_for_non_active_parent(runtime, handle)
+        && trigger != ImageLoadQueueTrigger::DocumentAdoption
+    {
         return;
     }
-    let allow_deferred_lazy = matches!(trigger, ImageLoadQueueTrigger::LazyReveal);
-    let after_document_adoption = matches!(
-        trigger,
-        ImageLoadQueueTrigger::DocumentAdoption
-            | ImageLoadQueueTrigger::LazyUpdateMicrotask {
-                after_document_adoption: true
-            }
-    );
-    if image_load_is_suppressed_for_non_active_parent(runtime, handle) && !after_document_adoption {
-        return;
+    let pending_before_registration = runtime.pending_image_load_event(handle);
+    if let Some(pending) = pending_before_registration.as_ref()
+        && runtime.pending_image_load_event_is_current(handle, pending)
+    {
+        let resume = if pending.is_deferred() {
+            trigger == ImageLoadQueueTrigger::LazyReveal
+                || can_use_available_lazy_image(runtime, handle, pending.request_key())
+        } else {
+            trigger == ImageLoadQueueTrigger::LazyReveal
+                && pending.awaits_source_selection()
+                && image_uses_lazy_loading(runtime, handle)
+        };
+        if resume {
+            run_image_update(
+                scope,
+                runtime_ptr,
+                handle,
+                pending.id(),
+                ImageLoadQueueTrigger::LazyReveal,
+            );
+            return;
+        }
     }
     let selected_source = image_selected_source_url(runtime, handle);
     let invalid_empty_source =
         selected_source.is_empty() && connected_empty_src_without_srcset(runtime, handle);
     if selected_source.is_empty() && !invalid_empty_source {
-        runtime.cancel_image_load(handle);
+        let _ = runtime.cancel_pending_image_load_event(handle);
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
     }
@@ -166,53 +200,6 @@ fn queue_image_load_event(
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
     };
-    if !allow_deferred_lazy && image_load_is_deferred(runtime, handle) {
-        if !selected_source.is_empty()
-            && loader.is_none()
-            && let Some(document) = runtime.dom_host().owner_document_handle(handle)
-        {
-            if matches!(trigger, ImageLoadQueueTrigger::LazyUpdateMicrotask { .. }) {
-                runtime.defer_image_update(handle, document);
-            } else {
-                // The callback resolves the pending entry through its creation
-                // realm. Bind it to the image's owner even for borrowed setters.
-                let dispatch_scope = target.dispatch_scope();
-                let Some((_, context)) = runtime
-                    .current_window_execution_context_owner(dispatch_scope)
-                    .and_then(|owner| {
-                        runtime.window_execution_context(scope, owner, dispatch_scope)
-                    })
-                else {
-                    return;
-                };
-                let scope = &mut v8::ContextScope::new(scope, context);
-                let id = runtime.next_image_load_event_id();
-                if let Some(data) =
-                    v8::BigInt::new_from_words(scope, false, &[handle.index() as u64, id.get()])
-                    && let Some(callback) = v8::Function::builder(apply_lazy_image_update)
-                        .data(data.into())
-                        .build(scope)
-                    && runtime.register_queued_image_update(
-                        handle,
-                        QueuedImageUpdate {
-                            id,
-                            owner_document_handle: document,
-                            request_initiator_type,
-                            after_document_adoption,
-                        },
-                    )
-                {
-                    scope.enqueue_microtask(callback);
-                }
-            }
-        }
-        return;
-    }
-    let delays_load = !runtime
-        .dom_host()
-        .node(handle)
-        .is_some_and(|node| image_uses_lazy_loading(runtime, node));
-    let pending_before_registration = runtime.pending_image_load_event(handle);
     let document_url = runtime
         .dom_host()
         .owner_document_handle(handle)
@@ -233,7 +220,6 @@ fn queue_image_load_event(
         target,
         request_initiator_type,
         initiator,
-        delays_load,
     ) else {
         if let Some(pending) = runtime
             .pending_image_load_event(handle)
@@ -256,8 +242,9 @@ fn queue_image_load_event(
         run_image_update(scope, runtime_ptr, handle, pending.id(), trigger);
         return;
     }
-    if let Some(request_key) = synchronous_available_image_request(runtime, handle)
-        .filter(|key| !runtime.has_scanned_image_preload_for_pending_request(&pending, key))
+    if (!image_uses_lazy_loading(runtime, handle) || runtime.dom_host().is_connected(handle))
+        && let Some(request_key) = synchronous_available_image_request(runtime, handle)
+            .filter(|key| !runtime.has_scanned_image_preload_for_pending_request(&pending, key))
     {
         let request_allowed = url::Url::parse(request_key.url())
             .is_ok_and(|url| image_request_is_allowed(scope, runtime, handle, &url));
@@ -306,6 +293,15 @@ fn synchronous_available_image_request(
         .then_some(request)
 }
 
+fn can_use_available_lazy_image(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    request: Option<&ImageRequestKey>,
+) -> bool {
+    runtime.dom_host().is_connected(handle)
+        && request.is_some_and(|key| runtime.has_ready_image_request(handle, key))
+}
+
 fn image_request_is_allowed(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: &mut PageScriptHost,
@@ -332,6 +328,18 @@ fn queue_image_update_microtask(
     sequence: ImageLoadEventId,
     trigger: ImageLoadQueueTrigger,
 ) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let Some(pending) = runtime.pending_image_load_event(handle).filter(|pending| pending.id() == sequence) else {
+        return;
+    };
+    let dispatch_scope = pending.target().dispatch_scope();
+    let Some((_, context)) = runtime.current_window_execution_context_owner(dispatch_scope)
+        .and_then(|owner| runtime.window_execution_context(scope, owner, dispatch_scope))
+    else {
+        let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let data = v8::Array::new(scope, 3);
     let _ = data.set_index(
         scope,
@@ -393,15 +401,17 @@ fn run_image_update(
         let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
         return;
     }
-    if pending.request_key().is_some() {
+    let selecting_source = pending.awaits_source_selection();
+    let request_key = if selecting_source {
+        select_image_request_key(runtime, handle)
+    } else if pending.is_deferred() && trigger == ImageLoadQueueTrigger::LazyReveal {
+        runtime.resume_deferred_image_load(handle, sequence)
+    } else {
         return;
-    }
-    if image_load_is_deferred(runtime, handle) && trigger != ImageLoadQueueTrigger::LazyReveal {
-        let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
-        return;
-    }
+    };
 
-    let Some(request_key) = image_selected_request_key(runtime, handle) else {
+    // A missing source completes the update before lazy loading can defer a fetch.
+    let Some(request_key) = request_key else {
         if connected_empty_src_without_srcset(runtime, handle) {
             let followup = runtime
                 .complete_pending_image_load_local_resource_if_matches(handle, sequence, false);
@@ -412,6 +422,19 @@ fn run_image_update(
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
     };
+    if selecting_source {
+        if image_uses_lazy_loading(runtime, handle) {
+            if trigger != ImageLoadQueueTrigger::LazyReveal
+                && !can_use_available_lazy_image(runtime, handle, Some(&request_key))
+            {
+                runtime.defer_pending_image_load(handle, sequence, request_key);
+                let _ = runtime.process_image_decode_requests_for_element(scope, handle);
+                return;
+            }
+        } else {
+            runtime.ensure_pending_image_load_delay(handle, sequence);
+        }
+    }
     if !runtime.prepare_pending_image_load_request_if_matches(handle, sequence, request_key.clone())
     {
         return;
@@ -654,46 +677,6 @@ fn image_load_is_suppressed_for_non_active_parent(
         .is_some_and(|node| !node.is_connected() && node.parent_node().is_some())
 }
 
-fn apply_lazy_image_update<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(data) = v8::Local::<v8::BigInt>::try_from(args.data()) else {
-        return;
-    };
-    let mut words = [0; 2];
-    let (_, words) = data.to_words_array(&mut words);
-    let &[element, sequence] = &*words else {
-        return;
-    };
-    let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
-    let handle = DomHandle::new(element as usize);
-    let runtime = unsafe { &mut *runtime_ptr };
-    let Some(update) = runtime.take_queued_image_update(handle, ImageLoadEventId::new(sequence))
-    else {
-        return;
-    };
-    // Scrolling can reveal the image while its update is still queued.
-    // Check the final attributes and live scroll offsets against the sample.
-    let trigger = if lazy_image_is_revealed(runtime, update.owner_document_handle, handle) {
-        ImageLoadQueueTrigger::LazyReveal
-    } else {
-        ImageLoadQueueTrigger::LazyUpdateMicrotask {
-            after_document_adoption: update.after_document_adoption,
-        }
-    };
-    queue_image_load_event(
-        scope,
-        runtime_ptr,
-        handle,
-        trigger,
-        update.request_initiator_type,
-    );
-}
-
 pub(crate) fn image_selected_source_url(runtime: &PageScriptHost, handle: DomHandle) -> String {
     image_selected_resource(runtime, handle)
         .map(|selected| selected.url)
@@ -738,6 +721,27 @@ fn image_selected_resource(
 }
 
 pub(crate) fn image_selected_request_key(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<ImageRequestKey> {
+    if let Some(pending) = runtime.pending_image_load_event(handle)
+        && runtime.pending_image_load_event_is_current(handle, &pending)
+        && (pending.is_deferred() || pending.request_key().is_some())
+    {
+        return pending.request_key().cloned();
+    }
+    if runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .is_some_and(|element| element.is_html_element("img") && element.image_load_dispatched())
+    {
+        return runtime.current_image_request(handle).cloned();
+    }
+    select_image_request_key(runtime, handle)
+}
+
+fn select_image_request_key(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> Option<ImageRequestKey> {
@@ -845,7 +849,7 @@ pub(crate) fn plan_image_attribute_ns_mutation(
     if element.is_html_element("img") {
         if local_name == "loading"
             && !is_lazy_loading_attribute(next_value)
-            && image_uses_lazy_loading(runtime, node)
+            && image_uses_lazy_loading(runtime, handle)
         {
             return ImageAttributeMutationPlan::LoadingBecameEager(handle);
         }
@@ -897,9 +901,7 @@ pub(crate) fn apply_image_attribute_mutation_plan(
         ImageAttributeMutationPlan::None => return,
         ImageAttributeMutationPlan::Reload(targets) => targets,
         ImageAttributeMutationPlan::LoadingBecameEager(handle) => {
-            queue_image_load_event_if_needed_with_initiator(
-                scope, runtime_ptr, handle, SubresourceRequestInitiatorType::Script,
-            );
+            queue_image_load_event_for_loading_change(scope, runtime_ptr, handle);
             return;
         }
         ImageAttributeMutationPlan::InputImage { element, source_was_set } => {
@@ -939,7 +941,7 @@ pub(crate) fn apply_image_relevant_mutations(
                             && pending.terminal_source().is_none()
                             && pending.request_key().is_some()
                             && pending.request_key()
-                                == image_selected_request_key(runtime, target).as_ref()
+                                == select_image_request_key(runtime, target).as_ref()
                     });
             if !keeps_pending_request {
                 reset_image_load_dispatch(runtime, target);
@@ -957,8 +959,8 @@ pub(crate) fn apply_image_relevant_mutations(
 }
 
 pub(crate) fn reset_image_load_dispatch(runtime: &mut PageScriptHost, handle: DomHandle) {
-    runtime.cancel_image_load(handle);
-    if image_selected_request_key(runtime, handle).is_none() {
+    let _ = runtime.cancel_pending_image_load_event(handle);
+    if select_image_request_key(runtime, handle).is_none() {
         runtime.set_current_image_request(handle, None);
         let _ = runtime.retire_image_resource_for_element(handle);
     }
@@ -1012,11 +1014,7 @@ pub(crate) fn apply_authorized_image_load_event_in_context(
     if observed.target() != target || observed.terminal_followup() != Some(kind) {
         return None;
     }
-    if image_load_is_deferred(runtime, handle) {
-        debug_assert!(
-            !runtime.dom_host().is_connected(handle),
-            "a connected lazy image with an exact pending request was already admitted"
-        );
+    if image_uses_lazy_loading(runtime, handle) && !runtime.dom_host().is_connected(handle) {
         let pending =
             runtime.take_pending_image_load_event_task_for_exact_target(task_id, target, kind)?;
         let _ = runtime.process_pending_image_decode_requests(scope);
