@@ -9,6 +9,15 @@
   const frame = document.createElement('iframe');
   document.body.append(frame);
   for (const owner of [document, xml, html, frame.contentDocument]) {
+    let invalidTargetError;
+    try {
+      owner.createProcessingInstruction('\ud800', '');
+    } catch (error) {
+      invalidTargetError = error;
+    }
+    check(invalidTargetError?.name === 'InvalidCharacterError', 'unpaired surrogate in target');
+    check(owner.createProcessingInstruction('\u{10000}', '').target === '\u{10000}',
+      'supplementary XML Name character');
     const pi = owner.createProcessingInstruction('probe', 'A="one" b="&lt;&#x1F95A;"');
     check(pi.nodeType === 7 && pi.target === 'probe', 'native PI identity');
     same(pi.getAttributeNames(), ['A', 'b'], 'initial order');
