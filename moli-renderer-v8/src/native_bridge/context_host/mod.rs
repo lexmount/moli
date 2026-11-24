@@ -323,10 +323,9 @@ pub(crate) use runtime_observable::{
     PendingRuntimeObservableConsoleSourceEvent, RuntimeObservableContextToken,
     current_runtime_observable_context_token, install_runtime_observable_context_token_for_context,
 };
-#[cfg(feature = "devtools")]
-pub(crate) use selection_records::DocumentSelectionSnapshot;
 pub(crate) use selection_records::{
-    SelectionBoundaryRole, SelectionBoundarySnapshot, SelectionRecordHandle,
+    DocumentSelectionSnapshot, SelectionBoundaryRole, SelectionBoundarySnapshot,
+    SelectionRecordHandle,
 };
 use websockets::WebSocketConnectionState;
 pub(crate) use window_execution_context::{
