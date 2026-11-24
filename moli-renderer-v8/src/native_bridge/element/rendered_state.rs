@@ -145,6 +145,28 @@ fn computed_text_wrap_mode_kind(value: &str) -> ComputedTextWrapModeKind {
     }
 }
 
+pub(crate) fn text_source_is_in_rendered_content(
+    scope: &mut StyleObservation<'_>,
+    handle: DomHandle,
+) -> bool {
+    if ElementRenderedState::read_in_scope(scope, handle).box_state() == ElementBoxState::NoBox {
+        return false;
+    }
+    let dom = scope.runtime().dom_host();
+    let parents = std::iter::successors(dom.flat_tree_parent(handle), |parent| {
+        dom.flat_tree_parent(*parent)
+    });
+    let mut elements = parents
+        .take_while(|parent| !dom.node(*parent).is_some_and(Node::is_document))
+        .filter_map(|parent| dom.element(parent).map(|element| (parent, element)))
+        .peekable();
+    elements.peek().is_some_and(|(parent, _)| {
+        ElementRenderedStyle::read_in_scope(scope, *parent).visibility_visible
+    }) && elements.all(|(_, element)| {
+        !super::content::rendered_element_ignores_dom_children(element) && !element.is_html_select()
+    })
+}
+
 /// Computed facts from an element's rendered ancestor path.
 pub(super) struct ElementRenderedState {
     box_state: ElementBoxState,
