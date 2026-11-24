@@ -2164,6 +2164,7 @@ mod tests {
             0,
             &requested,
             NavigationHistoryMutation::Push,
+            moli_page_types::NavigationSourceDocument::NonInitial,
         );
         let activation = seed.activation.as_ref().unwrap();
         let key = activation.entry.key.clone();
