@@ -822,21 +822,6 @@ pub(crate) enum PendingImageLoadEventOwner {
     Child(FrameDocumentImageLoadEventBinding),
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct QueuedImageUpdate {
-    pub(super) id: ImageLoadEventId,
-    pub(super) owner_document_handle: DomHandle,
-    pub(super) request_initiator_type: crate::types::SubresourceRequestInitiatorType,
-    pub(super) after_document_adoption: bool,
-}
-
-/// The current update or admitted load for one image element.
-pub(super) enum ImageLoader {
-    Queued(QueuedImageUpdate),
-    Deferred(DomHandle),
-    Admitted(PendingImageLoadEvent),
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct PendingImageLoadEvent {
     id: ImageLoadEventId,
@@ -854,6 +839,7 @@ pub(crate) struct PendingImageLoadEvent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PendingImageLoadNetworkState {
     Unbound,
+    Deferred,
     Pending(u64),
     DecodeQueued(PendingImageLoadTerminalSource),
     Ready(PendingImageLoadTerminalSource),
@@ -933,10 +919,19 @@ impl PendingImageLoadEvent {
         self.request_key.as_ref()
     }
 
+    pub(crate) fn is_deferred(&self) -> bool {
+        self.network_state == PendingImageLoadNetworkState::Deferred
+    }
+
+    pub(crate) fn awaits_source_selection(&self) -> bool {
+        self.network_state == PendingImageLoadNetworkState::Unbound && self.request_key.is_none()
+    }
+
     pub(crate) fn network_request_id(&self) -> Option<u64> {
         match self.network_state {
             PendingImageLoadNetworkState::Pending(internal_id) => Some(internal_id),
             PendingImageLoadNetworkState::Unbound
+            | PendingImageLoadNetworkState::Deferred
             | PendingImageLoadNetworkState::DecodeQueued(_)
             | PendingImageLoadNetworkState::Ready(_)
             | PendingImageLoadNetworkState::Failed(_) => None,
@@ -948,6 +943,7 @@ impl PendingImageLoadEvent {
             PendingImageLoadNetworkState::Ready(source)
             | PendingImageLoadNetworkState::Failed(source) => Some(source),
             PendingImageLoadNetworkState::Unbound
+            | PendingImageLoadNetworkState::Deferred
             | PendingImageLoadNetworkState::Pending(_)
             | PendingImageLoadNetworkState::DecodeQueued(_) => None,
         }
@@ -971,6 +967,7 @@ impl PendingImageLoadEvent {
                 Some(crate::page_task_queue::RendererPageImageLoadEventKind::Error)
             }
             PendingImageLoadNetworkState::Unbound
+            | PendingImageLoadNetworkState::Deferred
             | PendingImageLoadNetworkState::Pending(_)
             | PendingImageLoadNetworkState::DecodeQueued(_) => None,
         }
@@ -1160,7 +1157,7 @@ pub(crate) struct PageScriptHost {
     object_resource_selections: object_resource_selections::ObjectResourceSelectionState,
     pending_selectedcontent_updates: HashSet<DomHandle>,
     user_interaction_tasks: user_interaction_tasks::UserInteractionTaskState,
-    image_loaders: HashMap<DomHandle, ImageLoader>,
+    pending_image_load_events: HashMap<DomHandle, PendingImageLoadEvent>,
     next_image_load_event_id: u64,
     // Source selection can change before its pending request becomes available or broken. Keep
     // the request exposed by currentSrc separate from the element's mutable source attributes.

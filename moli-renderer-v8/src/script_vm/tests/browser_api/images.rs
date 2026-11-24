@@ -1654,44 +1654,49 @@ async fn realtime_layout_stale_image_decode_does_not_invalidate_the_replacement(
 async fn image_fetch_enabled_queues_empty_source_error_after_microtask_checkpoint() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     loader.set_image_fetch_enabled(true);
-    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
-        "https://empty-image-source.test/page.html",
-        &loader,
-    );
+    for loading in ["eager", "lazy"] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://empty-image-source.test/page.html",
+            &loader,
+        );
 
-    let before_listener = vm
-        .eval(
+        let before_listener = vm
+            .eval(&format!(
+                r#"
+                (() => {{
+                  const image = document.createElement("img");
+                  image.loading = {loading:?};
+                  (document.body || document.documentElement || document).appendChild(image);
+                  globalThis.__emptySourceImage = image;
+                  globalThis.__emptySourceResult = "pending";
+                  image.src = "";
+                  return globalThis.__emptySourceResult;
+                }})()
+                "#,
+            ))
+            .expect("empty image source setup should evaluate");
+        assert_eq!(before_listener, "pending", "{loading}");
+
+        vm.eval(
             r#"
-            (() => {
-              const image = document.createElement("img");
-              (document.body || document.documentElement || document).appendChild(image);
-              globalThis.__emptySourceImage = image;
-              globalThis.__emptySourceResult = "pending";
-              image.src = "";
-              return globalThis.__emptySourceResult;
-            })()
+            __emptySourceImage.addEventListener("error", event => {
+              globalThis.__emptySourceResult = [
+                event.type, event.isTrusted, __emptySourceImage.complete,
+                __emptySourceImage.currentSrc
+              ].join("|");
+            });
             "#,
         )
-        .expect("empty image source setup should evaluate");
-    assert_eq!(before_listener, "pending");
+        .expect("empty image source listener should install");
 
-    vm.eval(
-        r#"
-        (() => {
-          __emptySourceImage.addEventListener("error", () => {
-            globalThis.__emptySourceResult = "error";
-          });
-        })()
-        "#,
-    )
-    .expect("empty image source listener should install");
-
-    run_next_image_event_task(&mut vm, &loader, "empty image source error").await;
-    assert_eq!(
-        vm.eval("globalThis.__emptySourceResult")
-            .expect("empty image source result should evaluate"),
-        "error"
-    );
+        run_next_image_event_task(&mut vm, &loader, "empty image source error").await;
+        assert_eq!(
+            vm.eval("globalThis.__emptySourceResult")
+                .expect("empty image source result should evaluate"),
+            "error|true|true|",
+            "{loading}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2243,6 +2248,87 @@ async fn image_update_microtask_freezes_request_after_observing_live_base_url() 
         )
         .expect("base-selected image result should evaluate"),
         "load:1"
+    );
+}
+
+#[tokio::test]
+async fn lazy_image_resumption_keeps_each_source_update_after_base_changes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://lazy-image-resume.test/page.html",
+        &loader,
+    );
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Image,
+        ),
+    );
+
+    vm.eval(
+        r#"
+        const root = document.documentElement || document.appendChild(document.createElement('html'));
+        const head = document.head || root.insertBefore(document.createElement('head'), root.firstChild);
+        const base = head.appendChild(document.createElement('base'));
+        const body = document.body || root.appendChild(document.createElement('body'));
+        const firstImage = new Image();
+        firstImage.src = 'first.gif';
+        firstImage.loading = 'lazy';
+        firstImage.style.display = 'none';
+        const secondImage = new Image();
+        secondImage.srcset = 'original.gif 1x';
+        secondImage.setAttribute('loading', 'LAZY');
+        secondImage.style.display = 'none';
+        body.append(firstImage, secondImage);
+        base.href = '/selected/';
+        "#,
+    )
+    .unwrap();
+    assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+
+    vm.eval(
+        r#"
+        let replacedDecode = 'pending';
+        secondImage.decode().then(
+            () => { replacedDecode = 'resolved'; },
+            error => { replacedDecode = error.name; }
+        );
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("replacedDecode").unwrap(), "pending");
+
+    vm.eval("base.href = '/replacement/'; secondImage.srcset = 'changed.gif 1x';")
+        .unwrap();
+    assert_eq!(vm.eval("replacedDecode").unwrap(), "EncodingError");
+    assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+
+    vm.eval("base.href = '/later/'; firstImage.loading = 'eager'; secondImage.removeAttribute('loading');")
+        .unwrap();
+    let mut requests = vm.take_pending_subresource_fetch_infos();
+    requests.sort_by(|left, right| left.url.path().cmp(right.url.path()));
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.url.path())
+            .collect::<Vec<_>>(),
+        ["/replacement/changed.gif", "/selected/first.gif"],
+    );
+    for request in requests {
+        vm.fulfill_pending_subresource_fetch(
+            request.internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "resumed lazy image load").await;
+    }
+
+    assert_eq!(
+        vm.eval("[new URL(firstImage.currentSrc).pathname, new URL(secondImage.currentSrc).pathname].join('|')")
+            .unwrap(),
+        "/selected/first.gif|/replacement/changed.gif"
     );
 }
 

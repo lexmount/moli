@@ -1104,7 +1104,11 @@ fn realtime_screenshot_defers_lazy_image_admission_until_resumed() {
             Reply::Captured(_)
         ));
         page.vm_mut().eval("probe.style.top = '0px'").unwrap();
-        assert!(!host.borrow().has_pending_image_load_event_for_test(image));
+        assert!(
+            host.borrow()
+                .pending_image_load_event(image)
+                .is_some_and(|request| request.is_deferred())
+        );
         assert!(page.vm().has_screencast_paint_for_test());
         let builds = page.vm().layout_pass_observability_for_test().1;
 
@@ -1131,14 +1135,22 @@ fn realtime_screenshot_defers_lazy_image_admission_until_resumed() {
             paused.unwrap(),
             RendererCaptureScreenshotReply::Captured(_)
         ));
-        assert!(!host.borrow().has_pending_image_load_event_for_test(image));
+        assert!(
+            host.borrow()
+                .pending_image_load_event(image)
+                .is_some_and(|request| request.is_deferred())
+        );
         assert_eq!(page.vm().layout_pass_observability_for_test().1, builds + 1);
 
         assert!(matches!(
             page.capture_screenshot(request).unwrap(),
             RendererCaptureScreenshotReply::Captured(_)
         ));
-        assert!(host.borrow().has_pending_image_load_event_for_test(image));
+        assert!(
+            host.borrow()
+                .pending_image_load_event(image)
+                .is_some_and(|request| !request.is_deferred())
+        );
         assert_eq!(page.vm().layout_pass_observability_for_test().1, builds + 1);
     });
 }
