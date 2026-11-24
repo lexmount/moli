@@ -67,7 +67,10 @@ async fn realtime_hover_controls_repaint_anonymous_text_and_keep_transition_timi
                 let builds = vm.layout_pass_observability_for_test().1;
                 vm.eval(&format!("scrollTo(0,{scroll})")).unwrap();
                 let hit = vm.mouse_input_surface_hit(10., 20., "mousemove").unwrap();
-                assert!(host.borrow_mut().set_hovered_element_for_input(hit.target));
+                assert!(
+                    host.borrow_mut()
+                        .set_hovered_element_for_input(hit.hover_source())
+                );
                 assert_eq!(
                     vm.eval("getComputedStyle(action).transitionDuration")
                         .unwrap(),
@@ -204,7 +207,7 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
                 ] {
                     let x = if hover { 5. } else { 190. };
                     let hit = vm.mouse_input_surface_hit(x, 5., "mousemove").unwrap();
-                    host.borrow_mut().set_hovered_element_for_input(hit.target);
+                    host.borrow_mut().set_hovered_element_for_input(hit.hover_source());
                     let script = format!(
                         "scrollTo(0,{step}); {edit}; tip.getBoundingClientRect().width"
                     );
@@ -299,7 +302,7 @@ async fn realtime_hover_controls_diff_decoration_and_timing_together() {
             ] {
                 let builds = vm.layout_pass_observability_for_test().1;
                 let hit = vm.mouse_input_surface_hit(10., y, "mousemove").unwrap();
-                assert!(host.borrow_mut().set_hovered_element_for_input(hit.target));
+                assert!(host.borrow_mut().set_hovered_element_for_input(hit.hover_source()));
                 let snapshot = paint(&mut vm, &session);
                 assert_eq!(
                     vm.layout_pass_observability_for_test().1,

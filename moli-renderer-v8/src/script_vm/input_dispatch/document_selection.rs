@@ -262,7 +262,7 @@ impl DocumentMouseSelection {
         let document = self.target.document.handle;
         // A handler may have detached the press target or taken over the
         // selection. Never overwrite a range that no longer belongs to us.
-        if host.mouse_button_press_handle(0).is_none()
+        if host.mouse_press_target(0).is_none()
             || !self.target.is_current(host)
             || host.document_selection_snapshot(document) != Some(self.selection)
             || !self.target.document.contains(host, self.anchor.container)

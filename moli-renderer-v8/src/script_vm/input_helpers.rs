@@ -1,8 +1,100 @@
 use super::ScriptVm;
 use crate::document_runtime::DomHandle;
+#[cfg(feature = "devtools")]
+use crate::document_runtime::EventTargetHandle;
 use crate::host::ModuleFailurePolicy;
 use crate::module_runtime::{ModuleGraphHandle, ModuleLoadError, ModuleLoadStage};
+#[cfg(feature = "devtools")]
+use crate::native_bridge::PageScriptHost;
 use crate::types::ScriptErrorValue;
+
+#[cfg(feature = "devtools")]
+/// Native input ancestry saved before author listeners mutate the tree.
+pub(super) struct InputTargetPath {
+    document: DomHandle,
+    path: Vec<DomHandle>,
+}
+
+#[cfg(feature = "devtools")]
+impl InputTargetPath {
+    pub(super) fn capture_composed(runtime: &PageScriptHost, target: DomHandle) -> Option<Self> {
+        Some(Self {
+            document: runtime.dom_host().owner_document_handle(target)?,
+            path: runtime
+                .build_propagation_path(EventTargetHandle::Node(target), true)
+                .into_iter()
+                .filter_map(|target| match target {
+                    EventTargetHandle::Node(handle) => Some(handle),
+                    _ => None,
+                })
+                .collect(),
+        })
+    }
+
+    pub(super) fn resolve(&self, runtime: &PageScriptHost) -> Option<DomHandle> {
+        let dom = runtime.dom_host();
+        self.path.iter().copied().find(|&handle| {
+            // ShadowRoot participates in propagation, but a native mouse
+            // target must be a surviving element or its Document.
+            dom.node(handle)
+                .is_some_and(|node| node.is_element() || node.is_document())
+                && dom.owner_document_handle(handle) == Some(self.document)
+                && dom.is_connected_to_document(handle)
+        })
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[derive(Clone, Copy)]
+pub(super) enum MouseFrameCaptureOwner {
+    Main(crate::frame_owner_model::FrameDocumentTaskOwner),
+    Child {
+        frame: DomHandle,
+        owner: crate::frame_owner_model::FrameLaneTaskOwner,
+    },
+}
+
+#[cfg(feature = "devtools")]
+#[derive(Clone, Copy)]
+pub(super) struct MouseFrameCapture {
+    // A navigation replaces the Document, but retains this browsing context.
+    // Removing and reattaching the same iframe creates a different lane.
+    pub(super) owner: MouseFrameCaptureOwner,
+    pub(super) root_to_frame: moli_layout::LayoutTransform2D,
+}
+
+#[cfg(feature = "devtools")]
+pub(super) fn mouse_button_mask(button: i32) -> i32 {
+    match button {
+        0 => 1,
+        1 => 4,
+        2 => 2,
+        3 => 8,
+        4 => 16,
+        _ => 0,
+    }
+}
+
+#[cfg(feature = "devtools")]
+pub(super) fn mouse_button_from_mask(mask: i32) -> Option<i32> {
+    match mask {
+        1 => Some(0),
+        4 => Some(1),
+        2 => Some(2),
+        8 => Some(3),
+        16 => Some(4),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "devtools")]
+pub(super) fn single_changed_mouse_button(mask: i32) -> Option<i32> {
+    if mask.count_ones() == 1 {
+        mouse_button_from_mask(mask)
+    } else {
+        None
+    }
+}
 
 pub(super) fn clear_input_dispatch_state(vm: &mut ScriptVm) {
     vm.pressed_mouse_buttons = 0;
@@ -15,8 +107,8 @@ pub(super) fn clear_input_dispatch_state(vm: &mut ScriptVm) {
     {
         vm._context_host.borrow_mut().clear_mouse_input_state();
         vm.wheel_input.borrow_mut().retire_document();
+        vm.mouse_frame_captures.clear();
         vm.touch_tap = None;
-        vm.mouse_routed_frame = None;
         // Target views were disabled when their dispatch ended. Retiring the
         // Document must also disable its protected source view without dragend.
         if let Some(session) = vm.active_drag_session.take()

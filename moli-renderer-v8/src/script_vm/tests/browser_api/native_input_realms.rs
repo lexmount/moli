@@ -37,7 +37,11 @@ fn input_hit_test_policy_can_bypass_css_or_inert_separately() {
                 mode,
             )
             .unwrap();
-            assert_eq!(hit.target, Some(expected_handle), "expected {expected}");
+            assert_eq!(
+                hit.input.map(|hit| hit.handle),
+                Some(expected_handle),
+                "expected {expected}"
+            );
         }
     }
 }
@@ -88,7 +92,8 @@ fn input_hit_test_policy_keeps_viewport_clipping_independent_of_fallback() {
             )
             .unwrap();
             assert_eq!(
-                hit.target, expected,
+                hit.input.map(|hit| hit.handle),
+                expected,
                 "{layout_policy:?}, inert={inert}, x={x}, fallback={use_viewport_fallback}"
             );
         }
@@ -398,6 +403,16 @@ fn contextmenu_does_not_follow_a_right_press_into_another_document() {
     assert_eq!(
         vm.eval("events.join(',')").unwrap(),
         "parent mousedown,child mouseup"
+    );
+
+    vm.eval("events.length = 0").unwrap();
+    vm.dispatch_mouse_event_at_point(120.0, 20.0, "mousedown", -1, Some(2), 0.0, 0.0)
+        .unwrap();
+    vm.dispatch_mouse_event_at_point(20.0, 20.0, "mouseup", -1, Some(0), 0.0, 0.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("events.join(',')").unwrap(),
+        "child mousedown,parent mouseup"
     );
 }
 

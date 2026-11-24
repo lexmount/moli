@@ -6,25 +6,31 @@ fn dispatch_boundaries(
     runtime_ptr: *mut PageScriptHost,
     transition: BoundaryTransition,
     position: InputPosition,
-    sampled: Option<&PublishedFrameGeometry>,
     [out, leave, over, enter]: [&str; 4],
     mut dispatch: impl FnMut(&str, DomHandle, Option<DomHandle>, InputEventCoordinates),
 ) {
-    let BoundaryTransition { from, to: current } = transition;
-    // Nodes in a retired frame can still be connected to their old Document.
-    // Do not dispatch into that realm or expose it as the new relatedTarget.
+    let BoundaryTransition { from, to } = transition;
+    // A retired frame can retain nodes connected to its former document.
     let previous = from
         .target()
         .filter(|&node| InputDocument::for_target(unsafe { &*runtime_ptr }, node).is_some());
-    let coordinates_for = |target| position.for_target(unsafe { &*runtime_ptr }, target, sampled);
-    let previous_coordinates = previous.map(coordinates_for).unwrap_or_default();
-    let coordinates = current.map(coordinates_for).unwrap_or_default();
+    let current = to.map(|hit| hit.handle);
+    let previous_coordinates = position.coordinates(from.hit().map(|hit| hit.root_to_frame));
+    let coordinates = position.coordinates(to.map(|hit| hit.root_to_frame));
+    let document = |target: DomHandle| {
+        unsafe { &*runtime_ptr }
+            .dom_host()
+            .owner_document_handle(target)
+    };
+    let same_document = previous.and_then(document) == current.and_then(document);
+    let related_out = current.filter(|_| same_document);
+    let related_over = previous.filter(|_| same_document);
     let connected = |target| unsafe { &*runtime_ptr }.dom_host().is_connected(target);
     if let Some(previous) = previous
         && matches!(from, BoundaryOrigin::Hit(_))
         && connected(previous)
     {
-        dispatch(out, previous, current, previous_coordinates);
+        dispatch(out, previous, related_out, previous_coordinates);
     }
 
     // An out listener can change the tree. Freeze both paths before invoking
@@ -43,24 +49,22 @@ fn dispatch_boundaries(
         entered.pop();
     }
     for target in exited {
-        dispatch(leave, target, current, previous_coordinates);
+        dispatch(leave, target, related_out, previous_coordinates);
     }
     if let Some(current) = current {
-        dispatch(over, current, previous, coordinates);
+        dispatch(over, current, related_over, coordinates);
     }
     for target in entered.into_iter().rev() {
-        dispatch(enter, target, previous, coordinates);
+        dispatch(enter, target, related_over, coordinates);
     }
 }
 
-impl PreparedPointerEvent<'_> {
+impl HoveringPointerInput<'_> {
     pub(super) fn update_boundary(
         self,
         scope: &mut v8::PinScope<'_, '_>,
         runtime_ptr: *mut PageScriptHost,
-        target: Option<DomHandle>,
-        position: InputPosition,
-        sampled: Option<&PublishedFrameGeometry>,
+        target: Option<InputHit>,
     ) {
         let Some(change) =
             unsafe { &mut *runtime_ptr }.move_pointer_boundary(self.pointer.pointer_id, target)
@@ -70,17 +74,29 @@ impl PreparedPointerEvent<'_> {
         dispatch_boundaries(
             runtime_ptr,
             change,
-            position,
-            sampled,
+            self.position,
             ["pointerout", "pointerleave", "pointerover", "pointerenter"],
             |name, target, related, coordinates| {
                 let related = related_target_value(scope, related);
-                let boundary = Self {
+                if let Some(event) = construct_pointer_event_with_related_target_for_target(
+                    scope,
+                    runtime_ptr,
+                    target,
+                    name,
                     coordinates,
-                    ..self
-                };
-                if let Some(event) = boundary.construct_with_related_target(scope, name, related) {
-                    let _ = dispatch_public_event(scope, runtime_ptr, target, event);
+                    self.button,
+                    self.buttons,
+                    self.pointer,
+                    related,
+                    self.modifiers,
+                ) {
+                    let _ = dispatch_native_pointer_event(
+                        scope,
+                        runtime_ptr,
+                        target,
+                        event,
+                        self.pointer.pointer_id,
+                    );
                 }
             },
         );
@@ -90,9 +106,8 @@ impl PreparedPointerEvent<'_> {
 pub(super) fn update_mouse_boundary(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    target: Option<DomHandle>,
+    target: Option<InputHit>,
     position: InputPosition,
-    sampled: Option<&PublishedFrameGeometry>,
     button: i32,
     buttons: i32,
     modifiers: u8,
@@ -104,7 +119,6 @@ pub(super) fn update_mouse_boundary(
         runtime_ptr,
         change,
         position,
-        sampled,
         ["mouseout", "mouseleave", "mouseover", "mouseenter"],
         |name, target, related, coordinates| {
             let related = related_target_value(scope, related);
