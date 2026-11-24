@@ -96,7 +96,9 @@ mod popover;
 mod query;
 mod reflection;
 mod rendered_state;
-pub(crate) use rendered_state::{element_is_being_rendered, text_source_is_in_rendered_content};
+pub(crate) use rendered_state::{
+    element_is_being_rendered, rendered_text_sources, svg_local_name_is_non_rendered_container,
+};
 mod script_execution;
 mod shadow_dom;
 mod shared;
@@ -304,10 +306,10 @@ use event_handlers::{
 pub(crate) use events::ClickEventSource;
 use events::construct_click_event;
 pub(crate) use events::construct_clipboard_event;
-#[cfg(test)]
-pub(crate) use events::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use events::construct_drag_event_with_related_target;
+#[cfg(test)]
+pub(crate) use events::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use events::construct_keyboard_event;
 #[cfg(test)]
@@ -485,15 +487,16 @@ pub(crate) use geometry::observable_scrollbar_hit_test;
 pub(crate) use geometry::{
     InputHit, InputHitTestMode, InputHitTestPolicy, InputSurfaceHit, WheelScrollTarget,
     apply_scroll_observable_effects, captured_frame_input_surface_hit_test,
-    drag_start_frame_input_surface_hit_test, draggable_source_at_point, input_surface_hit_test, input_target_in_document,
-    observable_geometry_query, perform_latched_wheel_scroll_default_action, perform_scrollbar_scroll_default_action,
+    drag_start_frame_input_surface_hit_test, draggable_source_at_point, input_surface_hit_test,
+    input_target_in_document, observable_geometry_query,
+    perform_latched_wheel_scroll_default_action, perform_scrollbar_scroll_default_action,
     perform_wheel_scroll_default_action, select_wheel_scroll_target,
 };
 pub(crate) use geometry::{
     clamp_scroll_position, observable_caret_position, observable_document_metrics,
     observable_event_relative_position, observable_geometry_batch, observable_hit_test,
-    observable_hit_test_all, observable_sources_with_fragments, published_geometry_batch,
-    queue_scroll_observable_effects, scroll_node_into_view_at_start, throw_scroll_layout_error,
+    observable_hit_test_all, published_geometry_batch, queue_scroll_observable_effects,
+    scroll_node_into_view_at_start, throw_scroll_layout_error,
 };
 pub(super) use geometry::{element_for_hit_source, live_interaction_target, live_point_target};
 pub(super) use geometry::{
