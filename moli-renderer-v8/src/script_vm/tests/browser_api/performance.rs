@@ -803,3 +803,6 @@ fn legacy_navigation_timing_truncates_the_event_epoch_after_adding_elapsed_time(
         );
     }
 }
+
+#[path = "../performance_measurement_interfaces.rs"]
+mod performance_measurement_interfaces;
