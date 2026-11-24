@@ -2692,7 +2692,6 @@ navigation-api/scroll-behavior/after-transition-reload.html
 navigation-api/scroll-behavior/manual-scroll-reload.html
 navigation-timing/dom-interactive-image-document.html
 navigation-timing/dom-interactive-media-document.html
-navigation-timing/nav2-test-attributes-values.html
 navigation-timing/nav2-test-navigation-type-reload.html
 navigation-timing/nav2-test-redirect-server.html
 navigation-timing/nav2-test-timing-persistent.html
