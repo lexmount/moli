@@ -87,6 +87,7 @@ impl EventPath<'_> {
             listeners,
             state,
             event_type,
+            legacy: trusted_legacy_event_type(scope, state.event, event_type),
             targets,
             dispatch_target: self.dispatch_target,
             original_target: self.original_target,
@@ -233,9 +234,12 @@ impl<'s> Propagation<'_, 's> {
         }
         if forward_start == 0
             && !self.targets.is_empty()
-            && self
-                .listeners
-                .has_listeners(self.dispatch_target, self.event_type, None)
+            && self.listeners.has_listeners(
+                self.dispatch_target,
+                self.event_type,
+                self.legacy,
+                None,
+            )
         {
             let in_shadow_tree = self.prepare_invocation(scope, 0, 2)?;
             if self.listeners.invoke_at_target(
@@ -298,7 +302,7 @@ impl<'s> Propagation<'_, 's> {
         }
         if !self
             .listeners
-            .has_listeners(current, self.event_type, Some(filter))
+            .has_listeners(current, self.event_type, self.legacy, Some(filter))
         {
             return Ok(DispatchStatus::Continue);
         }

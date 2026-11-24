@@ -4,10 +4,14 @@ pub(crate) use propagation::dispatch_simple_event_target_event_with_ancestors;
 use super::*;
 use crate::context_bootstrap::event_target_dispatch;
 use crate::context_bootstrap::shared_event_targets::resolve_event_target;
-use crate::event_type::{EventType, EventTypeKey};
+use crate::event_type::{
+    EventType, EventTypeKey, trusted_legacy_event_type, with_legacy_event_type,
+};
 use crate::{
     callback_invocation::{CallbackInvocation, CallbackInvocationOutcome, CallbackInvoker},
-    context_bootstrap::{EventHandlerType, apply_event_handler_return_value, error_event_handler_arguments},
+    context_bootstrap::{
+        EventHandlerType, apply_event_handler_return_value, error_event_handler_arguments,
+    },
     exception_reporting::CallbackExceptionLogLevel,
     host::report_event_callback_exception,
     util::context_host_ptr_from_global_bridge,
@@ -215,27 +219,26 @@ fn dispatch_resolved_event<'s>(
 pub(crate) fn invoke_simple_event_target_phase<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     capture: bool,
 ) {
     if let Some(target) = resolve_simple_event_target(scope, receiver) {
         let state = EventState::new(scope, event);
-        invoke_simple_event_listeners(scope, &target, event_type, state, capture, None, None);
+        invoke_simple_event_listeners(scope, &target, event_type, state, capture, None);
     }
 }
 
 fn invoke_simple_event_listeners<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    target: &ResolvedSimpleEventTarget<'s>,
+    resolved: &ResolvedSimpleEventTarget<'s>,
     event_type: &(impl EventTypeKey + ?Sized),
     state: EventState<'s>,
     capture: bool,
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
-    handler_override: Option<(&[v8::Local<'s, v8::Value>], EventHandlerType)>,
 ) -> SimpleEventDispatchResult {
-    let registry = target.registry;
-    let target = target.identity.dispatch_target;
+    let registry = resolved.registry;
+    let target = resolved.identity.dispatch_target;
     let event = state.event;
     let mut dispatched = false;
     let mut did_listeners_throw = false;
@@ -257,7 +260,13 @@ fn invoke_simple_event_listeners<'s>(
     // Snapshot each invocation. Filter capture before preparing a once
     // listener, so another phase cannot consume it prematurely.
     let listeners = simple_object_event_listeners_snapshot_in_registry(scope, registry, event_type);
-    let policy = crate::context_bootstrap::EventWorldPolicy::for_event(scope, event);
+    if listeners.is_empty()
+        && let Some(legacy) = trusted_legacy_event_type(scope, event, event_type)
+    {
+        return with_legacy_event_type(scope, event, legacy, |scope| {
+            invoke_simple_event_listeners(scope, resolved, legacy, state, capture, callback_errors)
+        });
+    }
     for listener in &listeners {
         if moli_v8_util::js::is_stopping(scope) {
             break;

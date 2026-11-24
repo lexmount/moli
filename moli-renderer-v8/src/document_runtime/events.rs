@@ -1,5 +1,5 @@
 use super::*;
-use crate::event_type::EventTypeKey;
+use crate::event_type::{EventType, EventTypeKey, trusted_legacy_event_type};
 use crate::host::{DispatchStart, HostTimerOwner, PublicEventDispatchResult};
 use crate::script_provenance::CompiledStringProvenance;
 use moli_webapi::events::state::EventState;
@@ -421,13 +421,13 @@ impl DocumentRuntime {
         event: v8::Local<'s, v8::Object>,
     ) -> std::result::Result<PublicEventDispatchResult, String> {
         let state = EventState::new(scope, event);
-        let event_type = state.event_type(scope);
+        let event_type = EventType::from_state(scope, state);
         self.dispatch_public_event_with_state(
             scope,
             host_ptr,
             dispatch_target,
             state,
-            event_type.as_deref(),
+            event_type.as_ref(),
         )
     }
 
@@ -437,7 +437,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         dispatch_target: EventTargetHandle,
         state: EventState<'s>,
-        event_type: Option<&str>,
+        event_type: Option<&EventType>,
     ) -> std::result::Result<PublicEventDispatchResult, String> {
         let mut path = DispatchTargets::new();
         let mut light_tree = None;
@@ -445,9 +445,12 @@ impl DocumentRuntime {
         // Native submit events with a submitter are composed, but their
         // propagation path is still scoped by the submitter. An explicitly
         // composed event dispatched by script follows the ordinary path.
-        if let Some(source_target) =
-            source_target_for_reference_event(scope, host_ptr, state, event_type)
-            && (!state.boolean(scope, "composed") || state.trusted(scope))
+        if let Some(source_target) = source_target_for_reference_event(
+            scope,
+            host_ptr,
+            state,
+            event_type.and_then(EventTypeKey::as_str),
+        ) && (!state.boolean(scope, "composed") || state.trusted(scope))
         {
             path = DispatchTargets::from_vec(
                 self.build_source_scoped_propagation_path(dispatch_target, source_target),
@@ -455,8 +458,12 @@ impl DocumentRuntime {
         } else if let EventTargetHandle::Node(handle) = dispatch_target
             && state.has_private_backing()
             && let Some(event_type) = event_type
-            && let Some((light, document)) =
-                self.collect_light_tree_path(handle, event_type, &mut path)
+            && let Some((light, document)) = self.collect_light_tree_path(
+                handle,
+                event_type,
+                trusted_legacy_event_type(scope, state.event, event_type),
+                &mut path,
+            )
         {
             light_tree = Some(light);
             check_window = document;
@@ -467,7 +474,11 @@ impl DocumentRuntime {
         }
         if check_window {
             self.resolve_document_window_on_path(host_ptr, &mut path);
-            trim_window_from_subresource_load_path(dispatch_target, event_type, &mut path);
+            trim_window_from_subresource_load_path(
+                dispatch_target,
+                event_type.and_then(EventTypeKey::as_str),
+                &mut path,
+            );
             // Window handlers can come from the body or a popup wrapper.
             // A child window may have gone stale. Check every phase.
             if let Some(light) = &mut light_tree
@@ -491,19 +502,20 @@ impl DocumentRuntime {
     fn collect_light_tree_path(
         &self,
         handle: DomHandle,
-        event_type: &str,
+        event_type: &EventType,
+        legacy: Option<&str>,
         path: &mut DispatchTargets,
     ) -> Option<(DispatchStart, bool)> {
         let mut node = self.dom_host.node(handle)?;
         let has_shadows = self.dom_host.has_shadow_roots();
         // A listenerless nested form can still stop a bubbling submit or reset.
-        let mut start =
-            matches!(event_type, "submit" | "reset").then_some(DispatchStart::ForwardFrom(0));
+        let mut start = matches!(event_type.as_str(), Some("submit" | "reset"))
+            .then_some(DispatchStart::ForwardFrom(0));
         loop {
             let entry = EventTargetHandle::Node(node.id());
             let index = path.len();
             path.push(entry);
-            let listeners = self.events.entries(entry, event_type);
+            let listeners = self.events.entries_for_dispatch(entry, event_type, legacy);
             if index > 0 && listeners.iter().any(|listener| listener.capture) {
                 start = Some(DispatchStart::CaptureFrom(index));
             } else if start.is_none()

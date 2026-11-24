@@ -6,6 +6,7 @@ pub(crate) struct PendingEntry<K, P, T> {
     target: T,
     kind: K,
     payload: P,
+    order: u64,
 }
 
 impl<K: Copy, P, T: Copy> PendingEntry<K, P, T> {
@@ -32,11 +33,15 @@ impl<K: Copy, P, T: Copy> PendingEntry<K, P, T> {
 pub(crate) struct PendingLedger<I: Key, K, P, T> {
     // Most request families are idle. Allocate the slot map on first admission.
     pending: Option<DenseSlotMap<I, PendingEntry<K, P, T>>>,
+    next_order: u64,
 }
 
 impl<I: Key, K, P, T> Default for PendingLedger<I, K, P, T> {
     fn default() -> Self {
-        Self { pending: None }
+        Self {
+            pending: None,
+            next_order: 0,
+        }
     }
 }
 
@@ -51,12 +56,15 @@ impl<I: Key, K: Copy + Eq, P, T: Copy + Eq> PendingLedger<I, K, P, T> {
         kind: K,
         payload: impl FnOnce(I) -> P,
     ) -> I {
+        let order = self.next_order;
+        self.next_order = order.checked_add(1).expect("Pending task order overflow");
         self.pending
             .get_or_insert_with(DenseSlotMap::with_key)
             .insert_with_key(|key| PendingEntry {
                 target,
                 kind,
                 payload: payload(key),
+                order,
             })
     }
 
@@ -89,17 +97,24 @@ impl<I: Key, K: Copy + Eq, P, T: Copy + Eq> PendingLedger<I, K, P, T> {
         kind: K,
         payload_matches: impl Fn(&P) -> bool,
     ) -> Option<I> {
-        self.entries().find_map(|(key, pending)| {
-            (pending.target() == target
-                && pending.kind() == kind
-                && payload_matches(pending.payload()))
-            .then_some(key)
-        })
+        // Removing a dense slot can move the last entry into its place.
+        self.entries()
+            .filter(|(_, pending)| {
+                pending.target() == target
+                    && pending.kind() == kind
+                    && payload_matches(pending.payload())
+            })
+            .min_by_key(|(_, pending)| pending.order)
+            .map(|(key, _)| key)
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&PendingEntry<K, P, T>) -> bool) {
+        self.retain_with_key(|_, entry| keep(entry));
+    }
+
+    pub(crate) fn retain_with_key(&mut self, keep: impl FnMut(I, &PendingEntry<K, P, T>) -> bool) {
         if let Some(pending) = &mut self.pending {
-            pending.retain(|_, entry| keep(entry));
+            pending.retain(keep);
         }
     }
 
@@ -160,6 +175,18 @@ impl<I: Key, P> PendingRequests<I, P> {
 mod tests {
     use super::*;
     use slotmap::DefaultKey;
+
+    #[test]
+    fn coalescing_keeps_the_earliest_task_after_a_dense_slot_moves() {
+        let mut ledger = PendingLedger::<DefaultKey, _, _, _>::default();
+        let unrelated = ledger.insert(0, (), ());
+        let earliest = ledger.insert(1, (), ());
+        let later = ledger.insert(1, (), ());
+        assert!(ledger.remove(unrelated).is_some());
+        assert_eq!(ledger.find_key(1, (), |_| true), Some(earliest));
+        assert!(ledger.remove(earliest).is_some());
+        assert_eq!(ledger.find_key(1, (), |_| true), Some(later));
+    }
 
     #[test]
     fn ledger_rejects_old_keys_and_checks_the_exact_target() {

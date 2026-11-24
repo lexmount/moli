@@ -1,4 +1,7 @@
 use super::*;
+use crate::event_type::{
+    EventType, EventTypeKey, trusted_legacy_event_type, with_legacy_event_type,
+};
 use crate::{
     context_bootstrap::{
         CHILD_BROWSING_CONTEXT_HANDLE_SLOT, EventHandlerType,
@@ -432,19 +435,20 @@ impl ListenerDispatch {
     fn has_listeners(
         &self,
         path_target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
+        legacy: Option<&str>,
         filter: Option<ListenerFilter>,
     ) -> bool {
-        // Lightweight Window registrations live on the Window wrapper. The
-        // simple-target dispatcher snapshots them when this phase is reached.
-        if matches!(path_target, EventTargetHandle::PopupWindow(_)) {
+        let (host_ptr, target) = self.location(path_target);
+        if matches!(target, EventTargetHandle::PopupWindow(_)) {
+            // Popup listeners live on their Window, outside the host registry.
             return true;
         }
-        let (host_ptr, target) = self.location(path_target);
         if filter != Some(ListenerFilter::Capturing) {
             unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
         }
-        let entries = unsafe { &*host_ptr }.events.entries(target, event_type);
+        let registry = &unsafe { &*host_ptr }.events;
+        let entries = registry.entries_for_dispatch(target, event_type, legacy);
         match filter {
             Some(ListenerFilter::Capturing) => entries.iter().any(|entry| entry.capture),
             Some(ListenerFilter::Bubbling) => entries.iter().any(|entry| !entry.capture),
@@ -459,7 +463,7 @@ impl ListenerDispatch {
         scope: &mut v8::PinScope<'s, '_>,
         target: EventTargetHandle,
         in_shadow_tree: bool,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         state: EventState<'s>,
     ) -> DispatchStatus {
         for filter in [ListenerFilter::Capturing, ListenerFilter::Bubbling] {
@@ -488,7 +492,7 @@ fn invoke_listener_phase<'s>(
     dispatch: &ListenerDispatch,
     path_target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     state: EventState<'s>,
     filter: ListenerFilter,
     at_target: bool,
@@ -501,11 +505,14 @@ fn invoke_listener_phase<'s>(
     if let EventTargetHandle::PopupWindow(owner) = target {
         unsafe { &mut *host_ptr }.invoke_popup_window_event_phase(
             scope,
-            owner,
+            owner.document_owner,
             event_type,
             event,
             filter == ListenerFilter::Capturing,
         );
+        if !event_target_is_current(host_ptr, target) {
+            return DispatchStatus::StopPropagation;
+        }
         let flags = state.flags(scope);
         return if flags.immediate_propagation_stopped() {
             DispatchStatus::StopImmediate
@@ -519,6 +526,22 @@ fn invoke_listener_phase<'s>(
         unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
     }
     let entries = unsafe { &*host_ptr }.events.entries(target, event_type);
+    if entries.is_empty()
+        && let Some(legacy) = trusted_legacy_event_type(scope, event, event_type)
+    {
+        return with_legacy_event_type(scope, event, legacy, |scope| {
+            invoke_listener_phase(
+                scope,
+                dispatch,
+                path_target,
+                invocation_target_in_shadow_tree,
+                legacy,
+                state,
+                filter,
+                at_target,
+            )
+        });
+    }
     if entries.is_empty() {
         return DispatchStatus::Continue;
     }

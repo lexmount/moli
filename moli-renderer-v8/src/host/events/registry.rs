@@ -112,6 +112,19 @@ impl HostEventTargetRegistry {
             .map_or(&[], SmallVec::as_slice)
     }
 
+    pub(crate) fn entries_for_dispatch(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+        legacy: Option<&str>,
+    ) -> &[Registration] {
+        let entries = self.entries(target, event_type);
+        match legacy {
+            Some(legacy) if entries.is_empty() => self.entries(target, legacy),
+            _ => entries,
+        }
+    }
+
     pub(crate) fn registration(
         &self,
         target: EventTargetHandle,
