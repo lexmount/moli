@@ -6,8 +6,3 @@ pub(in crate::native_bridge::document) fn qualified_name_parts(
         None => (None, qualified_name.to_owned()),
     }
 }
-
-pub(crate) fn is_valid_pi_target(target: &str) -> bool {
-    let mut stream = xmlparser::Stream::from(target);
-    stream.consume_name().is_ok() && stream.at_end()
-}

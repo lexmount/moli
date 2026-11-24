@@ -21,7 +21,6 @@ pub(in crate::native_bridge::document) use documents::{
     build_detached_document_object, build_detached_html_document_object,
 };
 pub(in crate::native_bridge::document) use elements::build_detached_element_object;
-pub(crate) use names::is_valid_pi_target;
 pub(in crate::native_bridge::document) use names::qualified_name_parts;
 pub(in crate::native_bridge::document) use nodes::{
     build_detached_document_fragment_object, build_detached_document_type_object,
