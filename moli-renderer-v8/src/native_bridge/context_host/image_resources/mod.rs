@@ -189,27 +189,31 @@ impl super::PageScriptHost {
         });
     }
 
-    pub(crate) fn pending_image_request_matches_selection(&self, element: DomHandle) -> bool {
+    pub(crate) fn pending_image_request_matches_selection(
+        &self,
+        element: DomHandle,
+        selected: Option<&ImageRequestKey>,
+    ) -> bool {
         let Some(pending) = self.pending_image_load_event(element) else {
             return false;
         };
         if pending.terminal_source().is_some()
-            || !self.pending_image_load_event_is_current(element, pending)
+            || !self.pending_image_load_event_is_current(element, &pending)
         {
             return false;
         }
         let Some(identity) = self.image_resources.identity(element) else {
             return false;
         };
-        identity.sequence == pending.id()
-            && crate::native_bridge::element::image_selected_request_key(self, element)
-                .is_some_and(|selected| selected == identity.request_key)
+        identity.sequence == pending.id() && selected == Some(&identity.request_key)
     }
 
-    pub(in crate::native_bridge) fn reset_image_resource(&mut self, element: DomHandle) {
+    pub(in crate::native_bridge) fn reset_image_resource(
+        &mut self,
+        element: DomHandle,
+        has_candidate: bool,
+    ) {
         self.with_image_layout_input_change(element, |host| {
-            let has_candidate =
-                crate::native_bridge::element::image_selected_request_key(host, element).is_some();
             if !has_candidate || !host.dom_host().is_html_element_named(element, "img") {
                 host.set_current_image_request(element, None);
                 host.image_resources.retire_element(element);
@@ -639,7 +643,7 @@ impl super::PageScriptHost {
         );
         if pending.id() != sequence
             || pending.network_state != expected_state
-            || !self.pending_image_load_event_is_current(element, pending)
+            || !self.pending_image_load_event_is_current(element, &pending)
         {
             tracing::debug!(
                 image = element.index(),
