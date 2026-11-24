@@ -111,7 +111,17 @@ fn native_event_producers_bypass_author_constructors_dictionaries_and_indexed_se
                     None,
                     0,
                 ),
-                element::construct_wheel_event(scope, "wheel", coordinates, 4.0, 5.0, 0, 1, 0),
+                element::construct_wheel_event(
+                    scope,
+                    "wheel",
+                    coordinates,
+                    4.0,
+                    5.0,
+                    0,
+                    1,
+                    0,
+                    true,
+                ),
                 element::construct_touch_event_with_points(
                     scope,
                     "touchstart",

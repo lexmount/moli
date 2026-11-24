@@ -539,7 +539,7 @@ impl DomHost {
             element.set_dialog_previously_focused_element(focused)
         };
         if did_change {
-            self.record_mutation(MutationScope::LocalState);
+            self.record_mutation(MutationScope::LocalState, [handle]);
         }
         did_change
     }
@@ -1020,7 +1020,7 @@ impl DomHost {
             element.set_blocks_form_submission(blocks)
         };
         if did_change {
-            self.record_mutation(MutationScope::LocalState);
+            self.record_mutation(MutationScope::LocalState, [handle]);
         }
         did_change
     }

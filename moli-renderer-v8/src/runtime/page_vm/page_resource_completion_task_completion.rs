@@ -51,7 +51,8 @@ impl PageVm {
                     owner,
                 } => {
                     if self.vm().current_main_document_task_owner() == Some(owner) {
-                        self.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+                        self.vm_mut()
+                            .prime_document_lifecycle_and_publish_stylesheets();
                     }
                 }
                 PageResourceCompletionPostCheckpointEffect::CompletePopupDocumentParser {
