@@ -6,6 +6,7 @@ use url::Url;
 use crate::{
     document_runtime::DomHandle,
     dom::native::{DomHost, NativeNodeId},
+    host::{RuntimeScriptStartDecision, ScriptElementLoaderOptions, decide_runtime_script_start},
     parser::{HtmlParser, XmlParser},
     webidl,
 };
@@ -273,6 +274,14 @@ pub(super) fn parse_detached_xml_document_from_source<'s>(
                     XmlParseErrorBehavior::ReturnNone => return None,
                 }
             }
+            // This parse exclusively owns the new nodes, including scripts
+            // inside template contents which are outside the document tree.
+            for index in document.index() + 1..host.dom().len() {
+                let node = NativeNodeId::new(index);
+                if host.is_script_element(node) {
+                    host.set_script_already_started(node, true);
+                }
+            }
             Some(())
         },
     )
@@ -352,15 +361,30 @@ fn parse_detached_html_document<'s>(
             if let Some(encoding) = character_set {
                 host.set_document_character_set_for_handle(document, encoding);
             }
-            HtmlParser::with_scripting_enabled(false).parse_inert_tree_with_sanitizer_into_document(
-                host,
-                document,
-                source,
-                allow_declarative_shadow_roots,
-                sanitizer,
-            )
+            HtmlParser::with_scripting_enabled(false)
+                .parse_inert_tree_with_sanitizer_into_document(
+                    host,
+                    document,
+                    source,
+                    allow_declarative_shadow_roots,
+                    sanitizer,
+                )?;
+            prepare_windowless_html_document_scripts(host, document);
+            Some(())
         },
     )
+}
+
+fn prepare_windowless_html_document_scripts(parsed: &mut DomHost, document: NativeNodeId) {
+    let options = ScriptElementLoaderOptions::with_scripting_enabled(false);
+    for script in parsed.script_handles_in_subtree(document) {
+        if let RuntimeScriptStartDecision::Skip {
+            commit_start: true, ..
+        } = decide_runtime_script_start(parsed, script, options)
+        {
+            parsed.set_script_already_started(script, true);
+        }
+    }
 }
 
 /// Builds the DOM projection used for a non-top browsing-context document.
