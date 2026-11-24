@@ -493,9 +493,9 @@ pub(crate) use geometry::{
     InputHit, InputHitTestMode, InputHitTestPolicy, InputSurfaceHit, WheelScrollTarget,
     apply_scroll_observable_effects, captured_frame_input_surface_hit_test,
     drag_start_frame_input_surface_hit_test, draggable_source_at_point, input_surface_hit_test,
-    input_target_in_document, observable_geometry_query,
-    perform_latched_wheel_scroll_default_action, perform_scrollbar_scroll_default_action,
-    perform_wheel_scroll_default_action, select_wheel_scroll_target,
+    observable_geometry_query, perform_latched_wheel_scroll_default_action,
+    perform_scrollbar_scroll_default_action, perform_wheel_scroll_default_action,
+    select_wheel_scroll_target,
 };
 pub(crate) use geometry::{
     clamp_scroll_position, observable_caret_position, observable_document_metrics,
