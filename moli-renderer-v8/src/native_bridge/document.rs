@@ -31,6 +31,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 mod attributes;
 mod construction;
 mod cookies;
+mod create_link;
 mod css_state;
 pub(crate) use css_state::DOCUMENT_FONTS_SLOT;
 mod custom_element_options;
