@@ -344,7 +344,6 @@ impl SharedScannedImagePreloadLoad {
                             &encoded.payload,
                             origin_clean,
                         )
-
                     })
             })
             .flatten();
@@ -656,6 +655,7 @@ mod tests {
         drop(load);
         assert!(resources.complete_claimed_preload(&identity, &descriptor, &encoded));
         assert_eq!(resources.origin_clean(element), Some(false));
+        assert!(resources.content_for_canvas(element).unwrap().is_some());
         let ready = resources
             .ready_for_layout(element)
             .expect("the exact element should bind the decoded preload");
