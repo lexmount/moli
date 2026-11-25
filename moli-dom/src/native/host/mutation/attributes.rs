@@ -656,7 +656,8 @@ impl DomHost {
             );
             if let Some(trigger) = self.script_attribute_trigger(
                 handle,
-                content_name,
+                namespace,
+                local_name,
                 prior_value.as_deref().map(DomStringValue::as_str_lossy),
                 value,
             ) {
@@ -703,25 +704,30 @@ impl DomHost {
     fn script_attribute_trigger(
         &self,
         handle: DomHandle,
-        content_name: Option<&str>,
+        namespace: Option<&str>,
+        local_name: &str,
         prior_value: Option<&str>,
         value: Option<&str>,
     ) -> Option<ScriptPrepareTriggerKind> {
         let value = value?;
-        let is_source = match content_name? {
-            "async" => {
+        let is_source = match (namespace, local_name) {
+            (None, "async") => {
                 return self
                     .is_script_element(handle)
                     .then_some(ScriptPrepareTriggerKind::AsyncAttributeAdded);
             }
             // Every HTML src assignment invokes preparation, including
             // an empty value. The loader owns the already-started guard.
-            "src" => {
+            (None, "src") => {
                 return self
                     .is_html_element_named(handle, "script")
                     .then_some(ScriptPrepareTriggerKind::SourceAttributeAdded);
             }
-            "href" => self.element(handle)?.is_svg_element("script"),
+            (None, "href") => self.element(handle)?.is_svg_element("script"),
+            (Some("http://www.w3.org/1999/xlink"), "href") => {
+                let element = self.element(handle)?;
+                element.is_svg_element("script") && element.attribute_ns("", "href").is_none()
+            }
             _ => return None,
         };
         (is_source && prior_value.is_none_or(str::is_empty) && !value.is_empty())
@@ -1026,6 +1032,55 @@ impl DomHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xlink_href_prepares_svg_scripts_when_it_supplies_the_source() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let svg = Some("http://www.w3.org/2000/svg");
+        let xlink = Some("http://www.w3.org/1999/xlink");
+        let script = host.create_element_ns(svg, "script").unwrap();
+
+        let effects = host.set_attribute_ns_effects(
+            script,
+            xlink,
+            Some("link"),
+            "href",
+            "link:href",
+            "first.js",
+        );
+        let [trigger] = effects.scripts().prepare_triggers() else {
+            panic!("expected one script preparation trigger");
+        };
+        assert_eq!(trigger.handle(), script);
+        assert_eq!(
+            trigger.kind(),
+            ScriptPrepareTriggerKind::SourceAttributeAdded
+        );
+
+        let script = host.create_element_ns(svg, "script").unwrap();
+        let foreign = host.set_attribute_ns_effects(
+            script,
+            Some("urn:test"),
+            Some("other"),
+            "href",
+            "other:href",
+            "ignored.js",
+        );
+        assert!(foreign.scripts().prepare_triggers().is_empty());
+
+        host.set_attribute(script, "href", "");
+        let shadowed = host.set_attribute_ns_effects(
+            script,
+            xlink,
+            Some("xlink"),
+            "href",
+            "xlink:href",
+            "shadowed.js",
+        );
+        assert!(shadowed.scripts().prepare_triggers().is_empty());
+    }
     use crate::native::NativeDom;
 
     #[test]
