@@ -92,13 +92,14 @@ pub(in crate::native_bridge) fn media_play_callback<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        rv.set_undefined();
         return;
     };
-    rv.set(resolver.get_promise(scope).into());
+    let promise = resolver.get_promise(scope);
+    rv.set(promise.into());
     play(scope, runtime_ptr, handle, args.this(), Some(resolver));
 }
 
-// Declarative playback does not expose a play promise.
 fn play<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -106,18 +107,6 @@ fn play<'s>(
     receiver: v8::Local<'s, v8::Object>,
     resolver: Option<v8::Local<'s, v8::PromiseResolver>>,
 ) {
-    queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
-    #[cfg(all(
-        feature = "media-ext",
-        any(target_os = "linux", target_os = "macos"),
-        target_pointer_width = "64"
-    ))]
-    {
-        if unsafe { &*runtime_ptr }.manages_video(handle) {
-            play_decoded_video(scope, runtime_ptr, handle, resolver);
-            return;
-        }
-    }
     let _ = unsafe { &mut *runtime_ptr }.bind_media_playback_global(scope, handle, receiver);
     PageScriptHost::request_media_play(scope, runtime_ptr, handle, resolver);
     apply_default_text_track_modes_for_media(scope, runtime_ptr, handle);
@@ -154,12 +143,6 @@ fn pause<'s>(
     if empty {
         queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
     }
-    #[cfg(all(
-        feature = "media-ext",
-        any(target_os = "linux", target_os = "macos"),
-        target_pointer_width = "64"
-    ))]
-    unsafe { &mut *runtime_ptr }.stop_video_clock(scope, handle);
     unsafe { &mut *runtime_ptr }.pause_media_playback(scope, handle);
 }
 
@@ -188,57 +171,6 @@ pub(in crate::native_bridge) fn media_load_callback<'s>(
     }
     queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
     rv.set_undefined();
-}
-
-#[cfg(all(
-    feature = "media-ext",
-    any(target_os = "linux", target_os = "macos"),
-    target_pointer_width = "64"
-))]
-fn play_decoded_video<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut crate::native_bridge::PageScriptHost,
-    handle: DomHandle,
-    resolver: Option<v8::Local<'s, v8::PromiseResolver>>,
-) {
-    use crate::dom::native::{Element, Node};
-
-    let host = unsafe { &mut *host_ptr };
-    if host
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .and_then(Element::media_error_code)
-        .is_some()
-    {
-        let Some(resolver) = resolver else {
-            return;
-        };
-        let error = crate::native_bridge::abort::dom_exception_value(
-            scope,
-            "The video source could not be played.",
-            "NotSupportedError",
-        );
-        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
-        return;
-    }
-    let changed = host.set_media_paused(handle, false);
-    if let Some(resolver) = resolver {
-        host.wait_for_video_play(scope, handle, resolver);
-    }
-    if host.video_ended(handle)
-        && let Some(token) = host.dom_host_mut().advance_media_seek_token(handle)
-    {
-        host.set_media_seeking(handle, true);
-        let _ = host.queue_media_seeking_event(scope, handle);
-        host.seek_video(scope, handle, 0.0, token);
-    }
-    apply_default_text_track_modes_for_media(scope, host_ptr, handle);
-    refresh_media_active_text_track_cues(scope, host_ptr, handle);
-    if changed {
-        dispatch_text_control_event(scope, host_ptr, handle, "play");
-    }
-    crate::native_bridge::start_video_if_playing(scope, host_ptr, handle);
 }
 
 pub(in crate::native_bridge) fn media_can_play_type_callback<'s>(

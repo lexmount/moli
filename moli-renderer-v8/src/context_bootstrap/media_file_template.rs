@@ -128,7 +128,6 @@ canvas_2d_templates! {
     )]
     font: (),
 
-
     #[webapi(
         accessor_property = "imageSmoothingEnabled",
         resolved_getter = canvas_context_image_smoothing_enabled_getter_callback,
