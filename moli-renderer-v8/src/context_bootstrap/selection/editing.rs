@@ -11,11 +11,13 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::util::node_wrapper_from_handle;
 
 mod deletion;
+mod horizontal_rule;
 mod line_break;
 mod link;
 mod paragraph_break;
 mod paragraphs;
 pub(crate) use deletion::delete_editable_selection;
+pub(crate) use horizontal_rule::replace_editable_selection_horizontal_rule;
 pub(crate) use line_break::replace_editable_selection_line_break;
 pub(crate) use link::{link_editable_selection, unlink_editable_selection};
 pub(crate) use paragraph_break::replace_editable_selection_paragraph;
@@ -304,6 +306,52 @@ fn lone_editor_break_with(
         }
     }
     line_break
+}
+
+fn boundary_order(
+    dom: &DomHost,
+    left: SelectionBoundarySnapshot,
+    right: SelectionBoundarySnapshot,
+) -> Option<std::cmp::Ordering> {
+    crate::range_boundary::point_order_in_dom(
+        dom,
+        left.container,
+        left.offset,
+        right.container,
+        right.offset,
+    )
+}
+
+fn lift_editing_boundary(
+    dom: &DomHost,
+    limit: DomHandle,
+    mut point: SelectionBoundarySnapshot,
+    after: bool,
+) -> SelectionBoundarySnapshot {
+    while point.container != limit {
+        let Some(node) = dom.node(point.container) else {
+            break;
+        };
+        let edge = if after {
+            editing_boundary_length(dom, node, point.container)
+        } else {
+            0
+        };
+        if point.offset as usize != edge {
+            break;
+        }
+        let Some(parent) = dom.parent_node(point.container) else {
+            break;
+        };
+        let Some(index) = dom.child_index(parent, point.container) else {
+            break;
+        };
+        point = SelectionBoundarySnapshot {
+            container: parent,
+            offset: index as u32 + u32::from(after),
+        };
+    }
+    point
 }
 
 fn expand_rich_replacement_boundary(

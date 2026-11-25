@@ -1190,6 +1190,77 @@ fn exec_command_unlink_preserves_ranges_and_link_metadata() {
 }
 
 #[test]
+fn exec_command_insert_horizontal_rule_splits_content_and_preserves_protected_nodes() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-rule.test/",
+        "<!doctype html><div id='editor' contenteditable></div><textarea>abc</textarea>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  const events = [];
+  for (const name of ["beforeinput", "input"]) {
+    editor.addEventListener(name, event => {
+      events.push([event.type, event.inputType, event.data, event.dataTransfer, event.isTrusted]);
+    });
+  }
+  const insert = () => document.execCommand("insertHorizontalRule");
+  editor.innerHTML = '<p id="original"><b id="inline">leftRight</b><i id="moved">!</i></p>';
+  const moved = editor.querySelector("#moved");
+  selection.collapse(editor.querySelector("b").firstChild, 4);
+  const supported = document.queryCommandSupported("insertHorizontalRule");
+  const enabled = document.queryCommandEnabled("insertHorizontalRule");
+  const split = insert()
+    && editor.innerHTML === '<p id="original"><b id="inline">left</b></p><hr><p><b>Right</b><i id="moved">!</i></p>'
+    && editor.querySelector("#moved") === moved
+    && selection.isCollapsed && selection.anchorNode === editor && selection.anchorOffset === 2;
+
+  editor.innerHTML = 'loX<span contenteditable="false">hold</span>Yng';
+  const island = editor.querySelector("span");
+  selection.setBaseAndExtent(editor.lastChild, 1, editor.firstChild, 2);
+  const protectedContent = insert()
+    && editor.innerHTML === 'lo<hr><span contenteditable="false">hold</span>ng'
+    && editor.querySelector("span") === island;
+
+  editor.innerHTML = '<table><tr><td>foo</td><td>middle</td>'
+    + '<td contenteditable="false">hold</td><td>bar</td></tr></table>';
+  const [left, middle, protectedCell, right] = editor.querySelectorAll("td");
+  selection.setBaseAndExtent(left.firstChild, 2, right.firstChild, 1);
+  const cells = insert() && editor.querySelectorAll("td").length === 4
+    && left.innerHTML === "fo<hr>" && right.innerHTML === "ar"
+    && editor.contains(middle) && middle.textContent === ""
+    && editor.contains(protectedCell) && protectedCell.textContent === "hold"
+    && selection.anchorNode === left && selection.anchorOffset === left.childNodes.length;
+
+  editor.contentEditable = "plaintext-only";
+  selection.selectAllChildren(editor);
+  const plaintext = !document.queryCommandEnabled("insertHorizontalRule") && !insert();
+  const control = document.querySelector("textarea");
+  control.focus();
+  control.setSelectionRange(1, 2);
+  const textarea = !document.queryCommandEnabled("insertHorizontalRule") && !insert()
+    && control.value === "abc";
+  return JSON.stringify({ supported, enabled, split, protectedContent, cells, plaintext, textarea, events });
+})()
+"##,
+        )
+        .expect("insertHorizontalRule should replace a rich selection with a native rule");
+    assert_eq!(
+        result,
+        concat!(
+            r#"{"supported":true,"enabled":true,"split":true,"protectedContent":true,"#,
+            r#""cells":true,"plaintext":true,"textarea":true,"events":["#,
+            r#"["input","insertHorizontalRule",null,null,true],"#,
+            r#"["input","insertHorizontalRule",null,null,true],"#,
+            r#"["input","insertHorizontalRule",null,null,true]]}"#,
+        )
+    );
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",

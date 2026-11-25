@@ -1,8 +1,8 @@
-use std::{cmp::Ordering, ops::Range};
+use std::ops::Range;
 
 use super::line_break::is_inline_container;
 use super::{
-    editing_boundary_length, is_inline_formatting, new_editing_range,
+    boundary_order, is_inline_formatting, lift_editing_boundary, new_editing_range,
     range_insert_node_at_boundary, split_editing_ancestor,
 };
 use crate::context_bootstrap::selection::{
@@ -15,7 +15,6 @@ use crate::dom::native::{ContentEditableState, DomHost, Element, Node, NodeType}
 use crate::native_bridge::{
     PageScriptHost, SelectionBoundarySnapshot, document::XHTML_NS, element::ComputedStyleRead,
 };
-use crate::range_boundary::point_order_in_dom;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::node_wrapper_from_handle;
 
@@ -351,43 +350,6 @@ fn restore_link_selection<'s>(
     Some(())
 }
 
-fn boundary_order(dom: &DomHost, left: Boundary, right: Boundary) -> Option<Ordering> {
-    point_order_in_dom(
-        dom,
-        left.container,
-        left.offset,
-        right.container,
-        right.offset,
-    )
-}
-
-fn lift_boundary(dom: &DomHost, host: DomHandle, mut point: Boundary, after: bool) -> Boundary {
-    while point.container != host {
-        let Some(node) = dom.node(point.container) else {
-            break;
-        };
-        let edge = if after {
-            editing_boundary_length(dom, node, point.container)
-        } else {
-            0
-        };
-        if point.offset as usize != edge {
-            break;
-        }
-        let Some(parent) = dom.parent_node(point.container) else {
-            break;
-        };
-        let Some(index) = dom.child_index(parent, point.container) else {
-            break;
-        };
-        point = Boundary {
-            container: parent,
-            offset: index as u32 + u32::from(after),
-        };
-    }
-    point
-}
-
 fn plan_link_changes(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -396,8 +358,8 @@ fn plan_link_changes(
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<LinkChanges> {
     let dom = runtime.dom_host();
-    let start = lift_boundary(dom, host, start, false);
-    let end = lift_boundary(dom, host, end, true);
+    let start = lift_editing_boundary(dom, host, start, false);
+    let end = lift_editing_boundary(dom, host, end, true);
     let mut changes = LinkChanges::default();
     if !boundary_order(dom, start, end)?.is_lt() {
         return Some(changes);
