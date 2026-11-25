@@ -1532,6 +1532,89 @@ fn exec_command_justify_preserves_selection_and_unrelated_styles() {
 }
 
 #[test]
+fn exec_command_indentation_preserves_one_editing_range_and_list_items() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  const events = [];
+  for (const type of ["beforeinput", "input"]) {
+    editor.addEventListener(type, event => events.push([
+      type, event.inputType, event.isTrusted,
+    ]));
+  }
+
+  editor.innerHTML = "<p>alpha</p><p>bravo</p><p>untouched</p>";
+  const [first, last, untouched] = editor.children;
+  const anchor = last.firstChild;
+  const focus = first.firstChild;
+  selection.setBaseAndExtent(anchor, 3, focus, 1);
+  const range = selection.getRangeAt(0);
+  const supported = document.queryCommandSupported("InDeNt")
+    && document.queryCommandEnabled("outdent");
+  const indented = document.execCommand("indent") && editor.firstChild.localName === "blockquote"
+    && first.parentNode === last.parentNode && untouched.parentNode === editor;
+  const restored = document.execCommand("outdent")
+    && first.parentNode === editor && first.nextSibling === last && last.nextSibling === untouched;
+  const preserved = selection.getRangeAt(0) === range && selection.anchorNode === anchor
+    && selection.anchorOffset === 3 && selection.focusNode === focus
+    && selection.focusOffset === 1 && selection.direction === "backward";
+
+  editor.innerHTML = "<ol><li>alpha</li><li>bravo</li><li>charlie</li></ol>";
+  const list = editor.firstChild;
+  const item = list.children[1];
+  selection.collapse(item.firstChild, 2);
+  const nested = document.execCommand("indent") && item.parentNode.localName === "ol"
+    && item.parentNode.parentNode === list;
+  const promoted = document.execCommand("outdent") && list.children[1] === item
+    && selection.anchorNode === item.firstChild && selection.anchorOffset === 2;
+
+  editor.innerHTML = "<ol><li>lead<ol><li>nested</li></ol>tail</li></ol>";
+  const outerList = editor.firstChild;
+  const outerItem = outerList.firstChild;
+  const innerList = outerItem.firstElementChild;
+  const tail = outerItem.lastChild;
+  selection.setBaseAndExtent(tail, 0, tail, 4);
+  const trailing = document.execCommand("indent") && outerItem.parentElement.localName === "ol"
+    && outerItem.parentElement.parentNode === outerList && outerList.parentNode === editor
+    && innerList.parentNode === outerItem && selection.anchorNode === tail;
+
+  editor.innerHTML = '<blockquote id="quote" dir="ltr" style="margin-left: 2em; color: blue">'
+    + "<p>alpha</p><p>bravo</p></blockquote>";
+  const paragraph = editor.querySelector("p");
+  const color = editor.firstChild.style.color;
+  selection.collapse(paragraph.firstChild, 2);
+  const cleared = document.execCommand("outdent") && editor.firstChild.localName === "div"
+    && editor.firstChild.id === "quote" && editor.firstChild.style.color === color
+    && editor.firstChild.style.marginLeft === "" && !editor.firstChild.hasAttribute("dir")
+    && editor.firstChild.firstChild === paragraph && paragraph.nextSibling.localName === "blockquote";
+
+  editor.innerHTML = '<div contenteditable="plaintext-only">text</div>';
+  selection.collapse(editor.firstChild.firstChild, 1);
+  const disabled = !document.queryCommandEnabled("indent") && !document.execCommand("indent");
+  const input = JSON.stringify(events) === JSON.stringify([
+    ["input", "formatIndent", true], ["input", "formatOutdent", true],
+    ["input", "formatIndent", true], ["input", "formatOutdent", true],
+    ["input", "formatIndent", true], ["input", "formatOutdent", true],
+  ]);
+  return JSON.stringify({supported, indented, restored, preserved, nested, promoted, trailing, cleared, disabled, input});
+})()
+"##,
+        )
+        .expect("indentation commands should preserve selected nodes and author styles");
+    assert_eq!(
+        result,
+        r#"{"supported":true,"indented":true,"restored":true,"preserved":true,"nested":true,"promoted":true,"trailing":true,"cleared":true,"disabled":true,"input":true}"#,
+    );
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",

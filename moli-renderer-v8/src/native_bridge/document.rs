@@ -41,6 +41,7 @@ mod detached_objects;
 mod detached_surface;
 mod format_block;
 mod hit_test;
+mod indentation;
 mod insert_break;
 mod insert_html;
 mod insert_list;
