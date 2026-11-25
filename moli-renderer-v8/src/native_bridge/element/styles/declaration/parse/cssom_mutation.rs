@@ -253,7 +253,9 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property_with_
                         state.block.apply_parsed_property(parsed, compare_longhand);
                     changed |= declaration_changed;
                     if let Some(values) = typed_values {
-                        changed |= state.block.retain_typed_numeric_values(name, values.clone());
+                        changed |= state
+                            .block
+                            .retain_typed_numeric_values(name, values.clone());
                     }
                     if !changed {
                         return false;
@@ -422,6 +424,9 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property_with_
             let uses_preferred_supplemental_entries =
                 cssom_style_property_uses_preferred_pdb_supplemental_entries(name, value, priority);
             let mut entries = if let Some(native) = native {
+                state
+                    .block
+                    .invalidate_typed_numeric_values_for_property(name);
                 state.block.apply_parsed_property(native, false);
                 parsed.entries.clone()
             } else {
@@ -473,7 +478,9 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property_with_
         new_side_entries,
     );
     if let Some(typed_values) = typed_values {
-        state.block.retain_typed_numeric_values(name, typed_values.clone());
+        state
+            .block
+            .retain_typed_numeric_values(name, typed_values.clone());
     }
     InlineStylePropertyWrite::from_attribute_write(commit_inline_property_state(
         scope,
