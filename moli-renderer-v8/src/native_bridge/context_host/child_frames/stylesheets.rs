@@ -460,23 +460,27 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         completion: &ChildBlockingStylesheetLoadCompletion,
     ) {
-        let entries = completion.graph.network_results().iter().filter_map(|result| {
-            let url = result.request_url();
-            let initiator_type = match completion.request_initiator_type(url) {
-                crate::types::SubresourceRequestInitiatorType::Css => "css",
-                _ => "link",
-            };
-            let mut entry = crate::stylesheet_blocking::stylesheet_resource_timing(
-                result.terminal(),
-                url,
-                initiator_type,
-                None,
-            )?;
-            if result.render_blocking() {
-                entry.mark_render_blocking();
-            }
-            Some(entry)
-        });
+        let entries = completion
+            .graph
+            .network_results()
+            .iter()
+            .filter_map(|result| {
+                let url = result.request_url();
+                let initiator_type = match completion.request_initiator_type(url) {
+                    crate::types::SubresourceRequestInitiatorType::Css => "css",
+                    _ => "link",
+                };
+                let mut entry = crate::stylesheet_blocking::stylesheet_resource_timing(
+                    result.terminal(),
+                    url,
+                    initiator_type,
+                    None,
+                )?;
+                if result.render_blocking() {
+                    entry.mark_render_blocking();
+                }
+                Some(entry)
+            });
         let dispatch_scope = OwnerDispatchScope::Child(completion.child_handle);
         let execution_owner = WindowExecutionContextOwner::Frame(completion.owner.local_window_id);
         if let Some((_, context)) =
