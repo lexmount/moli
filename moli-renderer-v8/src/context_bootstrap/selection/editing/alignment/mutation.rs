@@ -1,11 +1,12 @@
 use super::super::block_selection::{
-    is_inline_node, node_edges, selection_overlap, visible_content,
+    block_bounds_including_table_groups, is_inline_node, node_edges, selection_overlap,
+    visible_content,
 };
 use super::super::bookmarks::SelectionBookmark;
 use super::super::horizontal_rule::requires_phrasing_content;
 use super::super::line_break::collapsed_prefix;
 use super::super::{copy_editing_element, create_editing_element, move_editing_nodes};
-use super::{EditingAlignment, alignment_at, alignment_bounds};
+use super::{EditingAlignment, alignment_at};
 use crate::css_style::parse_css_declaration_list;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{ContentEditableState, DomHost, Node};
@@ -125,7 +126,7 @@ impl<'a, 's, 'p> AlignmentEdit<'a, 's, 'p> {
             }
             let start = self.bookmarks[0].resolve(self.dom())?;
             let end = self.bookmarks[1].resolve(self.dom())?;
-            alignment_bounds(self.runtime(), host, [start, end])?
+            block_bounds_including_table_groups(self.runtime(), host, [start, end])?
         };
         let groups = self.groups(host, bounds, alignment, is_editable)?;
         for nodes in groups {

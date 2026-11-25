@@ -32,6 +32,29 @@ pub(super) fn block_bounds(
     ])
 }
 
+pub(super) fn block_bounds_including_table_groups(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    selection: [Boundary; 2],
+) -> Option<[Boundary; 2]> {
+    let dom = runtime.dom_host();
+    let mut bounds = block_bounds(runtime, host, selection)?;
+    for (point, (original, after)) in bounds
+        .iter_mut()
+        .zip(selection.into_iter().zip([false, true]))
+    {
+        // A range spanning an entire row group can cover the entire table.
+        // A caret inside a cell remains limited to that cell.
+        if dom
+            .node(original.container)
+            .is_some_and(is_table_row_container)
+        {
+            *point = lift_editing_boundary(dom, host, *point, after);
+        }
+    }
+    Some(bounds)
+}
+
 pub(super) fn selection_overlap(
     dom: &DomHost,
     handle: DomHandle,

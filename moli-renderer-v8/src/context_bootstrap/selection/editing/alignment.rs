@@ -1,15 +1,14 @@
 use super::block_selection::{
-    block_bounds, is_table_row_container, ordered_selection, selection_overlap, visible_content,
+    block_bounds_including_table_groups, ordered_selection, selection_overlap, visible_content,
 };
 use super::bookmarks::{SelectionBookmark, restore_editing_selection};
-use super::lift_editing_boundary;
 use crate::context_bootstrap::selection::selection_range;
 use crate::context_bootstrap::selection_value_for_window;
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::Node;
+use crate::native_bridge::PageScriptHost;
 use crate::native_bridge::element::StyleObservation;
-use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
 use crate::style_engine::ComputedDisplayKind;
 use style::properties::generated::longhands::direction::computed_value::T as Direction;
 use style::values::specified::TextAlignKeyword;
@@ -73,7 +72,8 @@ pub(crate) fn editable_selection_alignment_state(
     host: DomHandle,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<EditingAlignmentState> {
-    let bounds = alignment_bounds(runtime, host, ordered_selection(runtime, document)?)?;
+    let bounds =
+        block_bounds_including_table_groups(runtime, host, ordered_selection(runtime, document)?)?;
     let dom = runtime.dom_host();
     let mut state = EditingAlignmentState::default();
     let mut styles = StyleObservation::new(runtime);
@@ -104,7 +104,7 @@ pub(crate) fn align_editable_selection(
 ) -> Option<()> {
     let runtime = unsafe { &*runtime_ptr };
     let [start, end] = ordered_selection(runtime, document)?;
-    let bounds = alignment_bounds(runtime, host, [start, end])?;
+    let bounds = block_bounds_including_table_groups(runtime, host, [start, end])?;
     let backward = runtime.document_selection_is_backward(document);
     let dom = runtime.dom_host();
     let start_bookmark = SelectionBookmark::new(dom, start, false);
@@ -133,29 +133,6 @@ pub(crate) fn align_editable_selection(
         }
         Some(())
     })
-}
-
-fn alignment_bounds(
-    runtime: &PageScriptHost,
-    host: DomHandle,
-    selection: [Boundary; 2],
-) -> Option<[Boundary; 2]> {
-    let dom = runtime.dom_host();
-    let mut bounds = block_bounds(runtime, host, selection)?;
-    for (point, (original, after)) in bounds
-        .iter_mut()
-        .zip(selection.into_iter().zip([false, true]))
-    {
-        // A range spanning an entire row group can cover the entire table.
-        // A caret inside a cell remains limited to that cell.
-        if dom
-            .node(original.container)
-            .is_some_and(is_table_row_container)
-        {
-            *point = lift_editing_boundary(dom, host, *point, after);
-        }
-    }
-    Some(bounds)
 }
 
 fn alignment_at(styles: &mut StyleObservation<'_>, handle: DomHandle) -> EditingAlignment {
