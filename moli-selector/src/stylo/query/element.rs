@@ -159,6 +159,10 @@ impl<'a> TElement for QueryElement<'a> {
         self.element().namespace() == "http://www.w3.org/1999/xhtml"
     }
 
+    fn is_html_media_element(&self) -> bool {
+        self.element().is_html_media()
+    }
+
     fn is_mathml_element(&self) -> bool {
         self.element().namespace() == "http://www.w3.org/1998/Math/MathML"
     }
