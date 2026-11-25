@@ -3,6 +3,9 @@ use super::super::node::{
     node_runtime_and_handle_from_object_or_detached,
 };
 use super::delete::exec_command_delete;
+use super::format_block::{
+    exec_command_format_block, format_block_command_host, format_block_command_state,
+};
 use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
 use super::insert_list::{exec_command_insert_list, list_command_state};
@@ -688,6 +691,7 @@ enum EditingCommand {
     DefaultParagraphSeparator,
     Delete,
     ForwardDelete,
+    FormatBlock,
     InsertHorizontalRule,
     InsertHtml,
     InsertLineBreak,
@@ -812,6 +816,13 @@ fn execute_document_editing_command<'s>(
         EditingCommand::InsertHorizontalRule => {
             let inserted = exec_command_insert_horizontal_rule(scope, runtime_ptr, document_handle);
             rv.set(v8::Boolean::new(scope, inserted).into());
+        }
+        EditingCommand::FormatBlock => {
+            let Some(value) = editing_command_value(scope, args) else {
+                return;
+            };
+            let applied = exec_command_format_block(scope, runtime_ptr, document_handle, &value);
+            rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::InsertOrderedList | EditingCommand::InsertUnorderedList => {
             let kind = if matches!(command, EditingCommand::InsertOrderedList) {
@@ -950,6 +961,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         Ok(EditingCommand::CreateLink) => {
             create_link_command_target(runtime, document_handle).is_some()
         }
+        Ok(EditingCommand::FormatBlock) => {
+            format_block_command_host(runtime, document_handle).is_some()
+        }
         Ok(
             EditingCommand::InsertHorizontalRule
             | EditingCommand::InsertOrderedList
@@ -987,14 +1001,15 @@ pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let indeterminate = command
-        .parse::<EditingCommand>()
-        .ok()
-        .and_then(EditingCommand::list_kind)
-        .is_some_and(|kind| {
+    let indeterminate = match command.parse::<EditingCommand>() {
+        Ok(EditingCommand::FormatBlock) => format_block_command_state(runtime, document_handle)
+            .is_some_and(|state| state.indeterminate),
+        Ok(command) => command.list_kind().is_some_and(|kind| {
             list_command_state(runtime, document_handle)
                 .is_some_and(|state| state.is_indeterminate(kind))
-        });
+        }),
+        Err(_) => false,
+    };
     rv.set(v8::Boolean::new(scope, indeterminate).into());
 }
 
@@ -1045,18 +1060,20 @@ pub(in crate::native_bridge) fn node_document_query_command_value_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let value = if matches!(
-        command.parse(),
+    let value = match command.parse::<EditingCommand>() {
         Ok(EditingCommand::DefaultParagraphSeparator)
-    ) && runtime.document_is_fully_active(document)
-    {
-        runtime
-            .dom_host()
-            .node(document)
-            .and_then(Node::as_document)
-            .map_or("", |document| document.paragraph_separator().tag_name())
-    } else {
-        ""
+            if runtime.document_is_fully_active(document) =>
+        {
+            runtime
+                .dom_host()
+                .node(document)
+                .and_then(Node::as_document)
+                .map_or("", |document| document.paragraph_separator().tag_name())
+        }
+        Ok(EditingCommand::FormatBlock) => {
+            format_block_command_state(runtime, document).map_or("", |state| state.value)
+        }
+        _ => "",
     };
     rv.set(v8str(scope, value).into());
 }
