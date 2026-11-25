@@ -264,8 +264,8 @@ impl ShadowSource<'_> {
                     x - region.origin[0],
                     y - region.origin[1],
                     font,
-                    baseline,
-                    [1.0; 4],
+                    *baseline,
+                    [255; 4],
                 );
                 (coverage, *paint)
             }

@@ -1599,7 +1599,7 @@ fn draw_canvas_context_text<'s>(
             y,
             font,
             baseline,
-            [1.0; 4],
+            [255; 4],
         );
         drawing.composite_shadow(
             &mut image.pixels,
