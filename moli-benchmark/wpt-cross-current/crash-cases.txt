@@ -1,1 +1,0 @@
-editing/crashtests/insertparagraph-in-listitem-in-svg-followed-by-collapsible-spaces.html
