@@ -4860,7 +4860,6 @@ dom/events/scrolling/scroll-event-fired-to-element.html
 dom/events/scrolling/scroll-event-fired-to-iframe.html
 dom/events/scrolling/scrollend-event-fired-after-instant-scroll-in-microtask.html
 dom/events/shadow-relatedTarget.html
-dom/events/webkit-animation-start-event.html
 dom/events/window-composed-path.html
 dom/historical-mutation-events.html
 dom/historical.html
@@ -7037,7 +7036,6 @@ html/dom/documents/resource-metadata-management/document-lastModified-01.html
 html/dom/documents/resource-metadata-management/document-lastModified.html
 html/dom/documents/resource-metadata-management/document-readyState.html
 html/dom/elements/elements-in-the-dom/historical.html
-html/dom/elements/global-attributes/cdata-dir_auto.html
 html/dom/elements/global-attributes/classlist-nonstring.html
 html/dom/elements/global-attributes/custom-attrs.html
 html/dom/elements/global-attributes/data_unicode_attr.html
@@ -9234,7 +9232,6 @@ navigation-api/updateCurrentEntry-method/opaque-origin.html
 navigation-api/updateCurrentEntry-method/same-document-away-and-back-location-api.html
 navigation-api/updateCurrentEntry-method/unserializable.html
 navigation-timing/nav2-test-attributes-exist.html
-navigation-timing/nav2-test-attributes-values.html
 navigation-timing/nav2-test-document-open.html
 navigation-timing/nav2-test-document-replaced.html
 navigation-timing/nav2-test-frame-removed.html
