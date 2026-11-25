@@ -468,10 +468,20 @@ struct BridgeCachedWrapper {
 
 impl BridgeCachedWrapper {
     fn new(scope: &mut v8::PinScope<'_, '_>, wrapper: v8::Local<'_, v8::Object>) -> Self {
+        use crate::util::RealmObjectHandle;
+
+        let context = scope.get_current_context();
+        // Teardown already retained the wrappers that existed at that point.
+        // New wrappers should be reusable while JS holds them, without growing
+        // the retired realm's root set on every lookup.
+        let wrapper = if crate::util::page_context_is_detached_document(context) {
+            RealmObjectHandle::weak(scope, wrapper)
+        } else {
+            RealmObjectHandle::Strong(v8::Global::new(scope, wrapper))
+        };
         Self {
-            wrapper: crate::util::RealmObjectHandle::new(scope, wrapper),
-            creation_realm: scope
-                .get_current_context()
+            wrapper,
+            creation_realm: context
                 .get_slot::<RuntimeObservableContextToken>()
                 .as_deref()
                 .copied()
