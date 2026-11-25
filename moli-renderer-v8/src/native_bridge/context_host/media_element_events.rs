@@ -167,7 +167,7 @@ impl PageScriptHost {
 
     fn send_prepared_media_element_event(
         &mut self,
-        target: WindowDocumentTaskTarget,
+        target: WindowTaskTarget,
         task_id: RendererPageMediaElementEventTaskId,
         kind: RendererPageMediaElementEventTaskKind,
     ) -> bool {
@@ -200,10 +200,7 @@ impl PageScriptHost {
         node: DomHandle,
         kind: RendererPageMediaElementEventTaskKind,
         payload: PendingMediaElementEventPayload,
-    ) -> Option<(
-        WindowDocumentTaskTarget,
-        RendererPageMediaElementEventTaskId,
-    )> {
+    ) -> Option<(WindowTaskTarget, RendererPageMediaElementEventTaskId)> {
         let Some(target) = self.media_element_task_target(scope, node) else {
             self.retire_media_element_event_payload(payload);
             return None;
@@ -214,7 +211,7 @@ impl PageScriptHost {
 
     fn prepare_media_element_event_for_target(
         &mut self,
-        target: WindowDocumentTaskTarget,
+        target: WindowTaskTarget,
         kind: RendererPageMediaElementEventTaskKind,
         payload: PendingMediaElementEventPayload,
     ) -> RendererPageMediaElementEventTaskId {

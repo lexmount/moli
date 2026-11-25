@@ -93,7 +93,6 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     )]
     font: (),
 
-
     #[webapi(
         accessor_property = "imageSmoothingEnabled",
         getter = canvas_context_image_smoothing_enabled_getter_callback,
