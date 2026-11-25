@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::{
     client_hints::{ClientHintResponseAction, ClientHintResponsePolicy, has_updated_accept_ch},
-    decode_header_value, split_http_header_list,
+    clear_site_data::ClearSiteData,
 };
 
 /// Distinguishes a new intercepted response from an update to a received response.
@@ -77,9 +77,10 @@ pub(crate) fn apply_http_response_effects(
 ) -> Result<HttpResponseEffects> {
     let cookie_set_reports = match cookie_context {
         Some(context) => {
-            let reports = apply_cookie_effects(cookie_store, response_url, headers, context)?;
-            if let Some(clear_site_storage) = clear_site_storage {
-                clear_site_storage.observe_network_response(response_url, headers, context);
+            let clear = ClearSiteData::from_network_response(response_url, headers);
+            let reports = apply_cookie_effects(cookie_store, response_url, headers, context, clear.cookies)?;
+            if clear.storage && let Some(clear_site_storage) = clear_site_storage {
+                clear_site_storage.clear_for_response(response_url, context);
             }
             reports
         }
@@ -100,20 +101,12 @@ fn apply_cookie_effects(
     response_url: &Url,
     headers: &[(String, Vec<u8>)],
     request_context: &NetworkCookieRequestContext,
+    clear_cookies: bool,
 ) -> Result<Vec<StoredCookieSetReport>> {
     let mut store = cookie_store.lock()?;
     let reports =
         store.store_response_headers_with_context_reports(response_url, headers, request_context);
-    if headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("clear-site-data"))
-        .any(|(_, value)| {
-            let value = decode_header_value(value);
-            split_http_header_list(&value)
-                .any(|directive| matches!(directive, "\"cookies\"" | "\"*\""))
-        })
-        && moli_url::is_potentially_trustworthy_url(response_url)
-    {
+    if clear_cookies {
         store.clear_cookies_for_response_site(response_url, request_context);
     }
     Ok(reports)
