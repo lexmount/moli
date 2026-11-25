@@ -207,6 +207,7 @@ pub(crate) use self::xhr::{
     set_xhr_state_number, throw_synchronous_xhr_failure, xhr_author_request_headers,
     xhr_constructor_callback, xhr_ensure_send_allowed, xhr_response_accepts_lazy_blob,
     xhr_state_bool_property, xhr_state_number_property, xhr_state_string_property,
+    xhr_streaming_text_decoder,
 };
 pub(in crate::network_host) const NETWORK_BODY_SLOT: &str = "__lmBody";
 pub(in crate::network_host) const NETWORK_BODY_BYTES_SLOT: &str = "__lmBodyBytes";
