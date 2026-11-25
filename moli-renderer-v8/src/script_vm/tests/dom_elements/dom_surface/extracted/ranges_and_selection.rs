@@ -1012,6 +1012,71 @@ fn exec_command_insert_html_uses_the_native_editing_range() {
 }
 
 #[test]
+fn exec_command_create_link_preserves_native_ranges_and_dispatches_input() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-link.test/",
+        "<!doctype html><div contenteditable>foo bar baz</div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = document.getSelection();
+  const events = [];
+  editor.addEventListener("input", event => events.push([event.inputType, event.data]));
+  selection.setBaseAndExtent(editor.firstChild, 7, editor.firstChild, 4);
+  const range = selection.getRangeAt(0);
+  const enabled = document.queryCommandEnabled("createLink");
+  const applied = document.execCommand("createLink", false, "relative.html");
+  const link = editor.querySelector("a");
+  const backward = selection.anchorNode === link.firstChild
+    && selection.focusNode === link.firstChild
+    && selection.anchorOffset === 3 && selection.focusOffset === 0;
+  const sameRange = selection.getRangeAt(0) === range;
+  const linked = editor.innerHTML;
+  const updated = document.execCommand("createLink", false, "#updated")
+    && editor.querySelector("a") === link && link.getAttribute("href") === "#updated";
+
+  editor.innerHTML = '<a href="#shared">left</a>middle<a href="#shared">right</a>';
+  const shared = editor.firstChild;
+  selection.selectAllChildren(editor);
+  const merged = document.execCommand("createLink", false, "#shared")
+    && editor.childNodes.length === 1 && editor.firstChild === shared
+    && shared.textContent === "leftmiddleright" && selection.toString() === "leftmiddleright";
+
+  editor.innerHTML = '<a name="saved"><b>foobarbaz</b></a>';
+  const namedText = editor.firstChild.firstChild.firstChild;
+  selection.setBaseAndExtent(namedText, 3, namedText, 6);
+  const named = document.execCommand("createLink", false, "#named")
+    && editor.querySelectorAll("a[href]").length === 1
+    && editor.querySelector("a[href]").textContent === "bar"
+    && editor.querySelector("a[name=saved]:not([href])").textContent === "foo"
+    && selection.toString() === "bar";
+
+  editor.textContent = "leftright";
+  selection.collapse(editor.firstChild, 4);
+  Range.prototype.insertNode = () => { throw new Error("author insertNode"); };
+  const inserted = document.execCommand("createLink", false, "https://example.test/");
+  return JSON.stringify({
+    enabled, applied, backward, sameRange, linked, updated, merged, named, inserted,
+    caretHTML: editor.innerHTML, selected: selection.toString(), events,
+  });
+})()
+"##,
+        )
+        .expect("createLink should update the native selection");
+    assert_eq!(
+        result,
+        concat!(
+            r#"{"enabled":true,"applied":true,"backward":true,"sameRange":true,"linked":"foo <a href=\"relative.html\">bar</a> baz","#,
+            r#""updated":true,"merged":true,"named":true,"inserted":true,"caretHTML":"left<a href=\"https://example.test/\">https://example.test/</a>right","#,
+            r##""selected":"https://example.test/","events":[["insertLink","relative.html"],["insertLink","#updated"],["insertLink","#shared"],["insertLink","#named"],["insertLink","https://example.test/"]]}"##,
+        )
+    );
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",

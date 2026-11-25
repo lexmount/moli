@@ -32,6 +32,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 mod attributes;
 mod construction;
 mod cookies;
+mod create_link;
 mod css_state;
 mod custom_element_options;
 mod delete;
