@@ -9692,6 +9692,7 @@ svg/interact/scripted/module-02.html
 svg/linking/scripted/a.rel-noopener-policy.html
 svg/linking/scripted/a.rel-noreferrer-policy.html
 svg/linking/scripted/href-script-element-markup.html
+svg/linking/scripted/href-script-element.html
 svg/linking/scripted/xlink-href-compat.html
 svg/path/parsing/arc-commands.html
 svg/path/parsing/curveto-commands.html
