@@ -5126,6 +5126,7 @@ editing/plaintext-only/forwardDelete-around-linebreak-or-block-boundary.html?whi
 editing/plaintext-only/forwardDelete-around-linebreak-or-block-boundary.html?white-space=pre-wrap
 editing/plaintext-only/styling-commands.html?styleWithCSS=false
 editing/plaintext-only/styling-commands.html?styleWithCSS=true
+editing/run/createlink-with-selecting-img.html
 editing/whitespaces/inserttext-at-end-of-block-when-br-always-block.html
 encoding-detection/es-maria-windows-1252.html
 encoding-detection/es-ordinal-windows-1252.html
