@@ -292,7 +292,8 @@ pub(crate) use navigation_traversal_execution::{
     resume_pending_history_traversals,
 };
 pub(crate) use selection::{
-    EditingListKind, EditingListState, FormatBlockState, delete_editable_selection,
+    EditingAlignment, EditingAlignmentState, EditingListKind, EditingListState, FormatBlockState,
+    align_editable_selection, delete_editable_selection, editable_selection_alignment_state,
     editable_selection_format_block_state, editable_selection_list_state, focus_element_selection,
     format_block_host_allows_children, format_editable_selection, link_editable_selection,
     replace_editable_selection_fragment, replace_editable_selection_horizontal_rule,

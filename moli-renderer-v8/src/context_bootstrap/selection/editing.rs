@@ -10,6 +10,7 @@ use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::util::node_wrapper_from_handle;
 
+mod alignment;
 mod block_selection;
 mod bookmarks;
 mod deletion;
@@ -20,6 +21,10 @@ mod link;
 mod list;
 mod paragraph_break;
 mod paragraphs;
+pub(crate) use alignment::{
+    EditingAlignment, EditingAlignmentState, align_editable_selection,
+    editable_selection_alignment_state,
+};
 pub(crate) use deletion::delete_editable_selection;
 pub(crate) use format_block::{
     FormatBlockState, editable_selection_format_block_state, format_block_host_allows_children,
