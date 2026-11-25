@@ -543,7 +543,19 @@ impl PageScriptHost {
             self.storage_event_recipients.clear();
             self.web_storage_store = local;
         }
-        self.session_storage_store = handles.session_storage();
+        let session = handles.session_storage();
+        if !std::sync::Arc::ptr_eq(&self.session_storage_store, &session) {
+            self.storage_event_recipients.clear();
+            self.session_storage_store = session;
+        }
+        self.browser_context_runtime.track_web_storage(
+            &self.web_storage_store,
+            moli_web_storage::WebStorageAreaKind::Local,
+        );
+        self.browser_context_runtime.track_web_storage(
+            &self.session_storage_store,
+            moli_web_storage::WebStorageAreaKind::Session,
+        );
         self.refresh_storage_event_recipients();
     }
 

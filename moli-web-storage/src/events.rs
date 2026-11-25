@@ -110,7 +110,6 @@ impl WebStorageStore {
         area_key: &str,
         data: &WebStorageEventData,
     ) -> usize {
-        debug_assert!(!data.is_session());
         let recipients = {
             let mut entries = self.event_recipients.lock();
             let mut recipients = Vec::with_capacity(entries.len());
