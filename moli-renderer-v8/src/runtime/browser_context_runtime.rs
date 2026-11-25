@@ -22,6 +22,7 @@ mod dedicated_workers;
 mod service_worker_runtime;
 mod service_workers;
 mod shared_workers;
+mod site_storage;
 mod window_name;
 pub use auxiliary_window::{RendererAuxiliaryNavigationKind, RendererAuxiliaryWindow};
 pub use window_name::{
@@ -239,6 +240,7 @@ struct RendererBrowserContextRuntimeInner {
     browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
     shared_worker_runtime: shared_workers::LazySharedWorkerRuntime,
     service_worker_runtime: service_worker_runtime::LazyServiceWorkerRuntime,
+    site_storage: site_storage::BrowserSiteStorage,
     storage_partition_identity: RendererStoragePartitionIdentity,
     next_child_document_loader_id: AtomicU64,
     next_dedicated_worker_instance_id: Arc<AtomicU64>,
@@ -534,7 +536,7 @@ impl RendererBrowserContextRuntime {
             id,
             renderer_output_transport_tx.clone(),
         );
-        Self {
+        let runtime = Self {
             #[cfg(feature = "molio")]
             native_max_touch_points: 0,
             inner: Arc::new(RendererBrowserContextRuntimeInner {
@@ -548,6 +550,7 @@ impl RendererBrowserContextRuntime {
                 browser_resource_runtime: browser_resource_runtime.clone(),
                 shared_worker_runtime,
                 service_worker_runtime,
+                site_storage: Default::default(),
                 storage_partition_identity,
                 next_child_document_loader_id: AtomicU64::default(),
                 next_dedicated_worker_instance_id,
@@ -564,7 +567,11 @@ impl RendererBrowserContextRuntime {
                 default_viewport_surface: Mutex::new(None),
                 renderer_output_transport_tx,
             }),
-        }
+        };
+        browser_resource_runtime
+            .current()
+            .bind_clear_site_storage(runtime.clear_site_storage_handler());
+        runtime
     }
 
     /// Allocate a stable auxiliary-context identity from this browser context.
@@ -986,6 +993,7 @@ impl RendererBrowserContextRuntimeOwnerAccess {
         crate::network::BrowserResourceRuntime,
         crate::network::BrowserResourceRuntimeOwnerError,
     > {
+        registration.bind_clear_site_storage(self.runtime.clear_site_storage_handler());
         self.resource_runtime_registrar.replace_owned(registration)
     }
 
