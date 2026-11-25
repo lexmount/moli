@@ -1261,6 +1261,89 @@ fn exec_command_insert_horizontal_rule_splits_content_and_preserves_protected_no
 }
 
 #[test]
+fn exec_command_insert_image_uses_a_native_image_and_the_replacement_caret() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-image.test/path/",
+        "<!doctype html><div id='editor' contenteditable></div><textarea>abc</textarea>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.getElementById("editor");
+  const selection = getSelection();
+  const command = "InSeRtImAgE";
+  const events = [];
+  for (const type of ["beforeinput", "input"]) {
+    editor.addEventListener(type, event => events.push([
+      event.type, event.inputType, event.data, event.dataTransfer,
+      event.isTrusted, event.target === editor
+    ]));
+  }
+  editor.innerHTML = '<p>left</p><p><b id="prefix">A😀B</b><i id="tail">tail</i></p>';
+  const paragraph = editor.lastChild;
+  const prefix = paragraph.firstChild;
+  const tail = paragraph.lastChild;
+  selection.collapse(prefix.firstChild, 3);
+  const supported = document.queryCommandSupported(command);
+  const enabled = document.queryCommandEnabled(command);
+  const previous = editor.innerHTML;
+  const empty = !document.execCommand(command, false, "") && editor.innerHTML === previous
+    && selection.anchorNode === prefix.firstChild && selection.anchorOffset === 3;
+  const source = '../literal"name&\ud800.png';
+  Object.defineProperty(HTMLImageElement.prototype, "setAttribute", {
+    configurable: true, value() { throw new Error("author method"); }
+  });
+  let inserted;
+  try { inserted = document.execCommand(command, false, source); }
+  finally { delete HTMLImageElement.prototype.setAttribute; }
+  const image = paragraph.children[1];
+  const native = inserted && image instanceof HTMLImageElement && image.getAttribute("src") === source
+    && image.src === new URL(source, document.baseURI).href;
+  const split = paragraph.firstChild === prefix && prefix.textContent === "A😀"
+    && image.nextSibling.localName === "b" && image.nextSibling.textContent === "B"
+    && image.nextSibling.id === "" && paragraph.lastChild === tail;
+  const caret = selection.isCollapsed && selection.anchorNode === paragraph && selection.anchorOffset === 2;
+
+  editor.innerHTML = "<p>fooX</p><p>Ybar</p>";
+  selection.setBaseAndExtent(editor.lastChild.firstChild, 1, editor.firstChild.firstChild, 3);
+  const joined = document.execCommand(command, false, "relative.png")
+    && editor.innerHTML === '<p>foo<img src="relative.png">bar</p>'
+    && selection.anchorNode === editor.firstChild && selection.anchorOffset === 2;
+
+  const invalid = ["<svg><text>abc</text></svg>", '<script type="application/json">abc</script>']
+    .every(markup => {
+      editor.innerHTML = markup;
+      const text = editor.querySelector("text, script").firstChild;
+      selection.setBaseAndExtent(text, 1, text, 2);
+      return !document.execCommand(command, false, "relative.png") && editor.innerHTML === markup
+        && selection.anchorNode === text && selection.anchorOffset === 1
+        && selection.focusNode === text && selection.focusOffset === 2;
+    });
+  editor.contentEditable = "plaintext-only";
+  selection.selectAllChildren(editor);
+  const plaintext = !document.queryCommandEnabled(command) && !document.execCommand(command, false, source);
+  const control = document.querySelector("textarea");
+  control.focus();
+  control.setSelectionRange(1, 2);
+  const textarea = !document.queryCommandEnabled(command) && !document.execCommand(command, false, source)
+    && control.value === "abc" && control.selectionStart === 1 && control.selectionEnd === 2;
+  return JSON.stringify({supported, enabled, empty, native, split, caret, joined, invalid, plaintext, textarea, events});
+})()
+"##,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            r#"{"supported":true,"enabled":true,"empty":true,"native":true,"split":true,"caret":true,"#,
+            r#""joined":true,"invalid":true,"plaintext":true,"textarea":true,"events":["#,
+            r#"["input","",null,null,true,true],["input","",null,null,true,true]]}"#,
+        ),
+    );
+}
+
+#[test]
 fn exec_command_toggles_and_converts_lists_without_losing_selection() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-lists.test/",

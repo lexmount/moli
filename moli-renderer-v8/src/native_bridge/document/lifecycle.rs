@@ -10,6 +10,7 @@ use super::format_block::{
 use super::indentation::exec_command_indent;
 use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
+use super::insert_image::exec_command_insert_image;
 use super::insert_list::{exec_command_insert_list, list_command_state};
 use super::insert_text::{
     editing_insertion_target, exec_command_insert_text, rich_editing_host_for_selection,
@@ -24,8 +25,10 @@ use crate::{
     context_bootstrap::{EditingAlignment, EditingListKind},
     custom_elements,
     document_runtime::{DomHandle, EventTargetHandle},
-    dom::native::{DocumentReadyState, Node, ParagraphSeparator},
-    util::{call_object_method, node_wrapper_from_handle, v8_string, v8str},
+    dom::native::{DocumentReadyState, DomStringValue, Node, ParagraphSeparator},
+    util::{
+        call_object_method, node_wrapper_from_handle, v8_string, v8_value_to_dom_string_u16, v8str,
+    },
     webidl,
 };
 
@@ -697,6 +700,7 @@ enum EditingCommand {
     Indent,
     InsertHorizontalRule,
     InsertHtml,
+    InsertImage,
     InsertLineBreak,
     InsertOrderedList,
     InsertParagraph,
@@ -829,6 +833,19 @@ fn execute_document_editing_command<'s>(
                 return;
             };
             let inserted = exec_command_insert_html(scope, runtime_ptr, document_handle, &value);
+            rv.set(v8::Boolean::new(scope, inserted).into());
+        }
+        EditingCommand::InsertImage => {
+            let value = args.get(2);
+            let inserted = if value.is_undefined() {
+                false
+            } else {
+                let Some(value) = v8_value_to_dom_string_u16(scope, value, false) else {
+                    return;
+                };
+                let value = DomStringValue::from_utf16(value.as_slice());
+                exec_command_insert_image(scope, runtime_ptr, document_handle, &value)
+            };
             rv.set(v8::Boolean::new(scope, inserted).into());
         }
         EditingCommand::InsertHorizontalRule => {
@@ -1002,6 +1019,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         Ok(
             EditingCommand::Indent
             | EditingCommand::InsertHorizontalRule
+            | EditingCommand::InsertImage
             | EditingCommand::InsertOrderedList
             | EditingCommand::InsertUnorderedList
             | EditingCommand::JustifyCenter
