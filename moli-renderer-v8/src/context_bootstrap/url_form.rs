@@ -28,6 +28,13 @@ fn url_create_object_url_callback<'s>(
         );
         return;
     };
+    let Some(url) = blob::create_object_url_for_object(scope, object, storage_key.clone()) else {
+        throw_type_error(
+            scope,
+            "Failed to execute 'createObjectURL' on 'URL': parameter 1 is not of type 'Blob' or 'MediaSource'.",
+        );
+        return;
+    };
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
@@ -35,20 +42,9 @@ fn url_create_object_url_callback<'s>(
     ))]
     if let Some(source) = super::media_source_playback::media_source_object(scope, object)
         && let Some(host) = context_host_ptr_from_global_bridge(scope)
-        && let Some(url) =
-            unsafe { &mut *host }.create_media_source_url(scope, source, storage_key.clone())
-        && let Some(value) = v8_string(scope, &url)
     {
-        rv.set(value.into());
-        return;
+        unsafe { &mut *host }.register_media_source_url(scope, source, storage_key, &url);
     }
-    let Some(url) = blob::create_object_url_for_object(scope, object, storage_key) else {
-        throw_type_error(
-            scope,
-            "Failed to execute 'createObjectURL' on 'URL': parameter 1 is not of type 'Blob' or 'MediaSource'.",
-        );
-        return;
-    };
     if let Some(value) = v8_string(scope, &url) {
         rv.set(value.into());
     } else {

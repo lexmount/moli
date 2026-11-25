@@ -108,13 +108,13 @@ mod media_cues;
 pub(crate) use media_cues::new_media_error_value;
 mod media_file_template;
 mod media_queries;
+pub(crate) mod media_source;
 #[cfg(all(
     feature = "media-ext",
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
 ))]
 pub(crate) mod media_source_playback;
-pub(crate) mod media_source;
 mod message_ports;
 mod microtask_checkpoint;
 mod navigation_activation;
@@ -526,8 +526,7 @@ pub(crate) use self::media_queries::SimpleObjectEventListenerInspectorSnapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use self::media_queries::simple_event_target_inspector_listener_snapshots;
 pub(crate) use self::media_queries::{
-    ResolvedSimpleEventTarget, clear_simple_event_target_listeners,
-    dispatch_media_query_events,
+    ResolvedSimpleEventTarget, clear_simple_event_target_listeners, dispatch_media_query_events,
     dispatch_simple_event_target_event, dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
     dispatch_simple_event_target_event_with_checkpoint,
