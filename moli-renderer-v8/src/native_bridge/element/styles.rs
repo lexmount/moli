@@ -29,8 +29,13 @@ pub(crate) use accessors::{
 };
 pub(in crate::native_bridge::element) use declaration::style_base_url;
 pub(crate) use declaration::{ComputedStyleRead, StyleObservation};
-use declaration::{StyleComputationContext, style_property_count_with_context};
-pub(crate) use declaration::{StyleMode, css_animation_effect_keyframes, with_inline_longhand};
+use declaration::{
+    StyleComputationContext, style_property_count_with_context,
+};
+pub(crate) use declaration::{
+    StyleMode, css_animation_effect_keyframes, raw_inline_style_property_value,
+    with_inline_longhand,
+};
 pub(crate) use methods::{
     computed_style_map_entries_from_object, computed_style_map_has_from_object,
     computed_style_map_size_from_object, computed_style_map_values_from_object,

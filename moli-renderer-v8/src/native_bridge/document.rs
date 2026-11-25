@@ -28,6 +28,7 @@ use super::{
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
+mod alignment;
 mod attributes;
 mod construction;
 mod cookies;

@@ -13,7 +13,8 @@ pub(super) const SELECTION_WRAPPER_INTERNAL_FIELD_COUNT: usize = 2;
 pub(super) use composed::selection_composed_boundary_order;
 pub(super) use dispatch::{boundary_order, selection_dispatch_change};
 pub(crate) use editing::{
-    EditingListKind, EditingListState, FormatBlockState, delete_editable_selection,
+    EditingAlignment, EditingAlignmentState, EditingListKind, EditingListState, FormatBlockState,
+    align_editable_selection, delete_editable_selection, editable_selection_alignment_state,
     editable_selection_format_block_state, editable_selection_list_state,
     format_block_host_allows_children, format_editable_selection, link_editable_selection,
     replace_editable_selection_fragment, replace_editable_selection_horizontal_rule,

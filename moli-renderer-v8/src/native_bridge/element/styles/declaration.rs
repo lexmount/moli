@@ -22,4 +22,6 @@ pub(super) use values::{
     style_property_index_exists_with_context, style_property_name_at_with_context,
     style_property_priority, style_property_value_for_pseudo_with_context,
 };
-pub(crate) use values::{css_animation_effect_keyframes, with_inline_longhand};
+pub(crate) use values::{
+    css_animation_effect_keyframes, raw_inline_style_property_value, with_inline_longhand,
+};
