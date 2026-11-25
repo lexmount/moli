@@ -488,6 +488,20 @@ impl StorageBucketRegistryHandle {
         self.execute(move |registry| registry.clear_origin(&key))
     }
 
+    /// The default OPFS bucket can exist without a registry row. Finish its
+    /// deletion before the caller publishes the response that requested it.
+    pub fn clear_default_bucket_opfs(&self, storage_key: &str) -> Result<()> {
+        let locator = StorageBucketLocator::default_bucket(storage_key);
+        let service = self.service.clone();
+        let token = service.admit()?;
+        let reservation = service.reserve_quota_commit_async(locator.clone());
+        self.runtime.wait(async move {
+            let _token = token;
+            let _quota = reservation.await?;
+            service.clear_opfs_bucket_async(&locator).await
+        })?
+    }
+
     pub fn clear_origin_areas(&self, origin: &str) -> Result<Vec<StorageBucketIdentity>> {
         let origin = origin.to_owned();
         self.execute(move |registry| registry.clear_origin_areas(&origin))

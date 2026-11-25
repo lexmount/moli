@@ -11,6 +11,7 @@ pub use tls_observation::TlsConnectionInfo;
 mod auth_retry;
 mod blocking;
 mod cancellation;
+mod clear_site_data;
 mod client;
 mod client_hints;
 mod compression_dictionary;

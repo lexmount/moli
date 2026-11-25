@@ -61,6 +61,17 @@ impl PageScriptHost {
             ));
         self.web_storage_store
             .register_event_recipient(recipient.clone());
+        let session = match dispatch_scope {
+            OwnerDispatchScope::LightweightPopup(id) => {
+                self.lightweight_popup_session_storage_store(id)
+            }
+            _ => Some(self.session_storage_store.clone()),
+        };
+        if let Some(session) = session
+            && !std::sync::Arc::ptr_eq(&session, &self.web_storage_store)
+        {
+            session.register_event_recipient(recipient.clone());
+        }
         self.storage_event_recipients.insert(owner, recipient);
     }
 

@@ -73,9 +73,16 @@ pub(crate) fn apply_http_response_effects(
     headers: &[(String, Vec<u8>)],
     cookie_context: Option<&NetworkCookieRequestContext>,
     client_hint_policy: Option<&ClientHintResponsePolicy>,
+    clear_site_storage: Option<&crate::clear_site_data::ClearSiteStorage>,
 ) -> Result<HttpResponseEffects> {
     let cookie_set_reports = match cookie_context {
-        Some(context) => apply_cookie_effects(cookie_store, response_url, headers, context)?,
+        Some(context) => {
+            let reports = apply_cookie_effects(cookie_store, response_url, headers, context)?;
+            if let Some(clear_site_storage) = clear_site_storage {
+                clear_site_storage.observe_network_response(response_url, headers, context);
+            }
+            reports
+        }
         None => Vec::new(),
     };
     let client_hint_action = client_hint_policy

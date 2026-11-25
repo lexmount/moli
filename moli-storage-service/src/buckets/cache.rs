@@ -19,7 +19,7 @@ use std::{
     fmt, io,
     ops::Range,
     sync::{
-        Arc, OnceLock, Weak,
+        Arc, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -27,59 +27,81 @@ use std::{
 const MAX_ACTIVE_WRITES: usize = 32;
 const MAX_PENDING_WRITE_BYTES: usize = 8 * 1024 * 1024;
 
-/// A Handle pins a namespace only after its first operation reaches storage.
-/// Holding a CacheStorage object across a clear retains its old identity.
+/// A named bucket retains its identity. The global namespace follows the
+/// storage key if its implicit bucket is replaced.
 #[derive(Clone, Debug)]
-pub struct CacheStorageBucket {
-    storage_key: String,
-    identity: Arc<OnceLock<StorageBucketIdentity>>,
+pub struct CacheStorageBucket(Arc<CacheNamespace>);
+
+#[derive(Debug)]
+enum CacheNamespace {
+    Default {
+        storage_key: String,
+        identity: Mutex<Option<StorageBucketIdentity>>,
+    },
+    Named(StorageBucketIdentity),
 }
 
 impl CacheStorageBucket {
     pub fn default_for(storage_key: String) -> Self {
-        Self {
+        Self(Arc::new(CacheNamespace::Default {
             storage_key,
-            identity: Arc::new(OnceLock::new()),
-        }
+            identity: Mutex::new(None),
+        }))
     }
 
     pub fn named(identity: StorageBucketIdentity) -> Self {
-        Self {
-            storage_key: identity.storage_key().to_owned(),
-            identity: Arc::new(OnceLock::from(identity)),
-        }
+        Self(Arc::new(CacheNamespace::Named(identity)))
+    }
+
+    fn live_identity(&self, service: &SharedStorageService) -> Option<StorageBucketIdentity> {
+        let id = match self.0.as_ref() {
+            CacheNamespace::Named(identity) => identity.clone(),
+            CacheNamespace::Default { identity, .. } => identity.lock().clone()?,
+        };
+        service.bucket_identity_is_live(&id).then_some(id)
     }
 
     fn resolve(&self, registry: &CacheRegistry) -> Result<StorageBucketIdentity> {
-        let identity = self
-            .identity
-            .get()
-            .context("missing CacheStorage identity")?;
-        registry.check_cache_bucket(identity)?;
-        Ok(identity.clone())
+        let identity = match self.0.as_ref() {
+            CacheNamespace::Named(identity) => identity.clone(),
+            CacheNamespace::Default { identity, .. } => identity
+                .lock()
+                .clone()
+                .context("missing CacheStorage identity")?,
+        };
+        registry.check_cache_bucket(&identity)?;
+        Ok(identity)
     }
 
     fn prepare(&self, registry: &mut super::StorageBucketRegistry) -> Result<()> {
-        if let Some(identity) = self.identity.get() {
-            let (_, record) = registry
-                .database
-                .by_id(identity.bucket_id())?
-                .filter(|(current, record)| current == identity && record.is_live())
-                .context("CacheStorage bucket no longer exists")?;
-            registry.storage_service.activate(identity, record);
-        } else {
-            let identity =
-                registry.open_bucket(&self.storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)?;
-            self.identity.get_or_init(|| identity);
+        match self.0.as_ref() {
+            CacheNamespace::Named(identity) => {
+                let (_, record) = registry
+                    .database
+                    .by_id(identity.bucket_id())?
+                    .filter(|(current, record)| current == identity && record.is_live())
+                    .context("CacheStorage bucket no longer exists")?;
+                registry.storage_service.activate(identity, record);
+            }
+            CacheNamespace::Default {
+                storage_key,
+                identity,
+            } => {
+                let current =
+                    registry.open_bucket(storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)?;
+                *identity.lock() = Some(current);
+            }
         }
         Ok(())
     }
 
     fn locator(&self) -> StorageBucketLocator {
-        self.identity
-            .get()
-            .map(cache_quota_locator)
-            .unwrap_or_else(|| StorageBucketLocator::default_bucket(&self.storage_key))
+        match self.0.as_ref() {
+            CacheNamespace::Named(identity) => cache_quota_locator(identity),
+            CacheNamespace::Default { storage_key, .. } => {
+                StorageBucketLocator::default_bucket(storage_key)
+            }
+        }
     }
 }
 
@@ -282,12 +304,12 @@ impl CacheStorageClient {
             | CacheStorageOperation::Has(bucket, _)
             | CacheStorageOperation::CacheNames(bucket)
             | CacheStorageOperation::DeleteCache(bucket, _)
-            | CacheStorageOperation::StorageMatch(bucket, ..) => match bucket.identity.get() {
-                Some(id) if self.service.bucket_identity_is_live(id) => {
-                    CacheTarget::Known(self.store.changes.pending(id))
+            | CacheStorageOperation::StorageMatch(bucket, ..) => {
+                match bucket.live_identity(&self.service) {
+                    Some(id) => CacheTarget::Known(self.store.changes.pending(&id)),
+                    _ => CacheTarget::Resolve(bucket.clone()),
                 }
-                _ => CacheTarget::Resolve(bucket.clone()),
-            },
+            }
             CacheStorageOperation::Match(cache, ..)
             | CacheStorageOperation::RequestKeys(cache, ..)
             | CacheStorageOperation::DeleteEntries(cache, ..) => {
