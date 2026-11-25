@@ -10,8 +10,10 @@ use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::util::node_wrapper_from_handle;
 
+mod block_selection;
 mod bookmarks;
 mod deletion;
+mod format_block;
 mod horizontal_rule;
 mod line_break;
 mod link;
@@ -19,6 +21,10 @@ mod list;
 mod paragraph_break;
 mod paragraphs;
 pub(crate) use deletion::delete_editable_selection;
+pub(crate) use format_block::{
+    FormatBlockState, editable_selection_format_block_state, format_block_host_allows_children,
+    format_editable_selection,
+};
 pub(crate) use horizontal_rule::replace_editable_selection_horizontal_rule;
 pub(crate) use line_break::replace_editable_selection_line_break;
 pub(crate) use link::{link_editable_selection, unlink_editable_selection};
@@ -312,6 +318,65 @@ fn lone_editor_break_with(
         }
     }
     line_break
+}
+
+fn create_editing_element(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    tag: &str,
+) -> DomHandle {
+    runtime
+        .dom_host_mut()
+        .create_element_without_attributes_for_document(
+            document,
+            tag.to_owned(),
+            XHTML_NS.to_owned(),
+            None,
+        )
+}
+
+fn copy_editing_element(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    source: DomHandle,
+    tag: &str,
+    drop_id: bool,
+) -> Option<DomHandle> {
+    let element = runtime.dom_host().node(source)?.as_element()?;
+    let attributes = element
+        .attributes()
+        .iter()
+        .filter(|attr| !drop_id || attr.local_name() != "id" || !attr.namespace().is_empty())
+        .map(|attr| {
+            (
+                attr.clone(),
+                element.attribute_value_utf16_units(attr).map(<[_]>::to_vec),
+            )
+        })
+        .collect::<Vec<_>>();
+    let node = create_editing_element(runtime, document, tag);
+    let dom = runtime.dom_host_mut();
+    for (attr, units) in attributes {
+        if let Some(units) = units {
+            dom.set_attribute_ns_utf16_units_mutation_outcome(
+                node,
+                Some(attr.namespace()),
+                attr.prefix(),
+                attr.local_name(),
+                attr.value(),
+                units,
+            );
+        } else {
+            dom.set_attribute_ns(
+                node,
+                Some(attr.namespace()),
+                attr.prefix(),
+                attr.local_name(),
+                attr.value(),
+            );
+        }
+    }
+    Some(node)
 }
 
 fn move_editing_nodes(
