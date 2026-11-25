@@ -1261,6 +1261,127 @@ fn exec_command_insert_horizontal_rule_splits_content_and_preserves_protected_no
 }
 
 #[test]
+fn exec_command_toggles_and_converts_lists_without_losing_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-lists.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  const ordered = "insertOrderedList";
+  const unordered = "insertUnorderedList";
+  const events = [];
+  editor.addEventListener("input", event => {
+    events.push([event.inputType, event.data, event.dataTransfer, event.isTrusted]);
+  });
+  editor.innerHTML = '<p>left</p><p id="chosen">middle</p><p>right</p>';
+  const text = editor.querySelector("#chosen").firstChild;
+  selection.setBaseAndExtent(text, 5, text, 1);
+  const range = selection.getRangeAt(0);
+  const inserted = document.execCommand(ordered)
+    && editor.innerHTML === '<p>left</p><ol><li id="chosen">middle</li></ol><p>right</p>'
+    && document.queryCommandState(ordered) && !document.queryCommandIndeterm(ordered);
+  const item = editor.querySelector("#chosen");
+  const converted = document.execCommand(unordered)
+    && editor.innerHTML === '<p>left</p><ul><li id="chosen">middle</li></ul><p>right</p>'
+    && editor.querySelector("#chosen") === item && document.queryCommandState(unordered);
+  document.execCommand("defaultParagraphSeparator", false, "div");
+  const removed = document.execCommand(unordered)
+    && editor.innerHTML === '<p>left</p><div id="chosen">middle</div><p>right</p>'
+    && !document.queryCommandState(unordered);
+  const preserved = selection.getRangeAt(0) === range && selection.anchorNode === text
+    && selection.focusNode === text && selection.anchorOffset === 5 && selection.focusOffset === 1;
+
+  editor.innerHTML = '<ol><li>one</li></ol><p><span contenteditable="false">hold</span>two</p>'
+    + '<ul><li>three</li></ul>';
+  const protectedNode = editor.querySelector("span");
+  selection.selectAllChildren(editor);
+  const mixed = document.queryCommandIndeterm(ordered) && document.queryCommandIndeterm(unordered)
+    && !document.queryCommandState(ordered) && !document.queryCommandState(unordered);
+  const merged = document.execCommand(ordered) && document.queryCommandState(ordered)
+    && editor.innerHTML === '<ol><li>one</li><li><span contenteditable="false">hold</span>two</li><li>three</li></ol>'
+    && editor.querySelector("span") === protectedNode;
+  const listEvents = events.slice();
+
+  editor.innerHTML = '<ul><li>outer<ul id="nested"><li>inner</li></ul></li><li>last</li></ul>';
+  const nested = editor.querySelector("#nested");
+  selection.collapse(editor.querySelector("li").firstChild, 1);
+  const untouchedSublist = document.execCommand(ordered)
+    && editor.innerHTML === '<ol><li>outer<ul id="nested"><li>inner</li></ul></li></ol><ul><li>last</li></ul>'
+    && editor.querySelector("#nested") === nested;
+
+  editor.innerHTML = '<ol><li>before<ol><li id="chosen">middle</li><li>rest</li></ol>after</li><li>last</li></ol>';
+  const innerText = editor.querySelector("#chosen").firstChild;
+  selection.collapse(innerText, 2);
+  const outdented = document.execCommand(ordered)
+    && editor.innerHTML === '<ol><li>before</li><li id="chosen">middle<ol><li>rest</li></ol></li><li>after</li><li>last</li></ol>'
+    && selection.anchorNode === innerText && selection.anchorOffset === 2;
+
+  editor.innerHTML = '<ol><li>before<ol><li>middle</li></ol>after</li></ol>';
+  const outerText = editor.querySelector("li").firstChild;
+  const sublistText = editor.querySelector("ol ol li").firstChild;
+  selection.setBaseAndExtent(sublistText, sublistText.length, outerText, 0);
+  const nestedRange = selection.getRangeAt(0);
+  const unlistedParent = document.execCommand(ordered)
+    && editor.innerHTML === '<div>before</div><ol><li>middle</li><li>after</li></ol>'
+    && document.queryCommandIndeterm(ordered) && !document.queryCommandState(ordered)
+    && selection.getRangeAt(0) === nestedRange
+    && selection.anchorNode === sublistText && selection.focusNode === outerText;
+
+  editor.innerHTML = '<ol><li>before<ul><li>middle</li></ul>after</li></ol>';
+  const prefix = editor.querySelector("li").firstChild;
+  selection.setBaseAndExtent(prefix, 0, prefix, prefix.length);
+  const excludedSublist = !document.queryCommandIndeterm(ordered) && !document.queryCommandState(ordered);
+
+  editor.innerHTML = "";
+  selection.collapse(editor, 0);
+  const emptyRange = selection.getRangeAt(0);
+  const empty = document.execCommand(ordered) && editor.innerHTML === '<ol><li><br></li></ol>'
+    && selection.getRangeAt(0) === emptyRange && selection.isCollapsed
+    && selection.anchorNode === editor.querySelector("li") && selection.anchorOffset === 0;
+
+  editor.innerHTML = '<div contenteditable="true">'
+    + '<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table></div>';
+  const tableHost = editor.firstChild;
+  const table = tableHost.firstChild;
+  const [firstRow, lastRow] = table.rows;
+  const cells = Array.from(table.querySelectorAll("td"));
+  const cellText = cells.map(cell => cell.firstChild);
+  selection.setBaseAndExtent(firstRow, 0, lastRow, 2);
+  const rowLists = document.execCommand(ordered) && editor.firstChild === tableHost
+    && tableHost.firstChild === table && cells.every((cell, index) =>
+      cell.innerHTML === '<ol><li>' + cellText[index].data + '</li></ol>')
+    && !document.queryCommandState(ordered);
+  const unlistedCells = document.execCommand(ordered)
+    && cells.every((cell, index) => cell.childNodes.length === 1 && cell.firstChild === cellText[index])
+    && selection.anchorNode === firstRow && selection.anchorOffset === 0
+    && selection.focusNode === lastRow && selection.focusOffset === 2;
+  return JSON.stringify({
+    inserted, converted, removed, preserved, mixed, merged, untouchedSublist, outdented,
+    unlistedParent, excludedSublist, empty,
+    rowLists, unlistedCells, events: listEvents
+  });
+})()
+"##,
+        )
+        .expect("list commands should preserve selection and protected content");
+    assert_eq!(
+        result,
+        concat!(
+            r#"{"inserted":true,"converted":true,"removed":true,"preserved":true,"mixed":true,"merged":true,"#,
+            r#""untouchedSublist":true,"outdented":true,"unlistedParent":true,"excludedSublist":true,"#,
+            r#""empty":true,"rowLists":true,"unlistedCells":true,"events":["#,
+            r#"["insertOrderedList",null,null,true],["insertUnorderedList",null,null,true],"#,
+            r#"["insertUnorderedList",null,null,true],["insertOrderedList",null,null,true]]}"#,
+        ),
+    );
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",

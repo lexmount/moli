@@ -41,6 +41,7 @@ mod detached_surface;
 mod hit_test;
 mod insert_break;
 mod insert_html;
+mod insert_list;
 mod insert_text;
 mod lifecycle;
 mod link;
