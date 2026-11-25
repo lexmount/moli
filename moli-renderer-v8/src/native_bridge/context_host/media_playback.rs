@@ -166,18 +166,20 @@ impl PageScriptHost {
             any(target_os = "linux", target_os = "macos"),
             target_pointer_width = "64"
         ))]
-        if self.pending_media_load_sequence_is_current(media, sequence)
-            && self.manages_video(media)
+        if self.pending_media_load_sequence_is_current(media, sequence) && self.manages_video(media)
         {
             if crate::network_host::is_mp4_video_response(response) {
-                return self.start_buffered_video(
-                    scope,
-                    media,
-                    sequence,
-                    network_id,
-                    response.body_bytes().len(),
-                    || bytes::Bytes::from(response.take_body_bytes()),
-                ).then_some(true).ok_or(moli_media::VideoError::Cancelled.to_string());
+                return self
+                    .start_buffered_video(
+                        scope,
+                        media,
+                        sequence,
+                        network_id,
+                        response.body_bytes().len(),
+                        || bytes::Bytes::from(response.take_body_bytes()),
+                    )
+                    .then_some(true)
+                    .ok_or(moli_media::VideoError::Cancelled.to_string());
             }
             self.reset_video_playback(scope, media);
         }
@@ -563,6 +565,12 @@ impl PageScriptHost {
             state.can_autoplay = false;
         }
         if self.set_media_paused(media, true) {
+            #[cfg(all(
+                feature = "media-ext",
+                any(target_os = "linux", target_os = "macos"),
+                target_pointer_width = "64"
+            ))]
+            self.stop_video_clock(media);
             let promises = self.take_media_play_promises(media);
             self.queue_playback(scope, media, PlaybackOperation::Pause, promises);
         }
@@ -606,13 +614,14 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
     ) {
-        if self.media_ended(media)
-            || self
-                .dom_host()
-                .node(media)
-                .and_then(crate::dom::native::Node::as_element)
-                .is_none_or(|element| element.media_paused())
-        {
+        let Some(element) = self
+            .dom_host()
+            .node(media)
+            .and_then(crate::dom::native::Node::as_element)
+        else {
+            return;
+        };
+        if self.media_ended(media) || element.media_paused() {
             return;
         }
         #[cfg(all(
@@ -620,11 +629,27 @@ impl PageScriptHost {
             any(target_os = "linux", target_os = "macos"),
             target_pointer_width = "64"
         ))]
-        if self.manages_video(media) {
-            super::video_playback::start_video_if_playing(scope, self, media);
-            return;
+        let uses_decoder_clock = self.manages_video(media);
+        #[cfg(not(all(
+            feature = "media-ext",
+            any(target_os = "linux", target_os = "macos"),
+            target_pointer_width = "64"
+        )))]
+        let uses_decoder_clock = false;
+        #[cfg(all(
+            feature = "media-ext",
+            any(target_os = "linux", target_os = "macos"),
+            target_pointer_width = "64"
+        ))]
+        if uses_decoder_clock {
+            if element.media_seeking() {
+                return;
+            }
+            self.update_video_clock(scope, media);
         }
-        self.start_media_clock(media);
+        if !uses_decoder_clock {
+            self.start_media_clock(media);
+        }
         let promises = self.take_media_play_promises(media);
         self.queue_playback(scope, media, PlaybackOperation::Playing, promises);
     }

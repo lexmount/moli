@@ -135,11 +135,13 @@ pub(crate) use layout::LayoutQueryMode;
 mod layout_snapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use layout_snapshot::PublishedFrameGeometry;
+mod animation_frames;
 mod layout_state;
 mod live_ranges;
 mod main_document_lifecycle;
 mod media_element_events;
 mod media_loads;
+mod media_playback;
 mod media_queries;
 #[cfg(all(
     feature = "media-ext",
@@ -147,20 +149,6 @@ mod media_queries;
     target_pointer_width = "64"
 ))]
 mod media_source_playback;
-#[cfg(all(
-    feature = "media-ext",
-    any(target_os = "linux", target_os = "macos"),
-    target_pointer_width = "64"
-))]
-mod video_playback;
-#[cfg(all(
-    feature = "media-ext",
-    any(target_os = "linux", target_os = "macos"),
-    target_pointer_width = "64"
-))]
-pub(crate) use video_playback::start_video_if_playing;
-mod animation_frames;
-mod media_playback;
 mod misc_platform_api_tasks;
 #[cfg(feature = "molio")]
 mod pinch_zoom;
@@ -173,6 +161,12 @@ mod rendering_scheduler;
 pub(crate) use rendering_events::RenderingEventPhase;
 #[cfg(feature = "devtools")]
 mod screencast_paint;
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+mod video_playback;
 mod webrtc_tasks;
 mod webtransport_tasks;
 pub(crate) use media_loads::PendingMediaLoadTerminalFollowup;
