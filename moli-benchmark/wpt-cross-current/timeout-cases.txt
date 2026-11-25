@@ -148,7 +148,6 @@ service-workers/service-worker/unregister-immediately-during-extendable-events.h
 service-workers/service-worker/windowclient-navigate.https.html
 svg/linking/scripted/href-animate-element.html
 svg/linking/scripted/href-mpath-element.html
-svg/linking/scripted/href-script-element.html
 trusted-types/DOMParser-parseFromString-regression.html
 trusted-types/trusted-types-navigation.html?06-10
 trusted-types/trusted-types-navigation.html?26-30
