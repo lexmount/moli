@@ -17,7 +17,7 @@ mod paragraph_break;
 mod paragraphs;
 pub(crate) use deletion::delete_editable_selection;
 pub(crate) use line_break::replace_editable_selection_line_break;
-pub(crate) use link::link_editable_selection;
+pub(crate) use link::{link_editable_selection, unlink_editable_selection};
 pub(crate) use paragraph_break::replace_editable_selection_paragraph;
 use paragraphs::normalize_fragment_for_fixed_paragraph;
 
