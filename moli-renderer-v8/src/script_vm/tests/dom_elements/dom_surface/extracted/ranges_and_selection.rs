@@ -1464,6 +1464,74 @@ fn exec_command_format_block_preserves_native_selection_and_editing_structure() 
 }
 
 #[test]
+fn exec_command_justify_preserves_selection_and_unrelated_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://justify.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  const events = [];
+  editor.addEventListener("input", event => {
+    events.push([event.inputType, event.data, event.dataTransfer, event.isTrusted]);
+  });
+
+  editor.innerHTML = '<center id="legacy" style="color: red; text-align: center"><p>alpha</p></center>' +
+                     '<div dir="rtl">bravo</div><p>untouched</p>';
+  const first = editor.querySelector("p").firstChild;
+  const last = editor.querySelector("[dir]").firstChild;
+  const untouched = editor.lastChild;
+  const color = document.querySelector("#legacy").style.color;
+  selection.setBaseAndExtent(last, 3, first, 1);
+  const range = selection.getRangeAt(0);
+  const mixed = document.queryCommandSupported("justifyFull")
+    && document.queryCommandEnabled("justifyFull")
+    && document.queryCommandValue("justifyFull") === "center"
+    && document.queryCommandIndeterm("justifyCenter")
+    && document.queryCommandIndeterm("justifyRight")
+    && !document.queryCommandIndeterm("justifyLeft");
+  const applied = document.execCommand("justifyFull");
+  const legacy = document.querySelector("#legacy");
+  const styles = legacy.localName === "div" && legacy.style.color === color
+    && legacy.style.textAlign === "" && legacy.parentElement.style.textAlign === "justify"
+    && editor.lastChild === untouched && document.queryCommandState("justifyFull")
+    && document.queryCommandValue("justifyRight") === "justify";
+  const preserved = selection.getRangeAt(0) === range && selection.anchorNode === last
+    && selection.anchorOffset === 3 && selection.focusNode === first && selection.focusOffset === 1
+    && selection.direction === "backward";
+
+  editor.innerHTML = '<table><tr><td>A</td><td>B</td><td>C</td></tr></table>';
+  const row = editor.querySelector("tr");
+  const text = row.cells[1].firstChild;
+  selection.setBaseAndExtent(row, 1, row, 2);
+  const cells = document.execCommand("justifyCenter") && row.cells[0].innerHTML === "A"
+    && row.cells[2].innerHTML === "C" && row.cells[1].firstChild.style.textAlign === "center"
+    && row.cells[1].firstChild.firstChild === text && selection.anchorNode === row
+    && selection.anchorOffset === 1 && selection.focusNode === row && selection.focusOffset === 2;
+
+  editor.innerHTML = '<div contenteditable="plaintext-only">text</div>';
+  selection.collapse(editor.firstChild.firstChild, 1);
+  const disabled = !document.queryCommandEnabled("justifyRight")
+    && !document.execCommand("justifyRight") && editor.firstChild.innerHTML === "text";
+  const input = JSON.stringify(events) === JSON.stringify([
+    ["formatJustifyFull", null, null, true], ["formatJustifyCenter", null, null, true],
+  ]);
+  return JSON.stringify({mixed, applied, styles, preserved, cells, disabled, input});
+})()
+"##,
+        )
+        .expect("justify commands should preserve native ranges, CSS and table structure");
+    assert_eq!(
+        result,
+        r#"{"mixed":true,"applied":true,"styles":true,"preserved":true,"cells":true,"disabled":true,"input":true}"#,
+    );
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",
