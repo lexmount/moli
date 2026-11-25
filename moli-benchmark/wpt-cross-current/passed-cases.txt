@@ -5126,9 +5126,6 @@ editing/plaintext-only/forwardDelete-around-linebreak-or-block-boundary.html?whi
 editing/plaintext-only/forwardDelete-around-linebreak-or-block-boundary.html?white-space=pre-wrap
 editing/plaintext-only/styling-commands.html?styleWithCSS=false
 editing/plaintext-only/styling-commands.html?styleWithCSS=true
-editing/run/createlink-with-selecting-img.html
-editing/run/formatblock.html?5001-last
-editing/run/justifycenter.html?5001-6000
 editing/whitespaces/inserttext-at-end-of-block-when-br-always-block.html
 encoding-detection/es-maria-windows-1252.html
 encoding-detection/es-ordinal-windows-1252.html
@@ -9232,7 +9229,6 @@ service-workers/service-worker/detached-register-crash.https.html
 service-workers/service-worker/extendable-event-async-waituntil.https.html
 service-workers/service-worker/extendable-event-waituntil.https.html
 service-workers/service-worker/fetch-cors-exposed-header-names.https.html
-service-workers/service-worker/fetch-cors-xhr.https.html
 service-workers/service-worker/fetch-error.https.html
 service-workers/service-worker/fetch-event-add-async.https.html
 service-workers/service-worker/fetch-event-after-navigation-within-page.https.html
@@ -9693,7 +9689,6 @@ svg/interact/scripted/module-02.html
 svg/linking/scripted/a.rel-noopener-policy.html
 svg/linking/scripted/a.rel-noreferrer-policy.html
 svg/linking/scripted/href-script-element-markup.html
-svg/linking/scripted/href-script-element.html
 svg/linking/scripted/xlink-href-compat.html
 svg/path/parsing/arc-commands.html
 svg/path/parsing/curveto-commands.html
