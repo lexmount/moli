@@ -2,11 +2,11 @@ use super::super::node::{
     node_is_document, node_runtime_and_handle_from_args_or_detached,
     node_runtime_and_handle_from_object_or_detached,
 };
-use super::create_link::{create_link_command_target, exec_command_create_link};
 use super::delete::exec_command_delete;
 use super::insert_break::exec_command_insert_break;
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
 use super::insert_text::{editing_insertion_target, exec_command_insert_text};
+use super::link::{create_link_command_target, exec_command_link, unlink_command_target};
 use super::{PageScriptHost, document_has_browsing_context, is_html_document, throw_dom_exception};
 use crate::native_bridge::element::{
     TextEditInputType, contenteditable_editing_host, document_copy_command_supported,
@@ -690,6 +690,7 @@ enum EditingCommand {
     InsertText,
     SelectAll,
     StyleWithCss,
+    Unlink,
     UseCss,
 }
 
@@ -770,7 +771,11 @@ fn execute_document_editing_command<'s>(
             let Some(value) = editing_command_value(scope, args) else {
                 return;
             };
-            let applied = exec_command_create_link(scope, runtime_ptr, document_handle, &value);
+            let applied = exec_command_link(scope, runtime_ptr, document_handle, Some(&value));
+            rv.set(v8::Boolean::new(scope, applied).into());
+        }
+        EditingCommand::Unlink => {
+            let applied = exec_command_link(scope, runtime_ptr, document_handle, None);
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::InsertText => {
@@ -915,6 +920,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         Ok(EditingCommand::CreateLink) => {
             create_link_command_target(runtime, document_handle).is_some()
         }
+        Ok(EditingCommand::Unlink) => unlink_command_target(runtime, document_handle).is_some(),
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
         }
