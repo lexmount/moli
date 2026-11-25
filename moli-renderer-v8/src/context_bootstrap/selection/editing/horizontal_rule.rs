@@ -214,7 +214,7 @@ fn rule_split_ancestor(dom: &DomHost, host: DomHandle, container: DomHandle) -> 
         .last()
 }
 
-fn requires_phrasing_content(node: &Node) -> bool {
+pub(super) fn requires_phrasing_content(node: &Node) -> bool {
     node.namespace() == Some(XHTML_NS)
         && matches!(
             node.local_name(),
