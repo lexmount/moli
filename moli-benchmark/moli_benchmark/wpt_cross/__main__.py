@@ -104,6 +104,8 @@ NON_TRUSTWORTHY_ORIGIN_CASES = frozenset(
     }
 )
 MIXED_CONTENT_ORIGIN_CASES = frozenset({
+    "clear-site-data/navigation-insecure.html",
+    "clear-site-data/resource.html",
     "service-workers/service-worker/fetch-mixed-content-to-inscope.https.html",
     "service-workers/service-worker/fetch-mixed-content-to-outscope.https.html",
 })
@@ -142,8 +144,7 @@ def _url_for_case_origin(server: Any, case_path: str, *, external: bool) -> str:
     if external:
         return server.url_for_case(case_path, external=True)
     if _case_requires_mixed_content_origin(case_path):
-        # An HTTP .localhost target is potentially trustworthy even when the
-        # test needs a trustworthy HTTPS client and an insecure HTTP target.
+        # Use the ordinary fixture hostname so its HTTP origin is insecure.
         return server.url_for_case(case_path, mixed_content=True)
     if _case_requires_trustworthy_origin(case_path):
         return server.url_for_case(case_path, external=False)
