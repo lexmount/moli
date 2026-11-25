@@ -20,8 +20,6 @@ const ATTACHED: &str = "__moliMediaSourceVideo";
 const ENDED: &str = "__moliMediaSourceEnded";
 const DURATION: &str = "__moliMediaSourceDuration";
 const BUFFERS: &str = "__moliMediaSourceTrackBuffers";
-const SOURCE_BUFFERS: &str = "__moliMediaSourceBuffers";
-const ACTIVE_BUFFERS: &str = "__moliMediaSourceActiveBuffers";
 const UPDATING: &str = "__moliSourceBufferUpdating";
 const OFFSET: &str = "__moliSourceBufferTimestampOffset";
 const TRACKS: &str = "__moliSourceBufferTracks";
@@ -34,10 +32,6 @@ struct SourcePrototype {
     ready_state: (),
     #[webapi(accessor_property, getter = duration, setter = set_duration)]
     duration: (),
-    #[webapi(accessor_property, getter = lists, data = v8str(scope, SOURCE_BUFFERS))]
-    source_buffers: (),
-    #[webapi(accessor_property, getter = lists, data = v8str(scope, ACTIVE_BUFFERS))]
-    active_source_buffers: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceopen"))]
     onsourceopen: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceclose"))]
@@ -46,8 +40,6 @@ struct SourcePrototype {
     onsourceended: (),
     #[webapi(method, length = 1, callback = add_source_buffer)]
     add_source_buffer: (),
-    #[webapi(method, length = 0, callback = end_of_stream)]
-    end_of_stream: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -71,25 +63,9 @@ struct BufferPrototype {
     append_buffer: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SourceBufferList, enumerable)]
-struct ListPrototype {
-    #[webapi(accessor_property, getter = list_length)]
-    length: (),
-    #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues, symbol = "iterator")]
-    iterator: (),
-}
-
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::SourceBuffer, require_prototype)]
 struct BufferObject<'s> {
-    #[webapi(slot = MEDIA_SOURCE)]
-    source: v8::Local<'s, v8::Object>,
-}
-
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SourceBufferList, require_prototype)]
-struct ListObject<'s> {
     #[webapi(slot = MEDIA_SOURCE)]
     source: v8::Local<'s, v8::Object>,
 }
@@ -108,15 +84,11 @@ struct AppendBufferArgs<'s> {
     data: v8::Local<'s, v8::Value>,
 }
 
-pub(crate) fn media_source_constructor_callback<'s>(
+pub(super) fn initialize_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    source: v8::Local<'s, v8::Object>,
 ) {
-    let source = args.this();
-    initialize_simple_event_target(scope, source);
     set_flag(scope, source, MEDIA_SOURCE, true);
-    rv.set(source.into());
 }
 
 pub(super) fn install<'s>(
@@ -133,9 +105,6 @@ pub(super) fn install<'s>(
             scope,
             template.prototype_template(scope),
         ),
-        "SourceBufferList" => {
-            ListPrototype::initialize_prototype_template(scope, template.prototype_template(scope))
-        }
         _ => {}
     }
 }
@@ -360,21 +329,15 @@ fn add_source_buffer<'s>(
         },
     );
     set_private_value(scope, buffer, TRACKS, track_code.into());
-    let buffers = source_buffers(scope, source).unwrap_or_else(|| {
-        let buffers = v8::Array::new(scope, 0);
-        set_private_value(scope, source, BUFFERS, buffers.into());
-        buffers
-    });
+    let buffers = source_buffer_values(scope, source);
     buffers.set_index(scope, buffers.length(), buffer.into());
     rv.set(buffer.into());
 }
 
-fn end_of_stream<'s>(
+pub(super) fn end_of_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
+    source: v8::Local<'s, v8::Object>,
 ) {
-    let source = target(scope, args.this());
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
@@ -393,36 +356,15 @@ fn end_of_stream<'s>(
     }
 }
 
-fn lists<'s>(
+pub(super) fn source_buffer_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let source = target(scope, args.this());
-    let key = args.data().to_rust_string_lossy(scope);
-    if let Some(list) = get_private_object(scope, source, &key) {
-        rv.set(list.into());
-        return;
-    }
-    let Some(context) = source.get_creation_context(scope) else {
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let template = v8::ObjectTemplate::new(scope);
-    template.set_indexed_property_handler(
-        v8::IndexedPropertyHandlerConfiguration::new()
-            .getter(index)
-            .query(query_index),
-    );
-    let Some(list) = template.new_instance(scope) else {
-        return;
-    };
-    if ListObject::new(source).bind_into(scope, list).is_err() {
-        return;
-    }
-    initialize_simple_event_target(scope, list);
-    set_private_value(scope, source, &key, list.into());
-    rv.set(list.into());
+    source: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Array> {
+    source_buffers(scope, source).unwrap_or_else(|| {
+        let buffers = v8::Array::new(scope, 0);
+        set_private_value(scope, source, BUFFERS, buffers.into());
+        buffers
+    })
 }
 
 fn source_buffers<'s>(
@@ -439,53 +381,6 @@ fn buffer_at<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let value = buffers.get_index(scope, index)?;
     value.try_into().ok()
-}
-
-fn list_buffers<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Array>> {
-    let source = get_private_object(scope, list, MEDIA_SOURCE)?;
-    source_buffers(scope, source)
-}
-
-fn list_length<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let list = target(scope, args.this());
-    rv.set_uint32(list_buffers(scope, list).map_or(0, |buffers| buffers.length()));
-}
-
-fn index<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) -> v8::Intercepted {
-    if let Some(buffers) = list_buffers(scope, args.holder())
-        && let Some(buffer) = buffer_at(scope, buffers, index)
-    {
-        rv.set(buffer.into());
-        v8::Intercepted::kYes
-    } else {
-        v8::Intercepted::kNo
-    }
-}
-
-fn query_index<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Integer>,
-) -> v8::Intercepted {
-    if list_buffers(scope, args.holder()).is_some_and(|buffers| index < buffers.length()) {
-        rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
-        v8::Intercepted::kYes
-    } else {
-        v8::Intercepted::kNo
-    }
 }
 
 fn updating<'s>(

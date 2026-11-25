@@ -41,37 +41,34 @@ pub(super) enum MediaSourceEvent {
 }
 
 impl PageScriptHost {
-    pub(crate) fn create_media_source_url<'s>(
+    pub(crate) fn register_media_source_url<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         source: v8::Local<'s, v8::Object>,
         storage_key: MoliStorageKey,
-    ) -> Option<String> {
-        let identity = self.current_runtime_window_execution_context_identity(scope)?;
-        let creator_document = match identity.dispatch_scope() {
-            OwnerDispatchScope::Top | OwnerDispatchScope::LightweightPopup(_) => {
-                self.document_handle()
-            }
-            OwnerDispatchScope::Child(frame) => {
-                self.child_browsing_context_document_handle(frame)?
-            }
+        url: &str,
+    ) {
+        let Some(identity) = self.current_runtime_window_execution_context_identity(scope) else {
+            return;
         };
-        let mut token = [0; 16];
-        moli_crypto::fill_secure_random(&mut token).ok()?;
-        let url = format!(
-            "blob:{}/{}",
-            storage_key.origin(),
-            uuid::Builder::from_random_bytes(token).into_uuid()
-        );
+        let creator_document = match identity.dispatch_scope() {
+            OwnerDispatchScope::Top => self.document_handle(),
+            OwnerDispatchScope::Child(frame) => {
+                let Some(document) = self.child_browsing_context_document_handle(frame) else {
+                    return;
+                };
+                document
+            }
+            OwnerDispatchScope::LightweightPopup(_) => self.document_handle(),
+        };
         self.media_source_urls.insert(
-            url.clone(),
+            url.to_owned(),
             MediaSourceUrl {
                 source: v8::Global::new(scope, source),
                 creator_document,
                 storage_key,
             },
         );
-        Some(url)
     }
 
     pub(crate) fn revoke_media_source_url(&mut self, url: &str, storage_key: &MoliStorageKey) {
@@ -115,6 +112,9 @@ impl PageScriptHost {
         let Some(entry) = self.media_source_urls.get(key.as_str()) else {
             return Ok(false);
         };
+        if crate::blob::object_url_entry(key.as_str()).is_none() {
+            return Ok(false);
+        }
         let source = entry.source.clone();
         let creator_storage_key = entry.storage_key.clone();
         let owner = self
