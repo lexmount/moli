@@ -2623,7 +2623,10 @@ html/webappapis/scripting/processing-model-2/runtime-error-cross-origin.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html
 html/webappapis/scripting/processing-model-2/window-onerror-with-cross-frame-event-listeners-5.html
+inert/inert-and-find-flat-tree.html
+inert/inert-and-find.html
 inert/inert-on-non-html.html
+inert/inert-with-modal-dialog-003.html
 infrastructure/expected-fail/failing-test.html
 infrastructure/expected-fail/uncaught-exception-following-subtest.html
 infrastructure/expected-fail/uncaught-exception-single-test.html
@@ -2692,6 +2695,7 @@ navigation-api/scroll-behavior/after-transition-reload.html
 navigation-api/scroll-behavior/manual-scroll-reload.html
 navigation-timing/dom-interactive-image-document.html
 navigation-timing/dom-interactive-media-document.html
+navigation-timing/nav2-test-attributes-values.html
 navigation-timing/nav2-test-navigation-type-reload.html
 navigation-timing/nav2-test-redirect-server.html
 navigation-timing/nav2-test-timing-persistent.html
