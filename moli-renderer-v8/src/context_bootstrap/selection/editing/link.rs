@@ -1,9 +1,10 @@
 use std::ops::Range;
 
+use super::bookmarks::{SelectionBookmark, restore_editing_selection};
 use super::line_break::is_inline_container;
 use super::{
-    boundary_order, is_inline_formatting, lift_editing_boundary, new_editing_range,
-    range_insert_node_at_boundary, split_editing_ancestor,
+    boundary_order, is_inline_formatting, lift_editing_boundary, move_editing_nodes,
+    new_editing_range, range_insert_node_at_boundary, split_editing_ancestor,
 };
 use crate::context_bootstrap::selection::{
     selection_dispatch_change, selection_range, selection_store,
@@ -30,82 +31,6 @@ struct LinkPiece {
     node: DomHandle,
     text: Option<Range<usize>>,
     collapsible_space: bool,
-}
-
-enum SelectionBookmark {
-    Point(Boundary),
-    Beside { child: DomHandle, after: bool },
-}
-
-impl SelectionBookmark {
-    fn new(dom: &DomHost, point: Boundary, after: bool) -> Self {
-        if let Some(index) = (point.offset as usize).checked_sub(usize::from(after))
-            && let Some(child) = dom.child_handles(point.container).nth(index)
-        {
-            return Self::Beside { child, after };
-        }
-        let adjacent = if after {
-            dom.first_child(point.container)
-        } else {
-            dom.child_handles(point.container).last()
-        };
-        if let Some(child) = adjacent {
-            return Self::Beside {
-                child,
-                after: !after,
-            };
-        }
-        Self::Point(point)
-    }
-
-    fn follow_split_text(&mut self, node: DomHandle, from: usize, selected: DomHandle) {
-        if let Self::Point(point) = self
-            && point.container == node
-            && point.offset as usize >= from
-        {
-            point.container = selected;
-            point.offset -= from as u32;
-        }
-    }
-
-    fn follow_removed_container(
-        &mut self,
-        dom: &DomHost,
-        removed: DomHandle,
-        destination: Boundary,
-        count: u32,
-        after: bool,
-    ) {
-        let (offset, after) = match *self {
-            Self::Point(point) if point.container == removed => (point.offset, after),
-            Self::Beside { child, after } if child == removed => {
-                (if after { count } else { 0 }, after)
-            }
-            _ => return,
-        };
-        *self = Self::new(
-            dom,
-            Boundary {
-                container: destination.container,
-                offset: destination.offset + offset,
-            },
-            after,
-        );
-    }
-
-    fn resolve(&self, dom: &DomHost) -> Option<Boundary> {
-        match *self {
-            Self::Point(point) => Some(point),
-            Self::Beside { child, after } => {
-                let container = dom.parent_node(child)?;
-                let index = dom.child_index(container, child)?;
-                Some(Boundary {
-                    container,
-                    offset: index as u32 + u32::from(after),
-                })
-            }
-        }
-    }
 }
 
 pub(crate) fn link_editable_selection(
@@ -205,7 +130,7 @@ pub(crate) fn link_editable_selection(
             wrapped = true;
         }
         if wrapped {
-            restore_link_selection(
+            restore_editing_selection(
                 scope,
                 unsafe { &*runtime_ptr }.dom_host(),
                 selection,
@@ -288,7 +213,7 @@ pub(crate) fn unlink_editable_selection(
             };
             let children = dom.child_handles(anchor).collect::<Vec<_>>();
             let count = children.len() as u32;
-            move_link_children(scope, runtime_ptr, children, parent, Some(anchor))?;
+            move_editing_nodes(scope, runtime_ptr, children, parent, Some(anchor))?;
             unsafe { &mut *runtime_ptr }
                 .remove_child_appending_to_current_reaction_queue(
                     scope,
@@ -304,7 +229,7 @@ pub(crate) fn unlink_editable_selection(
             unwrapped = true;
         }
         if unwrapped {
-            restore_link_selection(
+            restore_editing_selection(
                 scope,
                 unsafe { &*runtime_ptr }.dom_host(),
                 selection,
@@ -315,39 +240,6 @@ pub(crate) fn unlink_editable_selection(
         }
         Some(true)
     })
-}
-
-fn restore_link_selection<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    dom: &DomHost,
-    selection: v8::Local<'s, v8::Object>,
-    range: v8::Local<'s, v8::Object>,
-    bookmarks: &[SelectionBookmark; 2],
-    backward: bool,
-) -> Option<()> {
-    let start = bookmarks[0].resolve(dom)?;
-    let end = bookmarks[1].resolve(dom)?;
-    let (anchor, focus, direction) = if start == end {
-        (start, end, "none")
-    } else if backward {
-        (end, start, "backward")
-    } else {
-        (start, end, "forward")
-    };
-    let anchor_node = node_wrapper_from_handle(scope, anchor.container)?;
-    let focus_node = node_wrapper_from_handle(scope, focus.container)?;
-    selection_store(
-        scope,
-        selection,
-        range,
-        anchor_node,
-        anchor.offset,
-        focus_node,
-        focus.offset,
-        direction,
-    );
-    selection_dispatch_change(scope);
-    Some(())
 }
 
 fn plan_link_changes(
@@ -618,7 +510,7 @@ fn wrap_link_run(
             .then_some(())?;
         (anchor, None)
     };
-    move_link_children(scope, runtime_ptr, selected, anchor, before)?;
+    move_editing_nodes(scope, runtime_ptr, selected, anchor, before)?;
     if previous.is_some()
         && let Some(next) = next
     {
@@ -629,7 +521,7 @@ fn wrap_link_run(
         };
         let children = dom.child_handles(next).collect::<Vec<_>>();
         let count = children.len() as u32;
-        move_link_children(scope, runtime_ptr, children, anchor, None)?;
+        move_editing_nodes(scope, runtime_ptr, children, anchor, None)?;
         unsafe { &mut *runtime_ptr }
             .remove_child_appending_to_current_reaction_queue(scope, runtime_ptr, parent, next)
             .then_some(())?;
@@ -659,27 +551,6 @@ fn plain_link_matches(dom: &DomHost, node: DomHandle, href: &str) -> bool {
                 && element.attributes().len() == 1
                 && element.attribute_ns("", "href") == Some(href)
         })
-}
-
-fn move_link_children(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    children: Vec<DomHandle>,
-    parent: DomHandle,
-    reference: Option<DomHandle>,
-) -> Option<()> {
-    for node in children {
-        unsafe { &mut *runtime_ptr }
-            .move_before_preserving_state_appending_to_current_reaction_queue(
-                scope,
-                runtime_ptr,
-                parent,
-                node,
-                reference,
-            )
-            .then_some(())?;
-    }
-    Some(())
 }
 
 fn create_link_element(
