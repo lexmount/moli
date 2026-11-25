@@ -1,5 +1,5 @@
 use super::block_selection::{
-    extend_to_block, is_inline_node, node_edges, ordered_selection, visible_content,
+    block_bounds, is_inline_node, ordered_selection, selection_overlap, visible_content,
 };
 use super::bookmarks::{SelectionBookmark, restore_editing_selection};
 use super::horizontal_rule::requires_phrasing_content;
@@ -146,32 +146,6 @@ pub(crate) fn format_editable_selection(
         restore_editing_selection(scope, dom, selection, range, &bookmarks, backward)?;
         Some(true)
     })
-}
-
-fn block_bounds(
-    runtime: &PageScriptHost,
-    host: DomHandle,
-    [start, end]: [Boundary; 2],
-) -> Option<[Boundary; 2]> {
-    Some([
-        extend_to_block(runtime, host, start, false)?,
-        extend_to_block(runtime, host, end, true)?,
-    ])
-}
-
-fn selection_overlap(
-    dom: &DomHost,
-    handle: DomHandle,
-    [start, end]: [Boundary; 2],
-) -> Option<Option<[Option<Boundary>; 2]>> {
-    let (before, after) = node_edges(dom, handle)?;
-    if !boundary_order(dom, before, end)?.is_lt() || !boundary_order(dom, start, after)?.is_lt() {
-        return Some(None);
-    }
-    Some(Some([
-        boundary_order(dom, start, before)?.is_gt().then_some(start),
-        boundary_order(dom, after, end)?.is_gt().then_some(end),
-    ]))
 }
 
 fn format_at(dom: &DomHost, host: DomHandle, node: DomHandle) -> (&'static str, Option<DomHandle>) {
