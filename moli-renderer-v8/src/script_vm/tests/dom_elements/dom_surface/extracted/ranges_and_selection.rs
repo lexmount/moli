@@ -1077,6 +1077,77 @@ fn exec_command_create_link_preserves_native_ranges_and_dispatches_input() {
 }
 
 #[test]
+fn exec_command_unlink_preserves_ranges_and_link_metadata() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-link.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = document.getSelection();
+  const events = [];
+  for (const type of ["beforeinput", "input"]) {
+    editor.addEventListener(type, event => {
+      events.push([event.type, event.inputType, event.data, event.dataTransfer]);
+    });
+  }
+  editor.innerHTML = '<p><a href="#left"><b>left</b></a></p>'
+    + '<span contenteditable="false"><a href="#protected">protected</a></span>'
+    + '<p><a href="#right">right</a>tail</p>';
+  const left = editor.querySelector("b");
+  const rightParagraph = editor.lastChild;
+  const right = rightParagraph.firstChild.firstChild;
+  selection.setBaseAndExtent(rightParagraph, 1, left.firstChild, 1);
+  const range = selection.getRangeAt(0);
+  const supported = document.queryCommandSupported("unlink") && document.queryCommandEnabled("unlink");
+  const applied = document.execCommand("unlink", false, {
+    toString() { throw new Error("unlink did not need a value"); }
+  });
+  const unwrapped = editor.querySelectorAll("a").length === 1
+    && editor.querySelector("a").getAttribute("href") === "#protected"
+    && editor.firstChild.firstChild === left && rightParagraph.firstChild === right;
+  const backward = selection.getRangeAt(0) === range
+    && selection.anchorNode === rightParagraph && selection.anchorOffset === 1
+    && selection.focusNode === left.firstChild && selection.focusOffset === 1
+    && range.startContainer === left.firstChild && range.startOffset === 1
+    && range.endContainer === rightParagraph && range.endOffset === 1
+    && selection.toString() === "eftprotectedright";
+
+  editor.innerHTML = '<a id="saved" name="saved" href="#target" style="font-weight: bold">saved</a>';
+  const named = editor.firstChild;
+  selection.collapse(named.firstChild, 2);
+  const keptMetadata = document.execCommand("unlink") && editor.firstChild === named
+    && named.id === "saved" && named.name === "saved" && named.style.fontWeight === "bold"
+    && !named.hasAttribute("href")
+    && selection.isCollapsed && selection.anchorNode === named.firstChild && selection.anchorOffset === 2;
+  const noOp = document.execCommand("unlink") && editor.firstChild === named && events.length === 2;
+
+  editor.innerHTML = '<a href="#empty"></a>';
+  selection.selectAllChildren(editor);
+  const removedEmpty = document.execCommand("unlink") && !editor.hasChildNodes()
+    && selection.isCollapsed && selection.anchorNode === editor && selection.anchorOffset === 0;
+
+  editor.contentEditable = "plaintext-only";
+  const disabled = !document.queryCommandEnabled("unlink") && !document.execCommand("unlink");
+  return JSON.stringify({supported, applied, unwrapped, backward, keptMetadata, noOp, removedEmpty, disabled, events});
+})()
+"##,
+        )
+        .expect("unlink should unwrap selected links and preserve named anchors");
+    assert_eq!(
+        result,
+        concat!(
+            r#"{"supported":true,"applied":true,"unwrapped":true,"backward":true,"#,
+            r#""keptMetadata":true,"noOp":true,"removedEmpty":true,"disabled":true,"#,
+            r#""events":[["input","",null,null],["input","",null,null],["input","",null,null]]}"#,
+        )
+    );
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",

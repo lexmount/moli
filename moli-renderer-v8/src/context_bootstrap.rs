@@ -295,6 +295,7 @@ pub(crate) use selection::{
     delete_editable_selection, focus_element_selection, link_editable_selection,
     replace_editable_selection_fragment, replace_editable_selection_line_break,
     replace_editable_selection_paragraph, replace_editable_selection_text,
+    unlink_editable_selection,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use selection_surface::window_selection_is_collapsed;
