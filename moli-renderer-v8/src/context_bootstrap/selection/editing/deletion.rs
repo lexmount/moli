@@ -353,7 +353,11 @@ fn inert_ancestor(dom: &DomHost, node: DomHandle) -> Option<DomHandle> {
     })
 }
 
-fn editing_block(runtime: &PageScriptHost, host: DomHandle, node: DomHandle) -> DomHandle {
+pub(super) fn editing_block(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    node: DomHandle,
+) -> DomHandle {
     std::iter::successors(Some(node), |&node| runtime.dom_host().parent_node(node))
         .take_while(|&node| node != host)
         .find(|&node| is_rendered_block(runtime, node))
@@ -470,7 +474,7 @@ fn grapheme_span(units: &[u16], at: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn prune_empty_boundary(
+pub(super) fn prune_empty_boundary(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     host: DomHandle,

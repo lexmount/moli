@@ -44,6 +44,7 @@ mod hit_test;
 mod indentation;
 mod insert_break;
 mod insert_html;
+mod insert_image;
 mod insert_list;
 mod insert_text;
 mod lifecycle;

@@ -1,6 +1,6 @@
 use super::line_break::{
-    BreakInsertion, allows_line_break, collapsed_prefix, collapsed_suffix, create_break,
-    insert_line_break_at_range, is_inline_container, prepare_break,
+    BreakInsertion, allows_inline_editing_content, collapsed_prefix, collapsed_suffix,
+    create_break, insert_line_break_at_range, is_inline_container, prepare_break,
 };
 use super::{
     collapse_editing_selection, editing_boundary_length, is_inline_formatting,
@@ -144,7 +144,7 @@ fn paragraph_container(
                         )
                 {
                     Some(ParagraphContainer::LineBreak)
-                } else if allows_line_break(element) {
+                } else if allows_inline_editing_content(element) {
                     Some(ParagraphContainer::InlineRun(host))
                 } else {
                     None
@@ -415,7 +415,9 @@ fn split_paragraph<'s>(
                 offset: 0,
             });
         }
-        if !node.as_element().is_some_and(allows_line_break) || !is_editable(runtime, child) {
+        if !node.as_element().is_some_and(allows_inline_editing_content)
+            || !is_editable(runtime, child)
+        {
             break;
         }
         caret = SelectionBoundarySnapshot {
@@ -511,7 +513,7 @@ fn preserve_trailing_space(
             }
             break;
         }
-        if !node.as_element().is_some_and(allows_line_break) {
+        if !node.as_element().is_some_and(allows_inline_editing_content) {
             break;
         }
         block = child;
