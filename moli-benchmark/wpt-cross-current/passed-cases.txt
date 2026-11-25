@@ -9232,6 +9232,7 @@ service-workers/service-worker/detached-register-crash.https.html
 service-workers/service-worker/extendable-event-async-waituntil.https.html
 service-workers/service-worker/extendable-event-waituntil.https.html
 service-workers/service-worker/fetch-cors-exposed-header-names.https.html
+service-workers/service-worker/fetch-cors-xhr.https.html
 service-workers/service-worker/fetch-error.https.html
 service-workers/service-worker/fetch-event-add-async.https.html
 service-workers/service-worker/fetch-event-after-navigation-within-page.https.html

@@ -2247,6 +2247,7 @@ editing/run/bold.html?1-1000
 editing/run/bold.html?1001-2000
 editing/run/bold.html?2001-3000
 editing/run/bold.html?3001-last
+editing/run/createlink-with-selecting-img.html
 editing/run/createlink.html
 editing/run/delete-list-items-in-table-cell.html
 editing/run/delete.html?1-1000
@@ -2271,6 +2272,7 @@ editing/run/formatblock.html?1001-2000
 editing/run/formatblock.html?2001-3000
 editing/run/formatblock.html?3001-4000
 editing/run/formatblock.html?4001-5000
+editing/run/formatblock.html?5001-last
 editing/run/forwarddelete.html?1-1000
 editing/run/forwarddelete.html?1001-2000
 editing/run/forwarddelete.html?2001-3000
@@ -2311,6 +2313,7 @@ editing/run/justifycenter.html?1001-2000
 editing/run/justifycenter.html?2001-3000
 editing/run/justifycenter.html?3001-4000
 editing/run/justifycenter.html?4001-5000
+editing/run/justifycenter.html?5001-6000
 editing/run/justifycenter.html?6001-last
 editing/run/justifyfull.html?1-1000
 editing/run/justifyfull.html?1001-2000
