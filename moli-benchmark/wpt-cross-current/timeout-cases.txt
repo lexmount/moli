@@ -39,6 +39,7 @@ dom/events/EventListener-invoke-legacy.html
 dom/events/scrolling/scrollend-fires-to-text-input.html
 dom/events/webkit-animation-end-event.html
 dom/events/webkit-animation-iteration-event.html
+dom/events/webkit-animation-start-event.html
 dom/events/webkit-transition-end-event.html
 dom/nodes/NodeList-static-length-getter-tampered-1.html
 dom/nodes/NodeList-static-length-getter-tampered-2.html
@@ -73,7 +74,13 @@ html/browsers/the-window-object/open-close/close_pagehide.html
 html/browsers/the-window-object/open-close/close_unload.html
 html/browsers/the-window-object/open-close/script-closable.html
 html/cross-origin-opener-policy/coop-same-origin-allow-popups-document-write.html
+html/dom/elements/global-attributes/cdata-dir_auto.html
+html/editing/the-hidden-attribute/beforematch-attribute-removal-001.html
+html/editing/the-hidden-attribute/beforematch-attribute-removal-002.html
+html/editing/the-hidden-attribute/beforematch-element-removal-001.html
 html/editing/the-hidden-attribute/beforematch-element-removal-002.html
+html/editing/the-hidden-attribute/hidden-until-found-and-details.html
+html/interaction/focus/the-autofocus-attribute/document-with-fragment-valid.html
 html/semantics/embedded-content/the-embed-element/embed-change-src.html
 html/semantics/embedded-content/the-iframe-element/change_parentage.html
 html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_01.html
