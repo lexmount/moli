@@ -170,6 +170,18 @@ fn font_family_can_be_identifiers(name: &str) -> bool {
         .all(crate::css_style::is_unescaped_font_family_identifier)
 }
 
+pub(crate) fn raw_inline_style_property_value(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    property: &str,
+) -> Option<String> {
+    let state = runtime.element_inline_style_declaration_state(handle)?;
+    if !state.block.property_is_declared(property) {
+        return None;
+    }
+    state.block.property_value(property)
+}
+
 pub(super) fn default_display(
     runtime: &PageScriptHost,
     handle: DomHandle,

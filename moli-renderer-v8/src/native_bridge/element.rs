@@ -191,7 +191,7 @@ pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
     ComputedStyleExportValues, commit_animation_style_values,
     computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
-    with_inline_longhand,
+    raw_inline_style_property_value, with_inline_longhand,
 };
 
 use super::document::{
@@ -407,9 +407,9 @@ pub(super) use forms::{
     input_value_setter_function, input_webkitdirectory_getter_function,
     input_webkitdirectory_setter_function, input_width_getter_function,
     input_width_setter_function, interest_for_element_getter_function,
-    interest_for_element_setter_function, label_activation_control_handle, label_activation_label_handle,
-    label_control_getter_function, label_control_handle, label_form_getter_function,
-    label_html_for_getter_function, label_html_for_setter_function,
+    interest_for_element_setter_function, label_activation_control_handle,
+    label_activation_label_handle, label_control_getter_function, label_control_handle,
+    label_form_getter_function, label_html_for_getter_function, label_html_for_setter_function,
     label_receives_programmatic_focus, legend_form_getter_function, meter_high_getter_function,
     meter_high_setter_function, meter_low_getter_function, meter_low_setter_function,
     meter_max_getter_function, meter_max_setter_function, meter_min_getter_function,
@@ -603,7 +603,11 @@ use html_elements::{
 pub(crate) use images::image_selected_source;
 pub(crate) use images::{
     apply_authorized_image_load_event_in_context, apply_image_attribute_mutation_plan,
-    apply_image_relevant_mutations, image_intrinsic_dimensions, image_selected_request_key, image_uses_lazy_loading, plan_image_attribute_mutation, plan_image_attribute_ns_mutation, queue_image_load_event_if_needed, queue_image_load_event_if_needed_with_initiator, queue_image_load_network_terminal_followup, queue_revealed_lazy_image_load, queue_revealed_lazy_image_loads, reset_image_load_dispatch,
+    apply_image_relevant_mutations, image_intrinsic_dimensions, image_selected_request_key,
+    image_uses_lazy_loading, plan_image_attribute_mutation, plan_image_attribute_ns_mutation,
+    queue_image_load_event_if_needed, queue_image_load_event_if_needed_with_initiator,
+    queue_image_load_network_terminal_followup, queue_revealed_lazy_image_load,
+    queue_revealed_lazy_image_loads, reset_image_load_dispatch,
     revealed_lazy_image_load_candidates,
 };
 pub(in crate::native_bridge) use images::{
