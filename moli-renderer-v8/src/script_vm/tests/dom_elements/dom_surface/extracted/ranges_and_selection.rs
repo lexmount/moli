@@ -1382,6 +1382,88 @@ fn exec_command_toggles_and_converts_lists_without_losing_selection() {
 }
 
 #[test]
+fn exec_command_format_block_preserves_native_selection_and_editing_structure() {
+    let mut vm = new_parsed_test_vm(
+        "https://format-block.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  const command = "formatBlock";
+  const apply = value => document.execCommand(command, false, value);
+  const value = () => document.queryCommandValue(command);
+  const events = [];
+  editor.addEventListener("input", event => {
+    events.push([event.inputType, event.data, event.dataTransfer, event.isTrusted]);
+  });
+
+  editor.innerHTML = '<h1><em>left<br>middle<br>right</em></h1>';
+  const text = editor.querySelector("em").childNodes[2];
+  selection.setBaseAndExtent(text, 5, text, 1);
+  const range = selection.getRangeAt(0);
+  const split = document.queryCommandSupported(command) && document.queryCommandEnabled(command)
+    && value() === "h1" && apply("<P>") && value() === "p"
+    && editor.innerHTML === '<h1><em>left</em></h1><p><em>middle</em></p><h1><em>right</em></h1>'
+    && range === selection.getRangeAt(0) && selection.anchorNode === text
+    && selection.focusNode === text && selection.anchorOffset === 5 && selection.focusOffset === 1;
+  const input = JSON.stringify(events) === JSON.stringify([["", null, null, true]]);
+
+  editor.innerHTML = '<h1>one</h1><p>two</p>';
+  const first = editor.firstChild.firstChild;
+  const last = editor.lastChild.firstChild;
+  selection.setBaseAndExtent(first, 0, last, last.length);
+  const mixed = value() === "" && document.queryCommandIndeterm(command)
+    && apply("pre") && editor.innerHTML === '<pre>one<br>two</pre>'
+    && value() === "pre" && !document.queryCommandIndeterm(command);
+
+  editor.innerHTML = '<dl><dt>name</dt><dd>meaning</dd></dl>';
+  const preserved = editor.querySelector("dd");
+  selection.collapse(editor.querySelector("dt").firstChild, 1);
+  const definition = apply("p") && editor.innerHTML === '<p>name</p><dl><dd>meaning</dd></dl>'
+    && editor.querySelector("dd") === preserved;
+
+  editor.innerHTML = '<div contenteditable="false"><dl contenteditable="true"><dt>name</dt><dd>meaning</dd></dl></div>';
+  const listHost = editor.querySelector("dl");
+  const term = listHost.firstChild;
+  selection.collapse(term.firstChild, 1);
+  const definitionHost = apply("p") && listHost.firstChild === term
+    && listHost.innerHTML === '<dt><p>name</p></dt><dd>meaning</dd>';
+
+  editor.innerHTML = '<ol><li><span contenteditable="false">keep</span> and edit</li></ol>';
+  const item = editor.querySelector("li");
+  const protectedNode = item.firstChild;
+  selection.collapse(item.lastChild, 2);
+  const list = apply("div") && item.innerHTML === '<div><span contenteditable="false">keep</span> and edit</div>'
+    && item.firstChild.firstChild === protectedNode;
+
+  editor.innerHTML = '<table><tbody><tr><td>A</td><td>B</td><td>C</td></tr></tbody></table>';
+  const row = editor.querySelector("tr");
+  const cellText = row.cells[1].firstChild;
+  selection.setBaseAndExtent(row, 1, row, 2);
+  const table = apply("<h2>") && row.cells[0].innerHTML === 'A' && row.cells[2].innerHTML === 'C'
+    && row.cells[1].innerHTML === '<h2>B</h2>' && row.cells[1].firstChild.firstChild === cellText
+    && selection.anchorNode === row && selection.anchorOffset === 1
+    && selection.focusNode === row && selection.focusOffset === 2
+    && !apply("<script>");
+  return JSON.stringify({split, input, mixed, definition, definitionHost, list, table});
+})()
+"##,
+        )
+        .expect("formatBlock should preserve native text, ranges and structural containers");
+    assert_eq!(
+        result,
+        concat!(
+            r#"{"split":true,"input":true,"mixed":true,"definition":true,"#,
+            r#""definitionHost":true,"list":true,"table":true}"#,
+        ),
+    );
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",

@@ -292,11 +292,12 @@ pub(crate) use navigation_traversal_execution::{
     resume_pending_history_traversals,
 };
 pub(crate) use selection::{
-    EditingListKind, EditingListState, delete_editable_selection, editable_selection_list_state,
-    focus_element_selection, link_editable_selection, replace_editable_selection_fragment,
-    replace_editable_selection_horizontal_rule, replace_editable_selection_line_break,
-    replace_editable_selection_paragraph, replace_editable_selection_text,
-    toggle_editable_selection_list, unlink_editable_selection,
+    EditingListKind, EditingListState, FormatBlockState, delete_editable_selection,
+    editable_selection_format_block_state, editable_selection_list_state, focus_element_selection,
+    format_block_host_allows_children, format_editable_selection, link_editable_selection,
+    replace_editable_selection_fragment, replace_editable_selection_horizontal_rule,
+    replace_editable_selection_line_break, replace_editable_selection_paragraph,
+    replace_editable_selection_text, toggle_editable_selection_list, unlink_editable_selection,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use selection_surface::window_selection_is_collapsed;
