@@ -863,7 +863,7 @@ impl ScriptVm {
                         };
                         crate::context_bootstrap::record_resource_performance_entry(scope, entry);
                     }
-                    let observable_response = response;
+                    let mut observable_response = response;
                     let continuation_started =
                         moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
                     match pending.continuation {

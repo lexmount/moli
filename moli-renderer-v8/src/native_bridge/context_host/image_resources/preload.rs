@@ -318,7 +318,6 @@ impl SharedScannedImagePreloadLoad {
                             encoded,
                             origin_clean,
                         )
-
                     })
             })
             .flatten();
