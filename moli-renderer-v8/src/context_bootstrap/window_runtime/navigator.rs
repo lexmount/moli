@@ -2330,11 +2330,38 @@ fn storage_bucket_cache_storage_live_handle<'s>(
     resolver: v8::Local<'s, v8::PromiseResolver>,
     method: &'static str,
 ) -> Option<StorageBucketHandle> {
-    let Some(handle) = storage_bucket_handle(scope, cache_storage) else {
+    let Some(mut handle) = storage_bucket_handle(scope, cache_storage) else {
         let message = format!("CacheStorage.{method} bucket handle is unavailable.");
         reject_type_error(scope, resolver, &message);
         return None;
     };
+    // Global CacheStorage is a namespace for the storage key. Clearing site
+    // data can replace its backing bucket while the JS object is still live.
+    if handle.identity.name() == IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME
+        && let Some(current) = with_storage_bucket_store_entry(scope, |store| {
+            let storage_key = handle.identity.storage_key();
+            match store.bucket_identity(storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME) {
+                Some(identity) => Ok(identity),
+                None => store.open_bucket(storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME),
+            }
+        })
+    {
+        let identity = match current {
+            Ok(identity) => identity,
+            Err(error) => {
+                reject_type_error(scope, resolver, &error.to_string());
+                return None;
+            }
+        };
+        if identity != handle.identity {
+            handle = StorageBucketHandle {
+                indexed_db_storage_key: identity.indexed_db_storage_key(),
+                identity,
+            };
+            set_storage_bucket_handle_slots(scope, cache_storage, &handle);
+        }
+        return Some(handle);
+    }
     if !storage_bucket_handle_is_current(
         scope,
         &handle,

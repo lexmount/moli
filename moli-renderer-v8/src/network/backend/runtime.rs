@@ -251,6 +251,13 @@ impl BrowserResourceRuntime {
         self.inner.client.cookie_store()
     }
 
+    pub(crate) fn bind_clear_site_storage(
+        &self,
+        handler: impl Fn(&moli_storage_key::MoliStorageKey) + Send + Sync + 'static,
+    ) {
+        self.inner.client.bind_clear_site_storage(handler);
+    }
+
     pub fn browser_identity(&self) -> &moli_browser_profile::BrowserIdentityProfile {
         self.inner.client.browser_identity()
     }
@@ -437,6 +444,13 @@ impl Drop for BrowserResourceRuntimeOwner {
 }
 
 impl BrowserResourceRuntimeOwnerRegistration {
+    pub(crate) fn bind_clear_site_storage(
+        &self,
+        handler: impl Fn(&moli_storage_key::MoliStorageKey) + Send + Sync + 'static,
+    ) {
+        self.runtime.bind_clear_site_storage(handler);
+    }
+
     fn into_parts(self) -> (BrowserResourceRuntime, BrowserResourceRuntimeOwner) {
         (self.runtime, self.owner)
     }

@@ -667,6 +667,56 @@ impl ServiceWorkerRuntimeService {
         start
     }
 
+    pub(crate) fn clear_registrations_for_storage_key(&self, storage_key: &str) {
+        let (aborted_jobs, progress) = {
+            let mut state = self.inner.state.lock();
+            let mut aborted_jobs = state
+                .job_coordinator
+                .abort_matching(|key| key.storage_key == storage_key);
+            let registration_ids = state
+                .registrations
+                .values()
+                .filter(|registration| registration.storage_key == storage_key)
+                .map(|registration| registration.id)
+                .collect::<Vec<_>>();
+            let mut progress = Vec::new();
+            for registration_id in registration_ids {
+                if let Some(update) = state
+                    .pending_main_script_update_checks
+                    .remove(&registration_id)
+                {
+                    aborted_jobs.push(update.abort());
+                }
+                let registration = state
+                    .registrations
+                    .get_mut(&registration_id)
+                    .expect("registration selected for clearing");
+                let callbacks = registration.abort_pending_register_jobs();
+                if !callbacks.is_empty() {
+                    aborted_jobs.push(ServiceWorkerAbortedJob::Register(callbacks));
+                }
+                self.delete_registration_resources_for_key_locked(&registration.key());
+                let controllers = controller_change_deliveries_for_controlled_clients_locked(
+                    &state,
+                    registration_id,
+                );
+                progress.extend(self.clear_registration_locked(&mut state, registration_id));
+                progress.extend(
+                    controllers
+                        .into_iter()
+                        .map(LifecycleProgress::NotifyControllerChange),
+                );
+            }
+            (aborted_jobs, progress)
+        };
+        for job in aborted_jobs {
+            Self::send_aborted_job(job);
+        }
+        for step in progress {
+            self.run_lifecycle_progress(step);
+        }
+    }
+
     pub(super) fn cleanup_failed_install_version_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,

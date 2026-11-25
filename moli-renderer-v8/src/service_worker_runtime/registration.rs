@@ -4,8 +4,11 @@ pub(crate) use moli_webapi::worker_options::service_worker::ServiceWorkerUpdateV
 use url::Url;
 
 use super::{
+    errors::ServiceWorkerRegistrationError,
     ids::{ServiceWorkerClientId, ServiceWorkerRegistrationId, ServiceWorkerVersionId},
-    jobs::{ServiceWorkerPendingRegisterJob, ServiceWorkerRegistrationKey},
+    jobs::{
+        ServiceWorkerPendingRegisterJob, ServiceWorkerRegisterJob, ServiceWorkerRegistrationKey,
+    },
 };
 
 pub(crate) const DEFAULT_NAVIGATION_PRELOAD_HEADER_VALUE: &str = "true";
@@ -53,6 +56,15 @@ pub(super) struct ServiceWorkerRegistration {
 }
 
 impl ServiceWorkerRegistration {
+    pub(super) fn abort_pending_register_jobs(
+        &mut self,
+    ) -> Vec<ServiceWorkerRegisterJob> {
+        self.pending_register_jobs
+            .drain()
+            .flat_map(|(_, mut job)| job.abort_before_install())
+            .collect()
+    }
+
     pub(super) fn key(&self) -> ServiceWorkerRegistrationKey {
         ServiceWorkerRegistrationKey {
             scope_url: self.scope_url.clone(),

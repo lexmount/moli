@@ -530,6 +530,14 @@ impl PageScriptHost {
         }
         self.web_storage_store = local;
         self.session_storage_store = session;
+        self.browser_context_runtime.track_web_storage(
+            &self.web_storage_store,
+            moli_web_storage::WebStorageAreaKind::Local,
+        );
+        self.browser_context_runtime.track_web_storage(
+            &self.session_storage_store,
+            moli_web_storage::WebStorageAreaKind::Session,
+        );
         self.refresh_storage_event_recipients();
     }
 

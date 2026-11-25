@@ -1181,6 +1181,10 @@ impl PageScriptHost {
             ),
             None => self.session_storage_store.create_session_namespace(),
         };
+        self.browser_context_runtime.track_web_storage(
+            &session_storage_store,
+            moli_web_storage::WebStorageAreaKind::Session,
+        );
         self.lightweight_popup_browsing_contexts.insert(
             popup_id,
             LightweightPopupBrowsingContextRecord {
