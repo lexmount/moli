@@ -45,7 +45,10 @@ impl PartialEq for CssDeclarationBlock {
 
 impl CssDeclarationBlock {
     pub fn new(block: PropertyDeclarationBlock) -> Self {
-        Self { storage: BlockStorage::Owned(block), typed_numeric: HashMap::new() }
+        Self {
+            storage: BlockStorage::Owned(block),
+            typed_numeric: HashMap::new(),
+        }
     }
 
     /// Borrow the declaration already owned by a stylesheet rule.
@@ -78,7 +81,10 @@ impl CssDeclarationBlock {
     }
 
     pub(crate) fn take_declarations(&mut self) -> PropertyDeclarationBlock {
-        let storage = std::mem::replace(&mut self.storage, BlockStorage::Owned(PropertyDeclarationBlock::new()));
+        let storage = std::mem::replace(
+            &mut self.storage,
+            BlockStorage::Owned(PropertyDeclarationBlock::new()),
+        );
         Self::owned_declarations(storage)
     }
 
