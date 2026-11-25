@@ -24,7 +24,7 @@ class WptCrossFixtureResourcesTests(WptCrossTestCase):
                     self.assertEqual(response.status, 200)
                     self.assertEqual(response.read(), b"")
 
-    def test_clear_site_data_storage_fixtures_are_selectable_and_served(self) -> None:
+    def test_clear_site_data_fixtures_are_selectable_and_served(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
             harness_dir = root_path / "resources"
@@ -46,7 +46,15 @@ class WptCrossFixtureResourcesTests(WptCrossTestCase):
                 harness + '<script>fetch("support/clear-site-data-cookie.py");</script>',
                 encoding="utf-8",
             )
-            self.assertEqual(enumerate_cases(root_path), [WptCase("clear-site-data/storage.https.html")])
+            (case_dir / "cache.https.html").write_text(
+                harness + '<script>fetch("support/clear-site-data-cache.py");</script>',
+                encoding="utf-8",
+            )
+            self.assertEqual(enumerate_cases(root_path), [
+                WptCase("clear-site-data/cache.https.html"),
+                WptCase("clear-site-data/cookies.https.html"),
+                WptCase("clear-site-data/storage.https.html"),
+            ])
 
             with WptFixtureServer(root_path) as server:
                 support_url = f"{server.base_url}/clear-site-data/support"
@@ -59,6 +67,18 @@ class WptCrossFixtureResourcesTests(WptCrossTestCase):
                 with self.assertRaises(HTTPError) as invalid:
                     urlopen(f"{echo_url}?storage%0d%0a", timeout=2)
                 self.assertEqual(invalid.exception.code, 400)
+                cookie_url = f"{support_url}/clear-site-data-cookie.py"
+                for query, target, order in (
+                    ("location=before&target=cookies", '"cookies"', ["Set-Cookie", "Clear-Site-Data"]),
+                    ("location=after", '"*"', ["Clear-Site-Data", "Set-Cookie"]),
+                ):
+                    with self.subTest(query=query), urlopen(f"{cookie_url}?{query}", timeout=2) as response:
+                        self.assertEqual(response.headers["Clear-Site-Data"], target)
+                        self.assertEqual(response.headers["Set-Cookie"], "testSetWithClear=true")
+                        self.assertEqual(
+                            [name for name in response.headers.keys() if name in order], order,
+                        )
+                        self.assertIn(b"window.opener.postMessage(document.cookie", response.read())
 
     def test_fixture_server_models_reporting_resource_stash(self) -> None:
         with tempfile.TemporaryDirectory() as root:
