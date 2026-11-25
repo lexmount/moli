@@ -146,10 +146,12 @@ pub(super) fn image_source_snapshot<'s>(
                     presentation_size,
                 ))
             }
-            Ok(Some((DecodedImageContent::Svg(image), _))) => Some(SourceSnapshot::Svg(SvgSource {
-                image,
-                origin_clean: host.image_resource_origin_clean(handle)?,
-            })),
+            Ok(Some((DecodedImageContent::Svg(image), _))) => {
+                Some(SourceSnapshot::Svg(SvgSource {
+                    image,
+                    origin_clean: host.image_resource_origin_clean(handle)?,
+                }))
+            }
             Ok(None) => None,
             Err(_) => {
                 throw_dom_exception_value(

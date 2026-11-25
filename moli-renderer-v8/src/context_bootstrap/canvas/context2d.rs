@@ -8,7 +8,10 @@ use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
-use moli_canvas::{DEFAULT_FONT, TextBaseline, draw_text_with_baseline, measure_text_vertical_bounds, measure_text_width};
+use moli_canvas::{
+    DEFAULT_FONT, TextBaseline, draw_text_with_baseline, measure_text_vertical_bounds,
+    measure_text_width,
+};
 use moli_layout::{
     PaintBrush, PaintColor, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape, PaintSnapshot,
     PaintStroke, PaintTransform2D, PaintViewport,
@@ -1636,7 +1639,17 @@ fn draw_canvas_context_text<'s>(
             return Ok(());
         };
         let mut coverage = vec![0; length];
-        draw_text_with_baseline(&mut coverage, width, height, text, x, y, &font, baseline, [1.0; 4]);
+        draw_text_with_baseline(
+            &mut coverage,
+            width,
+            height,
+            text,
+            x,
+            y,
+            &font,
+            baseline,
+            [255; 4],
+        );
         drawing.composite_shadow(
             &mut image.pixels,
             clip,

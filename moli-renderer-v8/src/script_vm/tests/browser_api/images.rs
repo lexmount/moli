@@ -11,7 +11,7 @@ use tokio::{
 const ONE_BY_ONE_GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
 #[tokio::test]
-async fn canvas_draw_image_reads_same_origin_http_pixels() {
+async fn canvas_draw_image_checks_origin_of_http_pixels() {
     const RED_PIXEL_GIF: &[u8] =
         b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
     for same_origin in [true, false] {
@@ -36,10 +36,14 @@ async fn canvas_draw_image_reads_same_origin_http_pixels() {
                 strip.getContext('2d').drawImage(image, 0, 0);
                 const canvas = document.createElement('canvas').getContext('2d');
                 canvas.drawImage(strip, 0, 0);
-                globalThis.__canvasImageResult = JSON.stringify([
-                    image.naturalWidth,
-                    ...canvas.getImageData(0, 0, 1, 1).data,
-                ]);
+                try {{
+                    globalThis.__canvasImageResult = JSON.stringify([
+                        image.naturalWidth,
+                        ...canvas.getImageData(0, 0, 1, 1).data,
+                    ]);
+                }} catch (error) {{
+                    globalThis.__canvasImageResult = JSON.stringify([image.naturalWidth, error.name]);
+                }}
             }};
             image.onerror = () => {{ globalThis.__canvasImageResult = "image load failed"; }};
             image.src = {url:?};
@@ -59,7 +63,7 @@ async fn canvas_draw_image_reads_same_origin_http_pixels() {
             if same_origin {
                 "[1,255,0,0,255]"
             } else {
-                "[1,0,0,0,0]"
+                "[1,\"SecurityError\"]"
             },
         );
         server.await.unwrap();

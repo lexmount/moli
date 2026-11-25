@@ -1,7 +1,8 @@
 use crate::document_runtime::{DocumentSubresourceCspKind, DomHandle};
 use crate::dom::native::Node;
 use crate::native_bridge::{
-    ImageLoadEventId, PageScriptHost, WindowDocumentTaskTarget, document::XLINK_NS,
+    ImageLoadEventId, OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget,
+    document::XLINK_NS,
 };
 use crate::page_task_queue::{
     PageImageLoadEventTargetEffect, RendererPageImageLoadEventKind,
@@ -20,7 +21,10 @@ use super::super::{
     canonical_referrer_policy_value, construct_simple_event, dispatch_public_event,
     resolve_url_like_attribute,
 };
-use super::lazy::{image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed, revealed_lazy_image_handles};
+use super::lazy::{
+    image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed,
+    revealed_lazy_image_handles,
+};
 
 const IMAGE_UPDATE_HANDLE_INDEX: u32 = 0;
 const IMAGE_UPDATE_ID_INDEX: u32 = 1;
@@ -31,7 +35,6 @@ const IMAGE_UPDATE_TRIGGER_INDEX: u32 = 2;
 enum ImageLoadQueueTrigger {
     SourceOrInsertion,
     LazyReveal,
-    DocumentAdoption,
 }
 
 pub(crate) fn queue_image_load_event_if_needed(
@@ -44,20 +47,6 @@ pub(crate) fn queue_image_load_event_if_needed(
         runtime_ptr,
         handle,
         ImageLoadQueueTrigger::SourceOrInsertion,
-        SubresourceRequestInitiatorType::Other,
-    );
-}
-
-pub(crate) fn queue_image_load_event_after_document_adoption(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-) {
-    queue_image_load_event(
-        scope,
-        runtime_ptr,
-        handle,
-        ImageLoadQueueTrigger::DocumentAdoption,
         SubresourceRequestInitiatorType::Other,
     );
 }
@@ -105,7 +94,9 @@ pub(crate) fn queue_revealed_lazy_image_load(
     handle: DomHandle,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().owner_document_handle(handle)
+    if !runtime
+        .dom_host()
+        .owner_document_handle(handle)
         .is_some_and(|document| lazy_image_is_revealed(runtime, document, handle))
     {
         return;
@@ -151,8 +142,13 @@ fn queue_image_load_event(
         let _ = runtime.cancel_pending_image_load_event(handle);
         return;
     }
-    if image_load_is_suppressed_for_non_active_parent(runtime, handle)
-        && trigger != ImageLoadQueueTrigger::DocumentAdoption
+    if matches!(
+        request_initiator_type,
+        SubresourceRequestInitiatorType::Parser
+    ) && runtime
+        .dom_host()
+        .node(handle)
+        .is_some_and(|node| !node.is_connected() && node.parent_node().is_some())
     {
         return;
     }
@@ -329,15 +325,29 @@ fn queue_image_update_microtask(
     trigger: ImageLoadQueueTrigger,
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
-    let Some(pending) = runtime.pending_image_load_event(handle).filter(|pending| pending.id() == sequence) else {
+    let Some(pending) = runtime
+        .pending_image_load_event(handle)
+        .filter(|pending| pending.id() == sequence)
+    else {
         return;
     };
     let dispatch_scope = pending.target().dispatch_scope();
-    let Some((_, context)) = runtime.current_window_execution_context_owner(dispatch_scope)
-        .and_then(|owner| runtime.window_execution_context(scope, owner, dispatch_scope))
-    else {
-        let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
-        return;
+    // Child Documents share the Page's microtask checkpoints. They may still
+    // be bootstrapping when this update is queued. The pending request keeps
+    // its Document identity and run_image_update validates it before fetching.
+    let context = if matches!(dispatch_scope, OwnerDispatchScope::Child(_))
+        && context_host_ptr_from_global_bridge(scope) == Some(runtime_ptr)
+    {
+        scope.get_current_context()
+    } else {
+        let Some((_, context)) = runtime
+            .current_window_execution_context_owner(dispatch_scope)
+            .and_then(|owner| runtime.window_execution_context(scope, owner, dispatch_scope))
+        else {
+            let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
+            return;
+        };
+        context
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     let data = v8::Array::new(scope, 3);
@@ -354,7 +364,11 @@ fn queue_image_update_microtask(
     let _ = data.set_index(
         scope,
         IMAGE_UPDATE_TRIGGER_INDEX,
-        v8::Integer::new_from_unsigned(scope, u32::from(trigger == ImageLoadQueueTrigger::LazyReveal)).into(),
+        v8::Integer::new_from_unsigned(
+            scope,
+            u32::from(trigger == ImageLoadQueueTrigger::LazyReveal),
+        )
+        .into(),
     );
     let Some(callback) = v8::Function::builder(queued_image_update_microtask_callback)
         .data(data.into())
@@ -532,12 +546,8 @@ fn image_update_target_from_callback_data(
         .get_index(scope, IMAGE_UPDATE_TRIGGER_INDEX)?
         .uint32_value(scope)
         .and_then(|value| match value {
-            0 => {
-                Some(ImageLoadQueueTrigger::SourceOrInsertion)
-            }
-            1 => {
-                Some(ImageLoadQueueTrigger::LazyReveal)
-            }
+            0 => Some(ImageLoadQueueTrigger::SourceOrInsertion),
+            1 => Some(ImageLoadQueueTrigger::LazyReveal),
             _ => None,
         })?;
     (handle_lossless && sequence_lossless).then(|| {
@@ -667,16 +677,6 @@ fn image_selected_picture_source(
     None
 }
 
-fn image_load_is_suppressed_for_non_active_parent(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> bool {
-    runtime
-        .dom_host()
-        .node(handle)
-        .is_some_and(|node| !node.is_connected() && node.parent_node().is_some())
-}
-
 pub(crate) fn image_selected_source_url(runtime: &PageScriptHost, handle: DomHandle) -> String {
     image_selected_resource(runtime, handle)
         .map(|selected| selected.url)
@@ -773,7 +773,10 @@ pub(crate) enum ImageAttributeMutationPlan {
     None,
     Reload(Vec<DomHandle>),
     LoadingBecameEager(DomHandle),
-    InputImage { element: DomHandle, source_was_set: bool },
+    InputImage {
+        element: DomHandle,
+        source_was_set: bool,
+    },
 }
 
 pub(crate) fn plan_image_attribute_mutation(
@@ -834,7 +837,10 @@ pub(crate) fn plan_image_attribute_ns_mutation(
     if element.is_svg_element("image") {
         let changes_href = local_name == "href" && (namespace.is_empty() || namespace == XLINK_NS);
         return ImageAttributeMutationPlan::Reload(
-            (changes_href || changes_cross_origin).then_some(handle).into_iter().collect(),
+            (changes_href || changes_cross_origin)
+                .then_some(handle)
+                .into_iter()
+                .collect(),
         );
     }
     if !namespace.is_empty() {
@@ -904,7 +910,10 @@ pub(crate) fn apply_image_attribute_mutation_plan(
             queue_image_load_event_for_loading_change(scope, runtime_ptr, handle);
             return;
         }
-        ImageAttributeMutationPlan::InputImage { element, source_was_set } => {
+        ImageAttributeMutationPlan::InputImage {
+            element,
+            source_was_set,
+        } => {
             crate::network_host::update_input_image(
                 scope,
                 runtime_ptr,
@@ -921,7 +930,6 @@ pub(crate) fn apply_image_attribute_mutation_plan(
         &targets,
         SubresourceRequestInitiatorType::Script,
     );
-
 }
 
 pub(crate) fn apply_image_relevant_mutations(

@@ -24,8 +24,11 @@ pub(super) fn is_lazy_loading_attribute(value: Option<&str>) -> bool {
 pub(crate) fn image_uses_lazy_loading(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     runtime.dom_host().node(handle).is_some_and(|node| {
         node.as_element().is_some_and(|element| {
-            element.is_html_element("img") && is_lazy_loading_attribute(element.attribute("loading"))
-        }) && node.owner_document().is_some_and(|document| runtime.document_scripting_enabled(document))
+            element.is_html_element("img")
+                && is_lazy_loading_attribute(element.attribute("loading"))
+        }) && node
+            .owner_document()
+            .is_some_and(|document| runtime.document_scripting_enabled(document))
     })
 }
 

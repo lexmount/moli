@@ -816,9 +816,7 @@ impl DocumentRuntime {
                 unsafe { &mut *host_ptr },
                 image,
             );
-            crate::native_bridge::element::queue_image_load_event_after_document_adoption(
-                scope, host_ptr, image,
-            );
+            crate::native_bridge::element::queue_image_load_event_if_needed(scope, host_ptr, image);
         }
         for handle in media {
             crate::native_bridge::element::queue_media_load_if_needed(scope, host_ptr, handle);
