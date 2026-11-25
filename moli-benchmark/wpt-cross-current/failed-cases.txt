@@ -2247,7 +2247,6 @@ editing/run/bold.html?1-1000
 editing/run/bold.html?1001-2000
 editing/run/bold.html?2001-3000
 editing/run/bold.html?3001-last
-editing/run/createlink-with-selecting-img.html
 editing/run/createlink.html
 editing/run/delete-list-items-in-table-cell.html
 editing/run/delete.html?1-1000
