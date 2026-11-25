@@ -18,7 +18,7 @@ mod tests;
 use crate::geometry::to_backend_rect;
 use crate::geometry::{device_transform, to_backend_path, to_backend_shape};
 use crate::scene::{
-    paint_fragment, draw_svg, sanitize_unit, to_backend_blend_mode, to_backend_color,
+    draw_svg, paint_fragment, sanitize_unit, to_backend_blend_mode, to_backend_color,
 };
 use crate::validation::validate_fragment_stream;
 use crate::{PaintError, RasterImage};
