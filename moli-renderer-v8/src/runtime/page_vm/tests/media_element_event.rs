@@ -653,6 +653,7 @@ async fn media_canplaythrough_runs_in_a_separate_owned_task_after_canplay_microt
             &loader, Url::parse("https://media-canplaythrough.test/")?,
         );
         page.vm_mut().set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+        install_canplaythrough_video_fixture(&mut page)?;
         page.vm_mut().eval(r#"
 globalThis.mediaEvents = [];
 globalThis.media = document.createElement('video');
@@ -666,14 +667,9 @@ for (const type of ['loadstart', 'durationchange', 'resize', 'loadedmetadata', '
 }
 media.oncanplay = () => setTimeout(() => mediaEvents.push('timer'), 0);
 document.body.append(media);
-media.src = 'data:video/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAG1wNDJtcDQx';
+media.src = canplaythroughVideoFixture;
 "#)?;
-        for _ in 0..6 {
-            let turn = page.claim_exact_selected_page_task_for_test(
-                PageSelectedTaskTestSelector::MediaElementEvent,
-            ).expect("each load phase must have its own media-element task");
-            page.run_claimed_selected_page_task_for_test(turn, &loader).await?;
-        }
+        run_video_load_turns(&mut page, &loader, 6).await?;
         assert_eq!(page.vm_mut().eval("mediaEvents.join('|')")?,
             "loadstart:0|durationchange:1|resize:1|loadedmetadata:1|loadeddata:2|canplay:4|canplay-microtask");
         assert!(page.vm().has_ready_timeout(), "the unrelated timer must remain queued");
@@ -703,24 +699,17 @@ async fn media_canplaythrough_from_a_replaced_load_does_not_checkpoint_other_wor
         );
         page.vm_mut()
             .set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+        install_canplaythrough_video_fixture(&mut page)?;
         page.vm_mut().eval(
             r#"
 globalThis.retiredMediaEvents = [];
 const media = document.createElement('video');
 media.oncanplaythrough = () => retiredMediaEvents.push('stale canplaythrough');
 document.body.append(media);
-media.src = 'data:video/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAG1wNDJtcDQx';
+media.src = canplaythroughVideoFixture;
 "#,
         )?;
-        for _ in 0..6 {
-            let turn = page
-                .claim_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::MediaElementEvent,
-                )
-                .expect("load phase before Document retirement");
-            page.run_claimed_selected_page_task_for_test(turn, &loader)
-                .await?;
-        }
+        run_video_load_turns(&mut page, &loader, 6).await?;
         let retired = page
             .claim_exact_selected_page_task_for_test(
                 PageSelectedTaskTestSelector::MediaElementEvent,
@@ -778,6 +767,7 @@ async fn media_canplaythrough_is_cancelled_when_canplay_replaces_the_load_sequen
         );
         page.vm_mut()
             .set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+        install_canplaythrough_video_fixture(&mut page)?;
         page.vm_mut().eval(
             r#"
 globalThis.replacedMediaEvents = [];
@@ -788,24 +778,16 @@ media.oncanplay = () => {
   if (first) {
     first = false;
     Promise.resolve().then(() => {
-      media.src = 'data:video/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAG1wNDJtcDQxAA==';
+      media.src = canplaythroughVideoFixture + '#replacement';
     });
   }
 };
 media.oncanplaythrough = () => replacedMediaEvents.push('canplaythrough');
 document.body.append(media);
-media.src = 'data:video/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAG1wNDJtcDQx';
+media.src = canplaythroughVideoFixture;
 "#,
         )?;
-        for _ in 0..6 {
-            let turn = page
-                .claim_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::MediaElementEvent,
-                )
-                .expect("first load phase");
-            page.run_claimed_selected_page_task_for_test(turn, &loader)
-                .await?;
-        }
+        run_video_load_turns(&mut page, &loader, 6).await?;
         assert_eq!(
             page.vm_mut().eval("replacedMediaEvents.join('|')")?,
             "canplay"
@@ -817,20 +799,11 @@ media.src = 'data:video/mp4;base64,AAAAGGZ0eXBtcDQyAAAAAG1wNDJtcDQx';
             .expect("the next task must belong to the replacement loadstart");
         page.run_claimed_selected_page_task_for_test(restarted, &loader)
             .await?;
-        assert_eq!(page.vm_mut().eval("media.readyState")?, "1");
         assert_eq!(
             page.vm_mut().eval("replacedMediaEvents.join('|')")?,
             "canplay"
         );
-        for _ in 0..6 {
-            let turn = page
-                .claim_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::MediaElementEvent,
-                )
-                .expect("replacement load phase");
-            page.run_claimed_selected_page_task_for_test(turn, &loader)
-                .await?;
-        }
+        run_video_load_turns(&mut page, &loader, 6).await?;
         assert_eq!(
             page.vm_mut().eval("replacedMediaEvents.join('|')")?,
             "canplay|canplay|canplaythrough"

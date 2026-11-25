@@ -10,7 +10,7 @@ use moli_video::{
 use parking_lot::Mutex;
 
 use super::media_element_events::PendingMediaElementEventPayload;
-use super::{MediaLoadSequenceId, PageScriptHost, WindowDocumentTaskTarget};
+use super::{MediaLoadSequenceId, PageScriptHost, WindowTaskTarget};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::Node;
 use crate::native_bridge::element::{
@@ -40,7 +40,6 @@ pub(super) struct VideoPlayback {
     seek: Option<(f64, u64)>,
     decode_task: Option<RendererPageMediaElementEventTaskId>,
     presentation: Option<VideoPresentation>,
-    play_promises: Vec<v8::Global<v8::PromiseResolver>>,
     last_timeupdate: Option<Instant>,
     #[cfg(test)]
     now_for_test: Option<Instant>,
@@ -183,7 +182,6 @@ impl VideoPlayback {
             seek: None,
             decode_task: None,
             presentation: None,
-            play_promises: Vec::new(),
             last_timeupdate: None,
             #[cfg(test)]
             now_for_test: None,
@@ -372,7 +370,7 @@ pub(super) struct PendingVideoUpdate {
 
 #[derive(Clone)]
 struct VideoUpdateTask {
-    target: WindowDocumentTaskTarget,
+    target: WindowTaskTarget,
     id: RendererPageMediaElementEventTaskId,
     sender: RendererPageMediaElementEventSender,
     slot: VideoUpdateSlot,
@@ -420,14 +418,6 @@ impl PageScriptHost {
             if let Some(fragment) = video.fragment.take() {
                 self.detach_media_source(scope, media, fragment.source);
             }
-            settle_play_promises(
-                scope,
-                std::mem::take(&mut video.play_promises),
-                Some("AbortError"),
-            );
-            self.set_media_paused(media, true);
-            self.set_media_seeking(media, false);
-            self.set_media_current_time(media, 0.0);
             if video.shown.is_some() {
                 self.note_video_frame(video.document, true);
             }
@@ -618,42 +608,21 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn wait_for_video_play(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        media: DomHandle,
-        resolver: v8::Local<'_, v8::PromiseResolver>,
-    ) {
-        if let Some(video) = self.video_playbacks.get_mut(&media) {
-            video.play_promises.push(v8::Global::new(scope, resolver));
-        }
-    }
-
-    pub(crate) fn stop_video_clock(&mut self, scope: &mut v8::PinScope<'_, '_>, media: DomHandle) {
+    pub(crate) fn stop_video_clock(&mut self, media: DomHandle) {
+        self.cancel_video_timer(media);
         let Some(video) = self.video_playbacks.get_mut(&media) else {
             return;
         };
         video.update_clock(false, 0.0);
-        settle_play_promises(
-            scope,
-            std::mem::take(&mut video.play_promises),
-            Some("AbortError"),
-        );
-        self.pump_video(scope, media);
     }
 
-    pub(crate) fn fail_video_load(&mut self, scope: &mut v8::PinScope<'_, '_>, media: DomHandle) {
+    pub(crate) fn fail_video_load(&mut self, media: DomHandle) {
+        self.cancel_video_timer(media);
         if let Some(video) = self.video_playbacks.get_mut(&media) {
             video.update_clock(false, 0.0);
             video.worker = None;
-            settle_play_promises(
-                scope,
-                std::mem::take(&mut video.play_promises),
-                Some("NotSupportedError"),
-            );
             self.set_media_paused(media, true);
         }
-        self.pump_video(scope, media);
     }
 
     pub(crate) fn update_video_clock(
@@ -934,10 +903,14 @@ pub(super) fn apply_video_update(
             if let Err(error) = result {
                 tracing::debug!(?error, "H.264 video decode failed");
             }
-            host.fail_video_load(scope, media);
+            let failure = host.capture_media_play_failure(media);
+            host.fail_video_load(media);
             host.set_media_error_code(media, Some(3));
             host.set_media_seeking(media, false);
             dispatch_text_control_event(scope, host_ptr, media, "error");
+            if let Some(failure) = failure {
+                failure.dispatch(scope, host_ptr);
+            }
         }
         VideoUpdate::Present => {
             video.presentation = None;
@@ -1018,59 +991,6 @@ fn present_video(
     }
     if ended && unsafe { &*host_ptr }.video_ended(media) {
         dispatch_text_control_event(scope, host_ptr, media, "ended");
-    }
-}
-
-pub(crate) fn start_video_if_playing(
-    scope: &mut v8::PinScope<'_, '_>,
-    host_ptr: *mut PageScriptHost,
-    media: DomHandle,
-) {
-    let host = unsafe { &mut *host_ptr };
-    let Some(element) = host.dom_host().node(media).and_then(Node::as_element) else {
-        return;
-    };
-    if element.media_paused() || element.media_seeking() || element.media_ready_state() < 2 {
-        return;
-    }
-    let Some(video) = host.video_playbacks.get_mut(&media) else {
-        return;
-    };
-    if video.metadata.is_none() {
-        return;
-    }
-    let already_playing = video.time.clock().is_some();
-    settle_play_promises(scope, std::mem::take(&mut video.play_promises), None);
-    host.update_video_clock(scope, media);
-    if !already_playing {
-        dispatch_text_control_event(scope, host_ptr, media, "playing");
-    }
-}
-
-fn settle_play_promises(
-    scope: &mut v8::PinScope<'_, '_>,
-    promises: Vec<v8::Global<v8::PromiseResolver>>,
-    error: Option<&str>,
-) {
-    if promises.is_empty() {
-        return;
-    }
-    let value = if let Some(name) = error {
-        crate::native_bridge::abort::dom_exception_value(
-            scope,
-            "Video playback was interrupted.",
-            name,
-        )
-    } else {
-        v8::undefined(scope).into()
-    };
-    for promise in promises {
-        let promise = v8::Local::new(scope, promise);
-        if error.is_some() {
-            let _ = promise.reject(scope, value);
-        } else {
-            let _ = promise.resolve(scope, value);
-        }
     }
 }
 

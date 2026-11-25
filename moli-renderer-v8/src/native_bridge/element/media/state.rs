@@ -408,7 +408,7 @@ pub(crate) fn dispatch_media_seek_completion(
         target_pointer_width = "64"
     ))]
     {
-        crate::native_bridge::start_video_if_playing(scope, runtime_ptr, handle);
+        unsafe { &mut *runtime_ptr }.update_video_clock(scope, handle);
     }
     // The completed seek owns its notification even if timeupdate starts a
     // new seek. Resource replacement still retires it through the load epoch.
