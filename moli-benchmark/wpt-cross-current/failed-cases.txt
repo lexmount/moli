@@ -2648,6 +2648,7 @@ service-workers/service-worker/controlled-iframe-postMessage.https.html
 service-workers/service-worker/dedicated-worker-service-worker-interception.https.html
 service-workers/service-worker/detached-context.https.html
 service-workers/service-worker/fetch-audio-tainting.https.html
+service-workers/service-worker/fetch-cors-xhr.https.html
 service-workers/service-worker/fetch-event-within-sw.https.html
 service-workers/service-worker/fetch-mixed-content-to-inscope.https.html
 service-workers/service-worker/fetch-mixed-content-to-outscope.https.html
