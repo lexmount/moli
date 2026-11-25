@@ -5,6 +5,7 @@ use super::super::node::{
 use super::delete::exec_command_delete;
 use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
+use super::insert_list::{exec_command_insert_list, list_command_state};
 use super::insert_text::{
     editing_insertion_target, exec_command_insert_text, rich_editing_host_for_selection,
 };
@@ -15,6 +16,7 @@ use crate::native_bridge::element::{
     run_document_copy_command,
 };
 use crate::{
+    context_bootstrap::EditingListKind,
     custom_elements,
     document_runtime::{DomHandle, EventTargetHandle},
     dom::native::{DocumentReadyState, Node, ParagraphSeparator},
@@ -689,12 +691,24 @@ enum EditingCommand {
     InsertHorizontalRule,
     InsertHtml,
     InsertLineBreak,
+    InsertOrderedList,
     InsertParagraph,
     InsertText,
+    InsertUnorderedList,
     SelectAll,
     StyleWithCss,
     Unlink,
     UseCss,
+}
+
+impl EditingCommand {
+    fn list_kind(self) -> Option<EditingListKind> {
+        match self {
+            Self::InsertOrderedList => Some(EditingListKind::Ordered),
+            Self::InsertUnorderedList => Some(EditingListKind::Unordered),
+            _ => None,
+        }
+    }
 }
 
 fn editing_command_document<'s>(
@@ -797,6 +811,15 @@ fn execute_document_editing_command<'s>(
         }
         EditingCommand::InsertHorizontalRule => {
             let inserted = exec_command_insert_horizontal_rule(scope, runtime_ptr, document_handle);
+            rv.set(v8::Boolean::new(scope, inserted).into());
+        }
+        EditingCommand::InsertOrderedList | EditingCommand::InsertUnorderedList => {
+            let kind = if matches!(command, EditingCommand::InsertOrderedList) {
+                EditingListKind::Ordered
+            } else {
+                EditingListKind::Unordered
+            };
+            let inserted = exec_command_insert_list(scope, runtime_ptr, document_handle, kind);
             rv.set(v8::Boolean::new(scope, inserted).into());
         }
         EditingCommand::InsertLineBreak | EditingCommand::InsertParagraph => {
@@ -927,9 +950,12 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         Ok(EditingCommand::CreateLink) => {
             create_link_command_target(runtime, document_handle).is_some()
         }
-        Ok(EditingCommand::InsertHorizontalRule | EditingCommand::Unlink) => {
-            rich_editing_host_for_selection(runtime, document_handle).is_some()
-        }
+        Ok(
+            EditingCommand::InsertHorizontalRule
+            | EditingCommand::InsertOrderedList
+            | EditingCommand::InsertUnorderedList
+            | EditingCommand::Unlink,
+        ) => rich_editing_host_for_selection(runtime, document_handle).is_some(),
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
         }
@@ -951,17 +977,25 @@ pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let _command = normalized_editing_command(scope, &args);
-    if editing_command_document(
+    let command = normalized_editing_command(scope, &args);
+    let Some((runtime_ptr, document_handle)) = editing_command_document(
         scope,
         &args,
         &mut rv,
         "queryCommandIndeterm is only supported on HTML documents.",
-    )
-    .is_some()
-    {
-        rv.set(v8::Boolean::new(scope, false).into());
-    }
+    ) else {
+        return;
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    let indeterminate = command
+        .parse::<EditingCommand>()
+        .ok()
+        .and_then(EditingCommand::list_kind)
+        .is_some_and(|kind| {
+            list_command_state(runtime, document_handle)
+                .is_some_and(|state| state.is_indeterminate(kind))
+        });
+    rv.set(v8::Boolean::new(scope, indeterminate).into());
 }
 
 pub(in crate::native_bridge) fn node_document_query_command_state_callback<'s>(
@@ -979,13 +1013,20 @@ pub(in crate::native_bridge) fn node_document_query_command_state_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let state = matches!(command.parse(), Ok(EditingCommand::StyleWithCss))
-        && runtime.document_is_fully_active(document_handle)
-        && runtime
-            .dom_host()
-            .node(document_handle)
-            .and_then(Node::as_document)
-            .is_some_and(|document| document.css_styling_enabled());
+    let state = match command.parse::<EditingCommand>() {
+        Ok(EditingCommand::StyleWithCss) => {
+            runtime.document_is_fully_active(document_handle)
+                && runtime
+                    .dom_host()
+                    .node(document_handle)
+                    .and_then(Node::as_document)
+                    .is_some_and(|document| document.css_styling_enabled())
+        }
+        Ok(command) => command.list_kind().is_some_and(|kind| {
+            list_command_state(runtime, document_handle).is_some_and(|state| state.is_active(kind))
+        }),
+        Err(_) => false,
+    };
     rv.set(v8::Boolean::new(scope, state).into());
 }
 

@@ -10,16 +10,22 @@ use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::util::node_wrapper_from_handle;
 
+mod bookmarks;
 mod deletion;
 mod horizontal_rule;
 mod line_break;
 mod link;
+mod list;
 mod paragraph_break;
 mod paragraphs;
 pub(crate) use deletion::delete_editable_selection;
 pub(crate) use horizontal_rule::replace_editable_selection_horizontal_rule;
 pub(crate) use line_break::replace_editable_selection_line_break;
 pub(crate) use link::{link_editable_selection, unlink_editable_selection};
+pub(crate) use list::{
+    EditingListKind, EditingListState, editable_selection_list_state,
+    toggle_editable_selection_list,
+};
 pub(crate) use paragraph_break::replace_editable_selection_paragraph;
 use paragraphs::normalize_fragment_for_fixed_paragraph;
 
@@ -306,6 +312,27 @@ fn lone_editor_break_with(
         }
     }
     line_break
+}
+
+fn move_editing_nodes(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    nodes: impl IntoIterator<Item = DomHandle>,
+    parent: DomHandle,
+    reference: Option<DomHandle>,
+) -> Option<()> {
+    for node in nodes {
+        unsafe { &mut *runtime_ptr }
+            .move_before_preserving_state_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                parent,
+                node,
+                reference,
+            )
+            .then_some(())?;
+    }
+    Some(())
 }
 
 fn boundary_order(
