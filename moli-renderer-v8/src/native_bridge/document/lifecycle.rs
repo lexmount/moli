@@ -3,10 +3,12 @@ use super::super::node::{
     node_runtime_and_handle_from_object_or_detached,
 };
 use super::delete::exec_command_delete;
-use super::insert_break::exec_command_insert_break;
+use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
-use super::insert_text::{editing_insertion_target, exec_command_insert_text};
-use super::link::{create_link_command_target, exec_command_link, unlink_command_target};
+use super::insert_text::{
+    editing_insertion_target, exec_command_insert_text, rich_editing_host_for_selection,
+};
+use super::link::{create_link_command_target, exec_command_link};
 use super::{PageScriptHost, document_has_browsing_context, is_html_document, throw_dom_exception};
 use crate::native_bridge::element::{
     TextEditInputType, contenteditable_editing_host, document_copy_command_supported,
@@ -684,6 +686,7 @@ enum EditingCommand {
     DefaultParagraphSeparator,
     Delete,
     ForwardDelete,
+    InsertHorizontalRule,
     InsertHtml,
     InsertLineBreak,
     InsertParagraph,
@@ -790,6 +793,10 @@ fn execute_document_editing_command<'s>(
                 return;
             };
             let inserted = exec_command_insert_html(scope, runtime_ptr, document_handle, &value);
+            rv.set(v8::Boolean::new(scope, inserted).into());
+        }
+        EditingCommand::InsertHorizontalRule => {
+            let inserted = exec_command_insert_horizontal_rule(scope, runtime_ptr, document_handle);
             rv.set(v8::Boolean::new(scope, inserted).into());
         }
         EditingCommand::InsertLineBreak | EditingCommand::InsertParagraph => {
@@ -920,7 +927,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         Ok(EditingCommand::CreateLink) => {
             create_link_command_target(runtime, document_handle).is_some()
         }
-        Ok(EditingCommand::Unlink) => unlink_command_target(runtime, document_handle).is_some(),
+        Ok(EditingCommand::InsertHorizontalRule | EditingCommand::Unlink) => {
+            rich_editing_host_for_selection(runtime, document_handle).is_some()
+        }
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
         }
