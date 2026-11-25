@@ -631,12 +631,12 @@ mod tests {
             .unwrap();
         assert!(store.content_for_canvas(identity.element).is_err());
         drop(blocked);
-        let Some(DecodedImageContent::Svg(first)) =
+        let Some((DecodedImageContent::Svg(first), _)) =
             store.content_for_canvas(identity.element).unwrap()
         else {
             panic!("expected SVG content");
         };
-        let Some(DecodedImageContent::Svg(again)) =
+        let Some((DecodedImageContent::Svg(again), _)) =
             store.content_for_canvas(identity.element).unwrap()
         else {
             panic!("expected cached SVG content");

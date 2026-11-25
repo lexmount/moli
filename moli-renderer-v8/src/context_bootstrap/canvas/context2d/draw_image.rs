@@ -197,8 +197,14 @@ fn canvas_context_draw_image_callback<'s>(
                 f64::from(image.pixels.width()),
                 f64::from(image.pixels.height()),
             ];
-            let (source, destination) = coordinates.rectangles(size[0] / density, size[1] / density);
-            (image, size, source.map(|value| value * density), destination)
+            let (source, destination) =
+                coordinates.rectangles(size[0] / density, size[1] / density);
+            (
+                image,
+                size,
+                source.map(|value| value * density),
+                destination,
+            )
         }
         SourceSnapshot::Svg(image) => {
             let Some((width, height)) =

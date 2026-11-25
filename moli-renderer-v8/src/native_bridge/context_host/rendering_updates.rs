@@ -481,7 +481,7 @@ impl PageScriptHost {
         }
         if self.current_rendering_update_document(target).is_none() {
             self.discard_rendering_update_payload(payload);
-            return Some((invoked, animation_owner));
+            return Ok(Some((invoked, animation_owner)));
         }
         invoked |= match payload {
             PendingRenderingUpdatePayload::DocumentReveal

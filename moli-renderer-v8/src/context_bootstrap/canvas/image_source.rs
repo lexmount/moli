@@ -92,7 +92,8 @@ pub(super) fn image_source_snapshot<'s>(
 ) -> Option<SourceSnapshot> {
     if web_api_interfaces::VideoFrame::is_instance(scope, source) {
         let (bytes, width, height) = super::super::video_frame::rendered_pixels(scope, source)?;
-        return CanvasImage::rgba8(width, height, bytes).map(|image| SourceSnapshot::Pixels(image, 1.0));
+        return CanvasImage::rgba8(width, height, bytes)
+            .map(|image| SourceSnapshot::Pixels(image, 1.0));
     }
     if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
         let pixels = image_bitmap_snapshot(scope, source);
@@ -142,10 +143,12 @@ pub(super) fn image_source_snapshot<'s>(
                     density,
                 ))
             }
-            Ok(Some((DecodedImageContent::Svg(image), _))) => Some(SourceSnapshot::Svg(SvgSource {
-                image,
-                origin_clean: host.image_resource_origin_clean(handle)?,
-            })),
+            Ok(Some((DecodedImageContent::Svg(image), _))) => {
+                Some(SourceSnapshot::Svg(SvgSource {
+                    image,
+                    origin_clean: host.image_resource_origin_clean(handle)?,
+                }))
+            }
             Ok(None) => None,
             Err(_) => {
                 throw_dom_exception_value(
