@@ -165,7 +165,10 @@ impl DomHost {
                 local_name: attribute.local_name().to_owned(),
                 namespace: (!attribute.namespace().is_empty())
                     .then(|| attribute.namespace().to_owned()),
-                prior_value: self.dom.get_attribute_dom_string_value(handle, name).map(Arc::new),
+                prior_value: self
+                    .dom
+                    .get_attribute_dom_string_value(handle, name)
+                    .map(Arc::new),
             },
             None => AttributeBeforeMutation {
                 local_name: normalized_name,
@@ -537,8 +540,12 @@ impl DomHost {
         else {
             return DomAttributeMutationOutcome::new(DomMutationEffects::default(), None, None);
         };
-        let slot_changes =
-            self.slot_attribute_mutation_snapshots(handle, namespace.as_deref(), &local_name, value);
+        let slot_changes = self.slot_attribute_mutation_snapshots(
+            handle,
+            namespace.as_deref(),
+            &local_name,
+            value,
+        );
         let input_value_change = self.input_type_value_attribute_change(
             handle,
             namespace.as_deref(),
