@@ -187,7 +187,10 @@ fn spanning_cells(
     (first != last && enclosing_table(dom, last) == Some(table)).then_some((first, last, table))
 }
 
-fn enclosing_cell(dom: &DomHost, node: DomHandle) -> Option<DomHandle> {
+pub(in crate::context_bootstrap::selection::editing) fn enclosing_cell(
+    dom: &DomHost,
+    node: DomHandle,
+) -> Option<DomHandle> {
     std::iter::successors(Some(node), |&node| dom.parent_node(node))
         .find(|&node| is_cell(dom, node))
 }

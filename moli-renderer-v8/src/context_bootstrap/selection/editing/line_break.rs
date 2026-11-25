@@ -147,7 +147,7 @@ pub(super) fn insert_line_break_at_range<'s>(
         container
     };
     let element = dom.node(parent)?.as_element()?;
-    if !allows_line_break(element) {
+    if !allows_inline_editing_content(element) {
         return Some(deleted_selection);
     }
     if parent == container
@@ -396,7 +396,7 @@ pub(super) fn is_inline_container(display: ComputedDisplayKind) -> bool {
     )
 }
 
-pub(super) fn allows_line_break(element: &Element) -> bool {
+pub(super) fn allows_inline_editing_content(element: &Element) -> bool {
     element.namespace() == XHTML_NS
         && !matches!(
             element.local_name(),
