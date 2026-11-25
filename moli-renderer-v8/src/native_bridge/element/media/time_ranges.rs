@@ -52,9 +52,7 @@ fn media_ranges_getter<'s>(
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    if matches!(member, "buffered" | "seekable")
-        && unsafe { &*runtime_ptr }.manages_video(handle)
-    {
+    if matches!(member, "buffered" | "seekable") && unsafe { &*runtime_ptr }.manages_video(handle) {
         let ranges = unsafe { &*runtime_ptr }.video_buffered(handle);
         rv.set(crate::context_bootstrap::new_time_ranges_value(scope, &ranges).into());
         return;

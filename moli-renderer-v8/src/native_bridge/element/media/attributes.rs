@@ -814,7 +814,7 @@ pub(crate) fn dispatch_media_load_event_phase(
                 any(target_os = "linux", target_os = "macos"),
                 target_pointer_width = "64"
             ))]
-            unsafe { &mut *runtime_ptr }.fail_video_load(scope, handle);
+            unsafe { &mut *runtime_ptr }.fail_video_load(handle);
             let _ = unsafe { &mut *runtime_ptr }.set_media_error_code(handle, Some(4));
             let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 0);
             let _ = unsafe { &mut *runtime_ptr }.set_media_network_state(handle, 3);
