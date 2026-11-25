@@ -1,10 +1,14 @@
 use std::collections::{HashSet, VecDeque};
 
+use super::super::block_selection::{is_inline_node, node_edges};
 use super::super::bookmarks::SelectionBookmark;
 use super::super::horizontal_rule::requires_phrasing_content;
-use super::super::{boundary_order, fragment_insertion_point, move_editing_nodes};
+use super::super::{
+    boundary_order, copy_editing_element, create_editing_element, fragment_insertion_point,
+    move_editing_nodes,
+};
 use super::EditingListKind;
-use super::selection::{is_inline_node, list_item_for_content, node_edges};
+use super::selection::list_item_for_content;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, Node};
 use crate::native_bridge::{
@@ -594,41 +598,13 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
     }
 
     fn copy_element(&self, source: DomHandle, tag: &str, drop_id: bool) -> Option<DomHandle> {
-        let element = self.dom().node(source)?.as_element()?;
-        let attributes = element
-            .attributes()
-            .iter()
-            .filter(|attr| !drop_id || attr.local_name() != "id" || !attr.namespace().is_empty())
-            .map(|attr| {
-                (
-                    attr.clone(),
-                    element.attribute_value_utf16_units(attr).map(<[_]>::to_vec),
-                )
-            })
-            .collect::<Vec<_>>();
-        let node = self.new_element(tag);
-        let dom = unsafe { &mut *self.runtime_ptr }.dom_host_mut();
-        for (attr, units) in attributes {
-            if let Some(units) = units {
-                dom.set_attribute_ns_utf16_units_mutation_outcome(
-                    node,
-                    Some(attr.namespace()),
-                    attr.prefix(),
-                    attr.local_name(),
-                    attr.value(),
-                    units,
-                );
-            } else {
-                dom.set_attribute_ns(
-                    node,
-                    Some(attr.namespace()),
-                    attr.prefix(),
-                    attr.local_name(),
-                    attr.value(),
-                );
-            }
-        }
-        Some(node)
+        copy_editing_element(
+            unsafe { &mut *self.runtime_ptr },
+            self.document,
+            source,
+            tag,
+            drop_id,
+        )
     }
 
     fn create_at(&mut self, tag: &str, position: Position) -> Option<DomHandle> {
@@ -638,14 +614,7 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
     }
 
     fn new_element(&self, tag: &str) -> DomHandle {
-        unsafe { &mut *self.runtime_ptr }
-            .dom_host_mut()
-            .create_element_without_attributes_for_document(
-                self.document,
-                tag.to_owned(),
-                XHTML_NS.to_owned(),
-                None,
-            )
+        create_editing_element(unsafe { &mut *self.runtime_ptr }, self.document, tag)
     }
 
     fn insert(&mut self, child: DomHandle, position: Position) -> Option<()> {

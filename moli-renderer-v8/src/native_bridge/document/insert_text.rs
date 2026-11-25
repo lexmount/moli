@@ -89,6 +89,16 @@ pub(super) fn editing_host_at_boundary(
     dom.dom().contenteditable_editing_host(node)
 }
 
+pub(super) fn node_has_rich_editing_host(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    node: DomHandle,
+) -> bool {
+    editing_host_at_boundary(runtime, document, node) == Some(host)
+        && !plaintext_insertion(runtime, document, host, node)
+}
+
 pub(super) fn exec_command_insert_text(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
