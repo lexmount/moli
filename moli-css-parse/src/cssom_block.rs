@@ -44,7 +44,10 @@ impl PartialEq for CssDeclarationBlock {
 
 impl CssDeclarationBlock {
     pub fn new(block: PropertyDeclarationBlock) -> Self {
-        Self { storage: BlockStorage::Owned(block), typed_numeric: HashMap::new() }
+        Self {
+            storage: BlockStorage::Owned(block),
+            typed_numeric: HashMap::new(),
+        }
     }
 
     pub fn into_inner(self) -> PropertyDeclarationBlock {
@@ -52,7 +55,10 @@ impl CssDeclarationBlock {
     }
 
     pub(crate) fn take_declarations(&mut self) -> PropertyDeclarationBlock {
-        let storage = std::mem::replace(&mut self.storage, BlockStorage::Owned(PropertyDeclarationBlock::new()));
+        let storage = std::mem::replace(
+            &mut self.storage,
+            BlockStorage::Owned(PropertyDeclarationBlock::new()),
+        );
         Self::owned_declarations(storage)
     }
 
@@ -278,7 +284,10 @@ impl CssDeclarationBlock {
         for entry in &mut change.entries {
             project_cssom_name(&mut entry.name);
         }
-        change.affected_names.iter_mut().for_each(project_cssom_name);
+        change
+            .affected_names
+            .iter_mut()
+            .for_each(project_cssom_name);
         change
     }
 
