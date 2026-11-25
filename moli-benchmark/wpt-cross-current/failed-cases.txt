@@ -16,7 +16,6 @@ IndexedDB/transaction-deactivation-timing.any.js?moli-wpt-any=window
 IndexedDB/transaction-relaxed-durability.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/transaction-relaxed-durability.any.js?moli-wpt-any=window
 acid/acid3/numbered-tests.html
-clear-site-data/navigation.https.html
 client-hints/service-workers/intercept-request.https.html
 compat/webkit-box-item-shrink-001.html
 compat/webkit-box-item-shrink-002.html
