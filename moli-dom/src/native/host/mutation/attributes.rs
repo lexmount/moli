@@ -296,23 +296,26 @@ impl DomHost {
         previous: Option<&str>,
         value: &str,
     ) {
-        if namespace.is_some_and(|namespace| !namespace.is_empty())
-            || !self.is_script_element(handle)
-        {
+        let Some(element) = self
+            .node(handle)
+            .and_then(Node::as_element)
+            .filter(|element| element.is_script_element())
+        else {
             return;
-        }
-        let source_attribute =
-            self.node(handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| match element.namespace() {
-                    "http://www.w3.org/1999/xhtml" => local_name == "src",
-                    "http://www.w3.org/2000/svg" => {
-                        local_name == "href"
-                            && previous.is_none_or(str::is_empty)
-                            && !value.is_empty()
-                    }
-                    _ => false,
-                });
+        };
+        let namespace = namespace.unwrap_or_default();
+        let source_attribute = match (element.namespace(), namespace, local_name) {
+            ("http://www.w3.org/1999/xhtml", "", "src") => true,
+            ("http://www.w3.org/2000/svg", "", "href") => {
+                previous.is_none_or(str::is_empty) && !value.is_empty()
+            }
+            ("http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink", "href") => {
+                element.attribute_ns("", "href").is_none()
+                    && previous.is_none_or(str::is_empty)
+                    && !value.is_empty()
+            }
+            _ => false,
+        };
         // Every HTML src assignment invokes preparation, including an empty
         // value. The loader owns the already-started guard.
         if source_attribute {
@@ -320,7 +323,7 @@ impl DomHost {
                 handle,
                 ScriptPrepareTriggerKind::SourceAttributeAdded,
             );
-        } else if local_name == "async" {
+        } else if namespace.is_empty() && local_name == "async" {
             effects
                 .mark_script_prepare_trigger(handle, ScriptPrepareTriggerKind::AsyncAttributeAdded);
         }
@@ -1034,6 +1037,55 @@ impl DomHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xlink_href_prepares_svg_scripts_when_it_supplies_the_source() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let svg = Some("http://www.w3.org/2000/svg");
+        let xlink = Some("http://www.w3.org/1999/xlink");
+        let script = host.create_element_ns(svg, "script").unwrap();
+
+        let effects = host.set_attribute_ns_effects(
+            script,
+            xlink,
+            Some("link"),
+            "href",
+            "link:href",
+            "first.js",
+        );
+        let [trigger] = effects.scripts().prepare_triggers() else {
+            panic!("expected one script preparation trigger");
+        };
+        assert_eq!(trigger.handle(), script);
+        assert_eq!(
+            trigger.kind(),
+            ScriptPrepareTriggerKind::SourceAttributeAdded
+        );
+
+        let script = host.create_element_ns(svg, "script").unwrap();
+        let foreign = host.set_attribute_ns_effects(
+            script,
+            Some("urn:test"),
+            Some("other"),
+            "href",
+            "other:href",
+            "ignored.js",
+        );
+        assert!(foreign.scripts().prepare_triggers().is_empty());
+
+        host.set_attribute(script, "href", "");
+        let shadowed = host.set_attribute_ns_effects(
+            script,
+            xlink,
+            Some("xlink"),
+            "href",
+            "xlink:href",
+            "shadowed.js",
+        );
+        assert!(shadowed.scripts().prepare_triggers().is_empty());
+    }
     use crate::native::NativeDom;
 
     #[test]
