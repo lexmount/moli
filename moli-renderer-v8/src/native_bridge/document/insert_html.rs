@@ -135,7 +135,7 @@ fn insert_html_into_editing_host(
     Some(())
 }
 
-fn plaintext_insertion(
+pub(super) fn plaintext_insertion(
     runtime: &PageScriptHost,
     document: DomHandle,
     host: DomHandle,
