@@ -751,6 +751,55 @@ impl ServiceWorkerRuntimeService {
         start
     }
 
+    pub(crate) fn clear_registrations_for_storage_key(&self, storage_key: &str) {
+        let (aborted_jobs, progress) = {
+            let mut state = self.inner.state.lock();
+            let mut aborted_jobs = state
+                .job_coordinator
+                .abort_matching(|key| key.storage_key == storage_key);
+            let registration_ids = state
+                .registrations
+                .values()
+                .filter(|registration| registration.storage_key == storage_key)
+                .map(|registration| registration.id)
+                .collect::<Vec<_>>();
+            if let Err(error) = self.inner.resource_store.delete_registrations_for_storage_key(storage_key) {
+                tracing::warn!(%error, "could not clear persisted Service Worker registrations");
+            }
+            let mut progress = Vec::new();
+            for registration_id in registration_ids {
+                if let Some(update) = state
+                    .pending_main_script_update_checks
+                    .remove(&registration_id)
+                {
+                    aborted_jobs.push(update.abort());
+                }
+                let registration = state
+                    .registrations
+                    .get_mut(&registration_id)
+                    .expect("registration selected for clearing");
+                let callbacks = registration.abort_pending_register_jobs();
+                if !callbacks.is_empty() {
+                    aborted_jobs.push(ServiceWorkerAbortedJob::Register(callbacks));
+                }
+                let controlled_clients = std::mem::take(&mut registration.controlled_client_ids);
+                progress.extend(self.clear_registration_locked(&mut state, registration_id));
+                for client_id in controlled_clients {
+                    if let Some(client) = state.live_clients.get(&client_id) {
+                        client.send_controller_change(None);
+                    }
+                }
+            }
+            (aborted_jobs, progress)
+        };
+        for job in aborted_jobs {
+            Self::send_aborted_job(job);
+        }
+        for step in progress {
+            self.run_lifecycle_progress(step);
+        }
+    }
+
     pub(super) fn cleanup_failed_version_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,

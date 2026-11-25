@@ -396,6 +396,20 @@ impl ServiceWorkerResourceStore {
         })
     }
 
+    pub(in super::super) fn delete_registrations_for_storage_key(
+        &self,
+        storage_key: &str,
+    ) -> Result<()> {
+        let storage_key = storage_key.to_owned();
+        self.mutate(move |connection| {
+            connection.execute(
+                "DELETE FROM registrations WHERE storage_key=?1",
+                [storage_key],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(in super::super) fn retire_version(
         &self,
         version_id: ServiceWorkerVersionId,

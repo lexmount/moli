@@ -677,10 +677,13 @@ impl ServiceWorkerJobCoordinator {
         job
     }
 
-    pub(super) fn abort_all(&mut self) -> Vec<ServiceWorkerAbortedJob> {
-        self.scopes_waiting_for_store.clear();
+    pub(super) fn abort_matching(
+        &mut self,
+        matches: impl Fn(&ServiceWorkerRegistrationKey) -> bool,
+    ) -> Vec<ServiceWorkerAbortedJob> {
+        self.scopes_waiting_for_store.retain(|key| !matches(key));
         self.queues
-            .drain()
+            .extract_if(|key, _| matches(key))
             .flat_map(|(_, queue)| queue.into_iter().map(ServiceWorkerQueuedJob::abort))
             .collect()
     }
