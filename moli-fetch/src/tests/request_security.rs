@@ -3,6 +3,56 @@ use super::*;
 mod intercepted_redirects;
 use crate::{CookieHeaderPolicy, RedirectInfo, RedirectSource};
 
+#[tokio::test]
+async fn clear_site_storage_uses_network_credentials_and_response_storage_key() -> Result<()> {
+    use moli_storage_key::MoliStorageKey;
+
+    for transport in Transport::ALL {
+        let response = ScriptedResponse::ok("body")
+            .with_header("Clear-Site-Data", "\"unknown, \\\"storage\\\" \"")
+            .with_header("Clear-Site-Data", "\"storage\"");
+        let server = ScriptedHttpServer::spawn(vec![
+            response.clone(),
+            response,
+            ScriptedResponse::ok("body")
+                .with_header("Clear-Site-Data", "\"unknown, \\\"storage\\\" \", storage"),
+            ScriptedResponse::ok("body").with_header("Clear-Site-Data", "\"*\""),
+        ]);
+        let url = Url::parse(&server.url())?;
+        let initiating_key = MoliStorageKey::first_party_from_url(
+            &Url::parse("https://parent.example/").unwrap(),
+            None,
+        );
+        let expected_key = MoliStorageKey::from_url_and_top_level_site(
+            &url,
+            initiating_key.top_level_site().to_owned(),
+            None,
+        );
+        let client = FetchClient::new(&FetchConfig::default(), new_shared_browser_cookie_store());
+        let observed = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let records = observed.clone();
+        client.bind_clear_site_storage(move |key| records.lock().push(key.clone()));
+
+        for (credentials, expected_count) in [
+            (RequestCredentialsMode::Omit, 0),
+            (RequestCredentialsMode::Include, 1),
+            (RequestCredentialsMode::Include, 1),
+            (RequestCredentialsMode::Include, 2),
+        ] {
+            let request =
+                Request::new("GET", url.as_str(), None, crate::RequestHeaders::default())?
+                    .with_credentials_mode(credentials)
+                    .with_network_partition_key(Some(initiating_key.serialized_storage_key()));
+            transport.fetch(&client, request).await?;
+            let keys = observed.lock();
+            assert_eq!(keys.len(), expected_count, "{transport:?}");
+            assert!(keys.iter().all(|key| key == &expected_key), "{transport:?}");
+        }
+        server.shutdown();
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Transport {
     Buffered,
