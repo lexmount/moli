@@ -53,14 +53,10 @@ pub(super) fn install<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
     ListPrototype::initialize_prototype_template(scope, template.prototype_template(scope));
+    install_list_index(template.instance_template(scope));
 }
 
-pub(crate) fn build<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-    values: v8::Local<'s, v8::Array>,
-) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
+fn install_list_index(template: v8::Local<'_, v8::ObjectTemplate>) {
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(indexed_getter)
@@ -70,11 +66,15 @@ pub(crate) fn build<'s>(
             .enumerator(indexed_enumerator)
             .descriptor(indexed_descriptor),
     );
-    let object = template
-        .new_instance(scope)
-        .expect("SourceBufferList should allocate");
-    ListObject::new(owner, values)
-        .bind_into(scope, object)
+}
+
+pub(crate) fn build<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    values: v8::Local<'s, v8::Array>,
+) -> v8::Local<'s, v8::Object> {
+    let object = web_api_interfaces::SourceBufferList::DESCRIPTOR
+        .bind_indexed(scope, ListObject::new(owner, values), install_list_index)
         .expect("SourceBufferList should bind");
     // Interceptors expose their holder but not the original [[Set]] receiver.
     // The platform wrapper supplies it to the [[Set]] implementation.

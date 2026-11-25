@@ -978,9 +978,10 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             v8::FunctionTemplate::builder(illegal_constructor_callback).build(scope)
         }
         ConstructorKind::MediaSource => {
+            use crate::context_bootstrap::media_source::media_source_constructor_callback;
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::MediaSource,
-                moli_webapi::media_source::media_source_constructor_callback
+                media_source_constructor_callback
             ))
             .length(0)
             .build(scope)
