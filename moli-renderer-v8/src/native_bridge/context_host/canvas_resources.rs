@@ -176,9 +176,18 @@ mod tests {
         let unmoved_source = DomHandle::new(8);
         let target_node = DomHandle::new(12);
         let unmoved_target = DomHandle::new(7);
-        assert!(source.replace(source_node, CanvasPixels::from_owned(1, 1, vec![1, 2, 3, 4])));
-        assert!(source.replace(unmoved_source, CanvasPixels::from_owned(1, 1, vec![5, 6, 7, 8])));
-        assert!(target.replace(unmoved_target, CanvasPixels::from_owned(1, 1, vec![9, 10, 11, 12])));
+        assert!(source.replace(
+            source_node,
+            CanvasPixels::from_owned(1, 1, vec![1, 2, 3, 4])
+        ));
+        assert!(source.replace(
+            unmoved_source,
+            CanvasPixels::from_owned(1, 1, vec![5, 6, 7, 8])
+        ));
+        assert!(target.replace(
+            unmoved_target,
+            CanvasPixels::from_owned(1, 1, vec![9, 10, 11, 12])
+        ));
         let retained = source.get(source_node).unwrap();
         target.transfer_from(&mut source, &HashMap::from([(source_node, target_node)]));
         assert!(source.get(source_node).is_none());

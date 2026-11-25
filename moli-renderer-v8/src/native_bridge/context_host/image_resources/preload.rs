@@ -344,7 +344,6 @@ impl SharedScannedImagePreloadLoad {
                             &encoded.payload,
                             origin_clean,
                         )
-
                     })
             })
             .flatten();
@@ -654,20 +653,13 @@ mod tests {
             .expect("the exact element should claim the decoded preload");
         let encoded = outcome.encoded().unwrap();
         let mut descriptor = outcome.resource.as_ref().unwrap().descriptor.clone();
-        descriptor.readable_from_request_origin = false;
+        descriptor.origin_clean = false;
         drop(claimed);
         drop(outcome);
         drop(load);
         assert!(resources.complete_claimed_preload(&identity, &descriptor, &encoded));
-        assert!(
-            resources
-                .canvas_image_pixels(
-                    element,
-                    &moli_url::WebOrigin::from_serialized("https://example.test"),
-                    super::super::CanvasImageSize::NaturalPixels
-                )
-                .is_none()
-        );
+        assert_eq!(resources.origin_clean(element), Some(false));
+        assert!(resources.content_for_canvas(element).unwrap().is_some());
         let ready = resources
             .ready_for_layout(element)
             .expect("the exact element should bind the decoded preload");
