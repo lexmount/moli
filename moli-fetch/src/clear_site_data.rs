@@ -28,18 +28,36 @@ impl ClearSiteStorage {
         );
     }
 
-    pub(crate) fn observe_network_response(
-        &self,
-        url: &Url,
-        headers: &[(String, Vec<u8>)],
-        context: &NetworkCookieRequestContext,
-    ) {
-        if let Some(handler) = self.0.get()
-            && has_storage_directive(headers)
-            && moli_url::is_potentially_trustworthy_url(url)
-        {
+    pub(crate) fn clear_for_response(&self, url: &Url, context: &NetworkCookieRequestContext) {
+        if let Some(handler) = self.0.get() {
             handler(&response_storage_key(url, context));
         }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ClearSiteData {
+    pub(crate) cookies: bool,
+    pub(crate) storage: bool,
+}
+
+impl ClearSiteData {
+    pub(crate) fn from_network_response(url: &Url, headers: &[(String, Vec<u8>)]) -> Self {
+        let mut clear = Self::default();
+        let values = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("clear-site-data"))
+            .map(|(_, value)| crate::decode_header_value(value))
+            .collect::<Vec<_>>();
+        if values.is_empty() || !moli_url::is_potentially_trustworthy_url(url) {
+            return clear;
+        }
+        let value = values.join(",");
+        for directive in crate::split_http_header_list(&value) {
+            clear.cookies |= matches!(directive, "\"cookies\"" | "\"*\"");
+            clear.storage |= matches!(directive, "\"storage\"" | "\"*\"");
+        }
+        clear
     }
 }
 
@@ -74,15 +92,4 @@ fn response_storage_key(url: &Url, context: &NetworkCookieRequestContext) -> Mol
     } else {
         key
     }
-}
-
-fn has_storage_directive(headers: &[(String, Vec<u8>)]) -> bool {
-    let value = headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("clear-site-data"))
-        .map(|(_, value)| crate::decode_header_value(value))
-        .collect::<Vec<_>>()
-        .join(",");
-    crate::split_http_header_list(&value)
-        .any(|directive| matches!(directive, "\"storage\"" | "\"*\""))
 }
