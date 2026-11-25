@@ -25,18 +25,6 @@ pub(in crate::context_bootstrap) fn push_object_to_global_queue(
     }
 }
 
-pub(in crate::context_bootstrap) fn push_object_to_global_registry(
-    scope: &mut v8::PinScope<'_, '_>,
-    slot_name: &'static str,
-    object: v8::Local<'_, v8::Object>,
-) {
-    if let Some(queue) = global_queue_array(scope, slot_name)
-        && !array_contains_strict(scope, queue, object.into())
-    {
-        array_push_value(scope, queue, object.into());
-    }
-}
-
 pub(in crate::context_bootstrap) fn pop_first_object_from_global_queue<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     slot_name: &'static str,

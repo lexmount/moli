@@ -99,6 +99,12 @@ pub(in crate::context_bootstrap) fn media_source_constructor_callback<'s>(
         return;
     }
     state::initialize(scope, args.this());
+    #[cfg(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    super::media_source_playback::initialize_source(scope, args.this());
     rv.set(args.this().into());
 }
 
@@ -145,6 +151,17 @@ fn buffers<'s>(
         .get_creation_context(scope)
         .expect("MediaSource has a creation realm");
     let scope = &mut v8::ContextScope::new(scope, context);
+    #[cfg(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    let values = super::media_source_playback::source_buffer_values(scope, source);
+    #[cfg(not(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
     let values = v8::Array::new(scope, 0);
     let list = source_buffer_list::build(scope, source, values);
     set_private_value(scope, source, &slot, list.into());
@@ -231,9 +248,24 @@ fn end_of_stream<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if webidl::parse_args::<EndArgs>(scope, &args).is_some() {
-        closed_error(scope);
+    if webidl::parse_args::<EndArgs>(scope, &args).is_none() {
+        return;
     }
+    #[cfg(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    {
+        let source = target(scope, args.this());
+        super::media_source_playback::end_of_stream(scope, source);
+    }
+    #[cfg(not(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
+    closed_error(scope);
 }
 
 fn set_live_seekable_range<'s>(
