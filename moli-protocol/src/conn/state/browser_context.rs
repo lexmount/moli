@@ -521,7 +521,11 @@ impl BrowserContext {
         renderer_runtime_owner
             .owner_access()
             .runtime()
-            .bind_storage_bucket_store(storage_partition.storage_bucket_store().clone());
+            .bind_site_storage(
+                storage_partition.web_storage_store(),
+                storage_partition.indexed_db_manager(),
+                storage_partition.storage_bucket_store().clone(),
+            );
 
         Self {
             id,

@@ -297,6 +297,10 @@ impl PageScriptHost {
         } else {
             new_shared_web_storage_store()
         };
+        self.browser_context_runtime.track_web_storage(
+            &session_storage,
+            moli_web_storage::WebStorageAreaKind::Session,
+        );
         let source_loader = self
             .document_resource_loader_for_dispatch_scope(
                 creator_child_handle.map_or(OwnerDispatchScope::Top, OwnerDispatchScope::Child),

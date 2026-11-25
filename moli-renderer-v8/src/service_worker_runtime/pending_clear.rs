@@ -126,6 +126,10 @@ fn clear_registration_versions_locked(
     version_ids
         .into_iter()
         .flat_map(|version_id| {
+            state.pending_devtools_launches.remove(&version_id);
+            state
+                .pending_devtools_evaluation_releases
+                .remove(&version_id);
             let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
                 state.take_force_update_page_load_waiters_for_version(version_id),
             )];

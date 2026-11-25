@@ -361,8 +361,19 @@ impl FetchClientHandle {
             &headers,
             cookie_context.as_ref(),
             Some(&client_hint_policy),
+            None,
         )?
         .cookie_set_reports)
+    }
+
+    /// Bind the browser context's storage cleanup before admitting requests.
+    /// The handler runs before authentic, credentialed network responses with
+    /// a storage clear directive are delivered to their consumers.
+    pub fn bind_clear_site_storage(
+        &self,
+        handler: impl Fn(&moli_storage_key::MoliStorageKey) + Send + Sync + 'static,
+    ) {
+        self.runtime.bind_clear_site_storage(handler);
     }
 
     /// Idempotently asks the semantic owner to stop without joining it.

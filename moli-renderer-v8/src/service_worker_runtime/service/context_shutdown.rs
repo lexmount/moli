@@ -86,11 +86,11 @@ impl ServiceWorkerRuntimeService {
         aborted_jobs.extend(abort_pending_register_jobs_for_context_shutdown_locked(
             &mut state,
         ));
-        aborted_jobs.extend(state.job_coordinator.abort_all());
+        aborted_jobs.extend(state.job_coordinator.abort_matching(|_| true));
         (hosts, aborted_jobs, force_update_page_load_waiters)
     }
 
-    fn send_aborted_job(aborted_job: ServiceWorkerAbortedJob) {
+    pub(super) fn send_aborted_job(aborted_job: ServiceWorkerAbortedJob) {
         match aborted_job {
             ServiceWorkerAbortedJob::Register(callbacks) => {
                 ServiceWorkerRegisterJob::send_all(
@@ -138,20 +138,10 @@ fn abort_pending_register_jobs_for_context_shutdown_locked(
     state
         .registrations
         .values_mut()
-        .flat_map(|registration| {
+        .filter_map(|registration| {
             registration.installing_version_id = None;
-            registration
-                .pending_register_jobs
-                .drain()
-                .filter_map(|(_, mut pending_job)| {
-                    let callbacks = pending_job.abort_before_install();
-                    if callbacks.is_empty() {
-                        None
-                    } else {
-                        Some(ServiceWorkerAbortedJob::Register(callbacks))
-                    }
-                })
-                .collect::<Vec<_>>()
+            let callbacks = registration.abort_pending_register_jobs();
+            (!callbacks.is_empty()).then_some(ServiceWorkerAbortedJob::Register(callbacks))
         })
         .collect()
 }
