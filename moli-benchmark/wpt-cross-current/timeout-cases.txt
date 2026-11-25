@@ -74,7 +74,6 @@ html/browsers/the-window-object/open-close/close_unload.html
 html/browsers/the-window-object/open-close/script-closable.html
 html/cross-origin-opener-policy/coop-same-origin-allow-popups-document-write.html
 html/editing/the-hidden-attribute/beforematch-element-removal-002.html
-html/interaction/focus/the-autofocus-attribute/document-with-fragment-valid.html
 html/semantics/embedded-content/the-embed-element/embed-change-src.html
 html/semantics/embedded-content/the-iframe-element/change_parentage.html
 html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_01.html
