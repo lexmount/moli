@@ -566,7 +566,13 @@ fn replace_html_canvas_pixels<'s>(
         return;
     }
     let pixels = CanvasPixels {
-        backing, width, height, color_space, format, alpha_mode, opaque_bitmap,
+        backing,
+        width,
+        height,
+        color_space,
+        format,
+        alpha_mode,
+        opaque_bitmap,
     };
     if notify_capture {
         crate::context_bootstrap::media_streams::note_canvas_write(scope, canvas, &pixels);
@@ -605,15 +611,23 @@ impl CanvasPixels {
     pub(crate) fn pixels_copy(&self) -> Option<Vec<u8>> {
         let bytes = self.backing.iter().map(std::cell::Cell::get).collect();
         let mut pixels = PixelBuffer::new_with_alpha_mode(
-            self.width, self.height, self.format.native(), self.alpha_mode, bytes,
+            self.width,
+            self.height,
+            self.format.native(),
+            self.alpha_mode,
+            bytes,
         )?;
         if self.opaque_bitmap {
             pixels.premultiply();
             pixels.force_opaque();
         }
-        CanvasImage { pixels, color_space: self.color_space, origin_clean: false }
-            .into_rgba8()
-            .map(|(bytes, _, _)| bytes)
+        CanvasImage {
+            pixels,
+            color_space: self.color_space,
+            origin_clean: false,
+        }
+        .into_rgba8()
+        .map(|(bytes, _, _)| bytes)
     }
 
     #[cfg(test)]
