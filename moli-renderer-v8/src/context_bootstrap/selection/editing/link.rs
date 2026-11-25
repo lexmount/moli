@@ -69,28 +69,29 @@ impl SelectionBookmark {
         }
     }
 
-    fn follow_merged_anchor(
+    fn follow_removed_container(
         &mut self,
+        dom: &DomHost,
         removed: DomHandle,
-        kept: DomHandle,
-        offset: u32,
+        destination: Boundary,
         count: u32,
+        after: bool,
     ) {
-        match *self {
-            Self::Point(point) if point.container == removed => {
-                *self = Self::Point(Boundary {
-                    container: kept,
-                    offset: offset + point.offset,
-                });
-            }
+        let (offset, after) = match *self {
+            Self::Point(point) if point.container == removed => (point.offset, after),
             Self::Beside { child, after } if child == removed => {
-                *self = Self::Point(Boundary {
-                    container: kept,
-                    offset: offset + u32::from(after) * count,
-                });
+                (if after { count } else { 0 }, after)
             }
-            _ => {}
-        }
+            _ => return,
+        };
+        *self = Self::new(
+            dom,
+            Boundary {
+                container: destination.container,
+                offset: destination.offset + offset,
+            },
+            after,
+        );
     }
 
     fn resolve(&self, dom: &DomHost) -> Option<Boundary> {
@@ -205,30 +206,149 @@ pub(crate) fn link_editable_selection(
             wrapped = true;
         }
         if wrapped {
-            let dom = unsafe { &*runtime_ptr }.dom_host();
-            let start = bookmarks[0].resolve(dom)?;
-            let end = bookmarks[1].resolve(dom)?;
-            let (anchor, focus, direction) = if backward {
-                (end, start, "backward")
-            } else {
-                (start, end, "forward")
-            };
-            let anchor_node = node_wrapper_from_handle(scope, anchor.container)?;
-            let focus_node = node_wrapper_from_handle(scope, focus.container)?;
-            selection_store(
+            restore_link_selection(
                 scope,
+                unsafe { &*runtime_ptr }.dom_host(),
                 selection,
                 range,
-                anchor_node,
-                anchor.offset,
-                focus_node,
-                focus.offset,
-                direction,
-            );
-            selection_dispatch_change(scope);
+                &bookmarks,
+                backward,
+            )?;
         }
         Some(changed || wrapped)
     })
+}
+
+pub(crate) fn unlink_editable_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<bool> {
+    let runtime = unsafe { &*runtime_ptr };
+    let snapshot = runtime.document_editing_selection(document)?;
+    let dom = runtime.dom_host();
+    let (start, end) = if boundary_order(dom, snapshot.start, snapshot.end)?.is_gt() {
+        (snapshot.end, snapshot.start)
+    } else {
+        (snapshot.start, snapshot.end)
+    };
+    let mut anchors = Vec::new();
+    for anchor in dom.elements_by_tag_name_ns(host, Some(XHTML_NS), "a", false) {
+        let element = dom.node(anchor)?.as_element()?;
+        if element.attribute_ns("", "href").is_none() || !is_editable(runtime, anchor) {
+            continue;
+        }
+        let parent = dom.parent_node(anchor)?;
+        let index = dom.child_index(parent, anchor)? as u32;
+        let before = Boundary {
+            container: parent,
+            offset: index,
+        };
+        let after = Boundary {
+            container: parent,
+            offset: index + 1,
+        };
+        // Keep the original DOM boundaries so a caret inside a link can unlink it.
+        if boundary_order(dom, start, after)?.is_lt() && boundary_order(dom, before, end)?.is_lt() {
+            anchors.push((anchor, element.attributes().len() == 1));
+        }
+    }
+    if anchors.is_empty() {
+        return Some(false);
+    }
+    let backward = runtime.document_selection_is_backward(document);
+    let window = scope.get_current_context().global(scope);
+    let selection = selection_value_for_window(scope, window)?;
+    let range = selection_range(scope, selection)?;
+    let mut bookmarks = [
+        SelectionBookmark::new(dom, start, false),
+        SelectionBookmark::new(dom, end, true),
+    ];
+    with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        let mut unwrapped = false;
+        for (anchor, unwrap) in anchors {
+            if !unwrap {
+                unsafe { &mut *runtime_ptr }
+                    .remove_attribute_ns_appending_to_current_reaction_queue(
+                        scope,
+                        runtime_ptr,
+                        anchor,
+                        None,
+                        "href",
+                    )
+                    .then_some(())?;
+                continue;
+            }
+            let dom = unsafe { &*runtime_ptr }.dom_host();
+            let parent = dom.parent_node(anchor)?;
+            let destination = Boundary {
+                container: parent,
+                offset: dom.child_index(parent, anchor)? as u32,
+            };
+            let children = dom.child_handles(anchor).collect::<Vec<_>>();
+            let count = children.len() as u32;
+            move_link_children(scope, runtime_ptr, children, parent, Some(anchor))?;
+            unsafe { &mut *runtime_ptr }
+                .remove_child_appending_to_current_reaction_queue(
+                    scope,
+                    runtime_ptr,
+                    parent,
+                    anchor,
+                )
+                .then_some(())?;
+            let dom = unsafe { &*runtime_ptr }.dom_host();
+            for (bookmark, after) in bookmarks.iter_mut().zip([false, true]) {
+                bookmark.follow_removed_container(dom, anchor, destination, count, after);
+            }
+            unwrapped = true;
+        }
+        if unwrapped {
+            restore_link_selection(
+                scope,
+                unsafe { &*runtime_ptr }.dom_host(),
+                selection,
+                range,
+                &bookmarks,
+                backward,
+            )?;
+        }
+        Some(true)
+    })
+}
+
+fn restore_link_selection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    dom: &DomHost,
+    selection: v8::Local<'s, v8::Object>,
+    range: v8::Local<'s, v8::Object>,
+    bookmarks: &[SelectionBookmark; 2],
+    backward: bool,
+) -> Option<()> {
+    let start = bookmarks[0].resolve(dom)?;
+    let end = bookmarks[1].resolve(dom)?;
+    let (anchor, focus, direction) = if start == end {
+        (start, end, "none")
+    } else if backward {
+        (end, start, "backward")
+    } else {
+        (start, end, "forward")
+    };
+    let anchor_node = node_wrapper_from_handle(scope, anchor.container)?;
+    let focus_node = node_wrapper_from_handle(scope, focus.container)?;
+    selection_store(
+        scope,
+        selection,
+        range,
+        anchor_node,
+        anchor.offset,
+        focus_node,
+        focus.offset,
+        direction,
+    );
+    selection_dispatch_change(scope);
+    Some(())
 }
 
 fn boundary_order(dom: &DomHost, left: Boundary, right: Boundary) -> Option<Ordering> {
@@ -541,15 +661,20 @@ fn wrap_link_run(
         && let Some(next) = next
     {
         let dom = unsafe { &*runtime_ptr }.dom_host();
-        let offset = dom.child_handles(anchor).count() as u32;
+        let destination = Boundary {
+            container: anchor,
+            offset: dom.child_handles(anchor).count() as u32,
+        };
         let children = dom.child_handles(next).collect::<Vec<_>>();
-        for bookmark in bookmarks {
-            bookmark.follow_merged_anchor(next, anchor, offset, children.len() as u32);
-        }
+        let count = children.len() as u32;
         move_link_children(scope, runtime_ptr, children, anchor, None)?;
         unsafe { &mut *runtime_ptr }
             .remove_child_appending_to_current_reaction_queue(scope, runtime_ptr, parent, next)
             .then_some(())?;
+        let dom = unsafe { &*runtime_ptr }.dom_host();
+        for (bookmark, after) in bookmarks.iter_mut().zip([false, true]) {
+            bookmark.follow_removed_container(dom, next, destination, count, after);
+        }
     }
     Some(())
 }
@@ -578,7 +703,7 @@ fn move_link_children(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     children: Vec<DomHandle>,
-    anchor: DomHandle,
+    parent: DomHandle,
     reference: Option<DomHandle>,
 ) -> Option<()> {
     for node in children {
@@ -586,7 +711,7 @@ fn move_link_children(
             .move_before_preserving_state_appending_to_current_reaction_queue(
                 scope,
                 runtime_ptr,
-                anchor,
+                parent,
                 node,
                 reference,
             )
