@@ -1,9 +1,12 @@
 use super::PageScriptHost;
+use super::insert_html::plaintext_insertion;
 use super::insert_text::{
     EditingInsertionTarget, editing_host_at_boundary, editing_insertion_target,
+    rich_editing_host_for_selection,
 };
 use crate::context_bootstrap::{
-    replace_editable_selection_line_break, replace_editable_selection_paragraph,
+    replace_editable_selection_horizontal_rule, replace_editable_selection_line_break,
+    replace_editable_selection_paragraph,
 };
 use crate::document_runtime::DomHandle;
 use crate::dom::native::Node;
@@ -14,6 +17,40 @@ use crate::native_bridge::{
     },
     node_owner_document_relevant_context,
 };
+
+pub(super) fn exec_command_insert_horizontal_rule(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(host) = rich_editing_host_for_selection(runtime, document) else {
+        return false;
+    };
+    let Some(context) = node_owner_document_relevant_context(scope, runtime_ptr, host) else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let is_editable = |runtime: &PageScriptHost, node| {
+        runtime.document_is_fully_active(document)
+            && editing_host_at_boundary(runtime, document, node) == Some(host)
+            && !plaintext_insertion(runtime, document, host, node)
+    };
+    if replace_editable_selection_horizontal_rule(scope, runtime_ptr, document, host, is_editable)
+        .is_none()
+    {
+        return false;
+    }
+    if let Some(event) = construct_input_event(
+        scope,
+        "input",
+        TextEditInputType::InsertHorizontalRule,
+        None,
+    ) {
+        let _ = dispatch_public_event(scope, runtime_ptr, host, event);
+    }
+    true
+}
 
 pub(super) fn exec_command_insert_break(
     scope: &mut v8::PinScope<'_, '_>,
