@@ -7,6 +7,7 @@ use super::delete::exec_command_delete;
 use super::format_block::{
     exec_command_format_block, format_block_command_host, format_block_command_state,
 };
+use super::indentation::exec_command_indent;
 use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
 use super::insert_list::{exec_command_insert_list, list_command_state};
@@ -693,6 +694,7 @@ enum EditingCommand {
     Delete,
     ForwardDelete,
     FormatBlock,
+    Indent,
     InsertHorizontalRule,
     InsertHtml,
     InsertLineBreak,
@@ -704,6 +706,7 @@ enum EditingCommand {
     JustifyFull,
     JustifyLeft,
     JustifyRight,
+    Outdent,
     SelectAll,
     StyleWithCss,
     Unlink,
@@ -837,6 +840,15 @@ fn execute_document_editing_command<'s>(
                 return;
             };
             let applied = exec_command_format_block(scope, runtime_ptr, document_handle, &value);
+            rv.set(v8::Boolean::new(scope, applied).into());
+        }
+        EditingCommand::Indent | EditingCommand::Outdent => {
+            let applied = exec_command_indent(
+                scope,
+                runtime_ptr,
+                document_handle,
+                matches!(command, EditingCommand::Outdent),
+            );
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::JustifyCenter
@@ -988,13 +1000,15 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             format_block_command_host(runtime, document_handle).is_some()
         }
         Ok(
-            EditingCommand::InsertHorizontalRule
+            EditingCommand::Indent
+            | EditingCommand::InsertHorizontalRule
             | EditingCommand::InsertOrderedList
             | EditingCommand::InsertUnorderedList
             | EditingCommand::JustifyCenter
             | EditingCommand::JustifyFull
             | EditingCommand::JustifyLeft
             | EditingCommand::JustifyRight
+            | EditingCommand::Outdent
             | EditingCommand::Unlink,
         ) => rich_editing_host_for_selection(runtime, document_handle).is_some(),
         Ok(EditingCommand::SelectAll) => {
