@@ -108,17 +108,6 @@ struct AppendBufferArgs<'s> {
     data: v8::Local<'s, v8::Value>,
 }
 
-pub(crate) fn media_source_constructor_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let source = args.this();
-    initialize_simple_event_target(scope, source);
-    set_flag(scope, source, MEDIA_SOURCE, true);
-    rv.set(source.into());
-}
-
 pub(super) fn install<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
@@ -152,8 +141,10 @@ pub(super) fn media_source_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
-    flag(scope, object, MEDIA_SOURCE).then_some(object)
+    if !web_api_interfaces::MediaSource::is_instance(scope, object) {
+        return None;
+    }
+    moli_webapi_declare::web_api_object_target(scope, object)
 }
 
 pub(crate) fn attached_media<'s>(
