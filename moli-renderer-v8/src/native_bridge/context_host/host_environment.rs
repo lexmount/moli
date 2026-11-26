@@ -2317,6 +2317,11 @@ impl PageScriptHost {
         changed
     }
 
+    pub(crate) fn set_pointer_focus(&mut self, pointer: bool) {
+        let changes = self.dom_host().set_pointer_focus(pointer);
+        self.note_focus_state_changes(&changes);
+    }
+
     pub(crate) fn set_element_focus(&mut self, handle: DomHandle) {
         let changes = self.dom_host().focus_element(handle);
         self.note_focus_state_changes(&changes);

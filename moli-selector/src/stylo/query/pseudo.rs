@@ -94,9 +94,11 @@ impl<'a> QueryElement<'a> {
         if mask.intersects(S::DEFAULT) && self.matches_default_pseudo() {
             state |= S::DEFAULT;
         }
-        if mask.intersects(S::FOCUS | S::FOCUSRING) && self.host.element_matches_focus(self.handle)
-        {
-            state |= S::FOCUS | S::FOCUSRING;
+        if mask.intersects(S::FOCUS) && self.host.element_matches_focus(self.handle) {
+            state |= S::FOCUS;
+        }
+        if mask.intersects(S::FOCUSRING) && self.host.element_matches_focus_visible(self.handle) {
+            state |= S::FOCUSRING;
         }
         if mask.intersects(S::FOCUS_WITHIN) && self.host.element_matches_focus_within(self.handle) {
             state |= S::FOCUS_WITHIN;

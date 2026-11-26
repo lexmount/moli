@@ -629,6 +629,11 @@ fn click_handle_internal(
         None
     };
     if let Some(focus_handle) = focus_handle {
+        if matches!(source, ClickEventSource::Pointer { .. })
+            && runtime.active_element_handle() != Some(focus_handle)
+        {
+            unsafe { &mut *runtime_ptr }.set_pointer_focus(true);
+        }
         update_focus(scope, runtime_ptr, Some(focus_handle));
     }
     // Focus can run author code. Reborrow and revalidate before legacy
