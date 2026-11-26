@@ -547,6 +547,34 @@ fn remove_entries_matching_removes_only_matching_readable_entries() -> Result<()
 }
 
 #[test]
+fn clearing_scope_prevents_an_old_writer_replacing_a_new_response() -> Result<()> {
+    let root = temp_root("clear-scope");
+    let store = HttpCacheStore::new(&root);
+    let origin = "https://example.test/resource";
+    let variant = HttpCacheStore::key_for_url(origin);
+    let scope = HttpCacheStore::key_for_url("first-party");
+    let key = format!("{scope}{variant}");
+    let other_scope = HttpCacheStore::key_for_url("third-party");
+    let other_key = format!("{other_scope}{variant}");
+    let metadata = test_metadata(origin, 200, Vec::new(), 1, Some(2));
+    let mut pending = store.create_body_writer(&key)?;
+    pending.write_all(b"old body")?;
+    store.store_body(&other_key, metadata.clone(), b"other partition")?;
+
+    store.remove_entries_with_key_scope(&scope)?;
+    store.store_body(&key, metadata.clone(), b"replacement")?;
+    assert!(pending.finish(metadata).is_err());
+
+    assert_eq!(load_test_entry(&store, &key)?.unwrap().body, b"replacement");
+    assert_eq!(
+        load_test_entry(&store, &other_key)?.unwrap().body,
+        b"other partition"
+    );
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn remove_entries_for_origin_matches_request_and_final_urls() -> Result<()> {
     let root = temp_root("remove-origin");
     let store = HttpCacheStore::new(&root);
