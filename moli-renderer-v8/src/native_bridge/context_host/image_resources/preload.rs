@@ -347,7 +347,6 @@ impl SharedScannedImagePreloadLoad {
                         };
                         let resource = Arc::new(ReadyImageResource {
                             descriptor,
-                            density: load.inner.identity.request_key.density(),
                             pixels,
                             svg,
                             _decoded_bytes_permit: Some(ready.decoded_bytes_permit),

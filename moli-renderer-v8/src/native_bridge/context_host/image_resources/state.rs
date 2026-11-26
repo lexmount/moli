@@ -48,7 +48,6 @@ enum ImageResourceState {
 
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
-    pub(super) density: f64,
     pub(super) pixels: Option<Arc<moli_image::RgbaImage>>,
     pub(super) svg: Option<Arc<moli_image::SvgImage>>,
     pub(super) _decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
@@ -267,7 +266,6 @@ impl ImageResourceStore {
         }
         let resource = Arc::new(ReadyImageResource {
             descriptor,
-            density: identity.request_key.density(),
             pixels,
             svg,
             _decoded_bytes_permit: decoded_bytes_permit,
@@ -298,7 +296,8 @@ impl ImageResourceStore {
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
-        let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(resource);
+        let (intrinsic_width, intrinsic_height) =
+            intrinsic_dimensions(resource, slot.identity.request_key.density());
         Some(ReadyImageForLayout {
             intrinsic_width,
             intrinsic_height,
@@ -321,11 +320,8 @@ impl ImageResourceStore {
         if url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
             return None;
         }
-        let density = if resource.density > 0.0 {
-            resource.density
-        } else {
-            1.0
-        };
+        let density = slot.identity.request_key.density();
+        let density = if density > 0.0 { density } else { 1.0 };
         Some((resource.pixels.clone()?, density, readable))
     }
 
@@ -344,17 +340,22 @@ impl ImageResourceStore {
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
-        Some(intrinsic_dimensions(resource))
+        Some(intrinsic_dimensions(
+            resource,
+            slot.identity.request_key.density(),
+        ))
     }
 
     pub(super) fn natural_dimensions(&self, element: DomHandle) -> Option<(u32, u32)> {
-        let ImageResourceState::Ready(resource) = &self.slots.get(&element)?.state else {
+        let slot = self.slots.get(&element)?;
+        let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
+        let density = slot.identity.request_key.density();
         let (width, height) = match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(_) => intrinsic_dimensions(resource),
+            super::ImageDecodeMetadata::Raster(_) => intrinsic_dimensions(resource, density),
             super::ImageDecodeMetadata::Svg(metadata) => {
-                let (width, height) = metadata.density_corrected_natural_size(resource.density);
+                let (width, height) = metadata.density_corrected_natural_size(density);
                 (width.round(), height.round())
             }
         };
@@ -411,12 +412,8 @@ impl ImageResourceStore {
     }
 }
 
-pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource) -> (f32, f32) {
-    let density = if resource.density > 0.0 {
-        resource.density as f32
-    } else {
-        1.0
-    };
+pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) -> (f32, f32) {
+    let density = if density > 0.0 { density as f32 } else { 1.0 };
     // `ImageResponseDescriptor::{width,height}` deliberately stores integer
     // dimensions for the HTMLImageElement naturalWidth/naturalHeight surface.
     // SVG layout cannot reuse those rounded values: a viewBox-only 96:12 SVG
@@ -448,23 +445,12 @@ mod tests {
 
         let resource = ReadyImageResource {
             descriptor,
-            density: 1.0,
             pixels: None,
             svg: None,
             _decoded_bytes_permit: None,
         };
-        assert_eq!(intrinsic_dimensions(&resource), (300.0, 37.5));
-
-        let high_density_resource = ReadyImageResource {
-            density: 2.0,
-            ..resource
-        };
-        assert_eq!(intrinsic_dimensions(&high_density_resource), (150.0, 18.75));
-
-        let infinite_density_resource = ReadyImageResource {
-            density: f64::INFINITY,
-            ..high_density_resource
-        };
-        assert_eq!(intrinsic_dimensions(&infinite_density_resource), (0.0, 0.0));
+        assert_eq!(intrinsic_dimensions(&resource, 1.0), (300.0, 37.5));
+        assert_eq!(intrinsic_dimensions(&resource, 2.0), (150.0, 18.75));
+        assert_eq!(intrinsic_dimensions(&resource, f64::INFINITY), (0.0, 0.0));
     }
 }
