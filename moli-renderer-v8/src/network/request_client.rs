@@ -1,6 +1,10 @@
 use std::{
     fmt,
-    sync::{Arc, Weak, mpsc},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::Instant,
 };
@@ -1584,17 +1588,20 @@ impl ResourceRequestClient {
             raw_subresource_memory_cache_key(&request, &cache_request_headers).map(|key| {
                 key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
             });
-        let lookup = cache_key.as_ref().and_then(|cache_key| {
-            self.resource_runtime
-                .memory_cache()
-                .lock()
-                .lookup_raw_subresource(
-                    cache_key,
-                    &request,
-                    &cache_request_headers,
-                    stylesheet_document.as_ref(),
-                )
-        });
+        let (lookup, cache_write) = if let Some(cache_key) = &cache_key {
+            let mut cache = self.resource_runtime.memory_cache().lock();
+            let lookup = cache.lookup_raw_subresource(
+                cache_key,
+                &request,
+                &cache_request_headers,
+                stylesheet_document.as_ref(),
+            );
+            let write = (!matches!(lookup, Some(RawSubresourceCacheLookup::Local { .. })))
+                .then(|| cache.raw_cache_write_token(cache_key));
+            (lookup, write)
+        } else {
+            (None, None)
+        };
         let mut network_request = request.clone();
         let cached = match lookup {
             Some(RawSubresourceCacheLookup::Local {
@@ -1677,23 +1684,23 @@ impl ResourceRequestClient {
             }
             let merged = RawResponse::from_head_and_body(head.clone(), cached.clone_body_bytes())
                 .with_body_sizes(cached.body_sizes());
-            if let Some(cache_key) = cache_key
+            if let (Some(cache_key), Some(cache_write)) = (cache_key, cache_write)
                 && let Some(lifetime) = raw_subresource_memory_cache_lifetime(
                     &request,
                     &merged,
                     stylesheet_document.is_some(),
                 )
             {
-                self.resource_runtime
-                    .memory_cache()
-                    .lock()
-                    .insert_raw_subresource(
+                let mut cache = self.resource_runtime.memory_cache().lock();
+                if cache_write.load(Ordering::Relaxed) {
+                    cache.insert_raw_subresource(
                         cache_key,
                         merged,
                         lifetime,
                         &cache_request_headers,
                         stylesheet_document,
                     );
+                }
             }
             let completed = streaming_raw_response_from_head_and_body(
                 head,
@@ -1713,10 +1720,11 @@ impl ResourceRequestClient {
         // produce speculative entries or acquire a cache tee's body task on a
         // miss. In particular, standalone navigation keeps its streaming owner.
         let cache_key = cache_key.filter(|key| key.allows_response_store(&request));
-        let response = if let Some(cache_key) = cache_key {
+        let response = if let (Some(cache_key), Some(cache_write)) = (cache_key, cache_write) {
             self.tee_raw_subresource_response_for_memory_cache(
                 request,
                 cache_key,
+                cache_write,
                 response,
                 stylesheet_document,
             )
@@ -1743,12 +1751,14 @@ impl ResourceRequestClient {
         &self,
         request: Request,
         cache_key: RawSubresourceCacheKey,
+        cache_write: Arc<AtomicBool>,
         response: StreamingRawResponse,
         stylesheet_document: Option<Weak<()>>,
     ) -> StreamingRawResponse {
         self.tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
             request,
             cache_key,
+            cache_write,
             response,
             stylesheet_document,
             None,
@@ -1759,6 +1769,7 @@ impl ResourceRequestClient {
         &self,
         request: Request,
         cache_key: RawSubresourceCacheKey,
+        cache_write: Arc<AtomicBool>,
         mut response: StreamingRawResponse,
         stylesheet_document: Option<Weak<()>>,
         mut body_eof_observer: Option<tokio::sync::oneshot::Sender<()>>,
@@ -1822,20 +1833,22 @@ impl ResourceRequestClient {
                     stylesheet_document.is_some(),
                 );
                 let mut cache = resource_runtime.memory_cache().lock();
-                if let Some(lifetime) = lifetime {
-                    cache.insert_raw_subresource(
-                        cache_key,
-                        materialized,
-                        lifetime,
-                        &cache_request_headers,
-                        stylesheet_document,
-                    );
-                } else {
-                    cache.remove_raw_subresource(
-                        &cache_key,
-                        &cache_request_headers,
-                        stylesheet_document.as_ref(),
-                    );
+                if cache_write.load(Ordering::Relaxed) {
+                    if let Some(lifetime) = lifetime {
+                        cache.insert_raw_subresource(
+                            cache_key,
+                            materialized,
+                            lifetime,
+                            &cache_request_headers,
+                            stylesheet_document,
+                        );
+                    } else {
+                        cache.remove_raw_subresource(
+                            &cache_key,
+                            &cache_request_headers,
+                            stylesheet_document.as_ref(),
+                        );
+                    }
                 }
             }
 

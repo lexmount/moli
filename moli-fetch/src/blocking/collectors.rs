@@ -16,7 +16,7 @@ use crate::{
     CrossOriginResourcePolicy, FetchCancelHandle, FetchConfig, NegotiatedHttpVersion,
     NetworkRequestExtraInfo, Request, RequestRedirectHandling,
     cancellation::ResponseProgress,
-    clear_site_data::ClearSiteStorage,
+    clear_site_data::ClearSiteDataHandler,
     client_hints::{ClientHintResponseAction, ClientHintResponsePolicy},
     headers::{decode_http_header_bytes, parse_http_response_header_line},
     response::parse_http_response_status_line,
@@ -219,7 +219,7 @@ pub struct StreamingResponseCollector {
     cookie_set_reports: Vec<StoredCookieSetReport>,
     callback_error: Option<String>,
     client_hint_response_policy: Option<ClientHintResponsePolicy>,
-    clear_site_storage: Option<ClearSiteStorage>,
+    clear_site_data_handler: Option<ClearSiteDataHandler>,
     client_hint_restart_requested: bool,
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
@@ -294,7 +294,7 @@ pub struct RawStreamingResponseCollector {
     defer_not_modified_start: bool,
     callback_error: Option<String>,
     client_hint_response_policy: Option<ClientHintResponsePolicy>,
-    clear_site_storage: Option<ClearSiteStorage>,
+    clear_site_data_handler: Option<ClearSiteDataHandler>,
     client_hint_restart_requested: bool,
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
@@ -342,7 +342,7 @@ impl StreamingResponseCollector {
             cookie_set_reports: Vec::new(),
             callback_error: None,
             client_hint_response_policy: None,
-            clear_site_storage: None,
+            clear_site_data_handler: None,
             client_hint_restart_requested: false,
             response_progress: cancel_handle.response_progress(),
             cancel_handle,
@@ -463,10 +463,10 @@ impl StreamingResponseCollector {
     pub(crate) fn set_network_response_policy(
         &mut self,
         policy: ClientHintResponsePolicy,
-        clear_site_storage: ClearSiteStorage,
+        clear_site_data_handler: ClearSiteDataHandler,
     ) {
         self.client_hint_response_policy = Some(policy);
-        self.clear_site_storage = Some(clear_site_storage);
+        self.clear_site_data_handler = Some(clear_site_data_handler);
     }
 
     pub(crate) fn client_hint_restart_requested(&self) -> bool {
@@ -511,7 +511,7 @@ impl StreamingResponseCollector {
             &self.headers,
             self.response_cookie_context.as_ref(),
             self.client_hint_response_policy.as_ref(),
-            self.clear_site_storage.as_ref(),
+            self.clear_site_data_handler.as_ref(),
         ) {
             Ok(effects) => effects,
             Err(error) => {
@@ -748,7 +748,7 @@ impl RawStreamingResponseCollector {
             defer_not_modified_start: false,
             callback_error: None,
             client_hint_response_policy: None,
-            clear_site_storage: None,
+            clear_site_data_handler: None,
             client_hint_restart_requested: false,
             cancel_handle,
             response_progress,
@@ -879,10 +879,10 @@ impl RawStreamingResponseCollector {
     pub(crate) fn set_network_response_policy(
         &mut self,
         policy: ClientHintResponsePolicy,
-        clear_site_storage: ClearSiteStorage,
+        clear_site_data_handler: ClearSiteDataHandler,
     ) {
         self.client_hint_response_policy = Some(policy);
-        self.clear_site_storage = Some(clear_site_storage);
+        self.clear_site_data_handler = Some(clear_site_data_handler);
     }
 
     pub(crate) fn client_hint_restart_requested(&self) -> bool {
@@ -926,7 +926,7 @@ impl RawStreamingResponseCollector {
             &self.headers,
             self.response_cookie_context.as_ref(),
             self.client_hint_response_policy.as_ref(),
-            self.clear_site_storage.as_ref(),
+            self.clear_site_data_handler.as_ref(),
         ) {
             Ok(effects) => effects,
             Err(error) => {

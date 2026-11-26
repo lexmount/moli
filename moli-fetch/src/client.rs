@@ -366,6 +366,14 @@ impl FetchClientHandle {
         .cookie_set_reports)
     }
 
+    /// Bind the renderer cache so a network response can clear it before delivery.
+    pub fn bind_clear_site_memory_cache(
+        &self,
+        handler: impl Fn(&moli_storage_key::MoliStorageKey) + Send + Sync + 'static,
+    ) {
+        self.runtime.bind_clear_site_memory_cache(handler);
+    }
+
     /// Bind the browser context's storage cleanup before admitting requests.
     /// The handler runs before authentic, credentialed network responses with
     /// a storage clear directive are delivered to their consumers.
