@@ -1278,7 +1278,6 @@ css/cssom/idlharness.html
 css/cssom/serialize-values.html
 css/mediaqueries/display-mode.html
 css/selectors/focus-visible-020.html
-css/selectors/selectors-4/lang-singleton-subtag-matching.html
 custom-elements/registries/scoped-registry-define-upgrade-criteria.html
 custom-elements/upgrading/upgrade-custom-element-error-event.html
 density-size-correction/density-corrected-image-in-canvas.html
