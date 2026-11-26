@@ -829,6 +829,7 @@ pub(crate) struct PendingImageLoadEvent {
     resource_timing_initiator: crate::context_bootstrap::ResourceTimingInitiator,
     network_state: PendingImageLoadNetworkState,
     terminal_followup_queued: bool,
+    environment_update: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -857,6 +858,7 @@ impl PendingImageLoadEvent {
         owner: PendingImageLoadEventOwner,
         request_initiator_type: crate::types::SubresourceRequestInitiatorType,
         resource_timing_initiator_type: &'static str,
+        environment_update: bool,
     ) -> Self {
         Self {
             id,
@@ -869,6 +871,7 @@ impl PendingImageLoadEvent {
             resource_timing_initiator: Default::default(),
             network_state: PendingImageLoadNetworkState::Unbound,
             terminal_followup_queued: false,
+            environment_update,
         }
     }
 
@@ -946,6 +949,10 @@ impl PendingImageLoadEvent {
 
     pub(crate) fn is_failed(&self) -> bool {
         matches!(self.network_state, PendingImageLoadNetworkState::Failed(_))
+    }
+
+    pub(crate) fn is_environment_update(&self) -> bool {
+        self.environment_update
     }
 
     pub(crate) fn terminal_followup(
@@ -1157,6 +1164,7 @@ pub(crate) struct PageScriptHost {
     // Source selection can change before its pending request becomes available or broken. Keep
     // the request exposed by currentSrc separate from the element's mutable source attributes.
     current_image_requests: HashMap<DomHandle, ImageRequestKey>,
+    responsive_images: IndexMap<DomHandle, DomHandle>,
     pending_media_load_sequences: HashMap<DomHandle, PendingMediaLoadSequence>,
     #[cfg(all(
         feature = "media-ext",

@@ -150,6 +150,16 @@ impl ScriptVm {
                                 );
                                 Self::ensure_rendering_dispatch_active(scope)?;
                             }
+                            if pending.responsive_images {
+                                pending.responsive_images = false;
+                                if let Some(document) =
+                                    unsafe { &*host_ptr }.input_document_for_owner(target)
+                                {
+                                    crate::native_bridge::element::queue_responsive_image_updates(
+                                        scope, host_ptr, document,
+                                    );
+                                }
+                            }
                             Ok(true)
                         })
                         .unwrap_or(Ok(false));

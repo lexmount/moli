@@ -219,6 +219,24 @@ impl PageScriptHost {
             }
         }
         drop(state);
+        if !self.responsive_images.is_empty() {
+            let targets = match target {
+                Some(target) => vec![target],
+                None => self.rendering_documents_in_order(),
+            };
+            for target in targets {
+                if self
+                    .input_document_for_owner(target)
+                    .is_some_and(|document| {
+                        self.responsive_images_for_document(document)
+                            .next()
+                            .is_some()
+                    })
+                {
+                    self.queue_resize_notification(target, false, false, true);
+                }
+            }
+        }
         self.refresh_rendering_opportunity();
     }
 
