@@ -732,11 +732,8 @@ pub(super) use state_callbacks::{
     bridge_set_checked_state_callback, bridge_set_indeterminate_state_callback,
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
-pub(super) use styles::{
-    build_style_wrapper_template, node_style_getter_function, node_style_setter_function,
-};
 pub(crate) use styles::{
-    clear_inline_style_from_object, computed_typed_style_value_from_object,
+    ComputedTypedStyleValue, clear_inline_style_from_object, computed_typed_style_value_from_object,
     is_live_style_declaration_object, live_style_named_property_value,
     set_live_style_named_property_value, set_style_property_from_object,
     set_typed_style_property_from_object, style_css_text_getter_callback,
@@ -746,6 +743,9 @@ pub(crate) use styles::{
     style_property_names_from_object, style_property_value_from_object,
     style_remove_property_callback, style_set_property_callback,
     style_typed_easing_values_from_object, style_typed_numeric_values_from_object,
+};
+pub(super) use styles::{
+    build_style_wrapper_template, node_style_getter_function, node_style_setter_function,
 };
 pub(crate) use stylesheets::{
     detach_cached_style_sheet_for_element, detach_cached_style_sheet_if_live_stylesheet_changed,

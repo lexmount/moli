@@ -8,7 +8,7 @@ mod matrix;
 mod reification;
 mod serialization;
 
-pub(super) use reification::from_native;
+pub(super) use reification::{from_native, from_native_component};
 pub(super) use serialization::serialize;
 
 const OPERANDS_SLOT: &str = "__moliCssTransformOperands";
