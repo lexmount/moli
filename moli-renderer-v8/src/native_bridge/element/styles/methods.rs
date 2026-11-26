@@ -1,4 +1,8 @@
-use style::properties::{LonghandId, PropertyId};
+use style::{
+    Atom,
+    properties::{ComputedValues, LonghandId, PropertyId},
+    servo_arc::Arc as ServoArc,
+};
 
 use super::style_object_computation_context;
 
@@ -349,6 +353,14 @@ pub(crate) fn style_typed_easing_values_from_object<'s>(
         .typed_easing_values(property)
 }
 
+pub(crate) enum ComputedTypedStyleValue {
+    Declaration(moli_css_parse::ParsedTypedStyleValue),
+    CustomProperty {
+        style: ServoArc<ComputedValues>,
+        name: Atom,
+    },
+}
+
 /// Typed OM observes computed values, before CSSOM resolves percentages and
 /// auto sizes against layout. Reuse the declaration's document/viewport and
 /// retained style observation rather than reading serialized used values.
@@ -356,7 +368,7 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     property: &str,
-) -> Option<moli_css_parse::ParsedTypedStyleValue> {
+) -> Option<ComputedTypedStyleValue> {
     let (runtime_ptr, handle, StyleMode::Computed) =
         style_runtime_and_handle_from_object(scope, style).ok()?
     else {
@@ -371,6 +383,12 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
     let read = super::ComputedStyleRead::new_with_context(runtime, handle, context);
     let computed = read.computed_values()?;
     let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
+    if let PropertyId::Custom(name) = id {
+        return Some(ComputedTypedStyleValue::CustomProperty {
+            style: computed,
+            name,
+        });
+    }
     if let Some(longhand) = id.longhand_id()
         && matches!(
             longhand.to_physical(computed.writing_mode),
@@ -408,17 +426,9 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
         let values = declaration
             .to_typed_value_list()
             .map(moli_css_parse::TypedStyleValueList::Native);
-        return Some(moli_css_parse::ParsedTypedStyleValue { css_text, values });
-    }
-    if let PropertyId::Custom(name) = &id
-        && computed.custom_properties().inherited.get(name).is_none()
-        && computed
-            .custom_properties()
-            .non_inherited
-            .get(name)
-            .is_none()
-    {
-        return None;
+        return Some(ComputedTypedStyleValue::Declaration(
+            moli_css_parse::ParsedTypedStyleValue { css_text, values },
+        ));
     }
     let mut css_text = String::new();
     computed
@@ -430,23 +440,13 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
         // value rather than splitting a shorthand into keywords or layers.
         css_text = read.property(property);
     }
-    if css_text.is_empty() && !property.starts_with("--") {
+    if css_text.is_empty() {
         return None;
     }
-    let values = if property.starts_with("--") {
-        Some(moli_css_parse::TypedStyleValueList::Native(
-            style::typed_om::TypedValueList {
-                values: [style::typed_om::TypedValue::Unparsed(
-                    moli_css_parse::reify_unparsed_style_value(&css_text, None)?,
-                )]
-                .into_iter()
-                .collect(),
-            },
-        ))
-    } else {
-        moli_css_parse::computed_typed_style_value_list(&computed, &id)
-    };
-    Some(moli_css_parse::ParsedTypedStyleValue { css_text, values })
+    let values = moli_css_parse::computed_typed_style_value_list(&computed, &id);
+    Some(ComputedTypedStyleValue::Declaration(
+        moli_css_parse::ParsedTypedStyleValue { css_text, values },
+    ))
 }
 
 pub(crate) fn style_remove_property_callback<'s>(

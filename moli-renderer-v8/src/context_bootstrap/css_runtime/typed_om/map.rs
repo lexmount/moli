@@ -360,10 +360,10 @@ fn style_values_for_property<'s>(
             .collect();
     }
     if native_bridge::element::style_declaration_is_computed(scope, style)
-        && let Some(parsed) =
+        && let Some(value) =
             native_bridge::element::computed_typed_style_value_from_object(scope, style, property)
     {
-        return values::from_computed(scope, property, parsed);
+        return values::from_computed(scope, property, value);
     }
     let Some(text) = style_property_text(scope, style, property) else {
         return Vec::new();
