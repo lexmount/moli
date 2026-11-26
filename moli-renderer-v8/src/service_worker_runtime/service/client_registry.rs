@@ -1,3 +1,4 @@
+use super::super::state::PendingServiceWorkerClientGet;
 use super::registration_lookup::{
     attach_controller_to_client_locked, controller_registration_for_client_locked,
 };
@@ -439,15 +440,18 @@ impl ServiceWorkerRuntimeService {
         client_id: ServiceWorkerClientId,
         worker_tx: tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>,
     ) -> bool {
-        let mut state = self.inner.state.lock();
-        let Some(client) = state.live_clients.get_mut(&client_id) else {
-            return false;
+        let pending_gets = {
+            let mut state = self.inner.state.lock();
+            let Some(client) = state.live_clients.get_mut(&client_id) else {
+                return false;
+            };
+            if !matches!(client.endpoint, ServiceWorkerClientEndpoint::PendingWorker) {
+                return false;
+            }
+            client.endpoint = ServiceWorkerClientEndpoint::Worker(worker_tx);
+            state.mark_client_execution_ready(client_id)
         };
-        if !matches!(client.endpoint, ServiceWorkerClientEndpoint::PendingWorker) {
-            return false;
-        }
-        client.execution_ready = true;
-        client.endpoint = ServiceWorkerClientEndpoint::Worker(worker_tx);
+        self.resume_client_gets(pending_gets);
         true
     }
 
@@ -512,16 +516,31 @@ impl ServiceWorkerRuntimeService {
     }
 
     fn mark_client_execution_ready(&self, client_id: ServiceWorkerClientId) {
-        if let Some(client) = self.inner.state.lock().live_clients.get_mut(&client_id) {
-            client.execution_ready = true;
+        let pending_gets = self
+            .inner
+            .state
+            .lock()
+            .mark_client_execution_ready(client_id);
+        self.resume_client_gets(pending_gets);
+    }
+
+    fn resume_client_gets(&self, pending_gets: Vec<PendingServiceWorkerClientGet>) {
+        for get in pending_gets {
+            // Revalidate the exposed id, storage key and exact requesting run
+            // after the client commits or is discarded.
+            self.enqueue_client_query(get.query, get.owner);
         }
     }
 
     pub(crate) fn unregister_client(&self, client_id: ServiceWorkerClientId) {
-        let progress = {
+        let (progress, pending_gets) = {
             let mut state = self.inner.state.lock();
             state.live_clients.remove(&client_id);
             state.retire_ready_jobs(client_id);
+            let pending_gets = state
+                .pending_client_gets
+                .remove(&client_id)
+                .unwrap_or_default();
             let mut registration_ids = Vec::new();
             for registration in state.registrations.values_mut() {
                 if registration.controlled_client_ids.remove(&client_id) {
@@ -532,7 +551,7 @@ impl ServiceWorkerRuntimeService {
                 &mut state,
                 registration_ids.iter().copied(),
             );
-            registration_ids
+            let progress = registration_ids
                 .into_iter()
                 .flat_map(|registration_id| {
                     if state
@@ -551,11 +570,13 @@ impl ServiceWorkerRuntimeService {
                         )
                     }
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (progress, pending_gets)
         };
         for progress in progress {
             self.run_lifecycle_progress(progress);
         }
+        self.resume_client_gets(pending_gets);
     }
 
     pub(crate) fn update_client_document_with_storage_key(
@@ -609,7 +630,7 @@ impl ServiceWorkerRuntimeService {
         retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
     ) -> bool {
         let current_document_url = service_worker_current_url_for_creation_url(&document.url);
-        let progress = {
+        let (progress, pending_gets) = {
             let mut state = self.inner.state.lock();
             let Some(client) = state.live_clients.get(&client_id) else {
                 return false;
@@ -658,7 +679,6 @@ impl ServiceWorkerRuntimeService {
                 client.document_url = current_document_url.clone();
                 client.frame_type = frame_type;
                 client.storage_key = storage_key.clone();
-                client.execution_ready = true;
                 if document_changed {
                     client.window_document = document_owner.map(ServiceWorkerClientDocument::new);
                 }
@@ -667,6 +687,7 @@ impl ServiceWorkerRuntimeService {
                     client.endpoint = ServiceWorkerClientEndpoint::Page(completion_tx);
                 }
             }
+            let pending_gets = state.mark_client_execution_ready(client_id);
             self.restore_stored_registrations_for_document_url_locked(
                 &mut state,
                 &current_document_url,
@@ -681,7 +702,7 @@ impl ServiceWorkerRuntimeService {
                 document.navigation_destination,
                 bypass_service_worker,
             );
-            registration_ids
+            let progress = registration_ids
                 .into_iter()
                 .flat_map(|registration_id| {
                     if state
@@ -700,11 +721,13 @@ impl ServiceWorkerRuntimeService {
                         )
                     }
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (progress, pending_gets)
         };
         for progress in progress {
             self.run_lifecycle_progress(progress);
         }
+        self.resume_client_gets(pending_gets);
         true
     }
 
@@ -808,8 +831,38 @@ impl ServiceWorkerRuntimeService {
         query: &ServiceWorkerClientQuery,
         run: &RendererServiceWorkerRunIdentity,
     ) -> Option<(ServiceWorkerClientQueryResult, Vec<WindowClientQueryTarget>)> {
-        let state = self.inner.state.lock();
-        if state.versions.get(&query.version_id)?.run != *run {
+        let mut state = self.inner.state.lock();
+        let version = state.versions.get(&query.version_id)?;
+        if version.run != *run
+            || matches!(
+                version.running_state,
+                ServiceWorkerVersionRunningState::Stopped
+            )
+        {
+            return None;
+        }
+        if let ServiceWorkerClientQueryKind::Get { exposed_client_id } = &query.kind
+            && let Some(registration) = service_worker_query_registration_locked(
+                &state,
+                query.registration_id,
+                query.version_id,
+            )
+            && let Some(client) = state.live_clients.values().find(|client| {
+                client.exposed_id == *exposed_client_id
+                    && !client.execution_ready
+                    && !client.discarded_or_frozen
+                    && service_worker_registration_can_see_client(registration, client)
+            })
+        {
+            let client_id = client.id;
+            state
+                .pending_client_gets
+                .entry(client_id)
+                .or_default()
+                .push(PendingServiceWorkerClientGet {
+                    query: query.clone(),
+                    owner: ServiceWorkerRunOwner::new(query.version_id, run.clone()),
+                });
             return None;
         }
         let mut result = service_worker_query_clients_locked(&state, query);

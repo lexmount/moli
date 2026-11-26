@@ -32,7 +32,8 @@ use crate::{
 
 use super::{
     clients::{
-        ServiceWorkerClientFrameType, ServiceWorkerClientType, ServiceWorkerClientVisibilityState,
+        ServiceWorkerClientFrameType, ServiceWorkerClientQuery, ServiceWorkerClientType,
+        ServiceWorkerClientVisibilityState,
     },
     diagnostics::ServiceWorkerMainScriptUpdateCheckDiagnostics,
     events::{
@@ -213,6 +214,8 @@ pub(super) struct ServiceWorkerRuntimeState {
         HashMap<ServiceWorkerVersionId, ServiceWorkerWorkerLifecycleWatcher>,
     pub(super) worker_client_lifecycle_watchers: Vec<ServiceWorkerWorkerClientLifecycleWatcher>,
     pub(super) live_clients: HashMap<ServiceWorkerClientId, ServiceWorkerClient>,
+    pub(super) pending_client_gets:
+        HashMap<ServiceWorkerClientId, Vec<PendingServiceWorkerClientGet>>,
     pub(super) notification_records: Vec<ServiceWorkerNotificationRecord>,
     pub(super) sync_registrations:
         HashMap<(ServiceWorkerRegistrationId, String), ServiceWorkerSyncRegistrationRecord>,
@@ -256,6 +259,11 @@ impl ServiceWorkerFetchWaitUntil {
             cancel_handle.cancel();
         }
     }
+}
+
+pub(super) struct PendingServiceWorkerClientGet {
+    pub(super) query: ServiceWorkerClientQuery,
+    pub(super) owner: ServiceWorkerRunOwner,
 }
 
 /// Renderer-owned protocol identity residence for one stable ServiceWorker
@@ -336,6 +344,7 @@ impl ServiceWorkerRuntimeState {
             worker_lifecycle_watchers: HashMap::new(),
             worker_client_lifecycle_watchers: Vec::new(),
             live_clients: HashMap::new(),
+            pending_client_gets: HashMap::new(),
             notification_records: Vec::new(),
             sync_registrations: HashMap::new(),
             periodic_sync_registrations: HashMap::new(),
@@ -484,7 +493,7 @@ impl ServiceWorkerRuntimeState {
         run: RendererServiceWorkerRunIdentity,
         reason: impl Into<String>,
     ) -> bool {
-        self.discard_pending_fetch_wait_until(version_id, Some(&run));
+        self.discard_pending_run_work(version_id, Some(&run));
         if !self.service_worker_target_infos.contains_key(&version_id) {
             return false;
         }
@@ -507,7 +516,7 @@ impl ServiceWorkerRuntimeState {
     }
 
     pub(super) fn record_target_destroyed(&mut self, version_id: ServiceWorkerVersionId) -> bool {
-        self.discard_pending_fetch_wait_until(version_id, None);
+        self.discard_pending_run_work(version_id, None);
         self.devtools_attached_versions.remove(&version_id);
         if self
             .service_worker_target_infos
@@ -531,7 +540,7 @@ impl ServiceWorkerRuntimeState {
         true
     }
 
-    fn discard_pending_fetch_wait_until(
+    fn discard_pending_run_work(
         &mut self,
         version_id: ServiceWorkerVersionId,
         run: Option<&RendererServiceWorkerRunIdentity>,
@@ -539,6 +548,10 @@ impl ServiceWorkerRuntimeState {
         let belongs_to_run = |owner: &ServiceWorkerRunOwner| {
             owner.version_id() == version_id && run.is_none_or(|run| owner.run_identity() == run)
         };
+        self.pending_client_gets.retain(|_, gets| {
+            gets.retain(|get| !belongs_to_run(&get.owner));
+            !gets.is_empty()
+        });
         let mut pending_count = 0;
         self.pending_fetch_wait_until.retain(|_, wait_until| {
             if belongs_to_run(&wait_until.owner) {
@@ -555,6 +568,18 @@ impl ServiceWorkerRuntimeState {
             version.in_flight_event_count =
                 version.in_flight_event_count.saturating_sub(pending_count);
         }
+    }
+
+    pub(super) fn mark_client_execution_ready(
+        &mut self,
+        client_id: ServiceWorkerClientId,
+    ) -> Vec<PendingServiceWorkerClientGet> {
+        if let Some(client) = self.live_clients.get_mut(&client_id) {
+            client.execution_ready = true;
+        }
+        self.pending_client_gets
+            .remove(&client_id)
+            .unwrap_or_default()
     }
 
     pub(super) fn record_target_version_updated(
