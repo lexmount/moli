@@ -108,7 +108,7 @@ fn css_image_request_key(url: String) -> ImageRequestKey {
 }
 
 fn ready_for_paint(resource: &ReadyImageResource) -> LayoutCssImageState {
-    let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(resource);
+    let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(resource, 1.0);
     LayoutCssImageState::Ready(LayoutImageResource {
         intrinsic_width,
         intrinsic_height,
@@ -240,7 +240,6 @@ impl CssImageResourceStore {
         };
         let resource = Arc::new(ReadyImageResource {
             descriptor,
-            density: identity.request_key.density(),
             pixels,
             svg,
             _decoded_bytes_permit: Some(ready.decoded_bytes_permit),
@@ -511,7 +510,6 @@ mod tests {
         );
         let metadata_only = Arc::new(ReadyImageResource {
             descriptor,
-            density: 1.0,
             pixels: None,
             svg: None,
             _decoded_bytes_permit: None,
