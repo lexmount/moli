@@ -2,6 +2,7 @@ use moli_http_cache::HttpCacheStore;
 use moli_url::origin_ascii_serialization;
 use url::Url;
 
+use crate::clear_site_data::http_cache_scope;
 use crate::{FetchConfig, Request};
 
 use super::super::literal_cookie_header_for_request;
@@ -41,7 +42,12 @@ fn subresource_validation_allows_http_cache(request: &Request) -> bool {
 }
 
 pub(super) fn cache_key_for_request(request: &Request, request_url: &Url) -> String {
-    HttpCacheStore::key_for_url(&cache_key_material_for_request(request, request_url))
+    // The leading hash allows selective deletion without interpreting request
+    // variants or reading the metadata of unfinished entries.
+    let scope = request.resource_cache_scope(request_url);
+    let variant =
+        HttpCacheStore::key_for_url(&cache_key_material_for_request(request, request_url));
+    format!("{}{variant}", http_cache_scope(&scope))
 }
 
 pub(super) fn normalized_cache_url(url: &Url) -> Url {

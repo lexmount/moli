@@ -92,6 +92,7 @@ struct BrowserResourceRuntimeOwnerSet {
     binding: BrowserResourceRuntimeBinding,
     active_runtime_id: Option<u64>,
     owners: Vec<BrowserResourceRuntimeOwner>,
+    memory_cache_runtimes: Arc<Mutex<Vec<ArcWeak<BrowserResourceRuntimeInner>>>>,
     resource_task_owner: RendererResourceTaskOwner,
     terminal: bool,
     _thread_affine: PhantomData<Rc<()>>,
@@ -472,15 +473,41 @@ impl BrowserResourceRuntimeOwnerSet {
             binding.current().runtime_id_for_diagnostics(),
             "initial runtime owner/binding mismatch"
         );
-        Self {
+        let result = Self {
             root_id,
             binding,
             active_runtime_id: Some(owner.runtime_id),
             owners: vec![owner],
+            memory_cache_runtimes: Arc::default(),
             resource_task_owner,
             terminal: false,
             _thread_affine: PhantomData,
+        };
+        result.bind_memory_cache_clearing(&result.binding.current());
+        result
+    }
+
+    fn bind_memory_cache_clearing(&self, runtime: &BrowserResourceRuntime) {
+        let runtimes = Arc::clone(&self.memory_cache_runtimes);
+        {
+            let mut tracked = runtimes.lock();
+            tracked.retain(|runtime| runtime.strong_count() > 0);
+            tracked.push(Arc::downgrade(&runtime.inner));
         }
+        runtime
+            .inner
+            .client
+            .bind_clear_site_memory_cache(move |key| {
+                // Existing documents and workers can keep retired runtimes alive
+                // after a browser-context configuration change.
+                runtimes.lock().retain(|runtime| {
+                    let Some(runtime) = runtime.upgrade() else {
+                        return false;
+                    };
+                    runtime.memory_cache.lock().clear_scope(key);
+                    true
+                });
+            });
     }
 
     fn replace_owned(
@@ -492,6 +519,7 @@ impl BrowserResourceRuntimeOwnerSet {
         }
         let (runtime, owner) = registration.into_parts();
         runtime.bind_owner_root(self.root_id, self.resource_task_owner.runner())?;
+        self.bind_memory_cache_clearing(&runtime);
         debug_assert_eq!(owner.runtime_id, runtime.runtime_id_for_diagnostics());
 
         // This is one closed operation over a root-bound binding: no arbitrary

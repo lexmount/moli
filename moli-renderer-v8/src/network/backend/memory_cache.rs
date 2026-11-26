@@ -6,7 +6,13 @@
 //! the owning Page cache partition, so a DevTools cache bypass can replace one
 //! Page's retained resource without rewriting a live peer Page's resource.
 
-use std::sync::{Arc, Weak};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use indexmap::IndexMap;
 use moli_fetch::{
@@ -17,6 +23,7 @@ use moli_http_cache::{
     HttpCacheRequestPolicy, cacheable_response_parts_policy, response_date, unix_now_ms,
     validation_headers_from_headers,
 };
+use moli_storage_key::MoliStorageKey;
 use parking_lot::Mutex;
 use url::Url;
 
@@ -50,6 +57,7 @@ pub(in crate::network) type ScriptResponseStartCallback = Box<dyn FnOnce() + Sen
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(in crate::network) struct ScriptTextCacheKey {
     page_cache_partition_id: u64,
+    cache_scope: MoliStorageKey,
     url: String,
     fetch_destination: Option<&'static str>,
     credentials_mode: String,
@@ -68,6 +76,7 @@ pub(in crate::network) struct ScriptTextCacheKey {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(in crate::network) struct RawSubresourceCacheKey {
     page_cache_partition_id: u64,
+    cache_scope: MoliStorageKey,
     url: String,
     fetch_destination: Option<&'static str>,
     resource_type: &'static str,
@@ -242,6 +251,7 @@ impl MemoryCacheEntry {
 
 pub(in crate::network) struct SharedMemoryResourceCache {
     entries: IndexMap<MemoryCacheKey, MemoryCacheEntry>,
+    raw_cache_writes: HashMap<MoliStorageKey, Weak<AtomicBool>>,
     retained_bytes: usize,
     retained_bytes_limit: usize,
     resource_body_bytes_limit: usize,
@@ -572,10 +582,53 @@ impl SharedMemoryResourceCache {
     fn with_limits(retained_bytes_limit: usize, resource_body_bytes_limit: usize) -> Self {
         Self {
             entries: IndexMap::new(),
+            raw_cache_writes: HashMap::new(),
             retained_bytes: 0,
             retained_bytes_limit,
             resource_body_bytes_limit,
         }
+    }
+
+    pub(in crate::network) fn clear_scope(&mut self, scope: &MoliStorageKey) {
+        if let Some(write) = self
+            .raw_cache_writes
+            .remove(scope)
+            .and_then(|write| write.upgrade())
+        {
+            write.store(false, Ordering::Relaxed);
+        }
+        self.entries.retain(|key, entry| {
+            let entry_scope = match key {
+                MemoryCacheKey::ScriptText(key) => &key.cache_scope,
+                MemoryCacheKey::RawSubresource(key) => &key.cache_scope,
+            };
+            if entry_scope == scope {
+                self.retained_bytes = self.retained_bytes.saturating_sub(entry.retained_bytes());
+                return false;
+            }
+            true
+        });
+    }
+
+    /// Captured under the lookup lock, so a clear can invalidate every write
+    /// associated with that lookup, including a delayed 304 validation.
+    pub(in crate::network) fn raw_cache_write_token(
+        &mut self,
+        key: &RawSubresourceCacheKey,
+    ) -> Arc<AtomicBool> {
+        if let Some(write) = self
+            .raw_cache_writes
+            .get(&key.cache_scope)
+            .and_then(Weak::upgrade)
+        {
+            return write;
+        }
+        self.raw_cache_writes
+            .retain(|_, write| write.strong_count() > 0);
+        let write = Arc::new(AtomicBool::new(true));
+        self.raw_cache_writes
+            .insert(key.cache_scope.clone(), Arc::downgrade(&write));
+        write
     }
 
     pub(in crate::network) fn lookup_script_text(
@@ -1010,6 +1063,7 @@ pub(in crate::network) fn script_text_cache_key(request: &Request) -> ScriptText
     let browser_context = &request.cookie_context.browser_context;
     ScriptTextCacheKey {
         page_cache_partition_id: 0,
+        cache_scope: request.resource_cache_scope(&request.url),
         url: request.url.as_str().to_owned(),
         fetch_destination: request
             .browser_request_metadata()
@@ -1077,6 +1131,7 @@ pub(in crate::network) fn raw_subresource_memory_cache_key(
     };
     Some(RawSubresourceCacheKey {
         page_cache_partition_id: 0,
+        cache_scope: request.resource_cache_scope(&request.url),
         url: target.into(),
         fetch_destination: if navigation_prefetch {
             Some("document")
@@ -1272,6 +1327,9 @@ pub(in crate::network) fn raw_subresource_memory_cache_lifetime(
     response: &RawResponse,
     has_stylesheet_document: bool,
 ) -> Option<RawSubresourceCacheLifetime> {
+    if request.network_response_clears_site_cache(&response.final_url, &response.headers) {
+        return None;
+    }
     // The shared document-prefetch namespace contains final representations,
     // never a manual redirect that an automatic navigation might commit.
     if same_origin_navigation_prefetch(request)
@@ -1335,6 +1393,9 @@ pub(in crate::network) fn raw_subresource_memory_cache_lifetime(
 }
 
 fn script_text_memory_cache_expiry(request: &Request, response: &Response) -> Option<u64> {
+    if request.network_response_clears_site_cache(&response.final_url, &response.headers) {
+        return None;
+    }
     let policy = cacheable_response_parts_policy(
         &request.url,
         &response.final_url,
@@ -1384,6 +1445,8 @@ fn script_text_key_retained_bytes(key: &ScriptTextCacheKey) -> usize {
         });
     key.url
         .len()
+        .saturating_add(key.cache_scope.origin().len())
+        .saturating_add(key.cache_scope.top_level_site().len())
         .saturating_add(key.fetch_destination.map_or(0, str::len))
         .saturating_add(key.credentials_mode.len())
         .saturating_add(key.request_origin.as_deref().map_or(0, str::len))
@@ -1400,6 +1463,8 @@ fn script_text_key_retained_bytes(key: &ScriptTextCacheKey) -> usize {
 fn raw_subresource_key_retained_bytes(key: &RawSubresourceCacheKey) -> usize {
     key.url
         .len()
+        .saturating_add(key.cache_scope.origin().len())
+        .saturating_add(key.cache_scope.top_level_site().len())
         .saturating_add(key.resource_type.len())
         .saturating_add(key.fetch_destination.map_or(0, str::len))
         .saturating_add(key.credentials_mode.len())

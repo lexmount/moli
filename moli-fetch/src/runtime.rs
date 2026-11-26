@@ -52,7 +52,7 @@ use crate::{
         validation_headers_for_cached_streaming_response_lookup,
     },
     cancellation::ResponseProgress,
-    clear_site_data::ClearSiteStorage,
+    clear_site_data::ClearSiteDataHandler,
     client_hints::{
         ClientHintResponseAction, ClientHintResponsePolicy, SharedClientHintPreferences,
         SharedNavigationClientHintRestarts, prepare_client_hint_request,
@@ -174,7 +174,7 @@ struct FetchRuntimeInner {
     websocket_connector: crate::CurlWebSocketConnector,
     webtransport_connector: crate::WebTransportConnector,
     request_tx: Sender<RuntimeCommand>,
-    clear_site_storage: ClearSiteStorage,
+    clear_site_data_handler: ClearSiteDataHandler,
     shutdown_requested: Arc<AtomicBool>,
     #[cfg(test)]
     owner_started: Arc<AtomicBool>,
@@ -400,7 +400,7 @@ impl FetchRuntimeOwner {
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
         let (request_tx, request_rx) = crossbeam_channel::unbounded();
-        let clear_site_storage = ClearSiteStorage::default();
+        let clear_site_data_handler = ClearSiteDataHandler::new(config);
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let owner_started = Arc::new(AtomicBool::new(false));
@@ -431,7 +431,7 @@ impl FetchRuntimeOwner {
             _webtransport_owner: webtransport_owner,
             config: config.clone(),
             cookie_store,
-            clear_site_storage: clear_site_storage.clone(),
+            clear_site_data_handler: clear_site_data_handler.clone(),
             client_hint_preferences,
             dictionaries,
             http_authentication,
@@ -468,7 +468,7 @@ impl FetchRuntimeOwner {
                 websocket_connector,
                 webtransport_connector,
                 request_tx,
-                clear_site_storage,
+                clear_site_data_handler,
                 shutdown_requested,
                 #[cfg(test)]
                 owner_started,
@@ -580,11 +580,20 @@ fn panic_report(
 }
 
 impl FetchRuntimeHandle {
+    pub(crate) fn bind_clear_site_memory_cache(
+        &self,
+        handler: impl Fn(&moli_storage_key::MoliStorageKey) + Send + Sync + 'static,
+    ) {
+        self.inner
+            .clear_site_data_handler
+            .bind_memory_cache(handler);
+    }
+
     pub(crate) fn bind_clear_site_storage(
         &self,
         handler: impl Fn(&moli_storage_key::MoliStorageKey) + Send + Sync + 'static,
     ) {
-        self.inner.clear_site_storage.bind(handler);
+        self.inner.clear_site_data_handler.bind_storage(handler);
     }
 
     pub(crate) fn websocket_connector(&self) -> crate::CurlWebSocketConnector {
@@ -761,7 +770,7 @@ struct RuntimeOwner {
     _webtransport_owner: moli_webtransport::Owner,
     config: FetchConfig,
     cookie_store: SharedBrowserCookieStore,
-    clear_site_storage: ClearSiteStorage,
+    clear_site_data_handler: ClearSiteDataHandler,
     client_hint_preferences: SharedClientHintPreferences,
     dictionaries: crate::compression_dictionary::SharedDictionaryStore,
     http_authentication: crate::http_authentication::SharedHttpAuthenticationCache,
@@ -1345,7 +1354,7 @@ impl RuntimeOwner {
         collector.set_corp_origin(job.request.cross_origin_resource_policy_origin());
         collector.set_network_response_policy(
             prepared_request.response_policy,
-            self.clear_site_storage.clone(),
+            self.clear_site_data_handler.clone(),
         );
 
         let label = job.current_url.to_string();
@@ -1608,7 +1617,7 @@ impl RuntimeOwner {
         collector.set_corp_origin(job.request.cross_origin_resource_policy_origin());
         collector.set_network_response_policy(
             prepared_request.response_policy,
-            self.clear_site_storage.clone(),
+            self.clear_site_data_handler.clone(),
         );
 
         let label = job.current_url.to_string();
@@ -1742,7 +1751,7 @@ impl RuntimeOwner {
                     &retry.headers,
                     Some(cookie_context),
                     None,
-                    Some(&self.clear_site_storage),
+                    Some(&self.clear_site_data_handler),
                 ).map(|effects| effects.cookie_set_reports)
             } else {
                 Ok(Vec::new())
@@ -1945,7 +1954,7 @@ impl RuntimeOwner {
                 .allows_credentials_for_url(&response.final_url)
                 .then_some(&job.current_cookie_context),
             Some(&response_policy),
-            Some(&self.clear_site_storage),
+            Some(&self.clear_site_data_handler),
         ) {
             Ok(effects) => effects,
             Err(error) => return Err((job.response_tx, error)),
