@@ -4189,6 +4189,7 @@ css/selectors/focus-visible-010.html
 css/selectors/focus-visible-014.html
 css/selectors/focus-visible-017-2.html
 css/selectors/focus-visible-017.html
+css/selectors/focus-visible-020.html
 css/selectors/focus-visible-023.html
 css/selectors/focus-visible-script-focus-001.html
 css/selectors/focus-within-009.html
