@@ -404,9 +404,14 @@ async fn memory_cache_tee_drop_after_body_eof_cancels_pending_completion_and_rel
     )
     .with_lifetime_lease(old_runtime.clone());
     let (body_eof_tx, body_eof_rx) = oneshot::channel();
+    let cache_write = old_runtime
+        .memory_cache()
+        .lock()
+        .raw_cache_write_token(&cache_key);
     let mut outward = client.tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
         request,
         cache_key,
+        cache_write,
         inner,
         None,
         Some(body_eof_tx),
