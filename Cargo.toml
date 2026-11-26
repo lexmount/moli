@@ -149,13 +149,13 @@ curl-sys = { path = "vendor/curl-sys-0.4.91" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
 v8 = { path = "vendor/v8-152.2.0" }
 deno_v8 = { path = "vendor/deno_v8-0.3.0" }
-selectors = { git = "https://github.com/lexmount/stylo", rev = "3f30fc5d851aa15d371d983beee862f24d54ca21" }
-servo_arc = { git = "https://github.com/lexmount/stylo", rev = "3f30fc5d851aa15d371d983beee862f24d54ca21" }
-stylo = { git = "https://github.com/lexmount/stylo", rev = "3f30fc5d851aa15d371d983beee862f24d54ca21" }
-stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "3f30fc5d851aa15d371d983beee862f24d54ca21" }
-stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "3f30fc5d851aa15d371d983beee862f24d54ca21" }
-stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "3f30fc5d851aa15d371d983beee862f24d54ca21" }
-stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "3f30fc5d851aa15d371d983beee862f24d54ca21" }
+selectors = { git = "https://github.com/lexmount/stylo", rev = "c0d90e5311bddf904b2e1c8c2930b8173797089b" }
+servo_arc = { git = "https://github.com/lexmount/stylo", rev = "c0d90e5311bddf904b2e1c8c2930b8173797089b" }
+stylo = { git = "https://github.com/lexmount/stylo", rev = "c0d90e5311bddf904b2e1c8c2930b8173797089b" }
+stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "c0d90e5311bddf904b2e1c8c2930b8173797089b" }
+stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "c0d90e5311bddf904b2e1c8c2930b8173797089b" }
+stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "c0d90e5311bddf904b2e1c8c2930b8173797089b" }
+stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "c0d90e5311bddf904b2e1c8c2930b8173797089b" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
 # Preserve original SVG selector inputs and collect unclipped source geometry.
 usvg = { git = "https://github.com/lexmount/resvg", rev = "a047e2fe0e5021ab945ff91d198c200ae4b42e32" }
