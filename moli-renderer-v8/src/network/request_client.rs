@@ -1,6 +1,10 @@
 use std::{
     fmt,
-    sync::{Arc, Weak, mpsc},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::Instant,
 };
@@ -34,7 +38,7 @@ use super::backend::BrowserResourceRuntimeOwner;
 use super::{
     backend::{
         BrowserResourceRuntime, BrowserResourceRuntimeDiagnostics, BrowserResourceRuntimeOwnerRoot,
-        RawSubresourceCacheWrite, RawSubresourceCacheLookup,
+        RawSubresourceCacheKey, RawSubresourceCacheLookup,
         ScriptResponseStartCallback, ScriptTextCacheKey, ScriptTextCacheLookup,
         SharedMemoryResourceCacheDiagnostics, SharedScriptTextLoad,
         raw_subresource_memory_cache_key, raw_subresource_memory_cache_lifetime,
@@ -1614,15 +1618,17 @@ impl ResourceRequestClient {
             raw_subresource_memory_cache_key(&request, &cache_request_headers).map(|key| {
                 key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
             });
-        let (lookup, cache_write) = if let Some(cache_key) = cache_key {
+        let (lookup, cache_write) = if let Some(cache_key) = &cache_key {
             let mut cache = self.resource_runtime.memory_cache().lock();
             let lookup = cache.lookup_raw_subresource(
-                    &cache_key,
-                    &request,
-                    &cache_request_headers,
-                    stylesheet_document.as_ref(),
-                );
-            (lookup, Some(cache.prepare_raw_write(cache_key)))
+                cache_key,
+                &request,
+                &cache_request_headers,
+                stylesheet_document.as_ref(),
+            );
+            let write = (!matches!(lookup, Some(RawSubresourceCacheLookup::Local { .. })))
+                .then(|| cache.raw_cache_write_token(cache_key));
+            (lookup, write)
         } else {
             (None, None)
         };
@@ -1714,7 +1720,7 @@ impl ResourceRequestClient {
             let merged =
                 RawResponse::from_head_and_body(head.clone(), cached.payload.clone_body_bytes())
                     .with_body_sizes(cached.payload.body_sizes());
-            if let Some(cache_write) = cache_write
+            if let (Some(cache_key), Some(cache_write)) = (cache_key, cache_write)
                 && let Some(lifetime) = raw_subresource_memory_cache_lifetime(
                     &request,
                     &merged.head(),
@@ -1722,7 +1728,7 @@ impl ResourceRequestClient {
                 )
             {
                 let mut cache = self.resource_runtime.memory_cache().lock();
-                if let Some(cache_key) = cache.raw_write_key(cache_write) {
+                if cache_write.load(Ordering::Relaxed) {
                     cache.insert_raw_subresource(
                         cache_key,
                         Resource {
@@ -1758,10 +1764,11 @@ impl ResourceRequestClient {
         // A navigation may consume a completed document prefetch. It does not
         // produce speculative entries or acquire a cache tee's body task on a
         // miss. In particular, standalone navigation keeps its streaming owner.
-        let cache_write = cache_write.filter(|write| write.key.allows_response_store(&request));
-        let response = if let Some(cache_write) = cache_write {
+        let cache_key = cache_key.filter(|key| key.allows_response_store(&request));
+        let response = if let (Some(cache_key), Some(cache_write)) = (cache_key, cache_write) {
             self.tee_raw_subresource_response_for_memory_cache(
                 request,
+                cache_key,
                 cache_write,
                 response,
                 stylesheet_document,
@@ -1801,12 +1808,14 @@ impl ResourceRequestClient {
     fn tee_raw_subresource_response_for_memory_cache(
         &self,
         request: Request,
-        cache_write: RawSubresourceCacheWrite,
+        cache_key: RawSubresourceCacheKey,
+        cache_write: Arc<AtomicBool>,
         response: StreamingRawResponse,
         stylesheet_document: Option<Weak<()>>,
     ) -> Resource<StreamingRawResponse> {
         self.tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
             request,
+            cache_key,
             cache_write,
             response,
             stylesheet_document,
@@ -1817,7 +1826,8 @@ impl ResourceRequestClient {
     fn tee_raw_subresource_response_for_memory_cache_with_body_eof_observer(
         &self,
         request: Request,
-        cache_write: RawSubresourceCacheWrite,
+        cache_key: RawSubresourceCacheKey,
+        cache_write: Arc<AtomicBool>,
         mut response: StreamingRawResponse,
         stylesheet_document: Option<Weak<()>>,
         mut body_eof_observer: Option<tokio::sync::oneshot::Sender<()>>,
@@ -1840,7 +1850,10 @@ impl ResourceRequestClient {
         let outward_cancel = response.cancellation_handle().child_for_subrequest();
         response.share_response_progress(&outward_cancel);
         tokio::spawn(async move {
-            let limit = cache_write.body_bytes_limit;
+            let limit = resource_runtime
+                .memory_cache()
+                .lock()
+                .raw_body_bytes_limit();
             let mut body = lifetime.map(|_| Vec::new());
             let completion = 'forwarding: {
                 loop {
@@ -1897,7 +1910,7 @@ impl ResourceRequestClient {
                     stylesheet_document.is_some(),
                 );
                 let mut cache = resource_runtime.memory_cache().lock();
-                if let Some(cache_key) = cache.raw_write_key(cache_write) {
+                if cache_write.load(Ordering::Relaxed) {
                     if let Some(lifetime) = lifetime {
                         cache.insert_raw_subresource(
                             cache_key,
