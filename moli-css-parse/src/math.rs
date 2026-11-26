@@ -139,7 +139,11 @@ mod tests {
             parse_px_length("round(up, 2.2px, 1px)", UnitlessLength::ZeroOnly).unwrap(),
             3.0,
         );
-        assert_eq!(resolve_css_number("calc(5px / 1px)", None), None);
+        assert_eq!(resolve_css_number("calc(5px / 1px)", None), Some(5.0));
+        assert_close(
+            parse_px_length("calc(5px * 3px / 6px)", UnitlessLength::ZeroOnly).unwrap(),
+            2.5,
+        );
         assert_eq!(
             parse_px_length("calc(5px / 1px)", UnitlessLength::ZeroOnly),
             None
@@ -321,12 +325,12 @@ mod tests {
         assert_close(resolve_width("calc(400px / 4)").unwrap(), 100.0);
         assert_close(resolve_width("calc((20% + 1em) * 0.5)").unwrap(), 60.0);
         assert_close(resolve_width("calc(100px / 1 / 1)").unwrap(), 100.0);
-        assert_eq!(resolve_width("calc(5px * 10lh / 1px)"), None);
-        assert_eq!(resolve_width("calc(20% * 0.5em / 1px)"), None);
-        assert_eq!(resolve_width("calc(400px / 4lh * 1px)"), None);
-        assert_eq!(resolve_width("calc(20% / 0.5em * 1px)"), None);
-        assert_eq!(resolve_width("calc(52px * 1px / 10%)"), None);
-        assert_eq!(resolve_width("calc(100px * 1px / 1px / 1)"), None);
+        assert_close(resolve_width("calc(5px * 10lh / 1px)").unwrap(), 1000.0);
+        assert_close(resolve_width("calc(20% * 0.5em / 1px)").unwrap(), 832.0);
+        assert_close(resolve_width("calc(400px / 4lh * 1px)").unwrap(), 5.0);
+        assert_close(resolve_width("calc(20% / 0.5em * 1px)").unwrap(), 13.0);
+        assert_close(resolve_width("calc(52px * 1px / 10%)").unwrap(), 1.0);
+        assert_close(resolve_width("calc(100px * 1px / 1px / 1)").unwrap(), 100.0);
         assert_close(
             resolve_css_numeric(
                 "calc(10 + sign(1em - 1000px))",
