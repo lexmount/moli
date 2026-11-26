@@ -94,14 +94,14 @@ pub(in crate::network) struct RawSubresourceCacheKey {
 #[derive(Clone, Copy)]
 pub(in crate::network) enum RawSubresourceCacheLifetime {
     Http(u64),
-    DocumentStylesheet,
+    Document,
 }
 
 pub(in crate::network) enum RawSubresourceCacheLookup {
     Local {
         response: Box<RawResponse>,
         expires_at_unix_ms: Option<u64>,
-        reused_stylesheet_in_document: bool,
+        reused_in_document: bool,
     },
     Revalidate(Box<RawResponse>),
 }
@@ -149,42 +149,34 @@ struct RawSubresourceVariant {
     lifetime: RawSubresourceCacheLifetime,
     response_time: std::time::SystemTime,
     vary_headers: Vec<(String, Option<Vec<u8>>)>,
-    stylesheet_documents: Vec<Weak<()>>,
+    documents: Vec<Weak<()>>,
 }
 
 impl RawSubresourceVariant {
-    fn note_stylesheet_use(&mut self, document: Option<&Weak<()>>) -> bool {
+    fn note_document_use(&mut self, document: Option<&Weak<()>>) -> bool {
         let Some(document) = document else {
             return false;
         };
-        self.stylesheet_documents
-            .retain(|owner| owner.strong_count() > 0);
-        if self.has_stylesheet_user(Some(document)) {
+        self.documents.retain(|owner| owner.strong_count() > 0);
+        if self.has_document_user(Some(document)) {
             return true;
         }
-        self.stylesheet_documents.push(document.clone());
+        self.documents.push(document.clone());
         false
     }
 
-    fn has_stylesheet_user(&self, document: Option<&Weak<()>>) -> bool {
-        document.is_some_and(|document| {
-            self.stylesheet_documents
-                .iter()
-                .any(|owner| owner.ptr_eq(document))
-        })
+    fn has_document_user(&self, document: Option<&Weak<()>>) -> bool {
+        document.is_some_and(|document| self.documents.iter().any(|owner| owner.ptr_eq(document)))
     }
 
     fn belongs_to(&self, document: Option<&Weak<()>>) -> bool {
         matches!(self.lifetime, RawSubresourceCacheLifetime::Http(_))
-            || self.has_stylesheet_user(document)
+            || self.has_document_user(document)
     }
 
     fn has_live_owner(&self) -> bool {
         matches!(self.lifetime, RawSubresourceCacheLifetime::Http(_))
-            || self
-                .stylesheet_documents
-                .iter()
-                .any(|owner| owner.strong_count() > 0)
+            || self.documents.iter().any(|owner| owner.strong_count() > 0)
     }
 
     fn matches(&self, request_headers: &RequestHeaders, document: Option<&Weak<()>>) -> bool {
@@ -199,7 +191,7 @@ impl RawSubresourceVariant {
         response_head_retained_bytes(self.response.final_url.as_str(), &self.response.headers)
             .saturating_add(self.response.body_bytes().len())
             .saturating_add(
-                self.stylesheet_documents
+                self.documents
                     .len()
                     .saturating_mul(std::mem::size_of::<Weak<()>>()),
             )
@@ -775,7 +767,7 @@ impl SharedMemoryResourceCache {
         key: &RawSubresourceCacheKey,
         request: &Request,
         request_headers: &RequestHeaders,
-        stylesheet_document: Option<&Weak<()>>,
+        document: Option<&Weak<()>>,
     ) -> Option<RawSubresourceCacheLookup> {
         if !request.effective_cache_mode().allows_http_cache_lookup() {
             return None;
@@ -785,28 +777,25 @@ impl SharedMemoryResourceCache {
         else {
             unreachable!("raw cache key must map to a raw cache entry");
         };
-        // A Document can reuse its own stylesheet even after another
+        // A Document can reuse its own response even after another
         // Document fetched the same URL. For shared HTTP representations,
         // prefer a matching Vary response and then the most recent Date.
         // Without a usable Date, compare receipt times.
         let policy = HttpCacheRequestPolicy::from_headers(request_headers);
-        let allow_document_stylesheets = request.effective_cache_mode()
+        let allow_document_responses = request.effective_cache_mode()
             == moli_fetch::RequestCacheMode::Default
             && policy == HttpCacheRequestPolicy::default();
         let index = variants
             .iter()
             .enumerate()
             .filter(|(_, variant)| {
-                variant.matches(request_headers, stylesheet_document)
-                    && (allow_document_stylesheets
+                variant.matches(request_headers, document)
+                    && (allow_document_responses
                         || matches!(variant.lifetime, RawSubresourceCacheLifetime::Http(_)))
             })
             .max_by_key(|(index, variant)| {
                 (
-                    matches!(
-                        variant.lifetime,
-                        RawSubresourceCacheLifetime::DocumentStylesheet
-                    ),
+                    matches!(variant.lifetime, RawSubresourceCacheLifetime::Document),
                     !variant.vary_headers.is_empty(),
                     variant.response_time,
                     *index,
@@ -816,7 +805,7 @@ impl SharedMemoryResourceCache {
         let variant = &variants[index];
         let expires_at_unix_ms = match variant.lifetime {
             RawSubresourceCacheLifetime::Http(expiry) => Some(expiry),
-            RawSubresourceCacheLifetime::DocumentStylesheet => None,
+            RawSubresourceCacheLifetime::Document => None,
         };
         let reusable = expires_at_unix_ms.is_none()
             || request
@@ -849,12 +838,12 @@ impl SharedMemoryResourceCache {
                 .response
                 .final_url
                 .set_fragment(request.url.fragment());
-            variants.retain(|other| !other.matches(request_headers, stylesheet_document));
+            variants.retain(|other| !other.matches(request_headers, document));
             self.insert_raw_subresource_variants(key.clone(), variants);
             return Some(RawSubresourceCacheLookup::Revalidate(variant.response));
         }
         let variant = &mut variants[index];
-        let reused_stylesheet_in_document = variant.note_stylesheet_use(stylesheet_document);
+        let reused_in_document = variant.note_document_use(document);
         let mut hit = variant.response.clone();
         hit.final_url.set_fragment(request.url.fragment());
         self.insert_raw_subresource_variants(key.clone(), variants);
@@ -864,7 +853,7 @@ impl SharedMemoryResourceCache {
         Some(RawSubresourceCacheLookup::Local {
             response: hit,
             expires_at_unix_ms,
-            reused_stylesheet_in_document,
+            reused_in_document,
         })
     }
 
@@ -872,10 +861,10 @@ impl SharedMemoryResourceCache {
         &mut self,
         key: &RawSubresourceCacheKey,
         request_headers: &RequestHeaders,
-        stylesheet_document: Option<&Weak<()>>,
+        document: Option<&Weak<()>>,
     ) {
         let mut variants = self.take_raw_subresource_variants(key);
-        variants.retain(|variant| !variant.matches(request_headers, stylesheet_document));
+        variants.retain(|variant| !variant.matches(request_headers, document));
         self.insert_raw_subresource_variants(key.clone(), variants);
     }
 
@@ -885,9 +874,9 @@ impl SharedMemoryResourceCache {
         response: RawResponse,
         lifetime: RawSubresourceCacheLifetime,
         request_headers: &RequestHeaders,
-        stylesheet_document: Option<Weak<()>>,
+        document: Option<Weak<()>>,
     ) {
-        self.remove_raw_subresource(&key, request_headers, stylesheet_document.as_ref());
+        self.remove_raw_subresource(&key, request_headers, document.as_ref());
         if response.body_bytes().len() > self.resource_body_bytes_limit {
             return;
         }
@@ -902,7 +891,7 @@ impl SharedMemoryResourceCache {
                 .unwrap_or_else(std::time::SystemTime::now),
             response: Box::new(response),
             lifetime,
-            stylesheet_documents: stylesheet_document.into_iter().collect(),
+            documents: document.into_iter().collect(),
             vary_headers: vary_names
                 .into_iter()
                 .map(|name| {
@@ -1263,6 +1252,7 @@ fn raw_subresource_request_is_memory_cacheable(
 
 fn raw_subresource_memory_cacheable_resource_type(request: &Request) -> bool {
     same_origin_navigation_prefetch(request)
+        || is_no_cors_script_preload(request)
         || matches!(
             request.resource_type,
             RequestResourceType::Image
@@ -1285,6 +1275,12 @@ fn raw_subresource_memory_cacheable_resource_type(request: &Request) -> bool {
                 )
             )
         )
+}
+
+pub(in crate::network) fn is_no_cors_script_preload(request: &Request) -> bool {
+    request.priority_hints.link_preload
+        && request.browser_request_metadata() == Some(BrowserRequestMetadata::Script)
+        && request.request_mode == RequestMode::NoCors
 }
 
 fn raw_subresource_memory_cacheable_headers(headers: &RequestHeaders) -> bool {
@@ -1325,7 +1321,7 @@ fn combined_request_header_value(headers: &RequestHeaders, name: &str) -> Option
 pub(in crate::network) fn raw_subresource_memory_cache_lifetime(
     request: &Request,
     response: &RawResponse,
-    has_stylesheet_document: bool,
+    has_document: bool,
 ) -> Option<RawSubresourceCacheLifetime> {
     if request.network_response_clears_site_cache(&response.final_url, &response.headers) {
         return None;
@@ -1378,10 +1374,11 @@ pub(in crate::network) fn raw_subresource_memory_cache_lifetime(
     if !validation_headers_from_headers(&response.headers).is_empty() {
         return Some(RawSubresourceCacheLifetime::Http(0));
     }
-    // A loaded stylesheet may be reused in its Document when the server gave
-    // no freshness or validation instructions. Later Documents must fetch it.
-    (has_stylesheet_document
-        && request.browser_request_metadata() == Some(BrowserRequestMetadata::Style)
+    // A loaded stylesheet or classic script preload can be reused in its
+    // Document when the server supplies no freshness or validation policy.
+    (has_document
+        && (request.browser_request_metadata() == Some(BrowserRequestMetadata::Style)
+            || is_no_cors_script_preload(request))
         && request.effective_cache_mode() == moli_fetch::RequestCacheMode::Default
         && response.status == 200
         && !response.headers.iter().any(|(name, _)| {
@@ -1389,7 +1386,7 @@ pub(in crate::network) fn raw_subresource_memory_cache_lifetime(
                 || name.eq_ignore_ascii_case("expires")
                 || name.eq_ignore_ascii_case("age")
         }))
-    .then_some(RawSubresourceCacheLifetime::DocumentStylesheet)
+    .then_some(RawSubresourceCacheLifetime::Document)
 }
 
 fn script_text_memory_cache_expiry(request: &Request, response: &Response) -> Option<u64> {
