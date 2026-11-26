@@ -666,7 +666,7 @@ impl PageScriptHost {
         dispatched
     }
 
-    fn current_rendering_update_document(
+    pub(super) fn current_rendering_update_document(
         &self,
         target: WindowDocumentTaskTarget,
     ) -> Option<crate::document_runtime::DomHandle> {
