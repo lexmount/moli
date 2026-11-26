@@ -563,19 +563,25 @@ pub(crate) fn css_style_sheet_title_getter_callback<'s>(
         return;
     }
     let title = css_style_sheet_owner_node(scope, args.this()).and_then(|owner| {
-        let (host, handle) =
+        let (runtime, handle) =
             crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
                 .ok()?;
-        let dom = unsafe { &*host }.dom_host();
-        let owner = dom.node(handle)?.as_element()?;
-        owner
-            .attribute_ns("", "title")
+        let dom = unsafe { &*runtime }.dom_host();
+        let root = dom.root_node_handle(handle)?;
+        if !dom.node(root)?.is_document() {
+            return None;
+        }
+        dom.node(handle)?
+            .as_element()?
+            .attribute_ns_dom_string("", "title")
             .filter(|title| !title.is_empty())
-            .map(str::to_owned)
     });
-    match title {
-        Some(title) => rv.set(v8_dynamic_string_value(scope, &title)),
-        None => rv.set(v8::null(scope).into()),
+    if let Some(title) =
+        title.and_then(|title| crate::util::v8_string_from_dom_string_value(scope, &title))
+    {
+        rv.set(title.into());
+    } else {
+        rv.set_null();
     }
 }
 
