@@ -3118,6 +3118,7 @@ css/css-shadow/slotted-link.html
 css/css-shadow/slotted-matches.html
 css/css-shadow/slotted-nested.html
 css/css-shadow/slotted-slot.html
+css/css-shadow/stylesheet-title-002.html
 css/css-size-adjust/inheritance.html
 css/css-size-adjust/parsing/text-size-adjust-invalid.html
 css/css-size-adjust/parsing/text-size-adjust-valid.html
