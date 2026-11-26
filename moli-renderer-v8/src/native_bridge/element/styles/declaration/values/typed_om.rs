@@ -1,5 +1,9 @@
 use std::ops::ControlFlow;
-use style::{properties::PropertyId, typed_om::StyleItem};
+use style::{
+    properties::{LonghandId, PropertyId, ShorthandId},
+    properties_and_values::value::{ComputedValueComponent, ValueInner},
+    typed_om::{StyleItem, TypedValue},
+};
 
 use super::{
     ComputedStyleRead, StyloComputedStyleSnapshot, canonical_computed_cssom_query_property_name,
@@ -88,8 +92,26 @@ impl ComputedStyleRead<'_> {
         if let (Some(snapshot), Some(id)) = (style, id) {
             let values = snapshot.computed_values_ref();
             let mut items = Vec::with_capacity(1);
+            let custom = match &id {
+                PropertyId::Custom(name) => values.custom_properties().get_for_cssom(name),
+                _ => None,
+            };
             let mut visit = |item: &dyn StyleItem| {
-                items.push(StyleMapValue::from_item(item));
+                let mut value = computed_item(item, property, snapshot);
+                // A transform-function registration exposes a component, even
+                // when the same CSS text is also a valid transform-list.
+                if let StyleMapValue::Typed(TypedValue::Transform(list)) = &mut value
+                    && list.len() == 1
+                    && let Some(component) = custom.and_then(|custom| match custom.inner() {
+                        ValueInner::Component(value) => Some(value),
+                        ValueInner::List(list) => list.components.get(items.len()),
+                        ValueInner::Universal(_) => None,
+                    })
+                    && matches!(component, ComputedValueComponent::TransformFunction(_))
+                {
+                    value = StyleMapValue::TransformComponent(Box::new(list.remove(0)));
+                }
+                items.push(value);
                 match selection {
                     MapValueSelection::First => ControlFlow::Break(()),
                     MapValueSelection::All => ControlFlow::Continue(()),
@@ -99,8 +121,8 @@ impl ComputedStyleRead<'_> {
                 let _ = values.visit_computed_items(longhand, &mut visit);
                 return items;
             }
-            if let PropertyId::Custom(name) = &id {
-                if let Some(custom) = values.custom_properties().get_for_cssom(name) {
+            if matches!(id, PropertyId::Custom(_)) {
+                if let Some(custom) = custom {
                     let _ = custom.visit_computed_items(&mut visit);
                 }
                 return items;
@@ -109,6 +131,29 @@ impl ComputedStyleRead<'_> {
         let text = self.map_serialization(property, style);
         if text.is_empty() && !is_enumerated_longhand(property) {
             return Vec::new();
+        }
+        // A scalar shorthand is typed only if the computed components
+        // serialize to a single supported grammar branch.
+        if let Ok(id) = PropertyId::parse_enabled_for_all_content(property)
+            && let Ok(shorthand) = id.as_shorthand()
+            && (shorthand == ShorthandId::VerticalAlign
+                || shorthand
+                    .longhands()
+                    .next()
+                    .is_some_and(LonghandId::is_logical))
+            && let Some(parsed) =
+                style::moli_declaration_block::with_detached_style_context(|context| {
+                    moli_css_parse::ParsedCssomProperty::parse(property, &text, false, context)
+                })
+        {
+            let mut typed = None;
+            let _ = parsed.visit_specified_items(&mut |item| {
+                typed = item.reify();
+                ControlFlow::Break(())
+            });
+            if let Some(value) = typed {
+                return vec![StyleMapValue::Typed(value)];
+            }
         }
         vec![StyleMapValue::Opaque(text)]
     }
@@ -125,4 +170,39 @@ impl ComputedStyleRead<'_> {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| self.serialize_property(property, style))
     }
+}
+
+// A physical corner remains a pair even when its CSS text omits the
+// repeated radius. Column-rule lists also have no scalar computed form.
+fn computed_item(
+    item: &dyn StyleItem,
+    property: &str,
+    style: &StyloComputedStyleSnapshot,
+) -> StyleMapValue {
+    if matches!(
+        property,
+        "column-rule-width"
+            | "column-rule-style"
+            | "border-image-repeat"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-left-radius"
+            | "border-bottom-right-radius"
+    ) {
+        return StyleMapValue::Opaque(item.css_text());
+    }
+    let value = StyleMapValue::from_item(item);
+    if !property.starts_with("--") {
+        let text = match &value {
+            StyleMapValue::Typed(TypedValue::Keyword(keyword)) => &keyword.0,
+            StyleMapValue::Opaque(text) => text,
+            _ => return value,
+        };
+        if (text == "currentcolor" || (property == "caret-color" && text == "auto"))
+            && let Some(color) = style.property_value("color")
+        {
+            return StyleMapValue::Opaque(color);
+        }
+    }
+    value
 }

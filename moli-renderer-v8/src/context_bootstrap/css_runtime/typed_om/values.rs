@@ -39,6 +39,9 @@ pub(super) fn bind<'s>(
     property: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let value = match item {
+        StyleMapValue::TransformComponent(value) => {
+            return transforms::from_native_component(scope, &value);
+        }
         StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
             return math::from_expression(scope, &nodes, true);
         }

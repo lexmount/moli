@@ -2366,9 +2366,17 @@ fn computed_map_uses_stylo_item_boundaries_and_decoded_identifiers() {
               names[1].constructor !== CSSStyleValue || String(names[1]) !== '"none"' ||
               names[2].value !== 'none') return 'names ' + names;
           el.style.borderTopLeftRadius = '17px';
-          if (map.get('border-top-left-radius').value !== 17) return 'radius';
+          // CSS Typed OM border-radius.html distinguishes a specified scalar
+          // from a computed pair, including when both radii are equal.
+          const specified = el.attributeStyleMap.get('border-top-left-radius');
+          if (!(specified instanceof CSSUnitValue) || specified.unit !== 'px' ||
+              specified.value !== 17) return 'specified radius';
+          const radius = map.get('border-top-left-radius');
+          if (radius.constructor !== CSSStyleValue || String(radius) !== '17px') return 'radius';
           el.style.borderTopLeftRadius = '17px 12px';
-          if (map.get('border-top-left-radius').constructor !== CSSStyleValue) return 'ellipse';
+          const ellipse = map.get('border-top-left-radius');
+          if (ellipse.constructor !== CSSStyleValue || String(ellipse) !== '17px 12px' ||
+              String(radius) !== '17px') return 'ellipse';
           el.style.alignItems = 'center';
           if (map.get('align-items').value !== 'center') return 'center';
           el.style.alignItems = 'safe center';
