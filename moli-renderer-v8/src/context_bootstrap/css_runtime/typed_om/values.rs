@@ -1,12 +1,18 @@
 use super::*;
-use crate::web_api_interfaces;
+use crate::{native_bridge::element::ComputedTypedStyleValue, web_api_interfaces};
 use moli_css_parse::{CssDeclaredNumericValue, TypedImageValue, TypedStyleValueList};
 use moli_webapi::css_values::{CssKeywordValueObjectDeclaration, css_keyword_value, image_value};
 pub(super) use moli_webapi::css_values::{
     associated_property, css_unit_value_number, css_unit_value_unit, keyword_value,
     normalize_unit_name, opaque_style_value, style_value_from_text, unit_value,
 };
-use style::typed_om::{NumericValue, TypedValue};
+use style::{
+    Atom,
+    properties::ComputedValues,
+    properties_and_values::value::{ComputedValueComponent, ValueInner},
+    typed_om::{NumericValue, ToTyped, TypedValue},
+};
+use style_traits::ToCss;
 
 mod number;
 
@@ -200,8 +206,14 @@ pub(super) fn easing_values<'s>(
 pub(super) fn from_computed<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     property: &str,
-    parsed: moli_css_parse::ParsedTypedStyleValue,
+    value: ComputedTypedStyleValue,
 ) -> Vec<v8::Local<'s, v8::Object>> {
+    let parsed = match value {
+        ComputedTypedStyleValue::Declaration(parsed) => parsed,
+        ComputedTypedStyleValue::CustomProperty { style, name } => {
+            return computed_custom_property_values(scope, property, &style, &name);
+        }
+    };
     let Some(typed) = parsed.values.filter(|list| !list.is_empty()) else {
         return vec![opaque_style_value(scope, property, &parsed.css_text)];
     };
@@ -239,6 +251,75 @@ pub(super) fn from_computed<'s>(
         })
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default()
+}
+
+fn computed_custom_property_values<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    property: &str,
+    style: &ComputedValues,
+    name: &Atom,
+) -> Vec<v8::Local<'s, v8::Object>> {
+    let Some(value) = style.custom_properties().get_for_cssom(name) else {
+        return Vec::new();
+    };
+    // The cascade has already selected the active registration and grammar
+    // branch. Keep its component boundaries, including space-separated lists.
+    match value.inner() {
+        ValueInner::Universal(tokens) => {
+            moli_css_parse::reify_unparsed_style_value(tokens.css_text(), None)
+                .map(|parts| unparsed::from_native(scope, parts))
+                .into_iter()
+                .collect()
+        }
+        ValueInner::Component(value) => vec![custom_property_component(scope, property, value)],
+        ValueInner::List(list) => list
+            .components
+            .iter()
+            .map(|value| custom_property_component(scope, property, value))
+            .collect(),
+    }
+}
+
+fn custom_property_component<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    property: &str,
+    component: &ComputedValueComponent,
+) -> v8::Local<'s, v8::Object> {
+    use ComputedValueComponent as Value;
+    let typed = match component {
+        Value::Length(value) => value.to_numeric_value(),
+        Value::Number(value) => value.to_numeric_value(),
+        Value::Percentage(value) => value.to_numeric_value(),
+        Value::LengthPercentage(value) => value.to_numeric_value(),
+        Value::Integer(value) => value.to_numeric_value(),
+        Value::Angle(value) => value.to_numeric_value(),
+        Value::Time(value) => value.to_numeric_value(),
+        Value::Resolution(value) => value.to_numeric_value(),
+        Value::CustomIdent(value) => return keyword_value(scope, value.0.to_string()),
+        Value::Image(value) => return image_value(scope, &value.to_css_string()),
+        Value::TransformFunction(value) => {
+            if let Some(TypedValue::Transform(transform)) = value.to_typed_value()
+                && let [component] = transform.as_slice()
+                && let Some(value) = transforms::from_native_component(scope, component)
+            {
+                return value;
+            }
+            None
+        }
+        Value::TransformList(value) => {
+            if let Some(TypedValue::Transform(transform)) = value.to_typed_value()
+                && let Some(value) = transforms::from_native(scope, &transform)
+            {
+                return value;
+            }
+            None
+        }
+        Value::Color(_) | Value::Url(_) | Value::String(_) => None,
+    };
+    typed
+        .as_ref()
+        .and_then(|value| math::from_native(scope, value))
+        .unwrap_or_else(|| opaque_style_value(scope, property, &component.to_css_string()))
 }
 
 /// Use the Typed OM unit identifier at the style-engine boundary. Percentages
