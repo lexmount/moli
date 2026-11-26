@@ -1919,6 +1919,7 @@ css/mediaqueries/display-mode.html
 css/mediaqueries/inverted-colors.html
 css/mediaqueries/overflow-media-features.html
 css/mediaqueries/test_media_queries.html
+css/selectors/focus-visible-020.html
 css/selectors/is-where-error-recovery.html
 css/selectors/media/sound-state.html
 css/selectors/parsing/parse-part.html
