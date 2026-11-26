@@ -17,6 +17,9 @@ pub(super) fn cache_metadata_for_response_parts(
     headers: &[(String, Vec<u8>)],
     redirected: bool,
 ) -> Option<HttpCacheEntryMetadata> {
+    if request.network_response_clears_site_cache(final_url, headers) {
+        return None;
+    }
     let cache_request_url = normalized_cache_url(request_url);
     let cache_final_url = normalized_cache_url(final_url);
     let policy = cacheable_response_parts_policy(

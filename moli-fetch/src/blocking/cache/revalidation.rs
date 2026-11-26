@@ -56,8 +56,11 @@ pub(crate) fn merge_cached_not_modified_streaming_response_lookup(
         if let Some((store, key)) =
             cache_store_and_key_for_request(config, request, request_url, cookie_header)
             && key == cached.key
+            && let Err(error) = store.refresh_loaded_entry_metadata(&key, &cached.metadata)
         {
-            store.refresh_loaded_entry_metadata(&key, &cached.metadata)?;
+            // The open body can finish this request even if a concurrent
+            // site-cache clear has removed the published entry.
+            tracing::debug!(url = %request_url, %error, "failed to update revalidated cached metadata");
         }
     }
 

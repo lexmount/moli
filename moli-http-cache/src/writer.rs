@@ -103,8 +103,9 @@ impl Drop for HttpCacheBodyWriter {
         }
         let mut usage = self.store.usage.lock();
         let _ = self.file.take();
-        let _ = fs::remove_file(&self.body_path);
-        let _ = fs::remove_dir(&self.entry_dir);
+        if fs::remove_file(&self.body_path).is_ok() {
+            let _ = fs::remove_dir(&self.entry_dir);
+        }
         self.store.release_writer(&mut usage, &self.entry_dir, None);
     }
 }

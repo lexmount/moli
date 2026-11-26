@@ -22,7 +22,7 @@ pub use runtime::{
 pub(crate) use runtime::{BrowserResourceRuntimeBinding, BrowserResourceRuntimeOwnerRoot};
 
 pub(in crate::network) use memory_cache::{
-    RawSubresourceCacheWrite, RawSubresourceCacheLookup, ScriptResponseStartCallback,
+    RawSubresourceCacheKey, RawSubresourceCacheLookup, ScriptResponseStartCallback,
     ScriptTextCacheKey, ScriptTextCacheLookup, SharedScriptTextLoad,
     raw_subresource_memory_cache_key, raw_subresource_memory_cache_lifetime, script_text_cache_key,
     script_text_request_is_memory_cacheable,

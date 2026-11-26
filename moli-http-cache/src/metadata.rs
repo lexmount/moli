@@ -107,6 +107,15 @@ pub(crate) fn write_metadata_file(
     // Windows usually does not, so keep the publish path portable.
     drop(tmp_meta_writer);
 
+    // Check after creating the unique temp file. A site cache clear can
+    // detach the whole directory and another writer can recreate its path.
+    // The original body and temp file cannot move into the replacement.
+    if !entry_dir.join(&metadata.body_file).is_file() {
+        let _ = fs::remove_file(&tmp_meta_path);
+        return Err(anyhow!(
+            "HTTP cache body disappeared before metadata publication"
+        ));
+    }
     let meta_path = entry_dir.join(META_FILE);
     fs::rename(&tmp_meta_path, &meta_path).with_context(|| {
         anyhow!(
