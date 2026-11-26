@@ -113,8 +113,7 @@ where
     let mut paint_snapshot = if let Some(request) = paint_capture {
         let capture = request.resolve(viewport, projection.viewport_scroll, content_size)?;
         let css_images = |url: &str| source.css_image_state(url);
-        let live_images =
-            |node, _, style: &crate::ResolvedLayoutStyle| source.replaced_image(node, style);
+        let live_images = |node, _| source.replaced_image(node);
         let inline_svg = svg
             .solve
             .zip(svg.paint)
@@ -606,8 +605,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             |_, _| {},
         )?;
         let document_images = |url: &str| css_images(tree.source_root(), url);
-        let live_images =
-            |node, kind, _: &crate::ResolvedLayoutStyle| live_replaced_images(node, kind);
         let projection = PaintProjection::from_publication(
             world,
             paint,
@@ -615,7 +612,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             scroll,
             &coordinates.paint_spaces,
             &document_images,
-            &live_images,
+            live_replaced_images,
             InlineSvgPaint {
                 root: tree.source_root(),
                 frozen: tree.published_svg_layouts.as_deref(),
