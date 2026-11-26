@@ -14,8 +14,11 @@ use super::{
     preload::{ScannedImagePreloadStore, SharedScannedImagePreloadLoad},
 };
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
-use crate::types::ImageRequestKey;
-use crate::{document_runtime::DomHandle, resource::ImageSource};
+use crate::types::{ImageFetchKey, ImageRequestKey};
+use crate::{
+    document_runtime::DomHandle,
+    resource::{DecodedImageContent, ImageSource},
+};
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
@@ -199,12 +202,13 @@ fn layout_image(
     }
 }
 
-/// Weak per-Document exact-request index shared by HTML image slots and CSS
+/// Weak per-Document fetch index shared by HTML image slots and CSS
 /// image slots: each Document's HTML "list of available images".
 ///
 /// The index owns no drawable source. It only lets independent consumers of
-/// the same URL/CORS/density tuple in one Document reuse an immutable resource
+/// the same fetch in one Document reuse an immutable resource
 /// while at least one slot of that Document still retains it.
+/// Each element applies its selected density when presenting the response.
 ///
 /// It is keyed by Document because a hit skips the network request. The spec
 /// lets a user agent copy entries between Documents only with "ignore
@@ -220,7 +224,7 @@ pub(super) struct ReadyImageResourceIndex {
 }
 
 type ReadyImageResourcesByDocument =
-    HashMap<DomHandle, HashMap<ImageRequestKey, Weak<ReadyImageResource>>>;
+    HashMap<DomHandle, HashMap<ImageFetchKey, Weak<ReadyImageResource>>>;
 
 /// Freezes the exact requests available to a paint without keeping their
 /// decoded content alive after the owning slots are retired.
@@ -235,7 +239,7 @@ impl ReadyImageResourceSnapshot {
     ) -> Option<Arc<ReadyImageResource>> {
         self.0
             .get(&document)
-            .and_then(|requests| requests.get(request))
+            .and_then(|requests| requests.get(request.fetch_key()))
             .and_then(Weak::upgrade)
     }
 
@@ -283,7 +287,7 @@ impl ReadyImageResourceIndex {
         Arc::make_mut(&mut self.inner.lock().0)
             .entry(document)
             .or_default()
-            .insert(request, Arc::downgrade(resource));
+            .insert(request.fetch_key().clone(), Arc::downgrade(resource));
     }
 
     pub(super) fn contains_live(&self, document: DomHandle, request: &ImageRequestKey) -> bool {
@@ -291,7 +295,7 @@ impl ReadyImageResourceIndex {
             .lock()
             .0
             .get(&document)
-            .and_then(|requests| requests.get(request))
+            .and_then(|requests| requests.get(request.fetch_key()))
             .is_some_and(|resource| resource.strong_count() > 0)
     }
 
