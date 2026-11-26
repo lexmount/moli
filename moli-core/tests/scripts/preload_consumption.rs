@@ -136,8 +136,8 @@ impl PreloadServer {
                                 "/timing-parser-script-preloads-frame" => ("text/html", "<!doctype html><iframe src='/timing-parser-script-preloads'></iframe>".to_owned()),
                                 "/timing-parser-script-preloads" => ("text/html", r#"
                                     <!doctype html><head>
-                                    <link rel="preload" as="script" href="/probe-asset?token=classic&auto=1&delay=150">
-                                    <script src="/probe-asset?token=classic&auto=1&delay=150"></script>
+                                    <link rel="preload" as="script" href="/probe-asset?token=classic&auto=1&delay=150&cache=">
+                                    <script src="/probe-asset?token=classic&auto=1&delay=150&cache="></script>
                                     <link rel="preload" as="script" href="/probe-asset?token=defer&auto=1">
                                     <script defer src="/probe-asset?token=defer&auto=1"></script>
                                     <link rel="preload" as="script" crossorigin="anonymous" href="/probe-asset?token=cors&auto=1&delay=150">
@@ -500,6 +500,13 @@ async fn parser_scripts_consume_matching_document_preloads() -> Result<()> {
                     if (target.document.readyState !== 'complete') {
                         await new Promise(resolve => target.addEventListener('load', resolve, {once: true}));
                     }
+                    const links = target.document.querySelectorAll('link[href*="token=classic"], link[href*="token=defer"]');
+                    await Promise.all(Array.from(links, original => new Promise((resolve, reject) => {
+                        const link = original.cloneNode();
+                        link.onload = resolve;
+                        link.onerror = reject;
+                        original.replaceWith(link);
+                    })));
                     const timings = target.performance.getEntriesByType('resource').flatMap(entry => {
                         const url = new URL(entry.name);
                         return url.pathname === '/probe-asset'
@@ -528,15 +535,21 @@ async fn parser_scripts_consume_matching_document_preloads() -> Result<()> {
                 ("classic", "link", "blocking"),
                 ("cors", "link", "blocking"),
                 ("defer", "link", "non-blocking"),
+                ("defer", "link", "non-blocking"),
                 ("unsupported", "script", "non-blocking"),
             ],
             "{path}",
         );
         let assets = server.assets.lock();
-        for token in ["classic", "cors", "defer", "unsupported"] {
+        for (token, count) in [
+            ("classic", 1),
+            ("cors", 1),
+            ("defer", 2),
+            ("unsupported", 1),
+        ] {
             assert_eq!(
                 assets[token].count.load(Ordering::Acquire),
-                1,
+                count,
                 "{path} {token}"
             );
         }
