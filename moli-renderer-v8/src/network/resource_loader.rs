@@ -16,7 +16,7 @@ pub(crate) struct ResourceLoadOutcome {
     pub(crate) response: Result<Response>,
     pub(crate) source: ResourceResponseSource,
     pub(crate) native_timing: Option<moli_fetch::FetchResponseTiming>,
-    pub(crate) reused_stylesheet: bool,
+    pub(crate) reused_in_document: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -124,7 +124,7 @@ impl ResourceRequestClient {
         resource_load: Option<ResourceLoadLease>,
         service_worker: Option<ResourceServiceWorkerContext>,
         cancel: FetchCancelHandle,
-        reuse_stylesheet: bool,
+        reuse_in_document: bool,
     ) -> ResourceLoadOutcome {
         let load = if resource_load
             .as_ref()
@@ -155,7 +155,7 @@ impl ResourceRequestClient {
                         response: Err(error),
                         source: ResourceResponseSource::Network,
                         native_timing: None,
-                        reused_stylesheet: false,
+                        reused_in_document: false,
                     };
                 }
             }
@@ -172,7 +172,7 @@ impl ResourceRequestClient {
                 service_worker,
                 interception,
                 cancel,
-                reuse_stylesheet,
+                reuse_in_document,
             )
             .await;
         if let Some(load) = load {
@@ -199,7 +199,7 @@ impl ResourceRequestClient {
             url::Url,
         )>,
         cancel: FetchCancelHandle,
-        reuse_stylesheet: bool,
+        reuse_in_document: bool,
     ) -> (
         ResourceLoadOutcome,
         Option<crate::types::SubresourceResponseBody>,
@@ -218,7 +218,7 @@ impl ResourceRequestClient {
                         )),
                         source: ResourceResponseSource::Network,
                         native_timing: None,
-                        reused_stylesheet: false,
+                        reused_in_document: false,
                     },
                     None,
                 );
@@ -230,7 +230,7 @@ impl ResourceRequestClient {
                         response: Err(anyhow!("net::ERR_ABORTED")),
                         source: ResourceResponseSource::Network,
                         native_timing: None,
-                        reused_stylesheet: false,
+                        reused_in_document: false,
                     },
                     None,
                 );
@@ -305,7 +305,7 @@ impl ResourceRequestClient {
                         ResourceLoadOutcome {
                             response: Ok((*response.response).into()),
                             native_timing: None,
-                            reused_stylesheet: false,
+                            reused_in_document: false,
                             source: if response.from_network_fallback {
                                 ResourceResponseSource::Network
                             } else {
@@ -325,28 +325,32 @@ impl ResourceRequestClient {
                             response: Err(error),
                             source: ResourceResponseSource::Network,
                             native_timing: None,
-                            reused_stylesheet: false,
+                            reused_in_document: false,
                         },
                         None,
                     );
                 }
             }
         }
-        if reuse_stylesheet {
+        if reuse_in_document {
             if let Some(load) = &resource_load {
                 load.attach_cancel_handle(cancel.clone());
             }
-            let (response, reused_stylesheet) =
-                match self.fetch_stylesheet_text_stream(request, cancel.clone()).await {
-                    Ok((response, reused)) => (Ok(response), reused),
-                    Err(error) => (Err(error), false),
-                };
+            let result = if resource_type == SubresourceResourceType::Stylesheet {
+                self.fetch_document_resource_text_stream(request, cancel.clone()).await
+            } else {
+                self.fetch_browser_resource_text(request, Some(cancel.clone())).await
+            };
+            let (response, reused_in_document) = match result {
+                Ok((response, reused)) => (Ok(response), reused),
+                Err(error) => (Err(error), false),
+            };
             return (
                 ResourceLoadOutcome {
                     response,
                     source: ResourceResponseSource::Network,
                     native_timing: Some(cancel.response_timing()),
-                    reused_stylesheet,
+                    reused_in_document,
                 },
                 None,
             );
@@ -382,14 +386,14 @@ impl ResourceRequestClient {
             if let Some(load) = resource_load {
                 load.attach_cancel_handle(cancel.clone());
             }
-            self.fetch_browser_resource_text(request, Some(cancel.clone())).await
+            self.fetch_browser_resource_text(request, Some(cancel.clone())).await.map(|(response, _)| response)
         };
         (
             ResourceLoadOutcome {
                 response,
                 source: ResourceResponseSource::Network,
                 native_timing: Some(cancel.response_timing()),
-                reused_stylesheet: false,
+                reused_in_document: false,
             },
             None,
         )
