@@ -3531,6 +3531,7 @@ css/css-syntax/charset/page-windows-1251-css-at-charset-utf16be.html
 css/css-syntax/custom-property-rule-ambiguity.html
 css/css-syntax/decimal-points-in-numbers.html
 css/css-syntax/declarations-trim-whitespace.html
+css/css-syntax/escaped-eof.html
 css/css-syntax/ident-three-code-points.html
 css/css-syntax/inclusive-ranges.html
 css/css-syntax/input-preprocessing.html
