@@ -278,6 +278,7 @@ impl ScriptVm {
             // depth loop or consuming other Documents' pending RO checks.
             unsafe { &*host_ptr }.run_realtime_layout_phase(id, root)?;
         }
+        invoked |= Self::run_realtime_focus_fixup(scope, host_ptr, id, root);
         invoked |= resize_invoked;
         Self::queue_focus_fixup_after_layout(host_ptr);
         if unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
@@ -326,6 +327,25 @@ impl ScriptVm {
             return;
         }
         unsafe { &mut *host_ptr }.queue_focused_element_check(active);
+    }
+
+    fn run_realtime_focus_fixup(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        id: RendererPageRenderingUpdateTaskId,
+        root: WindowDocumentTaskTarget,
+    ) -> bool {
+        let mut index = 0;
+        let mut invoked = false;
+        while let Some(target) = unsafe { &*host_ptr }.rendering_document(id, root, index) {
+            if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
+                break;
+            }
+            index += 1;
+            invoked |=
+                unsafe { &mut *host_ptr }.dispatch_rendering_focus_fixup(scope, host_ptr, target);
+        }
+        invoked
     }
 
     fn admit_realtime_lazy_images(
