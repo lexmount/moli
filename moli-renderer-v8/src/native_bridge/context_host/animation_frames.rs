@@ -125,6 +125,7 @@ impl PageScriptHost {
         self.next_html_timer_deadline()
             .into_iter()
             .chain(self.animation_frames.next_render_deadline())
+            .chain(self.next_realtime_rendering_deadline())
             .min()
     }
 
@@ -152,9 +153,8 @@ impl PageScriptHost {
     }
 
     /// DOM changes and focus styling can make the focused element unavailable.
-    /// Revalidate it at the end of a rendering update, using the same native
-    /// wake and exact Document owner as animation callbacks. No author timer
-    /// or animation-frame function participates in this internal scheduling.
+    /// Revalidate it during the same rendering update as the Document's
+    /// animation callbacks, including when there are no author callbacks.
     pub(crate) fn queue_focused_document_fixup(&mut self, scope: &mut v8::PinScope<'_, '_>) {
         let Some(active) = self.active_element_handle() else {
             return;
@@ -165,6 +165,10 @@ impl PageScriptHost {
         let Some(endpoint) = self.window_endpoint_for_document(document) else {
             return;
         };
+        if self.layout_policy().is_realtime() {
+            self.request_realtime_rendering_opportunity();
+            return;
+        }
         let dispatch_scope = endpoint.dispatch_scope();
         let Some(owner) = self.current_window_execution_context_owner(dispatch_scope) else {
             return;
@@ -460,39 +464,51 @@ impl PageScriptHost {
         invoked
     }
 
-    pub(crate) fn finish_document_animation_frame(
+    pub(crate) fn dispatch_rendering_focus_fixup(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         target: WindowDocumentTaskTarget,
-        owner: WindowExecutionContextOwner,
+        animation_owner: Option<WindowExecutionContextOwner>,
     ) -> bool {
+        // The realtime frame visits all participants. Skip unrelated realms
+        // before resolving a context, which can bootstrap a child or popup.
+        if animation_owner.is_none() {
+            let Some(document) = self
+                .active_element_handle()
+                .and_then(|active| self.dom_host().owner_document_handle(active))
+            else {
+                return false;
+            };
+            if self.current_rendering_update_document(target) != Some(document) {
+                return false;
+            }
+        }
         let Some((document, context)) =
             self.resolve_current_rendering_update_context(scope, target)
         else {
             return false;
         };
-        let scope = &mut v8::ContextScope::new(scope, context);
         let dispatch_scope = target.dispatch_scope();
-        let previous_scope = dispatch_scope.enter(scope);
-        let mut invoked = false;
-        // A callback can replace its Document or move focus elsewhere. The
-        // rendering entry must never clear focus in a replacement Document.
-        if self.window_document_owner_is_current_for_dispatch_scope(target.owner(), dispatch_scope)
-            && self
+        if !self.window_document_owner_is_current_for_dispatch_scope(target.owner(), dispatch_scope)
+        {
+            return false;
+        }
+        // The legacy wake admits focus fixup for one exact Document. Realtime
+        // visits every current participant in the rendering opportunity.
+        if let Some(owner) = animation_owner {
+            let Some(provider) = self
                 .animation_frames
                 .provider_mut(owner)
-                .is_some_and(|provider| {
-                    if provider.focus_fixup_target == Some(target) {
-                        provider.focus_fixup_target = None;
-                        true
-                    } else {
-                        false
-                    }
-                })
-        {
-            invoked |= super::super::element::apply_document_focus_fixup(scope, host_ptr, document);
+                .filter(|provider| provider.focus_fixup_target == Some(target))
+            else {
+                return false;
+            };
+            provider.focus_fixup_target = None;
         }
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let previous_scope = dispatch_scope.enter(scope);
+        let invoked = super::super::element::apply_document_focus_fixup(scope, host_ptr, document);
         dispatch_scope.restore(scope, previous_scope);
         invoked
     }
