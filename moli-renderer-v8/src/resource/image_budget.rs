@@ -1,19 +1,29 @@
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub(crate) const MAX_QUEUED_IMAGE_DECODE_JOBS: usize = 64;
+pub(crate) const IMAGE_DECODE_SLOTS: usize = 64;
 pub(crate) const MAX_QUEUED_IMAGE_ENCODED_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) const MAX_RETAINED_IMAGE_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct SharedImageResourceBudget {
+    slots: Arc<Semaphore>,
     state: Arc<Mutex<ImageResourceBudgetState>>,
+}
+
+impl Default for SharedImageResourceBudget {
+    fn default() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(IMAGE_DECODE_SLOTS)),
+            state: Arc::default(),
+        }
+    }
 }
 
 #[derive(Default)]
 struct ImageResourceBudgetState {
-    jobs: usize,
     encoded_bytes: usize,
     decoded_bytes: usize,
     // Layout snapshots and canvas reads can outlive the last request. Keep
@@ -36,19 +46,23 @@ impl ImageResourceBudgetState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ImageResourceBudgetError {
-    JobLimit,
     EncodedByteLimit,
     DecodedByteLimit,
 }
 
 impl SharedImageResourceBudget {
-    pub(crate) fn admit_job(&self) -> Result<ImageDecodeJobPermit, ImageResourceBudgetError> {
-        let mut state = self.state.lock();
-        if state.jobs >= MAX_QUEUED_IMAGE_DECODE_JOBS {
-            return Err(ImageResourceBudgetError::JobLimit);
+    /// Never block the page thread: it needs to drain completions to free slots.
+    /// Bound the backlog by the inputs it retains, including per-request storage.
+    pub(crate) fn admit_job(
+        &self,
+        waiting_bytes: usize,
+    ) -> Result<ImageDecodeJob, ImageResourceBudgetError> {
+        match self.slots.clone().try_acquire_owned() {
+            Ok(slot) => Ok(ImageDecodeJob::Active(slot)),
+            Err(_) => self
+                .reserve_encoded(waiting_bytes)
+                .map(ImageDecodeJob::Waiting),
         }
-        state.jobs += 1;
-        Ok(ImageDecodeJobPermit(self.clone()))
     }
 
     pub(crate) fn reserve_encoded(
@@ -86,15 +100,31 @@ impl SharedImageResourceBudget {
     pub(crate) fn counters(&self) -> (usize, usize, usize) {
         let mut state = self.state.lock();
         state.release_dead_projections();
-        (state.jobs, state.encoded_bytes, state.decoded_bytes)
+        let jobs = IMAGE_DECODE_SLOTS - self.slots.available_permits();
+        (jobs, state.encoded_bytes, state.decoded_bytes)
     }
 }
 
-pub(crate) struct ImageDecodeJobPermit(SharedImageResourceBudget);
+pub(crate) enum ImageDecodeJob {
+    Active(OwnedSemaphorePermit),
+    Waiting(ImageEncodedBytesPermit),
+}
 
-impl Drop for ImageDecodeJobPermit {
-    fn drop(&mut self) {
-        self.0.state.lock().jobs -= 1;
+impl ImageDecodeJob {
+    pub(crate) async fn start(self) -> (OwnedSemaphorePermit, Option<ImageEncodedBytesPermit>) {
+        match self {
+            Self::Active(slot) => (slot, None),
+            Self::Waiting(reservation) => {
+                let slot = reservation
+                    .budget
+                    .slots
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("the image decoder never closes its semaphore");
+                (slot, Some(reservation))
+            }
+        }
     }
 }
 
@@ -167,14 +197,17 @@ mod tests {
     #[test]
     fn queue_admission_is_bounded_and_drop_releases_every_charge() {
         let budget = SharedImageResourceBudget::default();
-        let permits = (0..MAX_QUEUED_IMAGE_DECODE_JOBS)
-            .map(|_| budget.admit_job().expect("job within the bound"))
+        let permits = (0..IMAGE_DECODE_SLOTS)
+            .map(|_| budget.admit_job(1).expect("job within the bound"))
             .collect::<Vec<_>>();
+        assert_eq!(budget.counters(), (IMAGE_DECODE_SLOTS, 0, 0));
+        let waiting = budget.admit_job(MAX_QUEUED_IMAGE_ENCODED_BYTES).unwrap();
         assert!(matches!(
-            budget.admit_job(),
-            Err(ImageResourceBudgetError::JobLimit)
+            budget.admit_job(1),
+            Err(ImageResourceBudgetError::EncodedByteLimit)
         ));
-        assert_eq!(budget.counters(), (MAX_QUEUED_IMAGE_DECODE_JOBS, 0, 0));
+        drop(waiting);
+        assert_eq!(budget.counters(), (IMAGE_DECODE_SLOTS, 0, 0));
         drop(permits);
 
         let encoded = budget

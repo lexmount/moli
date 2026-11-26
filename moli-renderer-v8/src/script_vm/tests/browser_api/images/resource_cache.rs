@@ -5,6 +5,55 @@ use std::sync::{
 };
 
 #[tokio::test]
+async fn a_burst_of_128_data_images_loads_without_broken_images() {
+    use base64::Engine;
+    use moli_page_types::LayoutPolicy;
+
+    // Distinct pixels prevent decode sharing. Set every src in one script turn
+    // so the page cannot consume completions halfway through the burst.
+    let urls: Vec<_> = (0..128)
+        .map(|i| {
+            let pixel = moli_image::RgbaImage::try_new(1, 1, vec![i, 0, 0, 255]).unwrap();
+            let png = moli_image::encode_png(&pixel).unwrap();
+            let encoded = base64::engine::general_purpose::STANDARD.encode(png.bytes);
+            format!("data:image/png;base64,{encoded}")
+        })
+        .collect();
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-burst.test/",
+            &loader,
+        );
+        vm.set_layout_policy(policy);
+        vm.eval(&format!(
+            r#"
+            globalThis.loaded = 0;
+            globalThis.failed = 0;
+            for (const url of {urls:?}) {{
+                const img = document.createElement('img');
+                img.onload = () => ++loaded;
+                img.onerror = () => ++failed;
+                document.body.appendChild(img);
+                img.src = url;
+            }}
+            "#
+        ))
+        .unwrap();
+        for _ in &urls {
+            run_next_image_event_task(&mut vm, &loader, "burst image event").await;
+        }
+        assert_eq!(
+            vm.eval("[loaded, failed, [...document.images].filter(i => i.complete && i.naturalWidth === 1).length].join()")
+                .unwrap(),
+            "128,0,128",
+            "{policy:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
     use moli_page_types::LayoutPolicy;
     for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
