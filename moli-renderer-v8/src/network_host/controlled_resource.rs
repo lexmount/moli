@@ -273,7 +273,7 @@ impl ControlledResourceLoad {
                 response,
                 source,
                 native_timing: None,
-                reused_stylesheet: false,
+                reused_in_document: false,
             },
             body,
         )
