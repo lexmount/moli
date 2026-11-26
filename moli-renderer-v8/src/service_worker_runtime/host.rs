@@ -803,6 +803,9 @@ fn spawn_parent_message_pump(
                     WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => {
                         service.enqueue_fetch_event_completed(completion);
                     }
+                    WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(update) => {
+                        service.enqueue_fetch_lifetime_updated(update);
+                    }
                     WorkerToParentMessage::ServiceWorkerFetchStreamStarted(started) => {
                         service.enqueue_fetch_stream_started(started);
                     }

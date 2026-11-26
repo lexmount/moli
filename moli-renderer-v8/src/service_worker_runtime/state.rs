@@ -206,6 +206,7 @@ pub(super) struct ServiceWorkerRuntimeState {
     pub(super) pending_ready_jobs: Vec<ServiceWorkerReadyJob>,
     pub(super) pending_fetch_jobs: HashMap<ServiceWorkerEventId, ServiceWorkerFetchJob>,
     pub(super) pending_fetch_body_uploads: HashMap<ServiceWorkerEventId, ServiceWorkerRunOwner>,
+    pub(super) pending_fetch_wait_until: HashMap<ServiceWorkerEventId, ServiceWorkerFetchWaitUntil>,
     pub(super) lifecycle_subscriptions:
         HashMap<ServiceWorkerRegistrationId, Vec<ServiceWorkerRegistrationSubscription>>,
     pub(super) worker_lifecycle_watchers:
@@ -242,6 +243,19 @@ pub(super) struct ServiceWorkerRuntimeState {
     pub(super) stored_registration_cache_revision: Option<u64>,
     pub(super) stored_registration_cache:
         HashMap<ServiceWorkerRegistrationKey, ServiceWorkerStoredRegistration>,
+}
+
+pub(super) struct ServiceWorkerFetchWaitUntil {
+    pub(super) owner: ServiceWorkerRunOwner,
+    pub(super) navigation_preload_cancel_handle: Option<moli_fetch::FetchCancelHandle>,
+}
+
+impl ServiceWorkerFetchWaitUntil {
+    pub(super) fn cancel_pending_navigation_preload(&mut self) {
+        if let Some(cancel_handle) = self.navigation_preload_cancel_handle.take() {
+            cancel_handle.cancel();
+        }
+    }
 }
 
 /// Renderer-owned protocol identity residence for one stable ServiceWorker
@@ -317,6 +331,7 @@ impl ServiceWorkerRuntimeState {
             pending_ready_jobs: Vec::new(),
             pending_fetch_jobs: HashMap::new(),
             pending_fetch_body_uploads: HashMap::new(),
+            pending_fetch_wait_until: HashMap::new(),
             lifecycle_subscriptions: HashMap::new(),
             worker_lifecycle_watchers: HashMap::new(),
             worker_client_lifecycle_watchers: Vec::new(),
@@ -469,6 +484,7 @@ impl ServiceWorkerRuntimeState {
         run: RendererServiceWorkerRunIdentity,
         reason: impl Into<String>,
     ) -> bool {
+        self.discard_pending_fetch_wait_until(version_id, Some(&run));
         if !self.service_worker_target_infos.contains_key(&version_id) {
             return false;
         }
@@ -491,6 +507,7 @@ impl ServiceWorkerRuntimeState {
     }
 
     pub(super) fn record_target_destroyed(&mut self, version_id: ServiceWorkerVersionId) -> bool {
+        self.discard_pending_fetch_wait_until(version_id, None);
         self.devtools_attached_versions.remove(&version_id);
         if self
             .service_worker_target_infos
@@ -512,6 +529,32 @@ impl ServiceWorkerRuntimeState {
             },
         );
         true
+    }
+
+    fn discard_pending_fetch_wait_until(
+        &mut self,
+        version_id: ServiceWorkerVersionId,
+        run: Option<&RendererServiceWorkerRunIdentity>,
+    ) {
+        let belongs_to_run = |owner: &ServiceWorkerRunOwner| {
+            owner.version_id() == version_id && run.is_none_or(|run| owner.run_identity() == run)
+        };
+        let mut pending_count = 0;
+        self.pending_fetch_wait_until.retain(|_, wait_until| {
+            if belongs_to_run(&wait_until.owner) {
+                pending_count += 1;
+                wait_until.cancel_pending_navigation_preload();
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(version) = self.versions.get_mut(&version_id)
+            && run.is_none_or(|run| &version.run == run)
+        {
+            version.in_flight_event_count =
+                version.in_flight_event_count.saturating_sub(pending_count);
+        }
     }
 
     pub(super) fn record_target_version_updated(

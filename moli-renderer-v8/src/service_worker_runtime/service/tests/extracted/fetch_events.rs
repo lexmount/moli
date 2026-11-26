@@ -1704,7 +1704,7 @@ fn navigation_preload_fallback_completion_cancels_unstarted_preload_only() {
     assert!(!completion_queue.has_ready_completion());
 }
 #[test]
-fn navigation_preload_completion_keeps_response_started_preload_alive() {
+fn navigation_preload_can_start_while_fetch_wait_until_is_pending() {
     let service = new_service_worker_runtime_service();
     let registration_id = ServiceWorkerRegistrationId(1);
     let version_id = ServiceWorkerVersionId(1);
@@ -1740,18 +1740,10 @@ fn navigation_preload_completion_keeps_response_started_preload_alive() {
         navigation_preload_cancel_handle.clone(),
     );
 
-    assert!(
-        service
-            .mark_navigation_preload_response_started(event_id, &test_run_owner(version_id, &run),)
-    );
-    assert!(
-        !navigation_preload_cancel_handle.is_cancelled(),
-        "marking response-started should detach the runtime cancel handle, not cancel it"
-    );
-
-    service.finish_fetch_event_completed(ServiceWorkerFetchCompletion {
+    let owner = test_run_owner(version_id, &run);
+    let response = ServiceWorkerFetchCompletion {
         event_id,
-        owner: test_run_owner(version_id, &run),
+        owner: owner.clone(),
         result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
             head: moli_fetch_types::FetchResponseHead {
                 body_is_null: false,
@@ -1772,15 +1764,24 @@ fn navigation_preload_completion_keeps_response_started_preload_alive() {
             },
             body: b"handled".to_vec(),
         }),
-    });
+    };
+    service
+        .finish_fetch_lifetime_updated(ServiceWorkerFetchLifetimeUpdate::ResponseReady(response));
 
-    assert!(
-        !navigation_preload_cancel_handle.is_cancelled(),
-        "FetchEvent completion must not cancel a preload response already handed to the worker"
-    );
     let completion = pop_async_subresource_completion(&mut completion_queue);
     assert_eq!(completion.internal_id, 302);
     assert!(completion.result.is_ok());
+    assert!(!navigation_preload_cancel_handle.is_cancelled());
+    assert!(service.mark_navigation_preload_response_started(event_id, &owner));
+
+    service.finish_fetch_lifetime_updated(ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled {
+        event_id,
+        owner,
+    });
+    assert!(
+        !navigation_preload_cancel_handle.is_cancelled(),
+        "waitUntil settlement must not cancel a preload response already handed to the worker"
+    );
 }
 #[test]
 fn abort_controlled_fetch_cancels_unstarted_navigation_preload() {
@@ -2670,7 +2671,7 @@ fn empty_fetch_handler_pending_start_fetch_falls_back_after_worker_start() {
     assert!(!completion_queue.has_ready_completion());
 }
 #[test]
-fn fetch_completion_schedules_idle_timeout_for_running_active_worker() {
+fn fetch_wait_until_settlement_schedules_idle_timeout_for_running_active_worker() {
     let service = new_service_worker_runtime_service();
     service.set_idle_delay_for_test(Duration::ZERO);
     let registration_id = ServiceWorkerRegistrationId(1);
@@ -2784,10 +2785,27 @@ fn fetch_completion_schedules_idle_timeout_for_running_active_worker() {
         );
     }
 
-    service.finish_fetch_event_completed(ServiceWorkerFetchCompletion {
+    service.finish_fetch_lifetime_updated(ServiceWorkerFetchLifetimeUpdate::ResponseReady(
+        ServiceWorkerFetchCompletion {
+            event_id,
+            owner: test_run_owner(version_id, &run),
+            result: ServiceWorkerFetchResult::Failure("handled".to_owned()),
+        },
+    ));
+    let completion = pop_async_subresource_completion(&mut completion_queue);
+    assert_eq!(completion.internal_id, 77);
+    assert_eq!(completion.result.err().as_deref(), Some("handled"));
+    assert_eq!(service.diagnostics_snapshot().in_flight_event_count, 1);
+    assert_eq!(service.drain_service_lane(), 0);
+
+    service.finish_fetch_lifetime_updated(ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled {
+        event_id,
+        owner: test_run_owner(version_id, &RendererServiceWorkerRunIdentity::fresh()),
+    });
+    assert_eq!(service.diagnostics_snapshot().in_flight_event_count, 1);
+    service.finish_fetch_lifetime_updated(ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled {
         event_id,
         owner: test_run_owner(version_id, &run),
-        result: ServiceWorkerFetchResult::Failure("handled".to_owned()),
     });
 
     let diagnostics = service.diagnostics_snapshot();
@@ -2823,10 +2841,6 @@ fn fetch_completion_schedules_idle_timeout_for_running_active_worker() {
         )),
         "idle timeout must retain the service worker target: {target_events:?}"
     );
-
-    let completion = pop_async_subresource_completion(&mut completion_queue);
-    assert_eq!(completion.internal_id, 77);
-    assert_eq!(completion.result.err().as_deref(), Some("handled"));
 }
 #[cfg(feature = "devtools")]
 #[test]

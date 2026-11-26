@@ -878,6 +878,15 @@ pub(crate) struct ServiceWorkerFetchCompletion {
     pub(crate) result: ServiceWorkerFetchResult,
 }
 
+#[derive(Debug)]
+pub(crate) enum ServiceWorkerFetchLifetimeUpdate {
+    ResponseReady(ServiceWorkerFetchCompletion),
+    WaitUntilSettled {
+        event_id: ServiceWorkerEventId,
+        owner: ServiceWorkerRunOwner,
+    },
+}
+
 pub(crate) struct ServiceWorkerFetchDispatch {
     pub(crate) request_body_owner: Option<crate::context_bootstrap::RequestBodyOwner>,
     pub(crate) internal_id: u64,

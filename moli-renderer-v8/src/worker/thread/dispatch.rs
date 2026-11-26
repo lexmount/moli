@@ -44,6 +44,7 @@ use crate::runtime::{
     ServiceWorkerPushCompletion, ServiceWorkerPushEvent, ServiceWorkerSyncCompletion,
     ServiceWorkerSyncEvent,
 };
+use crate::service_worker_runtime::ServiceWorkerFetchLifetimeUpdate;
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::{BroadcastChannelId, MessagePortId, NetworkBodySourceId};
 use crate::util::{get_private_value, serialize_v8_array, throw_type_error, v8str};
@@ -57,9 +58,10 @@ use super::super::global_scope::{
     PendingServiceWorkerFetchEvent, PendingServiceWorkerLifecycleEvent,
     PendingServiceWorkerMessageEvent, PendingServiceWorkerNavigationPreload,
     PendingServiceWorkerNotificationEvent, PendingServiceWorkerPeriodicSyncEvent,
-    PendingServiceWorkerPushEvent, PendingServiceWorkerSyncEvent, WORKER_EXCEPTION_COLUMN_SLOT,
-    WORKER_EXCEPTION_LINE_SLOT, WORKER_EXCEPTION_SOURCE_SLOT, get_worker_state,
-    register_shared_worker_connection_port, worker_exception_report_target,
+    PendingServiceWorkerPushEvent, PendingServiceWorkerSyncEvent,
+    ServiceWorkerFetchResponseDelivery, WORKER_EXCEPTION_COLUMN_SLOT, WORKER_EXCEPTION_LINE_SLOT,
+    WORKER_EXCEPTION_SOURCE_SLOT, get_worker_state, register_shared_worker_connection_port,
+    worker_exception_report_target,
 };
 use super::super::handle::{
     WorkerErrorPhase, WorkerErrorReport, WorkerErrorSource, WorkerMessage,
@@ -3346,26 +3348,44 @@ fn maybe_send_service_worker_fetch_completion(
     event_id: ServiceWorkerEventId,
     scope: &mut v8::PinScope<'_, '_>,
 ) {
-    let (parent_tx, mut completion, handled_settled, request_body) = {
+    let (parent_tx, mut completion, handled_settled, request_body, wait_until_pending) = {
         let mut state = state.borrow_mut();
         let Some(pending) = state.pending_service_worker_fetch_events.get_mut(&event_id) else {
             return;
         };
-        if !pending.dispatch_finished
-            || pending.pending_respond_with
-            || pending.pending_wait_until_count > 0
-        {
+        if !pending.dispatch_finished || pending.pending_respond_with {
             return;
         }
+        match pending.response_delivery {
+            ServiceWorkerFetchResponseDelivery::Pending => {}
+            ServiceWorkerFetchResponseDelivery::Delivering => return,
+            ServiceWorkerFetchResponseDelivery::Delivered => {
+                maybe_finish_service_worker_fetch_wait_until(&mut state, event_id);
+                return;
+            }
+        }
         let handled_settled = settle_service_worker_fetch_handled_for_pending(scope, pending);
-        let completion = pending.completion.clone();
-        let request_body = pending.request_for_body.clone();
-        state.pending_service_worker_fetch_events.remove(&event_id);
+        let completion = ServiceWorkerFetchCompletion {
+            event_id,
+            owner: pending.completion.owner.clone(),
+            result: std::mem::replace(
+                &mut pending.completion.result,
+                ServiceWorkerFetchResult::Fallback,
+            ),
+        };
+        let request_body = pending.request_for_body.take();
+        let wait_until_pending = pending.pending_wait_until_count > 0;
+        if wait_until_pending {
+            pending.response_delivery = ServiceWorkerFetchResponseDelivery::Delivering;
+        } else {
+            state.pending_service_worker_fetch_events.remove(&event_id);
+        }
         (
             state.parent_tx.clone(),
             completion,
             handled_settled,
             request_body,
+            wait_until_pending,
         )
     };
     if matches!(completion.result, ServiceWorkerFetchResult::Fallback)
@@ -3426,12 +3446,46 @@ fn maybe_send_service_worker_fetch_completion(
             }
         };
     }
-    if handled_settled {
-        perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    if wait_until_pending {
+        let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+            ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+        ));
+        let mut state = state.borrow_mut();
+        if let Some(pending) = state.pending_service_worker_fetch_events.get_mut(&event_id) {
+            pending.response_delivery = ServiceWorkerFetchResponseDelivery::Delivered;
+            maybe_finish_service_worker_fetch_wait_until(&mut state, event_id);
+        }
+        drop(state);
+        if handled_settled {
+            perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        }
+    } else {
+        if handled_settled {
+            perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        }
+        let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerFetchCompleted(
+            completion,
+        ));
     }
-    let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerFetchCompleted(
-        completion,
-    ));
+}
+
+fn maybe_finish_service_worker_fetch_wait_until(
+    state: &mut super::WorkerGlobalState,
+    event_id: ServiceWorkerEventId,
+) {
+    let Some(pending) = state.pending_service_worker_fetch_events.get(&event_id) else {
+        return;
+    };
+    if pending.pending_wait_until_count != 0 {
+        return;
+    }
+    let owner = pending.completion.owner.clone();
+    state.pending_service_worker_fetch_events.remove(&event_id);
+    let _ = state
+        .parent_tx
+        .send(WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+            ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled { event_id, owner },
+        ));
 }
 
 fn maybe_send_service_worker_message_completion(

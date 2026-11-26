@@ -112,7 +112,10 @@ async fn dispatch_service_worker_fetch_event_and_handled_console_for_test(
             .expect("timed out waiting for handled fetch event")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(message) => {
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(message)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(message),
+            ) => {
                 completion = Some(message);
             }
             WorkerToParentMessage::Console(message) => {
@@ -127,6 +130,9 @@ async fn dispatch_service_worker_fetch_event_and_handled_console_for_test(
             | WorkerToParentMessage::SubresourceContinue(_)
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled { .. },
+            )
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)

@@ -1,7 +1,15 @@
+use std::collections::hash_map::Entry;
+
+use super::super::state::ServiceWorkerFetchWaitUntil;
 use super::*;
 enum FetchAbortTarget<'a> {
     Event(ServiceWorkerEventId),
     Handle(&'a moli_fetch::FetchCancelHandle),
+}
+
+enum PendingFetchActivity {
+    BodyUpload,
+    WaitUntil,
 }
 
 impl ServiceWorkerRuntimeService {
@@ -168,6 +176,25 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(super) fn finish_fetch_event_completed(&self, completion: ServiceWorkerFetchCompletion) {
+        self.finish_fetch_event_response(completion, false);
+    }
+
+    pub(super) fn finish_fetch_lifetime_updated(&self, update: ServiceWorkerFetchLifetimeUpdate) {
+        match update {
+            ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion) => {
+                self.finish_fetch_event_response(completion, true);
+            }
+            ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled { event_id, owner } => {
+                self.finish_fetch_activity(event_id, owner, PendingFetchActivity::WaitUntil);
+            }
+        }
+    }
+
+    fn finish_fetch_event_response(
+        &self,
+        completion: ServiceWorkerFetchCompletion,
+        wait_until_pending: bool,
+    ) {
         let (version_id, run) = completion.owner.into_parts();
         let (job, result, idle_timeout, lifecycle_progress) = {
             let mut state = self.inner.state.lock();
@@ -182,7 +209,24 @@ impl ServiceWorkerRuntimeService {
             let Some(mut job) = state.pending_fetch_jobs.remove(&completion.event_id) else {
                 return;
             };
-            job.cancel_pending_navigation_preload();
+            if wait_until_pending {
+                state.pending_fetch_wait_until.insert(
+                    completion.event_id,
+                    ServiceWorkerFetchWaitUntil {
+                        owner: job.owner().clone(),
+                        navigation_preload_cancel_handle: job
+                            .navigation_preload_cancel_handle
+                            .take(),
+                    },
+                );
+                let version = state
+                    .versions
+                    .get_mut(&version_id)
+                    .expect("fetch response belongs to the current run");
+                Self::begin_version_event_locked(version);
+            } else {
+                job.cancel_pending_navigation_preload();
+            }
             if matches!(
                 completion.result,
                 ServiceWorkerFetchResult::FallbackStream(_)
@@ -230,7 +274,11 @@ impl ServiceWorkerRuntimeService {
                 let transmitted = body.transmission();
                 job.resource_task_runner.spawn(async move {
                     let _ = transmitted.await;
-                    runtime.finish_fetch_body_upload(completion.event_id, owner);
+                    runtime.finish_fetch_activity(
+                        completion.event_id,
+                        owner,
+                        PendingFetchActivity::BodyUpload,
+                    );
                 });
                 let mut job = job;
                 job.request = job.request.with_upload_body(body);
@@ -246,17 +294,37 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
-    fn finish_fetch_body_upload(
+    fn finish_fetch_activity(
         &self,
         event_id: ServiceWorkerEventId,
         owner: ServiceWorkerRunOwner,
+        activity: PendingFetchActivity,
     ) {
         let (idle_timeout, lifecycle_progress) = {
             let mut state = self.inner.state.lock();
-            if state.pending_fetch_body_uploads.get(&event_id) != Some(&owner) {
-                return;
+            match activity {
+                PendingFetchActivity::BodyUpload => {
+                    let Entry::Occupied(upload) = state.pending_fetch_body_uploads.entry(event_id)
+                    else {
+                        return;
+                    };
+                    if upload.get() != &owner {
+                        return;
+                    }
+                    upload.remove();
+                }
+                PendingFetchActivity::WaitUntil => {
+                    let Entry::Occupied(wait_until) =
+                        state.pending_fetch_wait_until.entry(event_id)
+                    else {
+                        return;
+                    };
+                    if wait_until.get().owner != owner {
+                        return;
+                    }
+                    wait_until.remove().cancel_pending_navigation_preload();
+                }
             }
-            state.pending_fetch_body_uploads.remove(&event_id);
             let Some(version) = state.versions.get_mut(&owner.version_id()) else {
                 return;
             };
