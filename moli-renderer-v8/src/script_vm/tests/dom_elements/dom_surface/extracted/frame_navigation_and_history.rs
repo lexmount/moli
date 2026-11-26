@@ -4951,6 +4951,76 @@ async fn popup_document_location_tracks_its_active_browsing_context() {
 }
 
 #[tokio::test]
+async fn same_document_history_updates_preserve_an_ongoing_child_load() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for update in [
+        "child.location.hash = '#same'",
+        "child.navigation.navigate('about:blank?current#same')",
+        "child.history.pushState(null, '', 'about:blank?current#same')",
+        "child.history.replaceState(null, '', 'about:blank?current#same')",
+    ] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://overlapping-child-navigation.test/",
+            &loader,
+        );
+        vm.exec(
+            r#"
+const frame = document.createElement('iframe');
+(document.body || document.documentElement).append(frame);
+const initialDocument = frame.contentDocument;
+frame.contentWindow.location.replace('about:blank?current');
+"#,
+            None,
+        )
+        .unwrap();
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "String(frame.contentDocument !== initialDocument && frame.contentDocument.URL === 'about:blank?current' && frame.contentDocument.readyState === 'complete')",
+            "true",
+            "the first replacement Document must finish loading",
+        )
+        .await;
+        vm.exec(
+            &format!(
+                r#"
+const originalDocument = frame.contentDocument;
+const child = frame.contentWindow;
+let loaded = 0;
+let result = 'pending';
+frame.addEventListener('load', () => ++loaded);
+child.navigation.navigate('about:blank?next').finished.then(
+  () => result = 'fulfilled', error => result = error.name);
+{update};
+const lengthBeforeCommit = child.history.length;
+"#
+            ),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("String(frame.contentDocument === originalDocument && child.location.hash === '#same')").unwrap(),
+            "true",
+            "the same-document update must commit synchronously for {update}"
+        );
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "String(frame.contentDocument !== originalDocument && child.location.search === '?next' && loaded === 1)",
+            "true",
+            update,
+        )
+        .await;
+        assert_eq!(
+            vm.eval("JSON.stringify([result, child.history.length - lengthBeforeCommit])")
+                .unwrap(),
+            r#"["AbortError",1]"#,
+            "{update}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn iframe_src_fragment_preserves_document_and_initial_history_replacement() {
     for mode in ["src", "setAttribute", "setAttributeNS", "attrValue"] {
         for initial_document in [true, false] {
