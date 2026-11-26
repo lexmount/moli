@@ -1211,12 +1211,14 @@ fn navigator_service_worker_update_callback<'s>(
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let owner = service_worker_owner_scope_from_object(scope, args.this());
-    let Some(request_context) = host.service_worker_window_request_context(owner) else {
-        reject_service_worker_promise_with_type_error(
+    let Some(request_context) = current_service_worker_window_owner(scope, args.this(), host)
+        .and_then(|owner| host.service_worker_window_request_context(owner))
+    else {
+        reject_service_worker_promise_with_dom_exception(
             scope,
             resolver,
             "Failed to execute 'update' on 'ServiceWorkerRegistration': service worker document is no longer current.",
+            "InvalidStateError",
         );
         return;
     };
@@ -1270,20 +1272,18 @@ fn navigator_service_worker_unregister_callback<'s>(
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-    let promise = resolver.get_promise(scope);
-    let scope_url = service_worker_registration_scope_from_this(scope, args.this());
+    rv.set(resolver.get_promise(scope).into());
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        settle_service_worker_unregister_completion(scope, resolver, false);
-        rv.set(promise.into());
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let owner = service_worker_owner_scope_from_object(scope, args.this());
-    let Some(request_context) = host.service_worker_window_request_context(owner) else {
-        settle_service_worker_unregister_completion(scope, resolver, false);
-        rv.set(promise.into());
+    let Some(request_context) = current_service_worker_window_owner(scope, args.this(), host)
+        .and_then(|owner| host.service_worker_window_request_context(owner))
+    else {
+        // A retired Window cannot run the task that resolves the job promise.
         return;
     };
+    let scope_url = service_worker_registration_scope_from_this(scope, args.this());
     let (request_id, document_owner, completion_tx) =
         host.register_pending_service_worker_unregister(scope, resolver, request_context.owner());
     let start = match (scope_url.as_ref(), objects::binding(scope, args.this())) {
@@ -1314,7 +1314,6 @@ fn navigator_service_worker_unregister_callback<'s>(
             },
         );
     }
-    rv.set(promise.into());
 }
 
 fn service_worker_registration_show_notification_callback<'s>(
@@ -2693,17 +2692,8 @@ fn enable_service_worker_client_message_queue<'s>(
         // Worker client messages become runnable after worker bootstrap.
         return;
     };
-    let owner = service_worker_container_owner_scope(scope, container);
-    let Some(identity) = get_private_value(scope, container, SERVICE_WORKER_WINDOW_ID_SLOT)
-        .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())
-    else {
-        return;
-    };
-    let (identity, lossless) = identity.u64_value();
     let host = unsafe { &mut *host_ptr };
-    // A container retained from a replaced Window must not enable the new
-    // Window's queue. document.open() can retain the same Window and container.
-    if lossless && host.service_worker_window_id_for_dispatch_scope(owner) == Some(identity) {
+    if let Some(owner) = current_service_worker_window_owner(scope, container, host) {
         host.enable_service_worker_client_message_queue(owner);
     }
 }
@@ -2746,12 +2736,19 @@ fn service_worker_post_message_callback<'s>(
     ) else {
         return;
     };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let host = context_host_ptr_from_global_bridge(scope).map(|host_ptr| unsafe { &mut *host_ptr });
+    let Some((host, owner)) = host.and_then(|host| {
+        let owner = current_service_worker_window_owner(scope, args.this(), host)?;
+        Some((host, owner))
+    }) else {
+        webidl::throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            "The ServiceWorker's Document is no longer active.",
+        );
         return;
     };
-    let owner = service_worker_worker_owner_scope(scope, args.this());
-    let _ = unsafe { &mut *host_ptr }
-        .dispatch_service_worker_message(scope, version_id, owner, payload);
+    let _ = host.dispatch_service_worker_message(scope, version_id, owner, payload);
 }
 
 fn service_worker_worker_set_version_id<'s>(
@@ -2802,13 +2799,6 @@ fn service_worker_worker_set_owner_scope<'s>(
     service_worker_object_set_owner_scope(scope, worker, owner);
 }
 
-fn service_worker_worker_owner_scope<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    worker: v8::Local<'s, v8::Object>,
-) -> OwnerDispatchScope {
-    service_worker_owner_scope_from_object(scope, worker)
-}
-
 fn service_worker_owner_scope_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -2831,6 +2821,20 @@ fn service_worker_owner_scope_from_object<'s>(
         return OwnerDispatchScope::LightweightPopup(popup_id);
     }
     OwnerDispatchScope::Top
+}
+
+fn current_service_worker_window_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    host: &crate::native_bridge::PageScriptHost,
+) -> Option<OwnerDispatchScope> {
+    let owner = service_worker_owner_scope_from_object(scope, object);
+    let identity = get_private_value(scope, object, SERVICE_WORKER_WINDOW_ID_SLOT)
+        .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())?;
+    let (identity, lossless) = identity.u64_value();
+    // The dispatch scope can already refer to a replacement Window.
+    (lossless && host.service_worker_window_id_for_dispatch_scope(owner) == Some(identity))
+        .then_some(owner)
 }
 
 fn service_worker_worker_version_id(
