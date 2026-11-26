@@ -3614,7 +3614,6 @@ css/css-shadow/slotted-matches.html
 css/css-shadow/slotted-nested.html
 css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-slot.html
-css/css-shadow/stylesheet-title-002.html
 css/css-size-adjust/inheritance.html
 css/css-size-adjust/parsing/text-size-adjust-computed.html
 css/css-size-adjust/parsing/text-size-adjust-invalid.html
@@ -5082,6 +5081,7 @@ css/selectors/focus-visible-010.html
 css/selectors/focus-visible-014.html
 css/selectors/focus-visible-017-2.html
 css/selectors/focus-visible-017.html
+css/selectors/focus-visible-020.html
 css/selectors/focus-visible-023.html
 css/selectors/focus-visible-script-focus-001.html
 css/selectors/focus-within-009.html
