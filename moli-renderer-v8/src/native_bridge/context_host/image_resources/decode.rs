@@ -4,6 +4,7 @@ use std::{
 };
 
 use parking_lot::Mutex;
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::{
     ImageDecodeMetadata, ImageResourceRequestIdentity, ImageResponseDescriptor,
@@ -19,8 +20,8 @@ use crate::{
     resource::{
         DecodedImage, DecodedImageContent, EncodedImage, SharedImageDecode,
         image_budget::{
-            ImageDecodeJobPermit, ImageDecodedBytesPermit, ImageResourceBudgetError,
-            MAX_QUEUED_IMAGE_DECODE_JOBS, SharedImageResourceBudget,
+            IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageEncodedBytesPermit,
+            ImageResourceBudgetError, SharedImageResourceBudget,
         },
     },
 };
@@ -56,7 +57,7 @@ pub(super) enum DecodeMessage {
     Reserve(DecodeBudgetRequest),
     Complete {
         result: ImageDecodeResult,
-        _permit: ImageDecodeJobPermit,
+        _permit: OwnedSemaphorePermit,
     },
 }
 
@@ -143,7 +144,8 @@ impl Default for ImageDecodeCoordinator {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ImageDecodeQueueError {
-    JobLimit,
+    MissingTaskRunner,
+    EncodedByteLimit,
 }
 
 pub(super) enum ImageDecodeResult {
@@ -169,7 +171,7 @@ impl ImageDecodeCoordinator {
         }) {
             return input.shared.clone();
         }
-        if inputs.len() == MAX_QUEUED_IMAGE_DECODE_JOBS {
+        if inputs.len() == IMAGE_DECODE_SLOTS {
             // Each active input occupies an admitted job. Evict only idle
             // weak result slots, never an in-flight decode.
             if let Some(index) = inputs.iter().position(|input| !input.shared.in_use()) {
@@ -277,18 +279,28 @@ impl ImageDecodeCoordinator {
         descriptor: ImageResponseDescriptor,
         encoded: EncodedImage,
         route: Option<DecodeRoute>,
-        complete: impl FnOnce(ImageDecodeResult, ImageDecodeJobPermit) + Send + 'static,
+        complete: impl FnOnce(ImageDecodeResult, OwnedSemaphorePermit) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
-        // A shared hit still occupies a completion slot. Only the consumer
-        // selected by get_or_decode may reserve or restore encoded bytes.
-        let job_permit = self
-            .inner
-            .budget
-            .admit_job()
-            .map_err(|_| ImageDecodeQueueError::JobLimit)?;
+        let waiting_bytes = encoded
+            .payload
+            .len()
+            .saturating_add(size_of::<DecodeMessage>());
+        let job = self
+            .budget()
+            .admit_job(waiting_bytes)
+            .map_err(|_| ImageDecodeQueueError::EncodedByteLimit)?;
         let coordinator = self.clone();
         runner.spawn(async move {
-            let decode = coordinator.decode(&descriptor, encoded.payload, route);
+            // Wait before locking a shared decode or taking a worker. A stale
+            // HTML request has no inbox left to receive the result.
+            let (slot, reservation) = job.start().await;
+            if route
+                .as_ref()
+                .is_some_and(|route| route.inbox.strong_count() == 0)
+            {
+                return;
+            }
+            let decode = coordinator.decode(&descriptor, encoded.payload, route, reservation);
             let result = match encoded.image_decode {
                 Some(shared) => {
                     shared
@@ -306,7 +318,7 @@ impl ImageDecodeCoordinator {
                 Ok(ready) => ImageDecodeResult::Ready(ready),
                 Err(error) => ImageDecodeResult::Failed(error),
             };
-            complete(result, job_permit);
+            complete(result, slot);
         });
         Ok(())
     }
@@ -316,11 +328,19 @@ impl ImageDecodeCoordinator {
         descriptor: &ImageResponseDescriptor,
         encoded: moli_parkable_image::ParkableImage,
         route: Option<DecodeRoute>,
+        reservation: Option<ImageEncodedBytesPermit>,
     ) -> Result<Arc<DecodedImage>, String> {
-        let encoded_permit = self
-            .budget()
-            .reserve_encoded(encoded.len())
-            .map_err(|error| format!("encoded image budget rejected the resource: {error:?}"))?;
+        // A queued input has already paid for its bytes. On the immediate
+        // path only the producer of a cache miss reaches this point.
+        let encoded_permit = match reservation {
+            Some(permit) => permit,
+            None => self
+                .budget()
+                .reserve_encoded(encoded.len())
+                .map_err(|error| {
+                    format!("encoded image budget rejected the resource: {error:?}")
+                })?,
+        };
         let (snapshot, digest) = self
             .run_blocking(move || {
                 let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
@@ -477,6 +497,55 @@ mod tests {
             ImageDecodeResult::Ready(decoded) => decoded,
             ImageDecodeResult::Failed(message) => panic!("decode failed: {message}"),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn image_decode_waits_for_a_slot_during_a_burst() {
+        use crate::resource::image_budget::MAX_QUEUED_IMAGE_ENCODED_BYTES;
+
+        let coordinator = ImageDecodeCoordinator::default();
+        let budget = coordinator.budget();
+        let mut occupied: Vec<_> = (0..IMAGE_DECODE_SLOTS)
+            .map(|_| budget.admit_job(1).unwrap())
+            .collect();
+        let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let bytes = moli_image::encode_png(&pixels).unwrap().bytes;
+        let descriptor =
+            ImageResponseDescriptor::raster(moli_image::probe_raster_image(&bytes).unwrap());
+        let encoded =
+            EncodedImage::uncached(ParkableImageManager::default().from_frozen_bytes(bytes));
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        coordinator
+            .submit_preload(
+                RendererResourceTaskRunner::from_current_tokio().unwrap(),
+                descriptor,
+                encoded,
+                move |result| {
+                    let _ = tx.send(result);
+                },
+            )
+            .expect("a full decode queue should still accept within the byte budget");
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        let (active, queued, decoded) = budget.counters();
+        assert_eq!((active, decoded), (IMAGE_DECODE_SLOTS, 0));
+        assert!(queued > 0);
+
+        // Leave no room for a second reservation of the same encoded input.
+        let rest = budget
+            .reserve_encoded(MAX_QUEUED_IMAGE_ENCODED_BYTES - queued)
+            .unwrap();
+        drop(occupied.pop());
+        let result = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("one free slot should let the queued request finish")
+            .unwrap();
+        assert!(matches!(result, ImageDecodeResult::Ready(_)));
+        drop((occupied, rest, result));
+        assert_eq!(budget.counters(), (0, 0, 0));
     }
 
     #[tokio::test]
