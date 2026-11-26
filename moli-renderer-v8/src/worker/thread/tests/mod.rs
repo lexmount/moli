@@ -73,8 +73,8 @@ use crate::runtime::{
     ServiceWorkerVersionId,
 };
 use crate::service_worker_runtime::{
-    ServiceWorkerFetchRequest, ServiceWorkerFetchRequestMetadata, ServiceWorkerNotificationAction,
-    ServiceWorkerRequestDestination,
+    ServiceWorkerFetchLifetimeUpdate, ServiceWorkerFetchRequest, ServiceWorkerFetchRequestMetadata,
+    ServiceWorkerNotificationAction, ServiceWorkerRequestDestination,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::worker::handle::{
@@ -449,6 +449,7 @@ async fn dispatch_service_worker_lifecycle_event_for_test(
             | WorkerToParentMessage::Console(_)
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
@@ -572,7 +573,10 @@ async fn dispatch_service_worker_fetch_event_with_client_ids_for_test(
                 }
                 streamed = captured.ok();
             }
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(mut completion) => {
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(mut completion)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(mut completion),
+            ) => {
                 if let ServiceWorkerFetchResult::Streamed { head, body_len } = completion.result {
                     let body = streamed
                         .expect("streamed completion has a body")
@@ -595,6 +599,9 @@ async fn dispatch_service_worker_fetch_event_with_client_ids_for_test(
             | WorkerToParentMessage::Console(_)
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled { .. },
+            )
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -679,6 +686,7 @@ async fn dispatch_service_worker_message_event_object_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -740,6 +748,7 @@ async fn dispatch_service_worker_notification_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerRegistrationUpdate(_)
@@ -807,6 +816,7 @@ async fn dispatch_service_worker_push_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
@@ -876,6 +886,7 @@ async fn dispatch_service_worker_sync_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
@@ -946,6 +957,7 @@ async fn dispatch_service_worker_periodic_sync_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
