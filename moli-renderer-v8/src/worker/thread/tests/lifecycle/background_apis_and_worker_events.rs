@@ -682,6 +682,7 @@ self.addEventListener("notificationclick", event => {
             }
             WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
@@ -841,6 +842,7 @@ self.addEventListener("notificationclose", event => {
             }
             WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)

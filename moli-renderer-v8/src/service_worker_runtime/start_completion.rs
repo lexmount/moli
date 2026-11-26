@@ -9,7 +9,7 @@ use super::{
     events::{
         ServiceWorkerClientFocus, ServiceWorkerClientMessage, ServiceWorkerClientNavigate,
         ServiceWorkerClientsOpenWindow, ServiceWorkerCloseNotification,
-        ServiceWorkerFetchCompletion, ServiceWorkerFetchStreamChunk,
+        ServiceWorkerFetchCompletion, ServiceWorkerFetchLifetimeUpdate, ServiceWorkerFetchStreamChunk,
         ServiceWorkerFetchStreamStarted, ServiceWorkerGetNotifications,
         ServiceWorkerLifecycleCompletion, ServiceWorkerMessageCompletion,
         ServiceWorkerNotificationCompletion, ServiceWorkerPeriodicSyncCompletion,
@@ -61,6 +61,9 @@ enum ServiceWorkerRuntimeCompletionKind {
     },
     FetchEventCompleted {
         completion: ServiceWorkerFetchCompletion,
+    },
+    FetchLifetimeUpdated {
+        update: ServiceWorkerFetchLifetimeUpdate,
     },
     FetchStreamStarted {
         started: ServiceWorkerFetchStreamStarted,
@@ -256,6 +259,16 @@ impl ServiceWorkerRuntimeCompletion {
         Self {
             runtime_service,
             kind: ServiceWorkerRuntimeCompletionKind::FetchEventCompleted { completion },
+        }
+    }
+
+    pub(super) fn fetch_lifetime_updated(
+        runtime_service: WeakServiceWorkerRuntimeService,
+        update: ServiceWorkerFetchLifetimeUpdate,
+    ) -> Self {
+        Self {
+            runtime_service,
+            kind: ServiceWorkerRuntimeCompletionKind::FetchLifetimeUpdated { update },
         }
     }
 
@@ -690,6 +703,9 @@ impl ServiceWorkerRuntimeCompletion {
                 self.runtime_service
                     .finish_fetch_event_completed(completion);
             }
+            ServiceWorkerRuntimeCompletionKind::FetchLifetimeUpdated { update } => {
+                self.runtime_service.finish_fetch_lifetime_updated(update);
+            }
             ServiceWorkerRuntimeCompletionKind::FetchStreamStarted { started } => {
                 self.runtime_service.finish_fetch_stream_started(started);
             }
@@ -928,6 +944,9 @@ impl fmt::Debug for ServiceWorkerRuntimeCompletion {
                 .debug_struct("ServiceWorkerRuntimeCompletion::FetchEventCompleted")
                 .field("event_id", &completion.event_id)
                 .field("owner", &completion.owner)
+                .finish_non_exhaustive(),
+            ServiceWorkerRuntimeCompletionKind::FetchLifetimeUpdated { .. } => f
+                .debug_struct("ServiceWorkerRuntimeCompletion::FetchLifetimeUpdated")
                 .finish_non_exhaustive(),
             ServiceWorkerRuntimeCompletionKind::FetchStreamStarted { started } => f
                 .debug_struct("ServiceWorkerRuntimeCompletion::FetchStreamStarted")

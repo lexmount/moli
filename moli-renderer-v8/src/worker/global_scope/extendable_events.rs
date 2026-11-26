@@ -112,6 +112,13 @@ pub(in crate::worker) struct PendingServiceWorkerPeriodicSyncEvent {
     pub(in crate::worker) dispatch_finished: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::worker) enum ServiceWorkerFetchResponseDelivery {
+    Pending,
+    Delivering,
+    Delivered,
+}
+
 pub(in crate::worker) struct PendingServiceWorkerFetchEvent {
     pub(in crate::worker) request_for_body: Option<v8::Global<v8::Object>>,
     pub(in crate::worker) completion: ServiceWorkerFetchCompletion,
@@ -127,6 +134,7 @@ pub(in crate::worker) struct PendingServiceWorkerFetchEvent {
     pub(in crate::worker) pending_respond_with: bool,
     pub(in crate::worker) pending_wait_until_count: usize,
     pub(in crate::worker) dispatch_finished: bool,
+    pub(in crate::worker) response_delivery: ServiceWorkerFetchResponseDelivery,
 }
 
 impl PendingServiceWorkerFetchEvent {
@@ -152,6 +160,7 @@ impl PendingServiceWorkerFetchEvent {
             pending_respond_with: false,
             pending_wait_until_count: 0,
             dispatch_finished: false,
+            response_delivery: ServiceWorkerFetchResponseDelivery::Pending,
         }
     }
 }

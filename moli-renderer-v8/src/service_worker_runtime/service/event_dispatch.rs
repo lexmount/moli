@@ -1717,14 +1717,19 @@ impl ServiceWorkerRuntimeService {
         owner: &ServiceWorkerRunOwner,
     ) -> bool {
         let mut state = self.inner.state.lock();
-        let Some(job) = state.pending_fetch_jobs.get_mut(&event_id) else {
-            return false;
-        };
-        if !job.is_bound_to_owner(owner) {
-            return false;
+        if let Some(job) = state.pending_fetch_jobs.get_mut(&event_id)
+            && job.is_bound_to_owner(owner)
+        {
+            job.clear_pending_navigation_preload_cancel_handle();
+            return true;
         }
-        job.clear_pending_navigation_preload_cancel_handle();
-        true
+        if let Some(wait_until) = state.pending_fetch_wait_until.get_mut(&event_id)
+            && &wait_until.owner == owner
+        {
+            wait_until.navigation_preload_cancel_handle = None;
+            return true;
+        }
+        false
     }
 
     pub(super) fn dispatch_notification_event_to_host(
