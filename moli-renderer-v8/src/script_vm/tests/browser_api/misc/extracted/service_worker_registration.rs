@@ -4458,6 +4458,87 @@ async fn navigator_service_worker_update_in_worker_preserves_events_and_install_
 }
 
 #[tokio::test]
+async fn service_worker_objects_respect_the_receiver_window_lifetime() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        (
+            "/app/empty.js",
+            "text/javascript",
+            "// empty service worker",
+        ),
+        ("/app/before.html", "text/html", "<!doctype html>Before"),
+        ("/app/after.html", "text/html", "<!doctype html>After"),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/root.html"),
+        &loader,
+    );
+    vm.eval(r#"
+        globalThis.registrationLifetimeResult = '';
+        (async () => {
+            const container = navigator.serviceWorker;
+            const registration = await container.register('empty.js', { scope: './controlled/' });
+            const worker = registration.installing || registration.waiting || registration.active;
+            if (worker.state !== 'activated') await new Promise(resolve => {
+                worker.addEventListener('statechange', () => {
+                    if (worker.state === 'activated') resolve();
+                });
+            });
+            const clientURL = new URL('controlled/client.html', location.href).href;
+            const frame = document.createElement('iframe');
+            const load = url => new Promise(resolve => {
+                frame.onload = resolve;
+                frame.src = url;
+                if (!frame.isConnected) document.body.appendChild(frame);
+            });
+            await load('before.html');
+            const old = await frame.contentWindow.navigator.serviceWorker.getRegistration(clientURL);
+            await load('after.html');
+            const current = await frame.contentWindow.navigator.serviceWorker.getRegistration(clientURL);
+            const updateErrors = [];
+            const messageErrors = [];
+            const settledUnregisters = [];
+            const { update, unregister } = ServiceWorkerRegistration.prototype;
+            async function useRetiredRegistration(receiver) {
+                updateErrors.push(await update.call(receiver).then(() => 'resolved', error => error.name));
+                unregister.call(receiver).then(
+                    value => settledUnregisters.push(value),
+                    error => settledUnregisters.push(error.name));
+                try {
+                    receiver.active.postMessage('retired');
+                    messageErrors.push('returned');
+                } catch (error) {
+                    messageErrors.push(error.name);
+                }
+            }
+            await useRetiredRegistration(old);
+            frame.remove();
+            await useRetiredRegistration(current);
+            const found = await container.getRegistration(clientURL);
+            const removed = await registration.unregister();
+            registrationLifetimeResult = JSON.stringify({
+                updateErrors, messageErrors, settledUnregisters, differentWindows: old !== current,
+                found: found === registration, removed
+            });
+        })().catch(error => { registrationLifetimeResult = 'error:' + error; });
+    "#).unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(registrationLifetimeResult !== '')",
+        "true",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("registrationLifetimeResult").unwrap(),
+        r#"{"updateErrors":["InvalidStateError","InvalidStateError"],"messageErrors":["InvalidStateError","InvalidStateError"],"settledUnregisters":[],"differentWindows":true,"found":true,"removed":true}"#
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn navigator_service_worker_unregister_keeps_old_clients_and_clears_old_objects_in_tasks() {
     let worker = r#"
         self.addEventListener('fetch', event => {
