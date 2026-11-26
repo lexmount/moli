@@ -921,22 +921,34 @@ async fn worker_importscripts_cross_origin_redirect_chain_stays_muted_after_retu
         r#"
         try {
             importScripts('./redirect.js');
-            result.then(async value => { await fetch('/done'); postMessage(value); close(); });
+            result.then(async value => {
+                await (await fetch('/done')).text();
+                postMessage(value);
+            });
         } catch (error) { postMessage('importScripts:' + error.name); close(); }
         "#
         .into(),
         format!("{worker_url}/worker/main.js"),
         worker_test_request_client(),
     );
-    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
-    let record = expect_subresource_network_record(message);
+    let (record, post) = timeout(TIMEOUT, async {
+        let first = handle.recv().await.expect("worker channel closed");
+        let second = handle.recv().await.expect("worker channel closed");
+        match (first, second) {
+            (WorkerToParentMessage::SubresourceNetwork(record), post)
+            | (post, WorkerToParentMessage::SubresourceNetwork(record)) => (record, post),
+            messages => panic!("expected network and post messages, got {messages:?}"),
+        }
+    })
+    .await
+    .expect("timed out waiting for worker fetch and post");
     assert_eq!(record.url().as_str(), format!("{worker_url}/done"));
     assert!(record.request_handle().is_some());
     assert!(matches!(
         record.outcome(),
         crate::types::SubresourceNetworkOutcome::Success { .. }
     ));
-    assert_eq!(recv_post_json(&mut handle).await, r#""TypeError""#);
+    assert_eq!(expect_post_json(post), r#""TypeError""#);
     assert_eq!(
         server.await.unwrap(),
         ["/worker/redirect.js", "/worker/creator.js", "/done"]
