@@ -16,6 +16,7 @@ IndexedDB/transaction-deactivation-timing.any.js?moli-wpt-any=window
 IndexedDB/transaction-relaxed-durability.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/transaction-relaxed-durability.any.js?moli-wpt-any=window
 acid/acid3/numbered-tests.html
+clear-site-data/navigation.https.html
 client-hints/service-workers/intercept-request.https.html
 compat/webkit-box-item-shrink-001.html
 compat/webkit-box-item-shrink-002.html
@@ -1438,6 +1439,7 @@ css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
 css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
+css/css-shadow/stylesheet-title-002.html
 css/css-size-adjust/parsing/text-size-adjust-computed.html
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio-automatic-minimum.html
