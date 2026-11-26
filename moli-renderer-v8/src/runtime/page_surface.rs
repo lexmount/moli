@@ -5106,6 +5106,8 @@ pub enum RendererPageCommand {
     #[cfg(feature = "molio")]
     CopyViewportSelection(RendererDocumentLifecycleIdentity),
     #[cfg(feature = "molio")]
+    CutViewportSelection(RendererDocumentLifecycleIdentity),
+    #[cfg(feature = "molio")]
     ApplyViewportEdit(super::RendererViewportEdit),
     #[cfg(feature = "molio")]
     DropViewportFiles {
