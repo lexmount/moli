@@ -559,9 +559,12 @@ impl ImageRequestKey {
         // become zero instead of incorrectly falling back to 1x.
         debug_assert!(!density.is_nan() && density >= 0.0);
         Self {
-            fetch: ImageFetchKey { url, cors_mode },
+            fetch: ImageFetchKey {
+                url,
+                cors_mode,
+                navigation_destination: None,
+            },
             density_bits: density.to_bits(),
-            navigation_destination: None,
         }
     }
 
@@ -569,14 +572,14 @@ impl ImageRequestKey {
         mut self,
         destination: moli_fetch::NavigationRequestDestination,
     ) -> Self {
-        self.navigation_destination = Some(destination);
+        self.fetch.navigation_destination = Some(destination);
         self
     }
 
     pub(super) fn navigation_destination(
         &self,
     ) -> Option<moli_fetch::NavigationRequestDestination> {
-        self.navigation_destination
+        self.fetch.navigation_destination
     }
 
     pub(super) fn url(&self) -> &str {

@@ -15,7 +15,10 @@ use super::{
 };
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
 use crate::types::{ImageFetchKey, ImageRequestKey};
-use crate::{document_runtime::DomHandle, resource::ImageSource};
+use crate::{
+    document_runtime::DomHandle,
+    resource::{DecodedImageContent, ImageSource},
+};
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
