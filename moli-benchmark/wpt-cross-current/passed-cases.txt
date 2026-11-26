@@ -3496,7 +3496,6 @@ css/css-properties-values-api/determine-registration.html
 css/css-properties-values-api/font-size-animation.html
 css/css-properties-values-api/get-computed-style-enumeration.html
 css/css-properties-values-api/idlharness.html
-css/css-properties-values-api/initial-value-unit-arithmetic.html
 css/css-properties-values-api/invalid-at-computed-value-time.html
 css/css-properties-values-api/non-computed-unit-cycles.html
 css/css-properties-values-api/property-cascade.html
