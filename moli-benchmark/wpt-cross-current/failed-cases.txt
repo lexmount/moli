@@ -1250,10 +1250,8 @@ css/css-nesting/cssom.html
 css/css-parser-api/idlharness.html
 css/css-properties-values-api/at-property-animation.html
 css/css-properties-values-api/at-property-shadow.html
-css/css-properties-values-api/at-property-typedom.html
 css/css-properties-values-api/at-property-viewport-units-dynamic.html
 css/css-properties-values-api/initial-value-unit-arithmetic.html
-css/css-properties-values-api/typedom.html
 css/css-properties-values-api/url-resolution.html
 css/css-properties-values-api/var-reference-registered-properties.html
 css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html
