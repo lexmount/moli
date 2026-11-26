@@ -18,6 +18,31 @@ enum PendingImageLoadDelaySettlement {
 }
 
 impl PageScriptHost {
+    pub(crate) fn track_responsive_image(&mut self, element: DomHandle, responsive: bool) {
+        if let Some(document) = self
+            .dom_host()
+            .owner_document_handle(element)
+            .filter(|_| responsive)
+        {
+            self.responsive_images.insert(element, document);
+        } else {
+            self.responsive_images.shift_remove(&element);
+        }
+    }
+
+    pub(crate) fn responsive_images_for_document(
+        &self,
+        document: DomHandle,
+    ) -> impl Iterator<Item = DomHandle> + '_ {
+        self.responsive_images
+            .iter()
+            .filter_map(move |(&element, &owner)| {
+                (owner == document
+                    && self.dom_host().owner_document_handle(element) == Some(document))
+                .then_some(element)
+            })
+    }
+
     pub(super) fn pending_image_load_event_mut(
         &mut self,
         element: DomHandle,
@@ -63,6 +88,8 @@ impl PageScriptHost {
             target,
             request_initiator_type,
             initiator,
+            !super::super::element::image_uses_lazy_loading(self, image_handle),
+            false,
         )
     }
 
@@ -72,6 +99,8 @@ impl PageScriptHost {
         target: WindowDocumentTaskTarget,
         request_initiator_type: crate::types::SubresourceRequestInitiatorType,
         initiator: crate::context_bootstrap::ResourceTimingInitiator,
+        delays_load: bool,
+        environment_update: bool,
     ) -> Option<PendingImageLoadEvent> {
         let node = self.dom_host().node(image_handle)?;
         let element = node.as_element()?;
@@ -116,7 +145,6 @@ impl PageScriptHost {
             let _ = self.settle_pending_image_load_event(previous, true);
         }
 
-        let delays_load = !super::super::element::image_uses_lazy_loading(self, image_handle);
         let owner = self.accept_image_load_delay(image_handle, delays_load)?;
         let pending = PendingImageLoadEvent::new(
             self.next_image_load_event_id(),
@@ -125,6 +153,7 @@ impl PageScriptHost {
             owner,
             request_initiator_type,
             resource_timing_initiator_type,
+            environment_update,
         )
         .with_resource_timing_initiator(initiator);
         if !self.insert_pending_image_load_event(image_handle, pending.clone()) {
@@ -601,6 +630,8 @@ impl PageScriptHost {
         document_handle: DomHandle,
     ) -> usize {
         self.retire_input_images_for_document(document_handle);
+        self.responsive_images
+            .retain(|_, document| *document != document_handle);
         let handles = self
             .pending_image_load_events
             .iter()

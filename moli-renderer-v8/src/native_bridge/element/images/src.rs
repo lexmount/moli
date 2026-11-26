@@ -35,6 +35,7 @@ const IMAGE_UPDATE_TRIGGER_INDEX: u32 = 2;
 enum ImageLoadQueueTrigger {
     SourceOrInsertion,
     LazyReveal,
+    Environment,
 }
 
 pub(crate) fn queue_image_load_event_if_needed(
@@ -64,6 +65,42 @@ pub(crate) fn queue_image_load_event_if_needed_with_initiator(
         ImageLoadQueueTrigger::SourceOrInsertion,
         request_initiator_type,
     );
+}
+
+pub(crate) fn queue_responsive_image_updates(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if !runtime.document_is_fully_active(document) {
+        return;
+    }
+    let images = runtime
+        .responsive_images_for_document(document)
+        .filter(|&image| {
+            // In-flight requests own selection until their resource settles.
+            !runtime
+                .pending_image_load_event(image)
+                .is_some_and(|pending| {
+                    runtime.pending_image_load_event_is_current(image, &pending)
+                        && pending.terminal_source().is_none()
+                })
+                && select_image_request_key(runtime, image)
+                    .is_some_and(|selected| runtime.current_image_request(image) != Some(&selected))
+        })
+        .collect::<Vec<_>>();
+    for image in images {
+        // Selection has superseded any queued event for the previous request.
+        let _ = unsafe { &mut *runtime_ptr }.cancel_pending_image_load_event(image);
+        queue_image_load_event(
+            scope,
+            runtime_ptr,
+            image,
+            ImageLoadQueueTrigger::Environment,
+            SubresourceRequestInitiatorType::Other,
+        );
+    }
 }
 
 pub(crate) fn queue_revealed_lazy_image_loads(
@@ -152,6 +189,16 @@ fn queue_image_load_event(
     {
         return;
     }
+    let responsive = runtime.dom_host().node(handle).is_some_and(|node| {
+        node.as_element().is_some_and(|element| {
+            element.is_html_element("img")
+                && (element.has_attribute_ns("", "srcset")
+                    || node.parent_node().is_some_and(|parent| {
+                        runtime.dom_host().is_html_element_named(parent, "picture")
+                    }))
+        })
+    });
+    runtime.track_responsive_image(handle, responsive);
     let pending_before_registration = runtime.pending_image_load_event(handle);
     if let Some(pending) = pending_before_registration.as_ref()
         && runtime.pending_image_load_event_is_current(handle, pending)
@@ -183,11 +230,13 @@ fn queue_image_load_event(
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
     }
-    if runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| element.image_load_dispatched())
+    let environment_update = trigger == ImageLoadQueueTrigger::Environment;
+    if !environment_update
+        && runtime
+            .dom_host()
+            .node(handle)
+            .and_then(Node::as_element)
+            .is_some_and(|element| element.image_load_dispatched())
     {
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
@@ -211,11 +260,14 @@ fn queue_image_load_event(
         runtime,
         parser_document,
     );
+    let delays_load = !environment_update && !image_uses_lazy_loading(runtime, handle);
     let Some(pending) = runtime.register_pending_image_load_event_with_initiator(
         handle,
         target,
         request_initiator_type,
         initiator,
+        delays_load,
+        environment_update,
     ) else {
         if let Some(pending) = runtime
             .pending_image_load_event(handle)
@@ -364,11 +416,7 @@ fn queue_image_update_microtask(
     let _ = data.set_index(
         scope,
         IMAGE_UPDATE_TRIGGER_INDEX,
-        v8::Integer::new_from_unsigned(
-            scope,
-            u32::from(trigger == ImageLoadQueueTrigger::LazyReveal),
-        )
-        .into(),
+        v8::Integer::new_from_unsigned(scope, trigger as u32).into(),
     );
     let Some(callback) = v8::Function::builder(queued_image_update_microtask_callback)
         .data(data.into())
@@ -411,7 +459,10 @@ fn run_image_update(
     else {
         return;
     };
-    if !runtime.pending_image_load_event_is_current(handle, &pending) {
+    if !runtime.pending_image_load_event_is_current(handle, &pending)
+        || (pending.is_environment_update()
+            && !runtime.document_is_fully_active(pending.owner_document_handle()))
+    {
         let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
         return;
     }
@@ -426,7 +477,7 @@ fn run_image_update(
 
     // A missing source completes the update before lazy loading can defer a fetch.
     let Some(request_key) = request_key else {
-        if connected_empty_src_without_srcset(runtime, handle) {
+        if !pending.is_environment_update() && connected_empty_src_without_srcset(runtime, handle) {
             let followup = runtime
                 .complete_pending_image_load_local_resource_if_matches(handle, sequence, false);
             queue_image_load_terminal_followup_if_ready(runtime_ptr, handle, sequence, followup);
@@ -436,6 +487,13 @@ fn run_image_update(
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
     };
+    let request_url = url::Url::parse(request_key.url()).map_err(|error| error.to_string());
+    if pending.is_environment_update()
+        && (request_url.is_err() || runtime.current_image_request(handle) == Some(&request_key))
+    {
+        let _ = runtime.cancel_pending_image_load_event_if_matches(handle, sequence);
+        return;
+    }
     if selecting_source {
         if image_uses_lazy_loading(runtime, handle) {
             if trigger != ImageLoadQueueTrigger::LazyReveal
@@ -445,7 +503,7 @@ fn run_image_update(
                 let _ = runtime.process_image_decode_requests_for_element(scope, handle);
                 return;
             }
-        } else {
+        } else if trigger != ImageLoadQueueTrigger::Environment {
             runtime.ensure_pending_image_load_delay(handle, sequence);
         }
     }
@@ -453,7 +511,6 @@ fn run_image_update(
     {
         return;
     }
-    let request_url = url::Url::parse(request_key.url()).map_err(|error| error.to_string());
     // Cached pixels must pass the requesting element's current Document policy
     // before they can satisfy its load or decode work.
     let blocked_by_csp = request_url
@@ -548,6 +605,7 @@ fn image_update_target_from_callback_data(
         .and_then(|value| match value {
             0 => Some(ImageLoadQueueTrigger::SourceOrInsertion),
             1 => Some(ImageLoadQueueTrigger::LazyReveal),
+            2 => Some(ImageLoadQueueTrigger::Environment),
             _ => None,
         })?;
     (handle_lossless && sequence_lossless).then(|| {
@@ -1064,10 +1122,15 @@ fn dispatch_queued_image_load_event(
         .node(handle)
         .and_then(Node::as_element)
         .is_some_and(|element| element.image_load_dispatched());
-    if already_dispatched {
+    if already_dispatched && !pending.is_environment_update() {
         return false;
     }
     mark_image_load_dispatched(runtime, handle);
+    // Like Chromium, expose the selected URL even when the environment
+    // replacement failed, while keeping that failure silent.
+    if pending.is_environment_update() && kind == RendererPageImageLoadEventKind::Error {
+        return false;
+    }
     if pending
         .request_key()
         .is_some_and(|key| key.navigation_destination().is_some())

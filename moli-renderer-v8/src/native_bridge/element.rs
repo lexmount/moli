@@ -625,8 +625,8 @@ pub(crate) use images::{
     apply_image_relevant_mutations, image_intrinsic_dimensions, image_selected_request_key,
     image_uses_lazy_loading, plan_image_attribute_mutation, plan_image_attribute_ns_mutation,
     queue_image_load_event_if_needed, queue_image_load_event_if_needed_with_initiator,
-    queue_image_load_network_terminal_followup, queue_revealed_lazy_image_load,
-    queue_revealed_lazy_image_loads, reset_image_load_dispatch,
+    queue_image_load_network_terminal_followup, queue_responsive_image_updates,
+    queue_revealed_lazy_image_load, queue_revealed_lazy_image_loads, reset_image_load_dispatch,
     revealed_lazy_image_load_candidates,
 };
 pub(in crate::native_bridge) use images::{
