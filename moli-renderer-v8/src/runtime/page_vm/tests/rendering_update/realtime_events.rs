@@ -60,6 +60,72 @@ fn realtime_element_scroll_drives_dom_and_further_scroll_without_polling() {
 }
 
 #[test]
+fn realtime_focus_fixup_runs_after_animation_and_resize_callbacks() {
+    run_page_vm_large_stack_async_test("realtime-focus-fixup", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for in_child in [false, true] {
+            let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+                &loader,
+                Url::parse("https://example.com/realtime-focus-fixup").unwrap(),
+            );
+            page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+            run_opportunity(&mut page, &loader).await.unwrap();
+            page.vm_mut()
+                .eval(if in_child {
+                    "const focusWindow = document.body.appendChild(document.createElement('iframe')).contentWindow;"
+                } else {
+                    "const focusWindow = window;"
+                })
+                .unwrap();
+            page.vm_mut()
+                .eval(
+                    r#"
+const focusDocument = focusWindow.document;
+focusDocument.body.innerHTML = '<button id="target">focus</button><section inert></section>';
+const button = focusDocument.getElementById('target');
+const trace = [];
+const active = () => focusDocument.activeElement.id || focusDocument.activeElement.tagName;
+button.addEventListener('blur', event => trace.push('blur:' + event.isTrusted));
+button.focus();
+focusDocument.querySelector('section').moveBefore(button, null);
+trace.push('sync:' + active());
+focusWindow.requestAnimationFrame(() => {
+  trace.push('raf:' + active());
+  focusWindow.requestAnimationFrame(() => trace.push('next:' + active()));
+});
+const observer = new focusWindow.ResizeObserver(() => {
+  trace.push('resize:' + active());
+  observer.disconnect();
+});
+observer.observe(focusDocument.body);
+"#,
+                )
+                .unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("trace.join('|')").unwrap(),
+                "sync:target|raf:target|resize:target|blur:true",
+                "in_child={in_child}"
+            );
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(page.vm_mut().eval("trace.at(-1)").unwrap(), "next:BODY");
+
+            page.vm_mut()
+                .eval("focusDocument.body.moveBefore(button, null); button.focus(); button.disabled = true;")
+                .unwrap();
+            assert_eq!(page.vm_mut().eval("active()").unwrap(), "target");
+            let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+            assert_eq!(
+                host.borrow().next_idle_period_work_deadline(),
+                page.next_rendering_opportunity_deadline_for_test()
+            );
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(page.vm_mut().eval("active()").unwrap(), "BODY");
+        }
+    });
+}
+
+#[test]
 fn realtime_reveal_autofocus_and_animation_keep_lifecycle_order() {
     run_page_vm_large_stack_async_test("realtime-pre-animation", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

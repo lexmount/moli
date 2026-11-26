@@ -152,6 +152,10 @@ impl PageScriptHost {
             && let Some(target) = self
                 .current_window_document_task_target_for_dispatch_scope(endpoint.dispatch_scope())
         {
+            if self.layout_policy().is_realtime() {
+                self.request_realtime_rendering_opportunity();
+                return;
+            }
             self.queue_rendering_events(target, &[RenderingEvent::FocusFixup]);
         }
     }
@@ -225,6 +229,42 @@ impl PageScriptHost {
                 payload: RenderingEvent::PostParseAutofocus,
             },
         )
+    }
+
+    pub(crate) fn dispatch_rendering_focus_fixup(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+    ) -> bool {
+        // The realtime frame visits all participants. Skip unrelated realms
+        // before resolving a context, which can bootstrap a child or popup.
+        {
+            let Some(document) = self
+                .active_element_handle()
+                .and_then(|active| self.dom_host().owner_document_handle(active))
+            else {
+                return false;
+            };
+            if self.current_rendering_update_document(target) != Some(document) {
+                return false;
+            }
+        }
+        let Some((document, context)) =
+            self.resolve_current_rendering_update_context(scope, target)
+        else {
+            return false;
+        };
+        let dispatch_scope = target.dispatch_scope();
+        if !self.window_document_owner_is_current_for_dispatch_scope(target.owner(), dispatch_scope)
+        {
+            return false;
+        }
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let previous_scope = dispatch_scope.enter(scope);
+        let invoked = super::super::element::apply_document_focus_fixup(scope, host_ptr, document);
+        dispatch_scope.restore(scope, previous_scope);
+        invoked
     }
 
     pub(crate) fn dispatch_rendering_event(

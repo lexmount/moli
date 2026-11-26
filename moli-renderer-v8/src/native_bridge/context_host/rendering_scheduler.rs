@@ -527,25 +527,24 @@ impl PageScriptHost {
     pub(crate) fn next_idle_period_work_deadline(&self) -> Option<Instant> {
         self.next_html_timer_deadline()
             .into_iter()
-            .chain(
-                self.rendering
-                    .frame
-                    .borrow()
-                    .scheduled()
-                    .map(|frame| frame.deadline),
-            )
+            .chain(self.current_scheduled_frame().map(|frame| frame.deadline))
             .min()
     }
 
     pub(crate) fn current_rendering_opportunity(
         &self,
     ) -> Option<(RendererPageRenderingUpdateTaskId, WindowDocumentTaskTarget)> {
+        self.current_scheduled_frame()
+            .map(|pending| (pending.id, pending.target))
+    }
+
+    fn current_scheduled_frame(&self) -> Option<ScheduledFrame> {
         let pending = self.rendering.frame.borrow().scheduled()?;
         self.window_document_owner_is_current_for_dispatch_scope(
             pending.target.owner(),
             pending.target.dispatch_scope(),
         )
-        .then_some((pending.id, pending.target))
+        .then_some(pending)
     }
 
     pub(crate) fn discard_rendering_opportunity(
