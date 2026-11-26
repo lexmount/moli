@@ -703,6 +703,7 @@ async fn service_worker_skip_waiting_posts_runtime_request() {
                 );
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
@@ -907,6 +908,7 @@ async fn service_worker_clients_claim_posts_runtime_request() {
                 );
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
@@ -1175,6 +1177,7 @@ async fn service_worker_clients_match_all_and_get_resolve_from_parent_query_resu
                 panic!("unexpected service worker error: {message}");
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
@@ -1535,6 +1538,7 @@ self.addEventListener("message", event => {
             }
             WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -1674,6 +1678,7 @@ self.addEventListener("message", event => {
             }
             WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)

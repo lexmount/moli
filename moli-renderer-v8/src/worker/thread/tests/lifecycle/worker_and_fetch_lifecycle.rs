@@ -890,7 +890,10 @@ async fn service_worker_fetch_event_preload_response_resolves_network_response()
             .expect("timed out waiting for preloadResponse network response")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => break completion,
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+            ) => break completion,
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
                 panic!("unexpected service worker error: {message}");
             }
@@ -998,7 +1001,10 @@ async fn service_worker_fetch_event_preload_response_opaqueredirect_exposes_requ
             .expect("timed out waiting for preloadResponse opaqueredirect probe")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => break completion,
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+            ) => break completion,
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
                 panic!("unexpected service worker error: {message}");
             }
@@ -1068,7 +1074,10 @@ async fn service_worker_fetch_event_preload_response_rejects_before_response() {
             .expect("timed out waiting for preloadResponse rejection response")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => break completion,
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+            ) => break completion,
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
                 panic!("unexpected service worker error: {message}");
             }
@@ -1192,7 +1201,10 @@ async fn service_worker_fetch_event_preload_response_body_errors_after_response(
             .expect("timed out waiting for preloadResponse body error response")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => break completion,
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+            ) => break completion,
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
                 panic!("unexpected service worker error: {message}");
             }
@@ -1301,7 +1313,10 @@ async fn service_worker_fetch_event_preload_response_body_completes_after_fetch_
             .expect("timed out waiting for immediate fetch response")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => break completion,
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+            ) => break completion,
             WorkerToParentMessage::Console(message) => posts.push(message.message),
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
                 panic!("unexpected service worker error: {message}");
@@ -1753,6 +1768,79 @@ async fn service_worker_fetch_respond_with_keeps_event_active_for_async_wait_unt
     )
     .await;
 
+    handle.terminate_and_join();
+}
+
+#[tokio::test]
+async fn service_worker_fetch_delivers_fallback_before_wait_until_settles() {
+    ensure_v8();
+    let mut handle = spawn_service_worker_for_test(
+        r#"
+        let finish;
+        self.onfetch = event => {
+            event.waitUntil(new Promise(resolve => { finish = resolve; }));
+        };
+        self.onmessage = () => { finish(); };
+        "#,
+    );
+    let event_id = ServiceWorkerEventId::from_u64_for_worker(74);
+    let owner = crate::service_worker_runtime::ServiceWorkerRunOwner::new(
+        ServiceWorkerVersionId::from_u64_for_test(1),
+        crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+    );
+    handle.dispatch_service_worker_fetch_event(ServiceWorkerFetchEvent {
+        client_ids: Default::default(),
+        event_id,
+        owner: owner.clone(),
+        request: service_worker_fetch_request_for_test(),
+        navigation_preload_sent: false,
+    });
+
+    let response = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+        ServiceWorkerFetchLifetimeUpdate::ResponseReady(response),
+    ) = response
+    else {
+        panic!("expected network fallback while waitUntil is pending: {response:?}");
+    };
+    assert_eq!(response.event_id, event_id);
+    assert_eq!(response.owner, owner);
+    assert!(matches!(
+        response.result,
+        ServiceWorkerFetchResult::Fallback
+    ));
+
+    let message_id = ServiceWorkerEventId::from_u64_for_worker(75);
+    handle.dispatch_service_worker_message_event(ServiceWorkerMessageEvent {
+        event_id: message_id,
+        owner: owner.clone(),
+        source_client_id: None,
+        source_client_url: None,
+        source_client_snapshot: None,
+        source_worker: None,
+        source_origin: String::new(),
+        payload: serialize_test_string("finish"),
+        window_interaction_allowed: false,
+    });
+    loop {
+        match timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap() {
+            WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled {
+                    event_id: settled_id,
+                    owner: settled_owner,
+                },
+            ) => {
+                assert_eq!(settled_id, event_id);
+                assert_eq!(settled_owner, owner);
+                break;
+            }
+            WorkerToParentMessage::ServiceWorkerMessageCompleted(completion) => {
+                assert_eq!(completion.event_id, message_id);
+                assert_eq!(completion.result, Ok(()));
+            }
+            other => panic!("expected fetch lifetime settlement: {other:?}"),
+        }
+    }
     handle.terminate_and_join();
 }
 
