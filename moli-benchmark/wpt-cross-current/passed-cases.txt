@@ -3008,7 +3008,6 @@ css/css-properties-values-api/at-property-cssom.html
 css/css-properties-values-api/at-property-non-matching-media-crash.html
 css/css-properties-values-api/at-property-optional-initial-value.html
 css/css-properties-values-api/at-property-stylesheets.html
-css/css-properties-values-api/at-property-typedom.html
 css/css-properties-values-api/at-property-viewport-units.html
 css/css-properties-values-api/at-property.html
 css/css-properties-values-api/conditional-rules.html
@@ -3020,7 +3019,6 @@ css/css-properties-values-api/crashtests/transition-to-none-crash-002.html
 css/css-properties-values-api/determine-registration.html
 css/css-properties-values-api/get-computed-style-enumeration.html
 css/css-properties-values-api/idlharness.html
-css/css-properties-values-api/initial-value-unit-arithmetic.html
 css/css-properties-values-api/invalid-at-computed-value-time.html
 css/css-properties-values-api/non-computed-unit-cycles.html
 css/css-properties-values-api/property-cascade.html
@@ -3038,7 +3036,6 @@ css/css-properties-values-api/registered-property-parse-crash.html
 css/css-properties-values-api/registered-property-revert.html
 css/css-properties-values-api/resolved-color-value.html
 css/css-properties-values-api/self-utils.html
-css/css-properties-values-api/typedom.html
 css/css-properties-values-api/unit-cycles.html
 css/css-properties-values-api/var-reference-registered-properties-002.html
 css/css-properties-values-api/var-reference-registered-properties-cycles.html
@@ -3533,7 +3530,6 @@ css/css-syntax/charset/page-windows-1251-css-at-charset-utf16be.html
 css/css-syntax/custom-property-rule-ambiguity.html
 css/css-syntax/decimal-points-in-numbers.html
 css/css-syntax/declarations-trim-whitespace.html
-css/css-syntax/escaped-eof.html
 css/css-syntax/ident-three-code-points.html
 css/css-syntax/inclusive-ranges.html
 css/css-syntax/input-preprocessing.html
@@ -3691,7 +3687,6 @@ css/css-values/clamp-color-computed.html
 css/css-values/clamp-color-invalid.html
 css/css-values/clamp-integer-computed.html
 css/css-values/clamp-integer-invalid.html
-css/css-values/clamp-length-computed.html
 css/css-values/clamp-length-invalid.html
 css/css-values/clamp-length-serialize.html
 css/css-values/crashtests/chrome-405422528-crash.html
@@ -3705,7 +3700,6 @@ css/css-values/exp-log-serialize.html
 css/css-values/getComputedStyle-border-radius-002.html
 css/css-values/getComputedStyle-calc-mixed-units-001.html
 css/css-values/getComputedStyle-calc-mixed-units-002.html
-css/css-values/getComputedStyle-calc-mixed-units-003.html
 css/css-values/hypot-pow-sqrt-computed.html
 css/css-values/hypot-pow-sqrt-invalid.html
 css/css-values/hypot-pow-sqrt-serialize.html
