@@ -444,6 +444,32 @@ impl HttpCacheStore {
         })
     }
 
+    /// Removes entries addressed by a scope hash followed by a request hash,
+    /// including unpublished bodies still being written.
+    pub fn remove_entries_with_key_scope(&self, scope: &str) -> Result<()> {
+        anyhow::ensure!(safe_entry_key(scope), "invalid HTTP cache scope");
+        for entry_dir in self.cache_entry_dirs()? {
+            let Some(key) = cache_key_from_entry_dir(&entry_dir) else {
+                continue;
+            };
+            if !key
+                .strip_prefix(scope)
+                .is_some_and(|request_key| !request_key.is_empty())
+            {
+                continue;
+            }
+            // Detach the old files before removal. A concurrent replacement
+            // can then use the live entry path without being removed with them.
+            let detached = self.root.join(format!(".cleared-{}", unique_suffix()));
+            match fs::rename(&entry_dir, &detached) {
+                Ok(()) => fs::remove_dir_all(detached)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
     /// Stores a complete response body in one step.
     #[cfg(test)]
     pub fn store_body(

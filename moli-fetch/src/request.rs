@@ -1859,6 +1859,22 @@ impl Request {
         self.network_partition_key.as_deref()
     }
 
+    /// Origin and browser partition used for Clear-Site-Data cache eviction.
+    pub fn resource_cache_scope(&self, response_url: &Url) -> moli_storage_key::MoliStorageKey {
+        crate::clear_site_data::response_storage_key(response_url, &self.cookie_context)
+    }
+
+    /// Whether these network response headers clear the response's cache scope.
+    pub fn network_response_clears_site_cache(
+        &self,
+        response_url: &Url,
+        headers: &[(String, Vec<u8>)],
+    ) -> bool {
+        self.allows_credentials_for_url(response_url)
+            && crate::clear_site_data::ClearSiteData::from_network_response(response_url, headers)
+                .cache
+    }
+
     pub fn allows_credentials_for_url(&self, request_url: &Url) -> bool {
         match self.credentials_mode {
             RequestCredentialsMode::Include => true,
