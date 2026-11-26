@@ -452,6 +452,7 @@ fn invalidate_structure(
                 if stylist.is_some()
                     && flags.intersects(
                         Flags::HAS_EDGE_CHILD_SELECTOR
+                            | Flags::HAS_SLOW_SELECTOR
                             | Flags::HAS_SLOW_SELECTOR_NTH
                             | Flags::HAS_SLOW_SELECTOR_NTH_OF,
                     )
