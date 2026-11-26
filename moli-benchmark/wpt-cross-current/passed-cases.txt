@@ -3115,7 +3115,6 @@ css/css-properties-values-api/at-property-cssom.html
 css/css-properties-values-api/at-property-non-matching-media-crash.html
 css/css-properties-values-api/at-property-optional-initial-value.html
 css/css-properties-values-api/at-property-stylesheets.html
-css/css-properties-values-api/at-property-typedom.html
 css/css-properties-values-api/at-property-viewport-units.html
 css/css-properties-values-api/at-property.html
 css/css-properties-values-api/conditional-rules.html
@@ -3144,7 +3143,6 @@ css/css-properties-values-api/registered-property-parse-crash.html
 css/css-properties-values-api/registered-property-revert.html
 css/css-properties-values-api/resolved-color-value.html
 css/css-properties-values-api/self-utils.html
-css/css-properties-values-api/typedom.html
 css/css-properties-values-api/unit-cycles.html
 css/css-properties-values-api/var-reference-registered-properties-002.html
 css/css-properties-values-api/var-reference-registered-properties-cycles.html
@@ -3643,7 +3641,6 @@ css/css-syntax/charset/page-windows-1251-css-at-charset-utf16be.html
 css/css-syntax/custom-property-rule-ambiguity.html
 css/css-syntax/decimal-points-in-numbers.html
 css/css-syntax/declarations-trim-whitespace.html
-css/css-syntax/escaped-eof.html
 css/css-syntax/ident-three-code-points.html
 css/css-syntax/inclusive-ranges.html
 css/css-syntax/input-preprocessing.html

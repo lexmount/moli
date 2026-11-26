@@ -1303,9 +1303,11 @@ css/css-nesting/cssom.html
 css/css-parser-api/idlharness.html
 css/css-properties-values-api/at-property-animation.html
 css/css-properties-values-api/at-property-shadow.html
+css/css-properties-values-api/at-property-typedom.html
 css/css-properties-values-api/at-property-viewport-units-dynamic.html
 css/css-properties-values-api/font-size-animation.html
 css/css-properties-values-api/initial-value-unit-arithmetic.html
+css/css-properties-values-api/typedom.html
 css/css-properties-values-api/url-resolution.html
 css/css-properties-values-api/var-reference-registered-properties.html
 css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html
@@ -1544,6 +1546,7 @@ css/css-syntax/charset/page-windows-1251-css-http-windows-1250-at-charset-window
 css/css-syntax/charset/page-windows-1251-css-no-decl.html
 css/css-syntax/charset/page-windows-1251-css-utf8-bom.html
 css/css-syntax/charset/page-windows-1252-http-windows-1251-css-utf8-bom.html
+css/css-syntax/escaped-eof.html
 css/css-syntax/non-ascii-codepoints.html
 css/css-syntax/serialize-consecutive-tokens.html
 css/css-text-decor/animations/discrete-no-interpolation.html
