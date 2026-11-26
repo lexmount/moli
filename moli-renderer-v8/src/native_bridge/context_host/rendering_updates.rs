@@ -927,6 +927,11 @@ impl PageScriptHost {
                 return Ok(dispatched);
             }
             if include_layout_events {
+                super::super::element::queue_responsive_image_updates(
+                    context_scope,
+                    host_ptr,
+                    resolved.document_handle,
+                );
                 self.sample_media_queries(Some(target));
                 dispatched |= crate::context_bootstrap::dispatch_media_query_events(
                     context_scope,
