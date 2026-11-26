@@ -5,6 +5,7 @@ pub(crate) struct RealtimeEnvironmentNotification {
     pub(crate) target: WindowDocumentTaskTarget,
     pub(crate) window_resize: bool,
     pub(crate) visual_resize: bool,
+    pub(crate) responsive_images: bool,
 }
 
 #[derive(Default)]
@@ -64,7 +65,7 @@ impl PageScriptHost {
             }
         };
         if changed {
-            self.queue_realtime_environment_notification(target, true, true);
+            self.queue_realtime_environment_notification(target, true, true, false);
             self.sample_realtime_media_queries(Some(target));
         }
     }
@@ -81,6 +82,24 @@ impl PageScriptHost {
     pub(super) fn sample_realtime_media_queries(&self, target: Option<WindowDocumentTaskTarget>) {
         if self.layout_policy().is_realtime() {
             self.sample_media_queries(target);
+            if !self.responsive_images.is_empty() {
+                let targets = match target {
+                    Some(target) => vec![target],
+                    None => self.realtime_animation_frame_documents(),
+                };
+                for target in targets {
+                    if self
+                        .input_document_for_owner(target)
+                        .is_some_and(|document| {
+                            self.responsive_images_for_document(document)
+                                .next()
+                                .is_some()
+                        })
+                    {
+                        self.queue_realtime_environment_notification(target, false, false, true);
+                    }
+                }
+            }
             self.refresh_realtime_rendering_opportunity();
         }
     }
@@ -90,6 +109,7 @@ impl PageScriptHost {
         target: WindowDocumentTaskTarget,
         window_resize: bool,
         visual_resize: bool,
+        responsive_images: bool,
     ) {
         if self.realtime_layout_state.is_none() {
             return;
@@ -104,6 +124,7 @@ impl PageScriptHost {
             target,
             window_resize,
             visual_resize,
+            responsive_images,
         });
     }
 
@@ -120,7 +141,10 @@ impl PageScriptHost {
         ) {
             return;
         }
-        if notification.window_resize || notification.visual_resize {
+        if notification.window_resize
+            || notification.visual_resize
+            || notification.responsive_images
+        {
             let mut environment = state.environment.borrow_mut();
             if let Some(pending) = environment
                 .notifications
@@ -129,6 +153,7 @@ impl PageScriptHost {
             {
                 pending.window_resize |= notification.window_resize;
                 pending.visual_resize |= notification.visual_resize;
+                pending.responsive_images |= notification.responsive_images;
             } else {
                 environment.notifications.push(notification);
             }

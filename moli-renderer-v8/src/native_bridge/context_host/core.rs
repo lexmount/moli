@@ -551,6 +551,7 @@ impl PageScriptHost {
             pending_image_load_events: HashMap::new(),
             next_image_load_event_id: 1,
             current_image_requests: HashMap::new(),
+            responsive_images: IndexMap::new(),
             pending_media_load_sequences: HashMap::new(),
             #[cfg(all(
                 feature = "media-ext",

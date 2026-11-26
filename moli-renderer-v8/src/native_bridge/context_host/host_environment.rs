@@ -1150,7 +1150,12 @@ impl PageScriptHost {
                 super::OwnerDispatchScope::Top,
             )
         {
-            self.queue_realtime_environment_notification(target, window_resize, visual_resize);
+            self.queue_realtime_environment_notification(
+                target,
+                window_resize,
+                visual_resize,
+                false,
+            );
         }
         self.sample_realtime_media_queries(None);
     }
