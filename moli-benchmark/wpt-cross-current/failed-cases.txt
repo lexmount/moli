@@ -2162,7 +2162,6 @@ css/mediaqueries/test_media_queries.html
 css/selectors/focus-display-none-001.html
 css/selectors/focus-visible-020.html
 css/selectors/focus-within-display-none-001.html
-css/selectors/focus-within-toplayer-001.html
 css/selectors/is-where-error-recovery.html
 css/selectors/media/media-playback-state-timing.html
 css/selectors/media/media-playback-state.html

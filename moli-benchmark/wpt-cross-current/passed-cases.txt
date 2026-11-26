@@ -4170,6 +4170,7 @@ css/selectors/focus-visible-script-focus-001.html
 css/selectors/focus-within-009.html
 css/selectors/focus-within-focus-move.html
 css/selectors/focus-within-removal.html
+css/selectors/focus-within-toplayer-001.html
 css/selectors/has-argument-with-explicit-scope.html
 css/selectors/has-basic.html
 css/selectors/has-matches-to-uninserted-elements.html
