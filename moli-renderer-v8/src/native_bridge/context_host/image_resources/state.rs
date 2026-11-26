@@ -15,7 +15,7 @@ use super::{
 };
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
-use crate::types::ImageRequestKey;
+use crate::types::{ImageFetchKey, ImageRequestKey};
 
 #[derive(Clone)]
 pub(crate) struct ReadyImageForLayout {
@@ -116,6 +116,7 @@ impl ReadyImageResource {
 /// Immutable pixel resources can be shared by CSS consumers. Accepted HTML
 /// image responses are indexed separately by document: fetch acceptance and
 /// origin-clean status cannot be inherited from another document's request.
+/// The element's selected density applies when presenting an accepted response.
 #[derive(Clone, Default)]
 pub(super) struct ReadyImageResourceIndex {
     inner: Arc<Mutex<ReadyImageResources>>,
@@ -127,12 +128,14 @@ struct ReadyImageResources {
     accepted: HashMap<DomHandle, DocumentImageResources>,
 }
 
-type DocumentImageResources = HashMap<ImageRequestKey, Weak<ReadyImageResource>>;
+type DocumentImageResources = HashMap<ImageFetchKey, Weak<ReadyImageResource>>;
 
 /// Freezes the exact requests available to a paint without keeping their
 /// decoded content alive after the owning slots are retired.
 #[derive(Clone, Default)]
-pub(super) struct ReadyImageResourceSnapshot(Arc<DocumentImageResources>);
+pub(super) struct ReadyImageResourceSnapshot(
+    Arc<HashMap<ImageRequestKey, Weak<ReadyImageResource>>>,
+);
 
 impl ReadyImageResourceSnapshot {
     /// Layout can reuse decoded pixels independently of HTML request acceptance.
@@ -160,7 +163,7 @@ impl ReadyImageResourceIndex {
             .lock()
             .accepted
             .get(&document)?
-            .get(request)
+            .get(request.fetch_key())
             .and_then(Weak::upgrade)
     }
 
@@ -183,7 +186,7 @@ impl ReadyImageResourceIndex {
             .accepted
             .entry(document)
             .or_default()
-            .insert(request, weak);
+            .insert(request.fetch_key().clone(), weak);
     }
 
     pub(super) fn contains_live(&self, document: DomHandle, request: &ImageRequestKey) -> bool {
@@ -191,7 +194,7 @@ impl ReadyImageResourceIndex {
             .lock()
             .accepted
             .get(&document)
-            .and_then(|entries| entries.get(request))
+            .and_then(|entries| entries.get(request.fetch_key()))
             .is_some_and(|resource| resource.strong_count() > 0)
     }
 
@@ -503,7 +506,7 @@ impl ImageResourceStore {
     }
 
     pub(super) fn origin_clean(&self, element: DomHandle) -> Option<bool> {
-        let resource = self.slots.get(&element)?.current_ready()?;
+        let (resource, _) = self.slots.get(&element)?.current_ready()?;
         Some(resource.descriptor.origin_clean)
     }
 
@@ -687,9 +690,27 @@ mod tests {
         let (descriptor, bytes) = png(vec![255, 0, 0, 255]);
         store.begin(first.clone(), false);
         assert!(store.complete_metadata(&first, descriptor.with_origin_clean(false), bytes));
-        let same_document = image_identity(11, 2, first.request_key.url());
+        let mut same_document = image_identity(11, 2, first.request_key.url());
+        same_document.request_key = ImageRequestKey::with_density(
+            first.request_key.url().to_owned(),
+            ImageRequestCorsMode::NoCors,
+            2.0,
+        );
         store.begin(same_document.clone(), false);
         assert_eq!(store.origin_clean(same_document.element), Some(false));
+        assert_eq!(store.intrinsic_dimensions(first.element), Some((1.0, 1.0)));
+        assert_eq!(
+            store.intrinsic_dimensions(same_document.element),
+            Some((0.5, 0.5))
+        );
+        assert_eq!(
+            store
+                .content_for_canvas(same_document.element)
+                .unwrap()
+                .unwrap()
+                .1,
+            2.0
+        );
         assert_eq!(
             store
                 .raster_for_canvas(same_document.element)
@@ -701,6 +722,7 @@ mod tests {
         );
 
         let mut other_document = image_identity(12, 3, first.request_key.url());
+        other_document.request_key = same_document.request_key.clone();
         other_document.document_handle = DomHandle::new(2);
         other_document.document_owner =
             FrameDocumentTaskOwner::new(FrameSchedulerLaneId(4), LocalWindowId(5), DocumentId(6));
