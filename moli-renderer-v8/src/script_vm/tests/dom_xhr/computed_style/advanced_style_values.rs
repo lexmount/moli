@@ -726,7 +726,7 @@ fn computed_style_resolves_shared_css_numeric_math_for_style_properties() {
 fn computed_style_resolves_valid_typed_css_math_and_rejects_invalid_unit_algebra() {
     let mut vm = new_parsed_test_vm(
         "https://css-typed-product-math.test/",
-        r#"<html style="font-size:30px"><head></head><body style="font-size:16px; line-height:1.25; width:520px; margin:20px"><div id="target"></div><div id="letter" style="font-size:20px"></div></body></html>"#,
+        r#"<!doctype html><html style="font-size:30px"><head></head><body style="font-size:16px; line-height:1.25; width:520px; margin:20px"><div id="target"></div><div id="letter" style="font-size:20px"></div></body></html>"#,
     );
 
     let result = vm
@@ -741,7 +741,13 @@ fn computed_style_resolves_valid_typed_css_math_and_rejects_invalid_unit_algebra
     'calc(4px * 4)',
     'calc(400px / 4)',
     'calc((20% + 1em) * 0.5)',
-    'calc(100px / 1 / 1)'
+    'calc(100px / 1 / 1)',
+    'calc(5px * 10lh / 1px)',
+    'calc(20% * 0.5em / 1px)',
+    'calc(400px / 4lh * 1px)',
+    'calc(20% / 0.5em * 1px)',
+    'calc(52px * 1px / 10%)',
+    'calc(100px * 1px / 1px / 1)'
   ];
   const values = validWidthValues.map((value) => {
     target.style.width = 'initial';
@@ -753,17 +759,13 @@ fn computed_style_resolves_valid_typed_css_math_and_rejects_invalid_unit_algebra
   values.push(getComputedStyle(letter).letterSpacing);
   letter.style.letterSpacing = 'calc(2 * 1em)';
   values.push(getComputedStyle(letter).letterSpacing);
-  letter.style.letterSpacing = '7px';
-  letter.style.letterSpacing = 'calc(1em / 1rem * 1px)';
-  values.push(letter.style.letterSpacing);
+  letter.style.letterSpacing = 'calc(1em / 1rem * 3px)';
+  values.push(getComputedStyle(letter).letterSpacing);
 
   const invalidWidthValues = [
-    'calc(5px * 10lh / 1px)',
-    'calc(20% * 0.5em / 1px)',
-    'calc(400px / 4lh * 1px)',
-    'calc(20% / 0.5em * 1px)',
-    'calc(52px * 1px / 10%)',
-    'calc(100px * 1px / 1px / 1)'
+    'calc(5px / 1px)',
+    'calc(5px * 1px / 1s)',
+    'calc(1px + 1s)'
   ];
   const invalidValues = invalidWidthValues.map((value) => {
     target.style.width = '13px';
@@ -779,7 +781,7 @@ fn computed_style_resolves_valid_typed_css_math_and_rejects_invalid_unit_algebra
 
     assert_eq!(
         result,
-        "50px|52px|16px|100px|60px|100px|5px|40px|7px::13px|13px|13px|13px|13px|13px"
+        "50px|52px|16px|100px|60px|100px|1000px|832px|5px|13px|1px|100px|5px|40px|2px::13px|13px|13px"
     );
 }
 
