@@ -2,6 +2,7 @@ use super::*;
 use crate::native_bridge::element::{
     activate_handle_via_click_with_detail_and_modifiers, form_associated_form_owner,
     is_valid_submit_button, submit_form_with_submit_event,
+    text_control_set_selection_range_internal, text_control_value,
 };
 use crate::util::utf16_len;
 use std::collections::HashSet;
