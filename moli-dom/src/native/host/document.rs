@@ -85,6 +85,7 @@ impl DomHost {
             svg_use_candidates: RefCell::new(None),
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
+            pointer_focus: Cell::default(),
             hovered_elements: RefCell::new(IndexSet::new()),
             mutation_observer_records_enabled: Cell::new(false),
             devtools_mutation_records_enabled: Cell::new(false),

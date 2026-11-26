@@ -89,6 +89,69 @@ fn editing_host_initial_caret_is_used_by_native_text_input() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn focus_visible_follows_pointer_and_keyboard_without_moving_focus() {
+    let mut vm = new_rendered_test_vm(
+        "https://focus-visible-input.test/",
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          div { height: 32px; width: 100px }
+          div:focus-visible { color: green }
+        </style>
+        <div id="target" tabindex="0">Focus</div>
+        <div id="other" tabindex="0">Other</div>
+        <div id="editor" contenteditable>Text</div>"#,
+    );
+    vm.eval(
+        r#"
+        const state = () => {
+            const node = document.activeElement;
+            return [node.id, node.matches(':focus'), node.matches(':focus-visible'),
+                    getComputedStyle(node).color].join('|');
+        };
+        document.addEventListener('keydown', e => e.preventDefault());
+    "#,
+    )
+    .unwrap();
+    let click = |vm: &mut ScriptVm, y| {
+        vm.publish_layout_for_test().unwrap();
+        for event in ["mousedown", "mouseup"] {
+            vm.dispatch_mouse_event_at_point(12., y, event, 0, None, 0., 0.)
+                .unwrap();
+        }
+    };
+    click(&mut vm, 12.);
+    assert_eq!(
+        vm.eval("state()").unwrap(),
+        "target|true|false|rgb(0, 0, 0)"
+    );
+    vm.dispatch_key_event("keydown", "Control", "ControlLeft", "", 2, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("target.matches(':focus-visible')").unwrap(),
+        "false"
+    );
+    vm.dispatch_key_event("keydown", "ArrowRight", "ArrowRight", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("state()").unwrap(),
+        "target|true|true|rgb(0, 128, 0)"
+    );
+    click(&mut vm, 44.);
+    assert_eq!(vm.eval("state()").unwrap(), "other|true|false|rgb(0, 0, 0)");
+    click(&mut vm, 76.);
+    assert_eq!(
+        vm.eval("state()").unwrap(),
+        "editor|true|true|rgb(0, 128, 0)"
+    );
+    assert_eq!(
+        vm.eval("target.focus(); state()").unwrap(),
+        "target|true|false|rgb(0, 0, 0)"
+    );
+}
+
 #[test]
 fn focus_callbacks_can_redirect_or_cancel_a_transition() {
     for (listener, action, expected) in [
