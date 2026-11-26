@@ -34,6 +34,7 @@ use crate::runtime::{
     ServiceWorkerSyncGetTags, ServiceWorkerSyncGetTagsResult, ServiceWorkerSyncRegistration,
     ServiceWorkerSyncRegistrationResult, ServiceWorkerWorkerMessage,
 };
+use crate::service_worker_runtime::ServiceWorkerFetchLifetimeUpdate;
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::{BroadcastChannelId, DedicatedWorkerId, MessagePortId, NetworkBodySourceId};
 #[cfg(feature = "devtools")]
@@ -326,6 +327,8 @@ pub(crate) enum WorkerToParentMessage {
     ServiceWorkerLifecycleCompleted(ServiceWorkerLifecycleCompletion),
     /// A Service Worker fetch event finished dispatch and `respondWith()` settled or fell back.
     ServiceWorkerFetchCompleted(ServiceWorkerFetchCompletion),
+    /// The response and event lifetime for a fetch with outstanding `waitUntil()` work.
+    ServiceWorkerFetchLifetimeUpdated(ServiceWorkerFetchLifetimeUpdate),
     /// A Service Worker fetch event started forwarding a streaming `respondWith()` body.
     ServiceWorkerFetchStreamStarted(ServiceWorkerFetchStreamStarted),
     /// A Service Worker streaming `respondWith()` body produced a chunk.

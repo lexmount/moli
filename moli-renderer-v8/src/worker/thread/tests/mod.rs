@@ -72,8 +72,8 @@ use crate::runtime::{
     ServiceWorkerVersionId,
 };
 use crate::service_worker_runtime::{
-    ServiceWorkerFetchRequest, ServiceWorkerFetchRequestMetadata, ServiceWorkerNotificationAction,
-    ServiceWorkerRequestDestination,
+    ServiceWorkerFetchLifetimeUpdate, ServiceWorkerFetchRequest, ServiceWorkerFetchRequestMetadata,
+    ServiceWorkerNotificationAction, ServiceWorkerRequestDestination,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::worker::handle::{
@@ -431,6 +431,7 @@ async fn dispatch_service_worker_lifecycle_event_for_test(
             | WorkerToParentMessage::Console(_)
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
@@ -537,7 +538,10 @@ async fn dispatch_service_worker_fetch_event_with_client_ids_for_test(
             .expect("timed out waiting for service worker fetch event")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => return completion,
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+            ) => return completion,
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
                 panic!(
                     "unexpected service worker error while waiting for fetch completion: {message}"
@@ -550,6 +554,9 @@ async fn dispatch_service_worker_fetch_event_with_client_ids_for_test(
             | WorkerToParentMessage::Console(_)
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::WaitUntilSettled { .. },
+            )
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
@@ -636,6 +643,7 @@ async fn dispatch_service_worker_message_event_object_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
@@ -698,6 +706,7 @@ async fn dispatch_service_worker_notification_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
@@ -766,6 +775,7 @@ async fn dispatch_service_worker_push_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
@@ -836,6 +846,7 @@ async fn dispatch_service_worker_sync_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
@@ -907,6 +918,7 @@ async fn dispatch_service_worker_periodic_sync_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)

@@ -442,6 +442,7 @@ async fn service_worker_fetch_respond_with_readable_stream_body_posts_stream_chu
             | WorkerToParentMessage::Console(_)
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -1315,7 +1316,10 @@ async fn service_worker_fetch_event_request_signal_aborts_with_parent_reason() {
             .expect("timed out waiting for service worker fetch abort signal completion")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => break completion,
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
+            | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+            ) => break completion,
             WorkerToParentMessage::Console(_)
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::SubresourceNetwork(_)
@@ -2259,12 +2263,13 @@ async fn service_worker_opaque_headers_precede_orb_validation_and_cache_preserve
         release.send(()).unwrap();
         let response = loop {
             match timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap() {
-                WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => {
-                    match completion.result {
-                        ServiceWorkerFetchResult::Response(response) => break response,
-                        other => panic!("expected cached opaque response for {mime}: {other:?}"),
-                    }
-                }
+                WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
+                | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
+                    ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
+                ) => match completion.result {
+                    ServiceWorkerFetchResult::Response(response) => break response,
+                    other => panic!("expected cached opaque response for {mime}: {other:?}"),
+                },
                 WorkerToParentMessage::Error(WorkerErrorReport { message, .. }) => {
                     panic!("{mime}: {message}")
                 }
