@@ -820,7 +820,7 @@ where
         }) {
             layout_box.replaced_image = self
                 .source
-                .replaced_image(source_node, &style)
+                .replaced_image(source_node)
                 .map(std::borrow::Cow::Owned);
         }
         if !matches!(

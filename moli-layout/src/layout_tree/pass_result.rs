@@ -177,8 +177,8 @@ where
         self.tree.retention_metrics()
     }
 
-    /// Publishes the geometry of SVG boxes that paint already resolved.
-    pub fn record_painted_svg_geometry(
+    /// Records resolved SVG layouts and their quads before publication.
+    pub fn record_svg_geometry(
         &mut self,
         scenes: Vec<crate::SvgLayoutUpdate<N>>,
     ) -> Result<(), LayoutError> {

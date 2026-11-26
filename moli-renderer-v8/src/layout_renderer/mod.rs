@@ -491,7 +491,7 @@ fn finish_layout_with_svg_sources(
             paint: Some(&svg_image),
         },
     )?;
-    pass.record_painted_svg_geometry(paint_geometry.into_inner())?;
+    pass.record_svg_geometry(paint_geometry.into_inner())?;
     Ok(pass)
 }
 
