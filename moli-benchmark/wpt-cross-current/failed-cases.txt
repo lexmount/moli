@@ -1410,7 +1410,6 @@ css/css-properties-values-api/at-property-shadow.html
 css/css-properties-values-api/at-property-typedom.html
 css/css-properties-values-api/at-property-viewport-units-dynamic.html
 css/css-properties-values-api/font-size-animation.html
-css/css-properties-values-api/initial-value-unit-arithmetic.html
 css/css-properties-values-api/typedom.html
 css/css-properties-values-api/url-resolution.html
 css/css-properties-values-api/var-reference-registered-properties.html
@@ -1980,10 +1979,8 @@ css/css-values/cap-invalidation.html
 css/css-values/ch-empty-pseudo-recalc-on-font-load.html
 css/css-values/ch-pseudo-recalc-on-font-load.html
 css/css-values/ch-recalc-on-font-load.html
-css/css-values/clamp-length-computed.html
 css/css-values/getComputedStyle-border-radius-001.html
 css/css-values/getComputedStyle-border-radius-003.html
-css/css-values/getComputedStyle-calc-mixed-units-003.html
 css/css-values/ident-function-computed.html
 css/css-values/ident-function-parsing.html
 css/css-values/if-conditionals.html
