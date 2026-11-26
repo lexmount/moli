@@ -123,7 +123,7 @@ impl PageScriptHost {
                 self.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
             {
                 if old.scale != next.scale {
-                    self.queue_resize_notification(target, false, true);
+                    self.queue_resize_notification(target, false, true, false);
                 }
                 if old.offset != next.offset {
                     self.queue_rendering_events(target, &[RenderingEvent::VisualViewportScroll]);

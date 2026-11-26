@@ -94,6 +94,45 @@ fn realtime_environment_notifies_child_viewport_and_media_without_capture() {
 }
 
 #[test]
+fn realtime_environment_reselects_detached_responsive_images_without_media_listeners() {
+    check_fixture(
+        r#"(async () => {
+          const frame = document.body.appendChild(document.createElement('iframe'));
+          frame.style.cssText = 'width:350px;height:100px;border:0';
+          const child = frame.contentWindow;
+          child.document.open();
+          child.document.write('<!doctype html><body>');
+          child.document.close();
+          const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
+          await tick();
+          await tick();
+
+          const picture = child.document.createElement('picture');
+          const source = picture.appendChild(child.document.createElement('source'));
+          source.media = '(min-width:300px)';
+          source.srcset = 'data:,wide';
+          const image = picture.appendChild(child.document.createElement('img'));
+          image.src = 'data:,fallback';
+
+          const widths = child.document.createElement('img');
+          widths.sizes = '100vw';
+          widths.srcset = 'data:,small 300w, data:,large 500w';
+          await tick();
+          const initial = [image.currentSrc, widths.currentSrc];
+
+          frame.style.width = '250px';
+          await tick();
+          await tick();
+          return {rows: [initial, [image.currentSrc, widths.currentSrc]], failures: []};
+        })()"#,
+        serde_json::json!([
+            ["data:,wide", "data:,large"],
+            ["data:,fallback", "data:,small"],
+        ]),
+    );
+}
+
+#[test]
 fn realtime_environment_preserves_round_trips_reentrancy_and_document_phase_order() {
     // Chromium 145: native media events expose their live list, even if a
     // later resize/read restores its original match before delivery.

@@ -6,6 +6,7 @@ pub(crate) struct ResizeNotification {
     pub(crate) target: WindowDocumentTaskTarget,
     pub(crate) window_resize: bool,
     pub(crate) visual_resize: bool,
+    pub(crate) responsive_images: bool,
 }
 
 #[derive(Default)]
@@ -97,12 +98,12 @@ impl PageScriptHost {
             && let Some(target) =
                 self.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
         {
-            self.queue_resize_notification(target, window_resize, visual_resize);
+            self.queue_resize_notification(target, window_resize, visual_resize, false);
         }
         for child in children {
             // A child has no independent visual viewport scale.
             if self.child_window_inner_size(child.frame) != child.size {
-                self.queue_resize_notification(child.target, true, true);
+                self.queue_resize_notification(child.target, true, true, false);
             }
         }
         self.sample_media_queries(None);
@@ -130,7 +131,7 @@ impl PageScriptHost {
             }
         };
         if changed {
-            self.queue_resize_notification(target, true, true);
+            self.queue_resize_notification(target, true, true, false);
             self.sample_media_queries(Some(target));
         }
     }
@@ -144,6 +145,7 @@ impl PageScriptHost {
         target: WindowDocumentTaskTarget,
         window_resize: bool,
         visual_resize: bool,
+        responsive_images: bool,
     ) {
         if self
             .current_registered_window_execution_context_identity(target.dispatch_scope())
@@ -155,6 +157,7 @@ impl PageScriptHost {
             target,
             window_resize,
             visual_resize,
+            responsive_images,
         });
     }
 
@@ -166,7 +169,10 @@ impl PageScriptHost {
         ) {
             return;
         }
-        if notification.window_resize || notification.visual_resize {
+        if notification.window_resize
+            || notification.visual_resize
+            || notification.responsive_images
+        {
             let mut environment = state.environment.borrow_mut();
             if let Some(pending) = environment
                 .notifications
@@ -175,6 +181,7 @@ impl PageScriptHost {
             {
                 pending.window_resize |= notification.window_resize;
                 pending.visual_resize |= notification.visual_resize;
+                pending.responsive_images |= notification.responsive_images;
             } else {
                 environment.notifications.push(notification);
             }
