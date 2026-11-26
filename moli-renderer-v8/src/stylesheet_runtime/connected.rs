@@ -26,6 +26,7 @@ struct ConnectedLinkReadinessFetchResponse {
     load_event_successful: bool,
     response_filter: Option<AsyncSubresourceFetchResponseFilter>,
     integrity_matches: bool,
+    reused_in_document: bool,
     from_service_worker: bool,
     native_timing: Option<moli_fetch::FetchResponseTiming>,
     service_worker_response_url: Option<Url>,
@@ -60,6 +61,7 @@ impl ConnectedLinkReadinessFetchResponse {
             load_event_successful: load_event_successful && integrity_matches,
             response_filter,
             integrity_matches,
+            reused_in_document: false,
             from_service_worker,
             native_timing: None,
             service_worker_response_url,
@@ -1729,7 +1731,9 @@ impl DocumentRuntime {
                         resource_timing_initiator_type: "link",
                         render_blocking: false,
                         import_options: None,
-                        skip_resource_timing: false,
+                        skip_resource_timing: result
+                            .as_ref()
+                            .is_ok_and(|response| response.reused_in_document),
                         stylesheet_fetch: None,
                         blocking_operation: None,
                         source_operation: None,
@@ -3001,18 +3005,23 @@ async fn fetch_connected_link_readiness_resource(
             &context.policy,
             &context.redirect_state,
             &context.report_context,
+            document_url,
             &url,
+            ContentSecurityPolicySourceLocation::default(),
+            completion.clone(),
         ) {
             request = request.with_redirect_check(check);
         }
     }
     let outcome = loader
-        .fetch_resource_text_with_service_worker(
+        .fetch_resource_text_with_service_worker_and_cancel(
             request,
             options.resource_type,
             crate::types::SubresourceRequestInitiatorType::Parser,
             load,
             service_worker_context,
+            moli_fetch::FetchCancelHandle::new(),
+            options.link_preload,
         )
         .await;
     let native_timing = outcome.native_timing;
@@ -3070,6 +3079,7 @@ async fn fetch_connected_link_readiness_resource(
         response_url,
     );
     readiness.native_timing = native_timing;
+    readiness.reused_in_document = outcome.reused_in_document;
     Ok(readiness)
 }
 

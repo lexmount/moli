@@ -553,7 +553,7 @@ pub(crate) async fn fetch_stylesheet_readiness_with_service_worker(
     match completed.response {
         Ok(response) => terminal_from_response(response.into(), provenance)
             .with_service_worker_response_url(response_url)
-            .with_reused_stylesheet_in_document(completed.reused_stylesheet),
+            .with_reused_stylesheet_in_document(completed.reused_in_document),
         Err(error) if error.is::<crate::network::preloads::ConsumedPreloadError>() => {
             StylesheetFetchTerminal::consumed_preload_error(error.to_string())
         }
