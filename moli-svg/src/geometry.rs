@@ -213,6 +213,31 @@ pub fn is_point_in_fill_with_rule(
     geometry_path(element).is_some_and(|path| is_point_in_path_with_rule(&path, point, fill_rule))
 }
 
+pub fn is_point_in_stroke(
+    element: &SvgGeometryElement,
+    point: SvgGeometryPoint,
+    mut stroke: kurbo::Stroke,
+    path_length: Option<f64>,
+) -> bool {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return false;
+    }
+    let Some(path) = geometry_path(element) else {
+        return false;
+    };
+    if !stroke.dash_pattern.is_empty()
+        && path.is_finite()
+        && let Some(path_length) = path_length.filter(|length| *length > 0.0)
+    {
+        let scale = path.perimeter(ARC_LENGTH_ACCURACY) / path_length;
+        stroke.dash_offset *= scale;
+        for dash in &mut stroke.dash_pattern {
+            *dash *= scale;
+        }
+    }
+    crate::is_point_in_stroke_path(path, Point::new(point.x, point.y), &stroke).unwrap_or(false)
+}
+
 /// Shared SVG and Canvas fill containment, including boundaries and implicit
 /// subpath closure. The caller's path is never modified.
 pub fn is_point_in_path_with_rule(
