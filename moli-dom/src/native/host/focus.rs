@@ -27,6 +27,7 @@ impl ElementFocus {
 pub struct DomFocusStateChange {
     pub element: DomHandle,
     pub was_focused: Option<bool>,
+    pub was_focus_visible: Option<bool>,
     pub was_focus_within: Option<bool>,
 }
 
@@ -34,6 +35,30 @@ pub struct DomFocusStateChange {
 pub(super) struct FocusSnapshot {
     focused: Vec<DomHandle>,
     within: Vec<DomHandle>,
+}
+
+fn append_focus_visible_changes(
+    changes: &mut Vec<DomFocusStateChange>,
+    before: Option<DomHandle>,
+    after: Option<DomHandle>,
+) {
+    if before == after {
+        return;
+    }
+    for (element, previous) in before.into_iter().map(|element| (element, true)).chain(
+        after.into_iter().map(|element| (element, false)),
+    ) {
+        if let Some(change) = changes.iter_mut().find(|change| change.element == element) {
+            change.was_focus_visible = Some(previous);
+        } else {
+            changes.push(DomFocusStateChange {
+                element,
+                was_focused: None,
+                was_focus_visible: Some(previous),
+                was_focus_within: None,
+            });
+        }
+    }
 }
 
 impl DomHost {
@@ -54,6 +79,10 @@ impl DomHost {
 
     pub fn set_active_element_handle(&self, handle: Option<DomHandle>) {
         self.set_focus(handle.map_or(ElementFocus::None, ElementFocus::Focused));
+    }
+
+    pub fn element_matches_focus_visible(&self, handle: DomHandle) -> bool {
+        self.active_element_handle() == Some(handle)
     }
 
     pub fn focus_element(&self, handle: DomHandle) -> Vec<DomFocusStateChange> {
@@ -229,6 +258,9 @@ impl DomHost {
         if before == after {
             return Vec::new();
         }
+        // After a tree mutation a common node can also move along the path.
+        let previous_visible = before.focused.first().copied();
+        let next_visible = after.focused.first().copied();
         let mut states = IndexMap::<DomHandle, [(bool, bool); 2]>::new();
         for (index, snapshot) in [before, after].into_iter().enumerate() {
             for handle in snapshot.focused {
@@ -238,7 +270,7 @@ impl DomHost {
                 states.entry(handle).or_default()[index].1 = true;
             }
         }
-        states
+        let mut changes = states
             .into_iter()
             .filter_map(
                 |(element, [(was_focused, was_within), (focused, within)])| {
@@ -246,12 +278,15 @@ impl DomHost {
                         DomFocusStateChange {
                             element,
                             was_focused: (was_focused != focused).then_some(was_focused),
+                            was_focus_visible: None,
                             was_focus_within: (was_within != within).then_some(was_within),
                         },
                     )
                 },
             )
-            .collect()
+            .collect();
+        append_focus_visible_changes(&mut changes, previous_visible, next_visible);
+        changes
     }
 }
 
@@ -278,6 +313,7 @@ mod tests {
             [DomFocusStateChange {
                 element: first,
                 was_focused: Some(true),
+                was_focus_visible: Some(true),
                 was_focus_within: Some(true),
             }]
         );
@@ -287,6 +323,7 @@ mod tests {
             [DomFocusStateChange {
                 element: second,
                 was_focused: Some(false),
+                was_focus_visible: Some(false),
                 was_focus_within: Some(false),
             }]
         );
