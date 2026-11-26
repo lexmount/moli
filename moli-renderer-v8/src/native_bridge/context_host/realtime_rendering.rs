@@ -472,6 +472,16 @@ impl PageScriptHost {
     pub(crate) fn current_realtime_rendering_opportunity(
         &self,
     ) -> Option<(RendererPageRenderingUpdateTaskId, WindowDocumentTaskTarget)> {
+        self.current_scheduled_realtime_frame()
+            .map(|pending| (pending.id, pending.target))
+    }
+
+    pub(super) fn next_realtime_rendering_deadline(&self) -> Option<Instant> {
+        self.current_scheduled_realtime_frame()
+            .map(|pending| pending.deadline)
+    }
+
+    fn current_scheduled_realtime_frame(&self) -> Option<ScheduledRealtimeFrame> {
         let pending = self
             .realtime_layout_state
             .as_ref()?
@@ -482,7 +492,7 @@ impl PageScriptHost {
             pending.target.owner(),
             pending.target.dispatch_scope(),
         )
-        .then_some((pending.id, pending.target))
+        .then_some(pending)
     }
 
     pub(crate) fn discard_realtime_rendering_opportunity(

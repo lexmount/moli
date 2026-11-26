@@ -227,11 +227,11 @@ impl ScriptVm {
             }
         }
         self.with_default_context_scope(|scope, host_ptr| {
-            invoked |= unsafe { &mut *host_ptr }.finish_document_animation_frame(
+            invoked |= unsafe { &mut *host_ptr }.dispatch_rendering_focus_fixup(
                 scope,
                 host_ptr,
                 target,
-                animation_owner,
+                Some(animation_owner),
             );
             crate::observer_runtime::update_document_intersections(
                 scope,
