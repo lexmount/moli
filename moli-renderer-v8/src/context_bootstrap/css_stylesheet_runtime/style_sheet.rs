@@ -419,13 +419,15 @@ pub(crate) fn css_style_sheet_title_getter_callback<'s>(
         }
         dom.node(handle)?
             .as_element()?
-            .attribute("title")
+            .attribute_ns_dom_string("", "title")
             .filter(|title| !title.is_empty())
-            .map(str::to_owned)
     });
-    match title {
-        Some(title) => rv.set(v8_dynamic_string_value(scope, &title)),
-        None => rv.set(v8::null(scope).into()),
+    if let Some(title) =
+        title.and_then(|title| crate::util::v8_string_from_dom_string_value(scope, &title))
+    {
+        rv.set(title.into());
+    } else {
+        rv.set_null();
     }
 }
 

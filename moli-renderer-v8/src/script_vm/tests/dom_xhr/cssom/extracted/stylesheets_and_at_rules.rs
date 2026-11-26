@@ -2418,7 +2418,9 @@ fn stylesheet_title_is_live_only_in_a_document_tree() {
   const sheet = style.sheet;
   style.getAttribute = () => 'overridden';
   style.setAttribute('title', '\ud800\udc00');
-  const nativeTitle = sheet.title === '\ud800\udc00';
+  const pairedTitle = sheet.title === '\ud800\udc00';
+  style.setAttribute('title', '\ud800');
+  const nativeTitle = pairedTitle && sheet.title === '\ud800';
   style.removeAttribute('title');
   const emptyTitle = sheet.title === null;
 
