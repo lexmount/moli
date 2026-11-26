@@ -9704,6 +9704,7 @@ svg/path/parsing/number-error-trailing-decimal.html
 svg/path/parsing/number-exponent.html
 svg/path/parsing/quadratic-bezier-commands.html
 svg/path/parsing/whitespace-basic.html
+svg/path/property/test_style_flush_on_dom_api_with_d_property.html
 svg/scripted/attr-script-fetchpriority.html
 svg/scripted/script-invalid-script-type.html
 svg/scripted/script-runs-in-shadow-tree.html
