@@ -196,6 +196,7 @@ impl MoliStyleEngine {
         for &DomFocusStateChange {
             element,
             was_focused,
+            was_focus_visible,
             was_focus_within,
         } in changes
         {
@@ -205,9 +206,12 @@ impl MoliStyleEngine {
             let mut changed = StyloElementState::empty();
             let mut old_state = StyloElementState::empty();
             if let Some(focused) = was_focused {
-                let bits = StyloElementState::FOCUS | StyloElementState::FOCUSRING;
-                changed.insert(bits);
-                old_state.set(bits, focused);
+                changed.insert(StyloElementState::FOCUS);
+                old_state.set(StyloElementState::FOCUS, focused);
+            }
+            if let Some(visible) = was_focus_visible {
+                changed.insert(StyloElementState::FOCUSRING);
+                old_state.set(StyloElementState::FOCUSRING, visible);
             }
             if let Some(within) = was_focus_within {
                 changed.insert(StyloElementState::FOCUS_WITHIN);
