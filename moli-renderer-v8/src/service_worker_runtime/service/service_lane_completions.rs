@@ -75,6 +75,15 @@ impl ServiceWorkerRuntimeService {
         });
     }
 
+    pub(in crate::service_worker_runtime) fn enqueue_fetch_lifetime_updated(
+        &self,
+        update: ServiceWorkerFetchLifetimeUpdate,
+    ) {
+        self.enqueue_service_lane_completion(move |service| {
+            service.finish_fetch_lifetime_updated(update);
+        });
+    }
+
     pub(in crate::service_worker_runtime) fn enqueue_fetch_stream_started(
         &self,
         started: ServiceWorkerFetchStreamStarted,
