@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::window_document_tasks::WindowTaskLedger;
-use super::{MediaLoadSequenceId, PageScriptHost, WindowTaskTarget};
+use super::{MediaLoadSequenceId, PageScriptHost, PendingMediaLoadSequence, WindowTaskTarget};
 use crate::{
     document_runtime::DomHandle,
     native_bridge::element::MediaLoadEventPhase,
@@ -210,6 +210,43 @@ impl PageScriptHost {
         )
     }
 
+    fn media_load_event_sequence(
+        &self,
+        media: DomHandle,
+        sequence: MediaLoadSequenceId,
+        phase: MediaLoadEventPhase,
+    ) -> Option<PendingMediaLoadSequence> {
+        let pending = self.pending_media_load_sequence(media)?;
+        let id = if phase.targets_selection() {
+            pending.selection_id()
+        } else {
+            pending.id()
+        };
+        (id == sequence).then_some(pending)
+    }
+
+    pub(crate) fn current_media_load_event_sequence(
+        &self,
+        media: DomHandle,
+        sequence: MediaLoadSequenceId,
+        phase: MediaLoadEventPhase,
+    ) -> Option<PendingMediaLoadSequence> {
+        let pending = self.media_load_event_sequence(media, sequence, phase)?;
+        self.pending_media_load_sequence_is_current(media, pending.id())
+            .then_some(pending)
+    }
+
+    pub(crate) fn cancel_media_load_event_sequence(
+        &mut self,
+        media: DomHandle,
+        sequence: MediaLoadSequenceId,
+        phase: MediaLoadEventPhase,
+    ) {
+        if let Some(pending) = self.media_load_event_sequence(media, sequence, phase) {
+            let _ = self.cancel_pending_media_load_sequence_if_matches(media, pending.id());
+        }
+    }
+
     pub(crate) fn queue_text_track_list_event(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -321,9 +358,11 @@ impl PageScriptHost {
         if let PendingMediaElementEventPayload::LoadEventPhase {
             media_handle,
             sequence,
-            ..
+            phase,
         } = pending.payload()
-            && !self.pending_media_load_sequence_is_current(*media_handle, *sequence)
+            && self
+                .current_media_load_event_sequence(*media_handle, *sequence, *phase)
+                .is_none()
         {
             return None;
         }
@@ -484,9 +523,9 @@ impl PageScriptHost {
             PendingMediaElementEventPayload::LoadEventPhase {
                 media_handle,
                 sequence,
-                ..
+                phase,
             } => {
-                let _ = self.cancel_pending_media_load_sequence_if_matches(media_handle, sequence);
+                self.cancel_media_load_event_sequence(media_handle, sequence, phase);
             }
             PendingMediaElementEventPayload::Seeking { .. }
             | PendingMediaElementEventPayload::Playback(_)
