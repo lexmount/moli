@@ -908,6 +908,29 @@ fn media_selection_skips_an_unparseable_source_url() {
 }
 
 #[test]
+fn media_selection_resolves_whitespace_source_urls_against_the_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-whitespace-source.test/page.html",
+        concat!(
+            "<!doctype html><body>",
+            "<audio id='attribute' preload='none' src='  '></audio>",
+            "<audio id='candidate' preload='none'><source src='  '></audio>",
+        ),
+    );
+    let owner = vm.current_main_document_task_owner().unwrap();
+    let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
+    vm.apply_main_document_interactive_lifecycle_action(interactive)
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify(['attribute', 'candidate'].map(id => document.getElementById(id).currentSrc))",
+        )
+        .unwrap(),
+        r#"["https://media-whitespace-source.test/page.html","https://media-whitespace-source.test/page.html"]"#,
+    );
+}
+
+#[test]
 fn media_preload_none_defers_automatic_load_until_explicit_load() {
     let mut vm = new_parsed_test_vm(
         "https://media-preload-none.test/",

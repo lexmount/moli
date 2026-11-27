@@ -879,7 +879,7 @@ fn selected_media_source(
         .and_then(crate::dom::native::Node::as_element)
         .ok_or(())?;
     if let Some(src) = element.attribute_ns("", "src") {
-        if src.trim().is_empty() {
+        if src.is_empty() {
             return Err(());
         }
         return parsed_url_attribute_value(runtime, handle, src)
@@ -904,7 +904,7 @@ fn selected_media_source(
         let Some(src) = source.attribute_ns("", "src") else {
             continue;
         };
-        if src.trim().is_empty() {
+        if src.is_empty() {
             continue;
         }
         if let Some(request_url) = parsed_url_attribute_value(runtime, child, src) {
