@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::block_selection::{is_inline_node, node_edges, ordered_selection, selection_overlap};
 use super::bookmarks::{
@@ -23,6 +24,9 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary
 use crate::style_engine::ComputedDisplayKind;
 use crate::util::node_wrapper_from_handle;
 use style::values::computed::font::FontStyle;
+use style_traits::ToCss;
+
+const FONT_FAMILY: &str = "font-family";
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditingFont {
@@ -88,35 +92,175 @@ impl EditingFont {
                 }
             })
     }
+}
 
-    fn specified(self, runtime: &PageScriptHost, node: DomHandle) -> bool {
-        runtime.dom_host().node(node).is_some_and(|element| {
-            self.is_semantic(element)
-                || raw_inline_style_property_value(runtime, node, self.property()).is_some()
+#[derive(Clone)]
+struct EditingFontFamily {
+    css_value: Arc<str>,
+    needs_css: bool,
+}
+
+impl EditingFontFamily {
+    fn parse(value: &str) -> Option<Self> {
+        let property =
+            moli_css_parse::parse_cssom_property_without_document(FONT_FAMILY, value, false)?;
+        let css_value = property.value()?;
+        if css_value.is_empty() {
+            return None;
+        }
+        let needs_css = property.has_unresolved_value()
+            || matches!(
+                css_value.as_str(),
+                "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+            );
+        Some(Self {
+            css_value: Arc::from(css_value),
+            needs_css,
         })
     }
 }
 
 #[derive(Clone, Copy)]
+enum FontChange<'a> {
+    Toggle(EditingFont, bool),
+    Family(&'a EditingFontFamily),
+}
+
+impl<'a> FontChange<'a> {
+    fn property(self) -> &'static str {
+        match self {
+            Self::Toggle(font, _) => font.property(),
+            Self::Family(_) => FONT_FAMILY,
+        }
+    }
+
+    fn css_value(self) -> &'a str {
+        match self {
+            Self::Toggle(font, enabled) => font.value(enabled),
+            Self::Family(family) => &family.css_value,
+        }
+    }
+
+    fn legacy_tag(self, css: bool) -> Option<&'static str> {
+        if css {
+            return None;
+        }
+        match self {
+            Self::Toggle(font, true) => Some(font.tag()),
+            Self::Family(family) if !family.needs_css => Some("font"),
+            _ => None,
+        }
+    }
+
+    fn declaration(self) -> String {
+        format!("{}: {};", self.property(), self.css_value())
+    }
+
+    fn matches(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
+        match self {
+            Self::Toggle(font, enabled) => font.is_active(observation, node) == enabled,
+            Self::Family(family) => {
+                if family.needs_css {
+                    // A CSS-wide value or var() has no fixed computed family.
+                    let runtime = observation.runtime();
+                    return std::iter::successors(Some(node), |&node| {
+                        runtime.dom_host().parent_node(node)
+                    })
+                    .find(|&node| self.specified(runtime, node))
+                    .and_then(|node| raw_inline_style_property_value(runtime, node, FONT_FAMILY))
+                    .is_some_and(|value| value == *family.css_value);
+                }
+                effective_font_family(observation, node)
+                    .is_some_and(|value| value.eq_ignore_ascii_case(&family.css_value))
+            }
+        }
+    }
+
+    fn specified(self, runtime: &PageScriptHost, node: DomHandle) -> bool {
+        let Some(element) = runtime.dom_host().node(node) else {
+            return false;
+        };
+        let presentation = match self {
+            Self::Toggle(font, _) => font.is_semantic(element),
+            Self::Family(_) => element.as_element().is_some_and(|element| {
+                element.is_html_element("font") && element.has_attribute("face")
+            }),
+        };
+        presentation || raw_inline_style_property_value(runtime, node, self.property()).is_some()
+    }
+
+    fn preserves_other_wrapper(self, node: &Node) -> bool {
+        match self {
+            Self::Toggle(font, _) => font.other().is_semantic(node),
+            Self::Family(_) => EditingFont::ALL
+                .into_iter()
+                .any(|font| font.is_semantic(node)),
+        }
+    }
+
+    fn can_inherit_through(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
+        if !matches!(self, Self::Family(_)) {
+            return true;
+        }
+        let dom = observation.runtime().dom_host();
+        let Some(parent) = dom.parent_node(node) else {
+            return false;
+        };
+        effective_font_family(observation, node) == effective_font_family(observation, parent)
+    }
+}
+
+fn effective_font_family(
+    observation: &mut StyleObservation<'_>,
+    node: DomHandle,
+) -> Option<String> {
+    let runtime = observation.runtime();
+    let element = if is_text(runtime, node) {
+        runtime.dom_host().parent_node(node)?
+    } else {
+        node
+    };
+    Some(
+        observation
+            .read(element)
+            .computed_values()?
+            .clone_font_family()
+            .to_css_string(),
+    )
+}
+
+#[derive(Clone)]
 pub(crate) struct EditingFontOverrides {
     pub(crate) host: DomHandle,
     bold: Option<bool>,
     italic: Option<bool>,
+    family: Option<EditingFontFamily>,
 }
 
 impl EditingFontOverrides {
-    fn get(self, font: EditingFont) -> Option<bool> {
+    fn get(&self, font: EditingFont) -> Option<bool> {
         match font {
             EditingFont::Bold => self.bold,
             EditingFont::Italic => self.italic,
         }
     }
 
-    fn set(&mut self, font: EditingFont, value: bool) {
-        match font {
-            EditingFont::Bold => self.bold = Some(value),
-            EditingFont::Italic => self.italic = Some(value),
+    fn set(&mut self, value: FontChange<'_>) {
+        match value {
+            FontChange::Toggle(EditingFont::Bold, enabled) => self.bold = Some(enabled),
+            FontChange::Toggle(EditingFont::Italic, enabled) => self.italic = Some(enabled),
+            FontChange::Family(family) => self.family = Some(family.clone()),
         }
+    }
+
+    fn changes(&self) -> [Option<FontChange<'_>>; 3] {
+        [
+            self.family.as_ref().map(FontChange::Family),
+            self.bold
+                .map(|value| FontChange::Toggle(EditingFont::Bold, value)),
+            self.italic
+                .map(|value| FontChange::Toggle(EditingFont::Italic, value)),
+        ]
     }
 }
 
@@ -135,6 +279,11 @@ pub(crate) fn editing_fonts_at_caret(
 
 pub(crate) struct EditingFontState {
     pub(crate) active: bool,
+    pub(crate) indeterminate: bool,
+}
+
+pub(crate) struct EditingFontFamilyState {
+    pub(crate) value: String,
     pub(crate) indeterminate: bool,
 }
 
@@ -162,53 +311,70 @@ pub(crate) fn toggle_editable_selection_font(
     let enabled = !selected
         .state(runtime, document, host, bounds[0], font)
         .active;
-    if selected.leaves.is_empty() {
-        let mut overrides = runtime
-            .document_editing_font_overrides(document)
-            .filter(|overrides| overrides.host == host)
-            .unwrap_or(EditingFontOverrides {
-                host,
-                bold: None,
-                italic: None,
-            });
-        overrides.set(font, enabled);
-        unsafe { &mut *runtime_ptr }.set_document_editing_font_overrides(document, overrides);
-        return Some(false);
-    }
+    selected.apply(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        bounds,
+        FontChange::Toggle(font, enabled),
+    )
+}
 
-    let dom = runtime.dom_host();
-    let mut bookmarks = [
-        SelectionBookmark::new(dom, bounds[0], false),
-        SelectionBookmark::new(dom, bounds[1], true),
-    ];
-    let backward = runtime.document_selection_is_backward(document);
-    let css = css_styling_enabled(runtime, document);
-    let window = scope.get_current_context().global(scope);
-    let selection = selection_value_for_window(scope, window)?;
-    let range = selection_range(scope, selection)?;
-    with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let mut edit = FontEdit {
-            scope,
-            runtime_ptr,
-            document,
-            host,
-            font,
-            enabled,
-            css,
-            bookmarks: &mut bookmarks,
-        };
-        let changed = edit.apply()?;
-        if changed {
-            restore_editing_selection(
-                scope,
-                unsafe { &*runtime_ptr }.dom_host(),
-                selection,
-                range,
-                &bookmarks,
-                backward,
-            )?;
-        }
-        Some(changed)
+pub(crate) fn set_editable_selection_font_family(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    value: &str,
+) -> Option<bool> {
+    let runtime = unsafe { &*runtime_ptr };
+    let bounds = ordered_selection(runtime, document)?;
+    let Some(family) = EditingFontFamily::parse(value) else {
+        return Some(false);
+    };
+    FontSelection::new(runtime, document, host, bounds)?.apply(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        bounds,
+        FontChange::Family(&family),
+    )
+}
+
+pub(crate) fn editable_selection_font_family_state(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    host: Option<DomHandle>,
+) -> Option<EditingFontFamilyState> {
+    let bounds = ordered_selection(runtime, document)?;
+    let mut observation = StyleObservation::new(runtime);
+    let selection = if let Some(host) = host {
+        FontSelection::new(runtime, document, host, bounds)?
+    } else {
+        FontSelection::default()
+    };
+    let mut families = selection
+        .leaves
+        .iter()
+        .filter_map(|&node| effective_font_family(&mut observation, node));
+    if let Some(value) = families.next() {
+        let indeterminate = families.any(|family| !family.eq_ignore_ascii_case(&value));
+        return Some(EditingFontFamilyState {
+            value,
+            indeterminate,
+        });
+    }
+    let value = runtime
+        .document_editing_font_overrides(document)
+        .filter(|overrides| Some(overrides.host) == host)
+        .and_then(|overrides| overrides.family.map(|family| family.css_value.to_string()))
+        .or_else(|| effective_font_family(&mut observation, bounds[0].container))
+        .unwrap_or_default();
+    Some(EditingFontFamilyState {
+        value,
+        indeterminate: false,
     })
 }
 
@@ -219,6 +385,80 @@ struct FontSelection {
 }
 
 impl FontSelection {
+    fn apply(
+        self,
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        document: DomHandle,
+        host: DomHandle,
+        bounds: [Boundary; 2],
+        change: FontChange<'_>,
+    ) -> Option<bool> {
+        let runtime = unsafe { &*runtime_ptr };
+        if self.leaves.is_empty() {
+            let mut overrides = runtime
+                .document_editing_font_overrides(document)
+                .filter(|overrides| overrides.host == host)
+                .unwrap_or(EditingFontOverrides {
+                    host,
+                    bold: None,
+                    italic: None,
+                    family: None,
+                });
+            overrides.set(change);
+            unsafe { &mut *runtime_ptr }.set_document_editing_font_overrides(document, overrides);
+            return Some(false);
+        }
+        if matches!(change, FontChange::Family(_)) {
+            let mut observation = StyleObservation::new(runtime);
+            if self
+                .leaves
+                .iter()
+                .all(|&node| change.matches(&mut observation, node))
+                && !self
+                    .elements
+                    .iter()
+                    .any(|&node| change.specified(runtime, node))
+            {
+                return Some(false);
+            }
+        }
+
+        let dom = runtime.dom_host();
+        let mut bookmarks = [
+            SelectionBookmark::new(dom, bounds[0], false),
+            SelectionBookmark::new(dom, bounds[1], true),
+        ];
+        let backward = runtime.document_selection_is_backward(document);
+        let css = css_styling_enabled(runtime, document);
+        let window = scope.get_current_context().global(scope);
+        let selection = selection_value_for_window(scope, window)?;
+        let range = selection_range(scope, selection)?;
+        with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+            let mut edit = FontEdit {
+                scope,
+                runtime_ptr,
+                document,
+                host,
+                change,
+                css,
+                bookmarks: &mut bookmarks,
+            };
+            let changed = edit.apply()?;
+            if changed {
+                restore_editing_selection(
+                    scope,
+                    unsafe { &*runtime_ptr }.dom_host(),
+                    selection,
+                    range,
+                    &bookmarks,
+                    backward,
+                )?;
+            }
+            Some(changed)
+        })
+    }
+
     fn new(
         runtime: &PageScriptHost,
         document: DomHandle,
@@ -311,8 +551,7 @@ struct FontEdit<'a, 's, 'p> {
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     host: DomHandle,
-    font: EditingFont,
-    enabled: bool,
+    change: FontChange<'a>,
     css: bool,
     bookmarks: &'a mut [SelectionBookmark; 2],
 }
@@ -333,7 +572,7 @@ impl FontEdit<'_, '_, '_> {
         // An inline wrapper cannot override a descendant's own CSS rule.
         // Apply the value directly to the remaining leaves in that case.
         for leaf in selection.leaves {
-            if self.is_active(leaf) == self.enabled {
+            if self.matches(leaf) {
                 continue;
             }
             if is_text(self.runtime(), leaf) {
@@ -342,7 +581,7 @@ impl FontEdit<'_, '_, '_> {
                     changed = true;
                 }
             } else {
-                self.write_property(leaf, self.font.value(self.enabled))?;
+                self.write_property(leaf, self.change.css_value())?;
                 changed = true;
             }
         }
@@ -381,8 +620,8 @@ impl FontEdit<'_, '_, '_> {
                         && is_inline_node(self.runtime(), node)
                 })
                 .filter(|&node| {
-                    self.font.specified(self.runtime(), node)
-                        && self.is_active(node) != self.enabled
+                    self.change.specified(self.runtime(), node)
+                        && !self.matches(node)
                         && boundary_at_ancestor_edge(self.dom(), point, node).is_none()
                 })
                 .last();
@@ -400,31 +639,42 @@ impl FontEdit<'_, '_, '_> {
 
     fn clear_conflicting_style(&mut self, node: DomHandle) -> Option<bool> {
         let element = self.dom().node(node)?.as_element()?;
-        if !self.font.specified(self.runtime(), node)
-            || self.is_active(node) == self.enabled
+        let family_command = matches!(self.change, FontChange::Family(_));
+        if !self.change.specified(self.runtime(), node)
+            || (!family_command && self.matches(node))
             || !self.subtree_is_editable(node)
         {
             return Some(false);
         }
-        let remove_tag = !self.enabled
-            && self.font.is_semantic(self.dom().node(node)?)
+        let remove_tag = matches!(self.change, FontChange::Toggle(font, false) if font.is_semantic(self.dom().node(node)?))
             && !element.has_attribute("is");
+        let remove_face =
+            family_command && element.is_html_element("font") && element.has_attribute("face");
         let has_property =
-            raw_inline_style_property_value(self.runtime(), node, self.font.property()).is_some();
+            raw_inline_style_property_value(self.runtime(), node, self.change.property()).is_some();
         if has_property {
             self.write_property(node, "")?;
         }
+        if remove_face {
+            unsafe { &mut *self.runtime_ptr }
+                .remove_attribute_ns_appending_to_current_reaction_queue(
+                    self.scope,
+                    self.runtime_ptr,
+                    node,
+                    None,
+                    "face",
+                );
+        }
         let element = self.dom().node(node)?.as_element()?;
-        let empty_span = has_property
-            && element.is_html_element("span")
+        let empty_style_wrapper = (has_property && element.is_html_element("span") || remove_face)
             && element.attributes().is_empty()
             && is_inline_node(self.runtime(), node);
-        if (remove_tag && element.attributes().is_empty()) || empty_span {
+        if (remove_tag && element.attributes().is_empty()) || empty_style_wrapper {
             unwrap_editing_element(self.scope, self.runtime_ptr, node, self.bookmarks)?;
         } else if remove_tag {
             self.replace_with_span(node)?;
         }
-        Some(has_property || remove_tag)
+        Some(has_property || remove_tag || remove_face)
     }
 
     fn replace_with_span(&mut self, node: DomHandle) -> Option<()> {
@@ -464,7 +714,7 @@ impl FontEdit<'_, '_, '_> {
         let keeps_existing_wrapper = |node| {
             self.dom()
                 .node(node)
-                .is_some_and(|node| self.font.other().is_semantic(node))
+                .is_some_and(|node| self.change.preserves_other_wrapper(node))
                 && selection
                     .leaves
                     .first()
@@ -475,7 +725,7 @@ impl FontEdit<'_, '_, '_> {
                     })
         };
         for &leaf in &selection.leaves {
-            if self.font.is_active(&mut observation, leaf) == self.enabled {
+            if self.change.matches(&mut observation, leaf) {
                 continue;
             }
             let target = std::iter::successors(Some(leaf), |&node| self.dom().parent_node(node))
@@ -483,11 +733,12 @@ impl FontEdit<'_, '_, '_> {
                     self.can_wrap(node)
                         && (node == leaf
                             || (contained.contains(&node)
-                                && !self.font.specified(self.runtime(), node)
+                                && !self.change.specified(self.runtime(), node)
                                 && !keeps_existing_wrapper(node)
                                 && is_inline_node(self.runtime(), node)
                                 && self.subtree_is_editable(node)
-                                && self.font.is_active(&mut observation, node) != self.enabled))
+                                && !self.change.matches(&mut observation, node)
+                                && self.change.can_inherit_through(&mut observation, node)))
                 })
                 .last();
             if let Some(target) = target
@@ -526,7 +777,7 @@ impl FontEdit<'_, '_, '_> {
             move_editing_nodes(self.scope, self.runtime_ptr, [node], next, first_child)?;
         } else {
             let runtime = unsafe { &mut *self.runtime_ptr };
-            let wrapper = create_font_wrapper(runtime, self.document, self.font, self.enabled, css);
+            let wrapper = create_font_wrapper(runtime, self.document, self.change, css);
             runtime
                 .insert_before_appending_to_current_reaction_queue(
                     self.scope,
@@ -545,23 +796,30 @@ impl FontEdit<'_, '_, '_> {
         let Some(element) = self.dom().node(node).and_then(Node::as_element) else {
             return false;
         };
-        let matches = if self.enabled && !css {
-            element.attributes().is_empty()
-                && self
-                    .dom()
-                    .node(node)
-                    .is_some_and(|node| self.font.is_semantic(node))
-        } else {
-            element.is_html_element("span")
-                && element.attributes().len() == 1
-                && element
-                    .attribute("style")
-                    .is_some_and(|value| value == font_declaration(self.font, self.enabled))
+        let matches = match (self.change.legacy_tag(css), self.change) {
+            (Some(_), FontChange::Toggle(font, _)) => {
+                element.attributes().is_empty()
+                    && self
+                        .dom()
+                        .node(node)
+                        .is_some_and(|node| font.is_semantic(node))
+            }
+            (Some("font"), FontChange::Family(family)) => {
+                element.is_html_element("font")
+                    && element.attributes().len() == 1
+                    && element
+                        .attribute("face")
+                        .is_some_and(|value| value == &*family.css_value)
+            }
+            _ => {
+                element.is_html_element("span")
+                    && element.attributes().len() == 1
+                    && element
+                        .attribute("style")
+                        .is_some_and(|value| value == self.change.declaration())
+            }
         };
-        matches
-            && self.is_editable(node)
-            && self.subtree_is_editable(node)
-            && self.is_active(node) == self.enabled
+        matches && self.is_editable(node) && self.subtree_is_editable(node) && self.matches(node)
     }
 
     fn merge_wrappers(&mut self, first: DomHandle, second: DomHandle) -> Option<()> {
@@ -596,7 +854,7 @@ impl FontEdit<'_, '_, '_> {
 
     fn write_property(&mut self, node: DomHandle, value: &str) -> Option<()> {
         let style = style_for_element_handle(self.scope, self.runtime_ptr, node)?;
-        set_style_property_from_object(self.scope, style, self.font.property(), value, false);
+        set_style_property_from_object(self.scope, style, self.change.property(), value, false);
         if value.is_empty()
             && self.dom().get_attribute_ns(node, None, "style").as_deref() == Some("")
         {
@@ -657,9 +915,9 @@ impl FontEdit<'_, '_, '_> {
         node_has_rich_editing_host(self.runtime(), self.document, self.host, node)
     }
 
-    fn is_active(&self, node: DomHandle) -> bool {
-        self.font
-            .is_active(&mut StyleObservation::new(self.runtime()), node)
+    fn matches(&self, node: DomHandle) -> bool {
+        self.change
+            .matches(&mut StyleObservation::new(self.runtime()), node)
     }
 
     fn runtime(&self) -> &PageScriptHost {
@@ -679,28 +937,25 @@ fn css_styling_enabled(runtime: &PageScriptHost, document: DomHandle) -> bool {
         .is_some_and(|document| document.css_styling_enabled())
 }
 
-fn font_declaration(font: EditingFont, enabled: bool) -> String {
-    format!("{}: {};", font.property(), font.value(enabled))
-}
-
 fn create_font_wrapper(
     runtime: &mut PageScriptHost,
     document: DomHandle,
-    font: EditingFont,
-    enabled: bool,
+    change: FontChange<'_>,
     css: bool,
 ) -> DomHandle {
-    if enabled && !css {
-        return create_editing_element(runtime, document, font.tag());
+    if let Some(tag) = change.legacy_tag(css) {
+        let wrapper = create_editing_element(runtime, document, tag);
+        if let FontChange::Family(family) = change {
+            runtime
+                .dom_host_mut()
+                .set_attribute_ns(wrapper, None, None, "face", &family.css_value);
+        }
+        return wrapper;
     }
     let span = create_editing_element(runtime, document, "span");
-    runtime.dom_host_mut().set_attribute_ns(
-        span,
-        None,
-        None,
-        "style",
-        &font_declaration(font, enabled),
-    );
+    runtime
+        .dom_host_mut()
+        .set_attribute_ns(span, None, None, "style", &change.declaration());
     span
 }
 
@@ -721,7 +976,18 @@ pub(super) fn typing_font_changes(
             }
         }
     }
-    (overrides.bold.is_some() || overrides.italic.is_some()).then_some(overrides)
+    if overrides
+        .family
+        .as_ref()
+        .is_some_and(|family| FontChange::Family(family).matches(&mut observation, container))
+    {
+        overrides.family = None;
+    }
+    let has_changes = overrides
+        .changes()
+        .into_iter()
+        .any(|change| change.is_some());
+    has_changes.then_some(overrides)
 }
 
 pub(super) fn insert_text_with_editing_fonts<'s>(
@@ -738,20 +1004,18 @@ pub(super) fn insert_text_with_editing_fonts<'s>(
     let css = css_styling_enabled(runtime, document);
     let text = runtime.create_text_node_for_document(document, data);
     let mut root = text;
-    for font in EditingFont::ALL.into_iter().rev() {
-        if let Some(enabled) = fonts.get(font) {
-            let wrapper = create_font_wrapper(runtime, document, font, enabled, css);
-            runtime
-                .insert_before_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    wrapper,
-                    root,
-                    None,
-                )
-                .then_some(())?;
-            root = wrapper;
-        }
+    for change in fonts.changes().into_iter().rev().flatten() {
+        let wrapper = create_font_wrapper(runtime, document, change, css);
+        runtime
+            .insert_before_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                wrapper,
+                root,
+                None,
+            )
+            .then_some(())?;
+        root = wrapper;
     }
     let insertion_node = node_wrapper_from_handle(scope, container)?;
     let root = node_wrapper_from_handle(scope, root)?;

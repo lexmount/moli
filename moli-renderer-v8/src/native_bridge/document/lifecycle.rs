@@ -8,7 +8,10 @@ use super::format_block::{
     exec_command_format_block, format_block_command_host, format_block_command_state,
 };
 use super::indentation::exec_command_indent;
-use super::inline_font::{exec_command_inline_font, inline_font_command_state};
+use super::inline_font::{
+    InlineFontCommand, exec_command_inline_font, font_family_command_state,
+    inline_font_command_state,
+};
 use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
 use super::insert_image::exec_command_insert_image;
@@ -699,6 +702,7 @@ enum EditingCommand {
     DefaultParagraphSeparator,
     Delete,
     ForwardDelete,
+    FontName,
     FormatBlock,
     Indent,
     InsertHorizontalRule,
@@ -878,7 +882,24 @@ fn execute_document_editing_command<'s>(
         }
         EditingCommand::Bold | EditingCommand::Italic => {
             let font = command.inline_font().expect("inline font command");
-            let applied = exec_command_inline_font(scope, runtime_ptr, document_handle, font);
+            let applied = exec_command_inline_font(
+                scope,
+                runtime_ptr,
+                document_handle,
+                InlineFontCommand::Toggle(font),
+            );
+            rv.set(v8::Boolean::new(scope, applied).into());
+        }
+        EditingCommand::FontName => {
+            let Some(value) = editing_command_value(scope, args) else {
+                return;
+            };
+            let applied = exec_command_inline_font(
+                scope,
+                runtime_ptr,
+                document_handle,
+                InlineFontCommand::SetFamily(&value),
+            );
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::Indent | EditingCommand::Outdent => {
@@ -1040,6 +1061,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         }
         Ok(
             EditingCommand::Bold
+            | EditingCommand::FontName
             | EditingCommand::Italic
             | EditingCommand::Indent
             | EditingCommand::InsertHorizontalRule
@@ -1087,6 +1109,8 @@ pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s
     let runtime = unsafe { &*runtime_ptr };
     let indeterminate = match command.parse::<EditingCommand>() {
         Ok(EditingCommand::FormatBlock) => format_block_command_state(runtime, document_handle)
+            .is_some_and(|state| state.indeterminate),
+        Ok(EditingCommand::FontName) => font_family_command_state(runtime, document_handle)
             .is_some_and(|state| state.indeterminate),
         Ok(command) if let Some(font) = command.inline_font() => {
             inline_font_command_state(runtime, document_handle, font)
@@ -1161,6 +1185,14 @@ pub(in crate::native_bridge) fn node_document_query_command_value_callback<'s>(
     };
     let runtime = unsafe { &*runtime_ptr };
     let value = match command.parse::<EditingCommand>() {
+        Ok(EditingCommand::FontName) => {
+            let value = font_family_command_state(runtime, document)
+                .map_or_else(String::new, |state| state.value);
+            if let Some(value) = v8_string(scope, &value) {
+                rv.set(value.into());
+            }
+            return;
+        }
         Ok(EditingCommand::DefaultParagraphSeparator)
             if runtime.document_is_fully_active(document) =>
         {
