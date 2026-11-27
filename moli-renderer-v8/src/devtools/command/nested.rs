@@ -98,6 +98,7 @@ impl RendererPageCommand {
             | Self::ReadViewportSelection(..)
             | Self::CopyViewportSelection(..)
             | Self::CutViewportSelection(..)
+            | Self::PasteViewportText { .. }
             | Self::ApplyViewportEdit(..)
             | Self::DropViewportFiles { .. }
             | Self::WakeViewportFrames => OwnerOnly,
