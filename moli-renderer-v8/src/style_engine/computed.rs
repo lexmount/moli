@@ -11,7 +11,7 @@ use style::{
     dom::{TElement, TNode},
     invalidation::element::restyle_hints::RestyleHint,
     properties::{
-        ComputedValues, PropertyId,
+        ComputedValues, PropertyId, ShorthandId,
         longhands::{
             text_wrap_mode::computed_value::T as StyloTextWrapMode,
             visibility::computed_value::T as ComputedVisibility,
@@ -1283,6 +1283,12 @@ fn serialize_resolved_computed_property(
     style
         .computed_or_resolved_property_value(property_id, Some(&mut context), &mut serialized)
         .ok()?;
+    if serialized.is_empty()
+        && let Ok(shorthand) = context.for_property.as_shorthand()
+        && shorthand != ShorthandId::All
+    {
+        return Some(style.resolved_shorthand_css(shorthand));
+    }
     if is_custom && serialized.is_empty() {
         serialized.push(' ');
     }
