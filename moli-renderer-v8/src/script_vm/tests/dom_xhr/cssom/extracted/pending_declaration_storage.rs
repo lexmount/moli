@@ -121,14 +121,14 @@ fn cssom_pending_declarations_survive_compatibility_writes() {
 }
 
 #[test]
-fn cssom_pending_declarations_survive_rejected_compatibility_token_errors() {
+fn cssom_pending_declarations_survive_rejected_outline_offset_values() {
     let mut vm = new_storage_html_test_vm("https://pending-invalid-tokens.test/");
     let result = vm.eval(r#"
 (() => {
   let checks = 0; const failures = [];
   const equal = (actual, expected, label) => {checks++; if (actual !== expected) failures.push({label, actual, expected});};
   for (const source of ['method', 'cssText', 'attribute', 'detached-document', 'rule']) {
-    for (const value of ['pow())', 'hypot(1))', '1px]', '1px}', '"bad\nstring"']) {
+    for (const value of ['calc(1px * pow(1))', '10%', 'pow())', 'hypot(1))', '1px]', '1px}', '"bad\nstring"']) {
       for (const priority of ['', 'important']) {
         const doc = source === 'detached-document' ? document.implementation.createHTMLDocument('') : document;
         const element = doc.createElement('div'); const sheet = new CSSStyleSheet(); sheet.replaceSync('div {}');
@@ -140,6 +140,7 @@ fn cssom_pending_declarations_survive_rejected_compatibility_token_errors() {
         const before = style.cssText; const length = style.length;
         style.setProperty('outline-offset', value, priority);
         const label = source + ':' + JSON.stringify(value) + ':' + priority;
+        equal(CSS.supports('outline-offset', value), false, label + ': supports');
         equal(style.getPropertyValue('outline-offset'), '12px', label + ': old value');
         equal(style.getPropertyPriority('outline-offset'), 'important', label + ': old priority');
         equal(style.cssText, before, label + ': unchanged cssText');
@@ -154,8 +155,8 @@ fn cssom_pending_declarations_survive_rejected_compatibility_token_errors() {
   }
   return JSON.stringify({checks, failures});
 })()
-"#).expect("invalid compatibility token checks should execute");
+"#).expect("invalid outline-offset checks should execute");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["checks"], 450, "{result}");
+    assert_eq!(result["checks"], 700, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
