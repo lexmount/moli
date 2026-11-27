@@ -409,9 +409,6 @@ fn coerce_values<'s>(
             {
                 return Err(CoercionError::Invalid);
             } else if let Some(unit) = values::css_unit_value_unit(scope, object) {
-                if shorthand && !parsed.as_ref().is_some_and(is_numeric) {
-                    return Err(CoercionError::Invalid);
-                }
                 let suffix = match unit.as_str() {
                     "number" => "",
                     "percent" => "%",

@@ -35,6 +35,11 @@ pub fn computed_typed_style_value_list(
     property: &PropertyId,
 ) -> Option<TypedStyleValueList> {
     if let Ok(shorthand) = property.as_shorthand() {
+        if let Some((start, end)) = super::logical_length_pair(shorthand) {
+            let start = computed.computed_or_resolved_declaration(start, None);
+            let end = computed.computed_or_resolved_declaration(end, None);
+            return super::matching_longhand_values(&start, &end).map(TypedStyleValueList::Native);
+        }
         return computed
             .shorthand_value_to_typed_value_list(shorthand)
             .map(TypedStyleValueList::Native);
