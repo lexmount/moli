@@ -89,7 +89,7 @@ pub(super) fn editing_host_at_boundary(
     dom.dom().contenteditable_editing_host(node)
 }
 
-pub(super) fn node_has_rich_editing_host(
+pub(crate) fn node_has_rich_editing_host(
     runtime: &PageScriptHost,
     document: DomHandle,
     host: DomHandle,
