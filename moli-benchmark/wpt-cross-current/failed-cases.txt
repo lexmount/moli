@@ -1924,6 +1924,7 @@ css/selectors/is-where-error-recovery.html
 css/selectors/media/sound-state.html
 css/selectors/parsing/parse-part.html
 css/selectors/parsing/parse-slotted.html
+css/selectors/selectors-4/lang-singleton-subtag-matching.html
 css/selectors/webkit-pseudo-element.html
 custom-elements/registries/scoped-registry-define-upgrade-criteria.html
 custom-elements/upgrading/upgrade-custom-element-error-event.html
