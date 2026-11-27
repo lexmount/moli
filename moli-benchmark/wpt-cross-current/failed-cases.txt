@@ -86,6 +86,7 @@ css/css-color/parsing/color-valid-hwb.html
 css/css-color/parsing/color-valid-lab.html
 css/css-color/parsing/color-valid-rgb.html
 css/css-color/parsing/opacity-valid.html
+css/css-conditional/container-queries/container-computed.html
 css/css-conditional/container-queries/container-ident-function.html
 css/css-conditional/container-queries/container-inner-at-rules.html
 css/css-conditional/container-queries/container-longhand-animation-type.html
@@ -100,6 +101,7 @@ css/css-conditional/container-queries/scroll-state/at-container-stuck-parsing.ht
 css/css-conditional/container-queries/scroll-state/at-container-stuck-serialization.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-computed.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-parsing.html
+css/css-conditional/container-queries/style-container-for-shadow-dom.html
 css/css-counter-styles/counter-style-at-rule/prefix-suffix-syntax.html
 css/css-counter-styles/counter-style-at-rule/speak-as-syntax.html
 css/css-counter-styles/counter-style-at-rule/symbols-syntax.html
@@ -310,6 +312,7 @@ css/css-flexbox/negative-overflow-003.html
 css/css-flexbox/negative-overflow-004-no-padding.html
 css/css-flexbox/ortho-table-item-001.html
 css/css-flexbox/overflow-top-left.html
+css/css-flexbox/parsing/flex-computed.html
 css/css-flexbox/percentage-heights-003.html
 css/css-flexbox/percentage-heights-013.html
 css/css-flexbox/percentage-padding-003.html
@@ -323,6 +326,9 @@ css/css-flexbox/svg-root-as-flex-item-002.html
 css/css-flexbox/table-as-item-fixed-min-width-3.html
 css/css-flexbox/table-as-item-stretch-cross-size-5.html
 css/css-flexbox/table-with-infinite-max-intrinsic-width.html
+css/css-forms/parsing/checkmark-pseudo-element.html
+css/css-forms/parsing/picker-icon-pseudo-element.html
+css/css-forms/parsing/picker-select-pseudo-element.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-001.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-002.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-001.html
@@ -574,6 +580,7 @@ css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-004.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-005.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-006.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-007.html
+css/css-grid/computed-grid-column.html
 css/css-grid/firefox-bug-1881495.html
 css/css-grid/grid-definition/grid-auto-repeat-aspect-ratio-001.html
 css/css-grid/grid-definition/grid-auto-repeat-aspect-ratio-002.html
@@ -1210,7 +1217,11 @@ css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-l
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-rl.html
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim.html
 css/css-grid/layout-algorithm/grid-template-flexible-rerun-track-sizing.html
+css/css-grid/parsing/grid-area-computed.html
 css/css-grid/parsing/grid-area-valid.html
+css/css-grid/parsing/grid-column-shortest-serialization.html
+css/css-grid/parsing/grid-row-shortest-serialization.html
+css/css-grid/parsing/grid-template-important.html
 css/css-grid/subgrid/align-self-baseline-with-subgrid-mbp.html
 css/css-grid/subgrid/baseline-001.html
 css/css-grid/subgrid/grid-gap-002.html
@@ -1313,12 +1324,15 @@ css/css-rhythm/parsing/block-step-size-valid.html
 css/css-rhythm/parsing/block-step-valid.html
 css/css-shadow/font-face-001.html
 css/css-shadow/font-face-005.html
+css/css-shadow/has-slotted-manual-assignment.html
+css/css-shadow/has-slotted-query-selector.html
 css/css-shadow/keyframes-001.html
 css/css-shadow/keyframes-003.html
 css/css-shadow/keyframes-004.html
 css/css-shadow/keyframes-006.html
 css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
+css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
 css/css-shadow/stylesheet-title-002.html
 css/css-size-adjust/parsing/text-size-adjust-computed.html
@@ -1859,6 +1873,8 @@ css/css-values/ch-empty-pseudo-recalc-on-font-load.html
 css/css-values/ch-pseudo-recalc-on-font-load.html
 css/css-values/ch-recalc-on-font-load.html
 css/css-values/clamp-length-computed.html
+css/css-values/getComputedStyle-border-radius-001.html
+css/css-values/getComputedStyle-border-radius-003.html
 css/css-values/getComputedStyle-calc-mixed-units-003.html
 css/css-values/ident-function-computed.html
 css/css-values/ident-function-parsing.html
@@ -2000,6 +2016,7 @@ css/cssom-view/table-with-border-client-width-height.html
 css/cssom-view/window-scroll-arguments.html
 css/cssom-view/window-scroll-promise-interruption.html
 css/cssom-view/window-scroll-promises.html
+css/cssom/cssom-getPropertyValue-common-checks.html
 css/cssom/flex-serialization.html
 css/cssom/font-family-serialization-001.html
 css/cssom/font-variant-shorthand-serialization.html
