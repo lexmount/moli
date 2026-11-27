@@ -1065,6 +1065,62 @@ fn exec_command_font_name_retains_other_formatting_and_applies_to_typing() {
 }
 
 #[test]
+fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-text-decoration.test/",
+        "<!doctype html><div contenteditable><u>one</u> two</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const state = name => document.queryCommandState(name);
+  const events = [];
+  editor.addEventListener("input", event => events.push([event.inputType, event.data, event.isTrusted]));
+  selection.selectAllChildren(editor);
+  const mixed = document.queryCommandIndeterm("underline") && !state("underline");
+  const applied = document.queryCommandEnabled("strikeThrough") && document.execCommand("strikeThrough")
+    && state("strikeThrough") && selection.toString() === "one two";
+  const event = JSON.stringify(events) === '[["formatStrikeThrough",null,true]]';
+
+  editor.innerHTML = '<p id="block" style="text-decoration: underline line-through wavy red">abcdef</p>';
+  const block = editor.querySelector("p");
+  const text = block.firstChild;
+  selection.setBaseAndExtent(text, 4, text, 2);
+  const range = selection.getRangeAt(0);
+  document.execCommand("styleWithCSS", false, "true");
+  const removed = state("underline") && state("strikeThrough") && document.execCommand("underline")
+    && !state("underline") && state("strikeThrough") && selection.toString() === "cd";
+  const preserved = selection.direction === "backward" && selection.getRangeAt(0) === range
+    && block.parentNode === editor && block.textContent === "abcdef"
+    && block.style.textDecorationLine === "line-through";
+  const sides = [...block.children].map(span => [
+    span.textContent, span.style.textDecorationLine, span.style.textDecorationStyle,
+  ]);
+  const appearance = JSON.stringify(sides) === '[["ab","underline","wavy"],["ef","underline","wavy"]]';
+
+  editor.innerHTML = "<u><s>ab</s></u>";
+  selection.collapse(editor.querySelector("s").firstChild, 1);
+  const pending = document.execCommand("underline") && !state("underline") && state("strikeThrough");
+  const typed = document.execCommand("insertText", false, "X") && editor.textContent === "aXb"
+    && selection.anchorNode.data === "X" && !selection.anchorNode.parentElement.closest("u")
+    && !state("underline") && state("strikeThrough");
+  selection.collapse(editor.querySelector("span").firstChild, 0);
+  const cleared = state("underline");
+  return JSON.stringify({mixed, applied, event, removed, preserved, appearance, pending, typed, cleared});
+})()
+"#,
+        )
+        .expect("inline decoration editing probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"mixed":true,"applied":true,"event":true,"removed":true,"preserved":true,"appearance":true,"pending":true,"typed":true,"cleared":true}"#
+    );
+}
+
+#[test]
 fn exec_command_insert_html_uses_the_native_editing_range() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-html.test/",
