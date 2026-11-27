@@ -978,18 +978,42 @@ fn cssom_rejects_invalid_outline_offsets_without_overwriting_a_declaration() {
     let result = vm
         .eval(
             r#"(() => {
-              const style = document.createElement("div").style;
-              style.setProperty("outline-offset", "12px", "important");
-              const original = style.cssText;
-              for (const value of ["calc(1px * pow(1))", "10%", "hypot(1))"]) {
-                if (CSS.supports("outline-offset", value)) return "supports " + value;
-                style.setProperty("outline-offset", value);
-                if (style.cssText !== original) return "replaced by " + value;
+              const declaration = "outline-offset: 12px !important; color: red;";
+              const attribute = document.createElement("div");
+              attribute.setAttribute("style", declaration);
+              const inline = document.createElement("div");
+              inline.style.cssText = declaration;
+              const detached = document.implementation.createHTMLDocument("").createElement("div");
+              detached.style.cssText = declaration;
+              const sheet = new CSSStyleSheet();
+              sheet.replaceSync("div {" + declaration + "}");
+              const rule = sheet.cssRules[0];
+              const styles = [
+                ["attribute", attribute.style], ["inline", inline.style],
+                ["detached", detached.style], ["rule", rule.style],
+              ];
+              for (const [source, style] of styles) {
+                const original = style.cssText;
+                const count = style.length;
+                for (const value of [
+                  "calc(1px * pow(1))", "10%", "pow())", "hypot(1))", "1px]", "1px}",
+                ]) {
+                  if (CSS.supports("outline-offset", value)) return "supports " + value;
+                  for (const priority of ["", "important"]) {
+                    style.setProperty("outline-offset", value, priority);
+                    if (style.cssText !== original || style.length !== count) {
+                      return source + " replaced by " + value + " " + priority;
+                    }
+                  }
+                }
+                if (style.getPropertyValue("outline-offset") !== "12px" ||
+                    style.getPropertyPriority("outline-offset") !== "important") {
+                  return source + " lost initial declaration";
+                }
               }
-              return style.getPropertyValue("outline-offset") + "|" +
-                style.getPropertyPriority("outline-offset");
+              return "ok";
             })()"#,
         )
         .unwrap();
-    assert_eq!(result, "12px|important");
+    assert_eq!(result, "ok");
 }
