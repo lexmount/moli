@@ -891,6 +891,7 @@ fn selected_media_source(
             })
             .ok_or(());
     }
+    let mut invalid_source = false;
     for child in runtime.dom_host().child_handles(handle) {
         let Some(source) = runtime
             .dom_host()
@@ -906,16 +907,15 @@ fn selected_media_source(
         if src.trim().is_empty() {
             continue;
         }
-        return parsed_url_attribute_value(runtime, child, src)
-            .map(|request_url| {
-                Some(SelectedMediaSource {
-                    request_url,
-                    original_input: src.to_owned(),
-                })
-            })
-            .ok_or(());
+        if let Some(request_url) = parsed_url_attribute_value(runtime, child, src) {
+            return Ok(Some(SelectedMediaSource {
+                request_url,
+                original_input: src.to_owned(),
+            }));
+        }
+        invalid_source = true;
     }
-    Ok(None)
+    if invalid_source { Err(()) } else { Ok(None) }
 }
 
 pub(in crate::native_bridge) fn media_autoplay_setter_function<'s>(
