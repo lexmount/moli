@@ -3873,3 +3873,32 @@ fn track_kind_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn media_source_selection_ignores_namespaced_src_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-source-attribute.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const states = [];
+  for (const child of [false, true]) {
+    const audio = document.createElement('audio');
+    audio.preload = 'none';
+    const source = child ? audio.appendChild(document.createElement('source')) : audio;
+    source.setAttributeNS('urn:test', 'src', 'http://[');
+    document.body.appendChild(audio);
+    states.push(audio.networkState);
+    source.setAttributeNS(null, 'src', 'data:audio/wav,');
+    states.push(audio.networkState);
+  }
+  return JSON.stringify(states);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[0,1,0,1]");
+}

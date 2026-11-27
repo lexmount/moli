@@ -43,8 +43,16 @@ pub(in crate::native_bridge::element) fn parsed_url_like_attribute(
     name: &str,
 ) -> Option<Url> {
     let value = element_attribute(runtime, handle, name)?;
+    parsed_url_attribute_value(runtime, handle, &value)
+}
+
+pub(in crate::native_bridge::element) fn parsed_url_attribute_value(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    value: &str,
+) -> Option<Url> {
     let base = url_base_for_handle(runtime, handle);
-    parse_url_with_document_query_encoding(runtime, handle, &base, &value).ok()
+    parse_url_with_document_query_encoding(runtime, handle, &base, value).ok()
 }
 
 pub(in crate::native_bridge::element) fn parsed_hyperlink_url(

@@ -1,11 +1,11 @@
 use super::super::geometry::read_bounding_client_rect;
+use super::super::url_attributes::parsed_url_attribute_value;
 use super::super::{
     canonical_cross_origin_value, canonical_loading_value, canonical_preload_value,
     construct_simple_event, dispatch_public_event, element_attribute, html_element_getter_receiver,
     html_element_setter_receiver, html_media_element_getter_receiver,
-    html_media_element_setter_receiver, parsed_url_like_attribute, property_dom_string_value,
-    property_usv_string_value, resolve_url_like_attribute, set_reflected_attribute,
-    should_block_dangling_markup_subresource,
+    html_media_element_setter_receiver, property_dom_string_value, property_usv_string_value,
+    resolve_url_like_attribute, set_reflected_attribute, should_block_dangling_markup_subresource,
 };
 use crate::document_runtime::DocumentSubresourceCspKind;
 use crate::native_bridge::{
@@ -833,11 +833,11 @@ fn selected_media_source(
         .node(handle)
         .and_then(crate::dom::native::Node::as_element)
         .ok_or(())?;
-    if let Some(src) = element.attribute("src") {
+    if let Some(src) = element.attribute_ns("", "src") {
         if src.trim().is_empty() {
             return Err(());
         }
-        return parsed_url_like_attribute(runtime, handle, "src")
+        return parsed_url_attribute_value(runtime, handle, src)
             .map(|request_url| {
                 Some(SelectedMediaSource {
                     request_url,
@@ -855,13 +855,13 @@ fn selected_media_source(
         else {
             continue;
         };
-        let Some(src) = source.attribute("src") else {
+        let Some(src) = source.attribute_ns("", "src") else {
             continue;
         };
         if src.trim().is_empty() {
             continue;
         }
-        return parsed_url_like_attribute(runtime, child, "src")
+        return parsed_url_attribute_value(runtime, child, src)
             .map(|request_url| {
                 Some(SelectedMediaSource {
                     request_url,
