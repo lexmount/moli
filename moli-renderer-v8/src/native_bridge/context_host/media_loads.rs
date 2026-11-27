@@ -1,7 +1,7 @@
 use super::{
     MediaLoadSequenceId, MediaSourceCursor, OwnerDispatchScope, PageScriptHost,
     PendingMediaLoadDelay, PendingMediaLoadNetworkState, PendingMediaLoadSequence,
-    WindowExecutionContextOwner,
+    SelectedMediaSource, WindowExecutionContextOwner,
 };
 use crate::{
     document_runtime::DomHandle,
@@ -153,7 +153,8 @@ impl PageScriptHost {
                 return None;
             }
             PendingMediaLoadNetworkState::Failed
-            | PendingMediaLoadNetworkState::WaitingForSource => {}
+            | PendingMediaLoadNetworkState::WaitingForSource
+            | PendingMediaLoadNetworkState::PreloadDeferred => {}
         }
         let next = self.next_media_load_sequence_id();
         let load_delay = if previous.delaying_load_event {
@@ -168,9 +169,50 @@ impl PageScriptHost {
         pending.delaying_load_event = true;
         pending.network_state = PendingMediaLoadNetworkState::Unbound;
         pending.terminal_followup_queued = false;
+        pending.resource_fetched = false;
         pending.pending_text_track_count = 0;
         pending.canplay_waiting_for_text_tracks = false;
         Some(next)
+    }
+
+    pub(crate) fn defer_media_load(
+        &mut self,
+        media: DomHandle,
+        sequence: MediaLoadSequenceId,
+        source: SelectedMediaSource,
+    ) -> bool {
+        let Some(pending) = self.pending_media_load_sequences.get_mut(&media) else {
+            return false;
+        };
+        if pending.id != sequence || pending.network_state != PendingMediaLoadNetworkState::Unbound
+        {
+            return false;
+        }
+        pending.network_state = PendingMediaLoadNetworkState::PreloadDeferred;
+        self.deferred_media_loads.insert(sequence, source);
+        true
+    }
+
+    pub(crate) fn resume_deferred_media_load(
+        &mut self,
+        media: DomHandle,
+        sequence: MediaLoadSequenceId,
+    ) -> Option<(MediaLoadSequenceId, SelectedMediaSource)> {
+        let source = self.deferred_media_loads.remove(&sequence)?;
+        let next = self.prepare_media_source_attempt(media, sequence)?;
+        Some((next, source))
+    }
+
+    pub(super) fn mark_media_resource_fetched(
+        &mut self,
+        media: DomHandle,
+        sequence: MediaLoadSequenceId,
+    ) {
+        if let Some(pending) = self.pending_media_load_sequences.get_mut(&media)
+            && pending.id == sequence
+        {
+            pending.resource_fetched = true;
+        }
     }
 
     pub(crate) fn reconcile_media_source_mutations(
@@ -545,6 +587,7 @@ impl PageScriptHost {
         pending: PendingMediaLoadSequence,
         queue_child_lifecycle_followup: bool,
     ) -> bool {
+        self.deferred_media_loads.remove(&pending.id());
         self.retire_pending_media_text_track_gates(pending.id());
         if let Some(internal_id) = pending.network_request_id() {
             let aborted = self.abort_subresource_fetch(internal_id);
@@ -605,7 +648,8 @@ fn pending_media_load_terminal_followup(
         PendingMediaLoadNetworkState::Failed => PendingMediaLoadTerminalFollowup::Failed,
         PendingMediaLoadNetworkState::Unbound
         | PendingMediaLoadNetworkState::Pending(_)
-        | PendingMediaLoadNetworkState::WaitingForSource => {
+        | PendingMediaLoadNetworkState::WaitingForSource
+        | PendingMediaLoadNetworkState::PreloadDeferred => {
             return None;
         }
     };

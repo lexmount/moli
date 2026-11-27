@@ -616,7 +616,7 @@ impl ImageDecodeRetirementOutcome {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct MediaLoadSequenceId(u64);
 
 impl MediaLoadSequenceId {
@@ -662,6 +662,7 @@ pub(crate) struct PendingMediaLoadSequence {
     network_state: PendingMediaLoadNetworkState,
     loadstart_dispatched: bool,
     terminal_followup_queued: bool,
+    resource_fetched: bool,
     child_sources: Option<MediaSourceCursor>,
     pending_text_track_count: usize,
     canplay_waiting_for_text_tracks: bool,
@@ -675,6 +676,11 @@ pub(crate) struct MediaSourceCursor {
     pub(crate) can_continue: bool,
 }
 
+pub(crate) struct SelectedMediaSource {
+    pub(crate) request_url: url::Url,
+    pub(crate) original_input: String,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PendingMediaLoadNetworkState {
     Unbound,
@@ -682,6 +688,7 @@ pub(crate) enum PendingMediaLoadNetworkState {
     Ready,
     Failed,
     WaitingForSource,
+    PreloadDeferred,
 }
 
 impl PendingMediaLoadSequence {
@@ -703,6 +710,7 @@ impl PendingMediaLoadSequence {
             network_state: PendingMediaLoadNetworkState::Unbound,
             loadstart_dispatched: false,
             terminal_followup_queued: false,
+            resource_fetched: false,
             child_sources: None,
             pending_text_track_count: 0,
             canplay_waiting_for_text_tracks: false,
@@ -725,6 +733,21 @@ impl PendingMediaLoadSequence {
         self.network_state == PendingMediaLoadNetworkState::WaitingForSource
     }
 
+    pub(crate) fn preload_deferred(self) -> bool {
+        self.network_state == PendingMediaLoadNetworkState::PreloadDeferred
+    }
+
+    pub(crate) fn can_defer_fetch(self) -> bool {
+        matches!(
+            self.network_state,
+            PendingMediaLoadNetworkState::Unbound | PendingMediaLoadNetworkState::WaitingForSource
+        )
+    }
+
+    pub(crate) fn resource_fetched(self) -> bool {
+        self.resource_fetched
+    }
+
     pub(crate) fn owner_document_handle(self) -> DomHandle {
         self.owner_document_handle
     }
@@ -743,7 +766,8 @@ impl PendingMediaLoadSequence {
             PendingMediaLoadNetworkState::Unbound
             | PendingMediaLoadNetworkState::Ready
             | PendingMediaLoadNetworkState::Failed
-            | PendingMediaLoadNetworkState::WaitingForSource => None,
+            | PendingMediaLoadNetworkState::WaitingForSource
+            | PendingMediaLoadNetworkState::PreloadDeferred => None,
         }
     }
 }
@@ -1180,6 +1204,7 @@ pub(crate) struct PageScriptHost {
     current_image_requests: HashMap<DomHandle, ImageRequestKey>,
     responsive_images: IndexMap<DomHandle, DomHandle>,
     pending_media_load_sequences: HashMap<DomHandle, PendingMediaLoadSequence>,
+    deferred_media_loads: HashMap<MediaLoadSequenceId, SelectedMediaSource>,
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),

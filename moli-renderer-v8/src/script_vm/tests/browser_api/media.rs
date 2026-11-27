@@ -19,6 +19,7 @@ async fn load_video_metadata_for_seek_test(
         "loadeddata",
         "canplay",
         "canplaythrough",
+        "download completion",
     ] {
         run_next_page_media_element_event_for_test(vm, loader, phase).await;
     }
@@ -1032,7 +1033,7 @@ async fn media_play_returns_a_fulfilled_promise() {
             "../../../../tests/fixtures/media/movie_5.webm"
         ),)
     );
-    vm.eval(&format!("globalThis.video = document.createElement('video'); document.body.append(video); globalThis.__mediaSourceReady = false; video.oncanplaythrough = () => {{ __mediaSourceReady = true; }}; video.src = {source:?};"))
+    vm.eval(&format!("globalThis.video = document.createElement('video'); document.body.append(video); globalThis.__mediaSourceReady = false; video.onsuspend = () => {{ __mediaSourceReady = true; }}; video.src = {source:?};"))
         .expect("media source should load through its owned tasks");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while vm.eval("__mediaSourceReady").unwrap() != "true" {
@@ -1042,7 +1043,7 @@ async fn media_play_returns_a_fulfilled_promise() {
             .unwrap();
         assert!(
             std::time::Instant::now() < deadline,
-            "the decoded video must reach canplaythrough"
+            "the decoded video's download must complete"
         );
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }

@@ -553,6 +553,7 @@ impl PageScriptHost {
             current_image_requests: HashMap::new(),
             responsive_images: IndexMap::new(),
             pending_media_load_sequences: HashMap::new(),
+            deferred_media_loads: HashMap::new(),
             #[cfg(all(
                 feature = "media-ext",
                 any(target_os = "linux", target_os = "macos"),

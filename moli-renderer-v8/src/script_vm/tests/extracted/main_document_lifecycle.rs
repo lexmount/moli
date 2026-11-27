@@ -1535,7 +1535,7 @@ async fn main_media_source_mutation_replaces_sequence_without_stale_settlement()
         r#"
         globalThis.__mainMediaRestartEvents = [];
         const clip = document.getElementById("clip");
-        for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay"]) {
+        for (const type of ["abort", "emptied", "loadstart", "loadedmetadata", "loadeddata", "canplay"]) {
           clip.addEventListener(type, () => __mainMediaRestartEvents.push(type));
         }
         clip.setAttribute("src", "data:video/webm;base64,AA==");
@@ -1608,6 +1608,8 @@ async fn main_media_source_mutation_replaces_sequence_without_stale_settlement()
         "the stale callback must not settle the replacement sequence"
     );
 
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "source restart abort").await;
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "source restart emptied").await;
     run_next_page_media_element_event_for_test(&mut vm, &loader, "new loadstart owner turn").await;
     run_next_page_media_element_event_for_test(&mut vm, &loader, "new durationchange owner turn")
         .await;
@@ -1618,7 +1620,7 @@ async fn main_media_source_mutation_replaces_sequence_without_stale_settlement()
     assert_eq!(
         vm.eval("__mainMediaRestartEvents.join('|')")
             .expect("new media event trace"),
-        "loadstart|loadedmetadata|loadeddata"
+        "abort|emptied|loadstart|loadedmetadata|loadeddata"
     );
     assert_eq!(
         vm._context_host
@@ -1654,10 +1656,12 @@ async fn main_media_source_mutation_replaces_sequence_without_stale_settlement()
         "cancelled canplay task should be consumed",
     )
     .await;
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "explicit load abort").await;
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "explicit load emptied").await;
     assert_eq!(
         vm.eval("__mainMediaRestartEvents.join('|')")
             .expect("cancelled media event trace"),
-        "loadstart|loadedmetadata|loadeddata"
+        "abort|emptied|loadstart|loadedmetadata|loadeddata|abort|emptied"
     );
 }
 #[tokio::test]
@@ -1830,7 +1834,7 @@ async fn main_media_source_restart_cancels_exact_network_request_and_stale_termi
   globalThis.__restartedNetworkMediaEvents = [];
   const media = document.createElement("video");
   media.id = "restarted-network-media";
-  for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "error"]) {{
+  for (const type of ["abort", "emptied", "loadstart", "loadedmetadata", "loadeddata", "canplay", "error"]) {{
     media.addEventListener(type, () => __restartedNetworkMediaEvents.push(type));
   }}
   media.src = {media_url:?};
@@ -1904,6 +1908,8 @@ async fn main_media_source_restart_cancels_exact_network_request_and_stale_termi
         ""
     );
     for phase in [
+        "abort",
+        "emptied",
         "loadstart",
         "durationchange",
         "resize",
@@ -1921,7 +1927,7 @@ async fn main_media_source_restart_cancels_exact_network_request_and_stale_termi
     assert_eq!(
         vm.eval("__restartedNetworkMediaEvents.join('|')")
             .expect("replacement media trace should evaluate"),
-        "loadstart|loadedmetadata|loadeddata|canplay"
+        "abort|emptied|loadstart|loadedmetadata|loadeddata|canplay"
     );
     release_tx.send(()).expect("release cancelled media server");
     server.await.expect("cancelled media server should finish");

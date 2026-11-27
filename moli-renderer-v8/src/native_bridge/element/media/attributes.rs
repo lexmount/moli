@@ -14,7 +14,7 @@ use crate::document_runtime::{DocumentSubresourceCspKind, DomHandle};
 use crate::dom::native::{Element, Node};
 use crate::native_bridge::{
     MediaLoadSequenceId, PageScriptHost, PendingMediaCanPlayFollowup,
-    PendingMediaLoadTerminalFollowup,
+    PendingMediaLoadTerminalFollowup, SelectedMediaSource,
 };
 use crate::util::v8_string;
 use anyhow::Context;
@@ -292,9 +292,11 @@ fn schedule_media_selection(
         return;
     }
     if let Some(pending) = runtime.pending_media_load_sequence(handle) {
-        if let Some(cursor) = pending.child_sources()
-            && cursor.can_continue
-            && next_media_source_node(runtime, handle, cursor.before).is_some()
+        if pending.preload_deferred()
+            || pending.child_sources().is_some_and(|cursor| {
+                cursor.can_continue
+                    && next_media_source_node(runtime, handle, cursor.before).is_some()
+            })
         {
             runtime.schedule_media_selection(scope, handle, explicit);
         }
@@ -384,7 +386,29 @@ fn queue_media_load(
         return;
     }
     if let Some(pending) = runtime.pending_media_load_sequence(handle) {
-        continue_media_source_selection(scope, runtime_ptr, handle, pending.id(), trigger);
+        if !pending.preload_deferred() {
+            continue_media_source_selection(scope, runtime_ptr, handle, pending.id(), trigger);
+            return;
+        }
+        match media_load_deferral(runtime, handle, trigger) {
+            Some(MediaLoadDeferral::Lazy) => runtime.register_lazy_media_load_candidate(handle),
+            Some(MediaLoadDeferral::PreloadNone) => {}
+            None => {
+                if let Some((sequence, source)) =
+                    runtime.resume_deferred_media_load(handle, pending.id())
+                {
+                    runtime.remove_lazy_media_load_candidate(handle);
+                    let _ = runtime.set_media_network_state(handle, 2);
+                    super::queue_media_selection_text_track_loads(
+                        scope,
+                        runtime_ptr,
+                        handle,
+                        sequence,
+                    );
+                    start_media_request(scope, runtime_ptr, handle, sequence, Some(source));
+                }
+            }
+        }
         return;
     }
     let has_src = element.has_attribute_ns("", "src");
@@ -394,7 +418,7 @@ fn queue_media_load(
         return;
     }
     let deferral = media_load_deferral(runtime, handle, trigger);
-    let selected_source = if !use_child_sources || deferral.is_some() {
+    let selected_source = if !use_child_sources || deferral == Some(MediaLoadDeferral::Lazy) {
         selected_media_source(runtime, handle)
     } else {
         None
@@ -404,12 +428,8 @@ fn queue_media_load(
             .dom_host_mut()
             .set_media_current_src(handle, selected_source.request_url.as_str());
     }
-    if let Some(deferral) = deferral
-        && selected_source.is_some()
-    {
-        if deferral == MediaLoadDeferral::Lazy {
-            register_lazy_media_load_candidate_if_media(runtime, handle);
-        }
+    if deferral == Some(MediaLoadDeferral::Lazy) && selected_source.is_some() {
+        register_lazy_media_load_candidate_if_media(runtime, handle);
         let _ = runtime.set_media_ready_state(handle, 0);
         let _ = runtime.set_media_network_state(handle, 1);
         return;
@@ -420,7 +440,12 @@ fn queue_media_load(
     if use_child_sources {
         continue_media_source_selection(scope, runtime_ptr, handle, sequence, trigger);
     } else {
-        start_media_request(scope, runtime_ptr, handle, sequence, selected_source);
+        match (deferral, selected_source) {
+            (Some(MediaLoadDeferral::PreloadNone), Some(source)) => {
+                defer_media_request(scope, runtime_ptr, handle, sequence, source);
+            }
+            (_, source) => start_media_request(scope, runtime_ptr, handle, sequence, source),
+        }
     }
 }
 
@@ -448,36 +473,9 @@ pub(crate) fn queue_media_load_if_source_or_loading_change(
         if !has_reflected_attribute(runtime, handle, "src") {
             return;
         }
-        #[cfg(all(
-            feature = "media-ext",
-            any(target_os = "linux", target_os = "macos"),
-            target_pointer_width = "64"
-        ))]
-        runtime.reset_video_playback(scope, handle);
-        runtime.reset_media_playback_for_load(scope, handle);
-        reset_media_load_state(runtime, handle);
+        runtime.reset_media_element_for_load(scope, handle);
     }
     queue_media_load_if_needed(scope, runtime_ptr, handle);
-}
-
-pub(super) fn reset_media_load_state(
-    runtime: &mut PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-) -> bool {
-    let _ = runtime.cancel_pending_media_load_sequence(handle);
-    runtime.dom_host_mut().set_media_current_src(handle, "");
-    let error_changed = runtime.set_media_error_code(handle, None);
-    let paused_changed = runtime.set_media_paused(handle, true);
-    let time_changed = runtime.set_media_current_time(handle, 0.0);
-    let seeking_changed = runtime.set_media_seeking(handle, false);
-    let ready_changed = runtime.set_media_ready_state(handle, 0);
-    let network_changed = runtime.set_media_network_state(handle, 0);
-    error_changed
-        || paused_changed
-        || time_changed
-        || seeking_changed
-        || ready_changed
-        || network_changed
 }
 
 pub(crate) fn queue_revealed_lazy_media_loads(
@@ -551,7 +549,10 @@ fn lazy_media_load_candidate_state(
         .attribute("loading")
         .is_some_and(|loading| loading.eq_ignore_ascii_case("lazy"))
         || element.attribute("controls").is_none()
-        || selected_media_source(runtime, handle).is_none()
+        || (!runtime
+            .pending_media_load_sequence(handle)
+            .is_some_and(|pending| pending.preload_deferred())
+            && selected_media_source(runtime, handle).is_none())
     {
         return LazyMediaLoadCandidateState::Pending;
     }
@@ -752,6 +753,30 @@ fn start_media_request(
     }
 }
 
+fn defer_media_request(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    sequence: MediaLoadSequenceId,
+    source: SelectedMediaSource,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if !runtime.defer_media_load(handle, sequence, source) {
+        return;
+    }
+    let _ = runtime.set_media_network_state(handle, 1);
+    if !queue_media_load_event_phase(
+        scope,
+        runtime_ptr,
+        handle,
+        sequence,
+        MediaLoadEventPhase::Suspend,
+    ) {
+        let _ = unsafe { &mut *runtime_ptr }
+            .cancel_pending_media_load_sequence_if_matches(handle, sequence);
+    }
+}
+
 fn continue_media_source_selection(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -769,10 +794,12 @@ fn continue_media_source_selection(
     let Some(mut cursor) = pending.child_sources().filter(|cursor| cursor.can_continue) else {
         return;
     };
-    let deferral = if pending.waiting_for_source() {
-        if next_media_source_node(runtime, handle, cursor.before).is_none() {
-            return;
-        }
+    if pending.waiting_for_source()
+        && next_media_source_node(runtime, handle, cursor.before).is_none()
+    {
+        return;
+    }
+    let deferral = if pending.can_defer_fetch() {
         media_load_deferral(runtime, handle, trigger)
     } else {
         None
@@ -781,10 +808,10 @@ fn continue_media_source_selection(
         return;
     };
     let _ = runtime.set_media_network_state(handle, 2);
-    let deferred = loop {
+    let waiting_for_lazy = loop {
         let Some(child) = next_media_source_node(unsafe { &*runtime_ptr }, handle, cursor.before)
         else {
-            break None;
+            break false;
         };
         let before_child = cursor.before.replace(child);
         let runtime = unsafe { &mut *runtime_ptr };
@@ -795,9 +822,9 @@ fn continue_media_source_selection(
             runtime
                 .dom_host_mut()
                 .set_media_current_src(handle, source.request_url.as_str());
-            if let Some(deferral) = deferral {
+            if deferral == Some(MediaLoadDeferral::Lazy) {
                 cursor.before = before_child;
-                break Some(deferral);
+                break true;
             }
             runtime.remove_lazy_media_load_candidate(handle);
             cursor.candidate = Some(child);
@@ -808,7 +835,11 @@ fn continue_media_source_selection(
             if sequence != previous {
                 super::queue_media_selection_text_track_loads(scope, runtime_ptr, handle, sequence);
             }
-            start_media_request(scope, runtime_ptr, handle, sequence, Some(source));
+            if deferral == Some(MediaLoadDeferral::PreloadNone) {
+                defer_media_request(scope, runtime_ptr, handle, sequence, source);
+            } else {
+                start_media_request(scope, runtime_ptr, handle, sequence, Some(source));
+            }
             return;
         }
         if !queue_media_load_event_phase(
@@ -826,10 +857,10 @@ fn continue_media_source_selection(
 
     let runtime = unsafe { &mut *runtime_ptr };
     runtime.wait_for_media_source(handle, sequence, cursor.before);
-    if deferred == Some(MediaLoadDeferral::Lazy) {
+    if waiting_for_lazy {
         runtime.register_lazy_media_load_candidate(handle);
     }
-    let _ = runtime.set_media_network_state(handle, if deferred.is_some() { 1 } else { 3 });
+    let _ = runtime.set_media_network_state(handle, if waiting_for_lazy { 1 } else { 3 });
     if !queue_media_load_event_phase(
         scope,
         runtime_ptr,
@@ -857,6 +888,7 @@ fn next_media_source_node(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaLoadEventPhase {
     LoadStart,
+    Suspend,
     DurationChange,
     Resize,
     LoadedMetadata,
@@ -876,6 +908,7 @@ impl MediaLoadEventPhase {
     fn event_type(self) -> &'static str {
         match self {
             Self::LoadStart => "loadstart",
+            Self::Suspend => "suspend",
             Self::DurationChange => "durationchange",
             Self::Resize => "resize",
             Self::LoadedMetadata => "loadedmetadata",
@@ -893,6 +926,7 @@ impl MediaLoadEventPhase {
             Self::LoadedData => Some(Self::CanPlay),
             Self::CanPlay => Some(Self::CanPlayThrough),
             Self::LoadStart
+            | Self::Suspend
             | Self::DurationChange
             | Self::Resize
             | Self::CanPlayThrough
@@ -953,6 +987,7 @@ pub(crate) fn dispatch_media_load_event_phase(
             return false;
         }
         MediaLoadEventPhase::LoadStart
+        | MediaLoadEventPhase::Suspend
         | MediaLoadEventPhase::DurationChange
         | MediaLoadEventPhase::Resize
         | MediaLoadEventPhase::LoadedMetadata
@@ -998,7 +1033,7 @@ pub(crate) fn dispatch_media_load_event_phase(
     }
     if matches!(
         phase,
-        MediaLoadEventPhase::LoadedData | MediaLoadEventPhase::Error
+        MediaLoadEventPhase::LoadedData | MediaLoadEventPhase::Error | MediaLoadEventPhase::Suspend
     ) {
         let _ = unsafe { &mut *runtime_ptr }
             .settle_pending_media_load_delay_if_matches(handle, sequence);
@@ -1018,7 +1053,9 @@ pub(crate) fn dispatch_media_load_event_phase(
     }
     if matches!(
         phase,
-        MediaLoadEventPhase::DurationChange | MediaLoadEventPhase::Resize
+        MediaLoadEventPhase::DurationChange
+            | MediaLoadEventPhase::Resize
+            | MediaLoadEventPhase::Suspend
     ) {
         return dispatched;
     }
@@ -1029,8 +1066,11 @@ pub(crate) fn dispatch_media_load_event_phase(
         return dispatched;
     }
     let Some(next) = phase.next() else {
-        let _ = unsafe { &mut *runtime_ptr }
-            .finish_pending_media_load_sequence_if_matches(handle, sequence);
+        let runtime = unsafe { &mut *runtime_ptr };
+        let _ = runtime.finish_pending_media_load_sequence_if_matches(handle, sequence);
+        if phase == MediaLoadEventPhase::CanPlayThrough && pending.resource_fetched() {
+            runtime.queue_media_download_complete(scope, handle);
+        }
         return dispatched;
     };
     if !queue_media_load_event_phase(scope, runtime_ptr, handle, sequence, next) {
@@ -1162,11 +1202,6 @@ fn queue_media_load_terminal_followup_if_ready(
     if start > 0.0 {
         super::state::seek_media_to(scope, runtime_ptr, handle, start);
     }
-}
-
-struct SelectedMediaSource {
-    request_url: url::Url,
-    original_input: String,
 }
 
 fn has_media_source_child(runtime: &PageScriptHost, handle: DomHandle) -> bool {
