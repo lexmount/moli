@@ -230,6 +230,9 @@ css/css-flexbox/position-relative-percentage-top-001.html
 css/css-flexbox/table-as-item-fixed-min-width-3.html
 css/css-flexbox/table-as-item-stretch-cross-size-5.html
 css/css-flexbox/table-with-infinite-max-intrinsic-width.html
+css/css-forms/parsing/checkmark-pseudo-element.html
+css/css-forms/parsing/picker-icon-pseudo-element.html
+css/css-forms/parsing/picker-select-pseudo-element.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-002.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-004.html
 css/css-grid/alignment/grid-align-baseline-001.html
@@ -947,8 +950,11 @@ css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-ste
 css/css-rhythm/computedstyle/inline-level-replaced-elements-not-affected-by-block-step-size.html
 css/css-shadow/font-face-001.html
 css/css-shadow/font-face-005.html
+css/css-shadow/has-slotted-manual-assignment.html
+css/css-shadow/has-slotted-query-selector.html
 css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
+css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
 css/css-shadow/stylesheet-title-002.html
 css/css-sizing/aspect-ratio-automatic-minimum.html
