@@ -1990,7 +1990,6 @@ editing/other/delete.html
 editing/other/insert-br-tag-on-text-node-removal-with-non-editable-elements.html
 editing/other/inserttext-after-bold-in-font-face-monospace.html
 editing/other/paste_text_with_text_transform.html
-editing/other/removeformat_background_color.html
 editing/other/restoration.html
 editing/plaintext-only/insertHTML.html?white-space=normal
 editing/plaintext-only/insertHTML.html?white-space=pre
