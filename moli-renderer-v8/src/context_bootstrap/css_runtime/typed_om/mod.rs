@@ -9,12 +9,15 @@ use cssparser::{Parser, Token};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use moli_webapi::css_values::factories;
+mod colors;
 mod map;
 mod math;
 mod parse;
 mod transforms;
 mod unparsed;
 mod values;
+
+pub(in crate::context_bootstrap) use colors::build_css_color_constructor_template;
 
 pub(in crate::context_bootstrap) use transforms::{
     css_matrix_component_constructor_callback, css_perspective_constructor_callback,
@@ -50,6 +53,7 @@ pub(in crate::context_bootstrap) fn install_css_typed_om_template_bindings<'s>(
     unparsed::install_template_bindings(scope, template, interface_name);
     map::install_computed_style_map_template_bindings(scope, template, interface_name);
     values::install_typed_value_template_bindings(scope, template, interface_name);
+    colors::install(scope, template, interface_name, profile);
     math::install(scope, template, interface_name, profile);
     transforms::install(scope, template, interface_name);
 }
