@@ -1,5 +1,6 @@
 use super::range_records::RangeRecordRegistry;
 use super::*;
+use crate::context_bootstrap::EditingFontOverrides;
 use crate::dom::native::{DomHost, NodeType};
 use crate::range_boundary::RangeBoundaryPoint;
 
@@ -105,6 +106,7 @@ struct SelectionRecord {
     // edits, text splits and removals adjust these positions explicitly.
     composed_start: Option<SelectionBoundarySnapshot>,
     composed_end: Option<SelectionBoundarySnapshot>,
+    editing_font_overrides: Option<EditingFontOverrides>,
 }
 
 pub(super) struct SelectionRangeBoundaryLink {
@@ -406,6 +408,12 @@ impl SelectionRecordRegistry {
             return false;
         };
         let record = self.record_mut(handle);
+        if record.associated_range != associated_range
+            || record.composed_start != Some(composed_start)
+            || record.composed_end != Some(composed_end)
+        {
+            record.editing_font_overrides = None;
+        }
         record.associated_range = associated_range;
         record.anchor = Some(anchor);
         record.focus = Some(focus);
@@ -476,11 +484,15 @@ impl SelectionRecordRegistry {
     }
 
     fn document_record(&self, document: DomHandle) -> Option<&SelectionRecord> {
+        self.records.get(&self.document_record_handle(document)?)
+    }
+
+    fn document_record_handle(&self, document: DomHandle) -> Option<SelectionRecordHandle> {
         self.records
             .iter()
             .filter(|(_, record)| record.owner_document == Some(document) && record.has_range())
             .min_by_key(|(handle, _)| handle.raw())
-            .map(|(_, record)| record)
+            .map(|(&handle, _)| handle)
     }
 
     fn record_mut(&mut self, handle: SelectionRecordHandle) -> &mut SelectionRecord {
@@ -504,6 +516,7 @@ impl SelectionRecord {
             direction: SelectionDirection::None,
             composed_start: None,
             composed_end: None,
+            editing_font_overrides: None,
         }
     }
 
@@ -681,6 +694,26 @@ impl PageScriptHost {
         document: DomHandle,
     ) -> Option<DocumentSelectionSnapshot> {
         self.selection_record_registry.document_snapshot(document)
+    }
+
+    pub(crate) fn document_editing_font_overrides(
+        &self,
+        document: DomHandle,
+    ) -> Option<EditingFontOverrides> {
+        self.selection_record_registry
+            .document_record(document)?
+            .editing_font_overrides
+    }
+
+    pub(crate) fn set_document_editing_font_overrides(
+        &mut self,
+        document: DomHandle,
+        overrides: EditingFontOverrides,
+    ) {
+        let registry = &mut self.selection_record_registry;
+        if let Some(handle) = registry.document_record_handle(document) {
+            registry.record_mut(handle).editing_font_overrides = Some(overrides);
+        }
     }
 
     pub(crate) fn document_selection_is_backward(&self, document: DomHandle) -> bool {
