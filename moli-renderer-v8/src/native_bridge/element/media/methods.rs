@@ -6,7 +6,7 @@ use super::super::{
     apply_default_text_track_modes_for_media, html_media_element_method_receiver,
     refresh_media_active_text_track_cues,
 };
-use super::attributes::{queue_media_load_for_explicit_request, reset_media_load_state};
+use super::attributes::queue_media_load_for_explicit_request;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLMediaElement.canPlayType")]
@@ -82,17 +82,8 @@ pub(in crate::native_bridge) fn media_load_callback<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    #[cfg(all(
-        feature = "media-ext",
-        any(target_os = "linux", target_os = "macos"),
-        target_pointer_width = "64"
-    ))]
-    runtime.reset_video_playback(scope, handle);
     let _ = runtime.bind_media_playback_global(scope, handle, args.this());
-    runtime.reset_media_playback_for_load(scope, handle);
-    if reset_media_load_state(runtime, handle) {
-        runtime.queue_media_emptied(scope, handle);
-    }
+    runtime.reset_media_element_for_load(scope, handle);
     queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
     rv.set_undefined();
 }
