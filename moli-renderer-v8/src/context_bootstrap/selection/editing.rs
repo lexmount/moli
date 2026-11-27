@@ -19,6 +19,7 @@ mod format_block;
 mod horizontal_rule;
 mod image;
 mod indentation;
+mod inline_font;
 mod line_break;
 mod link;
 mod list;
@@ -37,6 +38,11 @@ pub(crate) use format_block::{
 pub(crate) use horizontal_rule::replace_editable_selection_horizontal_rule;
 pub(crate) use image::replace_editable_selection_with_image;
 pub(crate) use indentation::indent_editable_selection;
+pub(crate) use inline_font::{
+    EditingFont, EditingFontOverrides, EditingFontState, editable_selection_font_state,
+    editing_fonts_at_caret, toggle_editable_selection_font,
+};
+use inline_font::{insert_text_with_editing_fonts, typing_font_changes};
 pub(crate) use line_break::replace_editable_selection_line_break;
 pub(crate) use link::{link_editable_selection, unlink_editable_selection};
 pub(crate) use list::{
@@ -76,10 +82,15 @@ pub(crate) fn replace_editable_selection_text(
 
     let replacement_data = DomStringValue::from(replacement);
     let units = replacement_data.utf16_units();
+    let fonts = (!units.is_empty() && order.is_eq())
+        .then(|| typing_font_changes(runtime, document, start))
+        .flatten();
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
 
-    let text_span = if start.container == end.container && is_text(runtime, start.container) {
+    let text_span = if fonts.is_some() {
+        None
+    } else if start.container == end.container && is_text(runtime, start.container) {
         Some((start.container, start.offset..end.offset))
     } else if !units.is_empty() && !order.is_eq() {
         let first = text_boundary(dom, start.container, start.offset, RangeBoundarySide::Start);
@@ -123,6 +134,20 @@ pub(crate) fn replace_editable_selection_text(
         let runtime = unsafe { &*runtime_ptr };
         if units.is_empty() {
             (start.container, start.offset)
+        } else if let Some(fonts) = fonts {
+            let text = insert_text_with_editing_fonts(
+                scope,
+                runtime_ptr,
+                document,
+                range,
+                SelectionBoundarySnapshot {
+                    container: start.container,
+                    offset: start.offset,
+                },
+                replacement_data.clone(),
+                fonts,
+            )?;
+            (text, units.len() as u32)
         } else if let Some((text, offset)) =
             adjacent_text_insertion_point(runtime, start.container, start.offset)
         {
@@ -743,9 +768,41 @@ fn collapse_editing_selection<'s>(
     offset: u32,
 ) -> Option<()> {
     let caret = node_wrapper_from_handle(scope, container)?;
-    selection_set_collapsed(scope, selection, caret, offset).then_some(())?;
+    preserve_editing_font_overrides(scope, container, |scope| {
+        selection_set_collapsed(scope, selection, caret, offset)
+    })
+    .then_some(())?;
     selection_dispatch_change(scope);
     Some(())
+}
+
+fn preserve_editing_font_overrides<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    container: DomHandle,
+    update: impl FnOnce(&mut v8::PinScope<'s, '_>) -> R,
+) -> R {
+    let saved = crate::util::context_host_ptr_from_global_bridge(scope).and_then(|runtime_ptr| {
+        let runtime = unsafe { &*runtime_ptr };
+        let document = runtime.dom_host().owner_document_handle(container)?;
+        let fonts = runtime.document_editing_font_overrides(document)?;
+        crate::native_bridge::document::node_has_rich_editing_host(
+            runtime, document, fonts.host, container,
+        )
+        .then_some((runtime_ptr, document, fonts))
+    });
+    let result = update(scope);
+    if let Some((runtime_ptr, document, fonts)) = saved {
+        let runtime = unsafe { &mut *runtime_ptr };
+        if runtime
+            .document_editing_selection(document)
+            .is_some_and(|selection| {
+                selection.start == selection.end && selection.start.container == container
+            })
+        {
+            runtime.set_document_editing_font_overrides(document, fonts);
+        }
+    }
+    result
 }
 
 fn fragment_insertion_point(

@@ -6,7 +6,9 @@ pub(crate) use devtools::{
     perform_auxiliary_link_default_action, perform_drop_default_action,
 };
 
-use crate::context_bootstrap::selection_value_for_window;
+use crate::context_bootstrap::{
+    editing_fonts_at_caret, replace_editable_selection_text, selection_value_for_window,
+};
 use crate::dom::{
     forms::{ButtonTypeState, InputType},
     native::{Element, Node},
@@ -388,10 +390,31 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     let Some(handle) = contenteditable_editing_host(unsafe { &*runtime_ptr }, handle) else {
         return false;
     };
+    let runtime = unsafe { &*runtime_ptr };
+    let styled_document = runtime
+        .dom_host()
+        .owner_document_handle(handle)
+        .filter(|&document| {
+            !replacement_text.is_empty()
+                && editing_fonts_at_caret(runtime, document, handle).is_some()
+        });
     let Some(target) = node_wrapper_from_handle(scope, handle) else {
         return false;
     };
-    let inserted = if let Some(selection) = window_selection(scope) {
+    let inserted = if let Some(document) = styled_document {
+        replace_editable_selection_text(
+            scope,
+            runtime_ptr,
+            document,
+            replacement_text,
+            |runtime, point| {
+                crate::native_bridge::document::node_has_rich_editing_host(
+                    runtime, document, handle, point,
+                )
+            },
+        )
+        .unwrap_or(false)
+    } else if let Some(selection) = window_selection(scope) {
         if let Some((node, start, end)) = selected_text_node_range(scope, target, selection) {
             if !replace_text_node_range(scope, node, start, end, replacement_text) {
                 return false;
