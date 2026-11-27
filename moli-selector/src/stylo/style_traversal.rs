@@ -1,4 +1,3 @@
-use std::rc::Rc;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -7,6 +6,7 @@ use std::{
     marker::PhantomData,
     num::NonZeroU32,
     ptr::NonNull,
+    rc::Rc,
     vec,
 };
 
@@ -33,6 +33,7 @@ use style::{
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::{Arc, ArcBorrow},
     shared_lock::{Locked, SharedRwLock},
+    stylesheets::scope_rule::ImplicitScopeRoot,
     stylist::CascadeData,
     values::AtomIdent,
 };
@@ -166,13 +167,63 @@ struct ShadowCascadeDataStore {
     documents: RefCell<HashMap<NodeId, HashMap<NodeId, Arc<CascadeData>>>>,
 }
 
+type ShadowScopeRoots = HashMap<OpaqueElement, SheetScopeRoots>;
+
+thread_local! {
+    // Stylo resolves cached implicit scopes using only the host identity and
+    // stylesheet index. The current binding supplies the corresponding roots.
+    static SHADOW_SCOPE_ROOTS: RefCell<ShadowScopeRoots> = RefCell::default();
+}
+
 pub type StyloDocument<'a> = StyleDocument<'a>;
 pub type StyloDomHostBinding<'a> = StyleDomHostBinding<'a>;
 pub type StyloElement<'a> = StyleElement<'a>;
 pub type StyloNode<'a> = StyleNode<'a>;
 pub type StyloShadowRoot<'a> = StyleShadowRoot<'a>;
 pub type QueryContainerSizes = HashMap<NodeId, Size2D<Option<Au>>>;
-pub type ShadowCascadeMap = IndexMap<NodeId, Arc<CascadeData>>;
+type SheetScopeRoots = Rc<[Option<ImplicitScopeRoot>]>;
+
+/// Publish cascade data and the sheet indices it refers to together. Most
+/// shadow trees only have sheets rooted at the host and need no extra lookup.
+#[derive(Default)]
+pub struct ShadowCascadeMap {
+    cascades: IndexMap<NodeId, Arc<CascadeData>>,
+    scoped_sheets: Vec<(NodeId, SheetScopeRoots)>,
+}
+
+impl std::ops::Deref for ShadowCascadeMap {
+    type Target = IndexMap<NodeId, Arc<CascadeData>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.cascades
+    }
+}
+
+impl FromIterator<(NodeId, Arc<CascadeData>, SheetScopeRoots)> for ShadowCascadeMap {
+    fn from_iter<I: IntoIterator<Item = (NodeId, Arc<CascadeData>, SheetScopeRoots)>>(
+        iter: I,
+    ) -> Self {
+        let mut scoped_sheets = Vec::new();
+        let cascades = iter
+            .into_iter()
+            .map(|(root, cascade, sheets)| {
+                if sheets.iter().flatten().any(|scope| {
+                    matches!(
+                        scope,
+                        ImplicitScopeRoot::InShadowTree(_) | ImplicitScopeRoot::ShadowHost(_)
+                    )
+                }) {
+                    scoped_sheets.push((root, sheets));
+                }
+                (root, cascade)
+            })
+            .collect();
+        Self {
+            cascades,
+            scoped_sheets,
+        }
+    }
+}
 
 #[derive(Debug)]
 struct StyleDomState {
@@ -211,6 +262,7 @@ struct StyleNodeData {
 
 pub struct StyleDomHostBinding<'a> {
     state: &'a StyleDomState,
+    previous_shadow_scope_roots: ShadowScopeRoots,
 }
 
 struct SnapshotHandlesReset<'a> {
@@ -291,7 +343,10 @@ impl StyloDomStyleAdapter {
             "nested style bindings would invalidate live Stylo node wrappers"
         );
         self.bind_host(host);
-        let binding = StyleDomHostBinding { state: &self.state };
+        let binding = StyleDomHostBinding {
+            state: &self.state,
+            previous_shadow_scope_roots: SHADOW_SCOPE_ROOTS.take(),
+        };
         f(&binding)
     }
 
@@ -600,10 +655,6 @@ impl<'binding> StyleDomHostBinding<'binding> {
         ))
     }
 
-    pub fn set_shadow_cascade_data(&self, root: NodeId, cascade_data: Arc<CascadeData>) {
-        self.state.set_shadow_cascade_data(root, cascade_data);
-    }
-
     pub fn has_element_data(&self, handle: NodeId) -> bool {
         self.state.has_element_data(handle)
     }
@@ -700,6 +751,15 @@ impl<'binding> StyleDomHostBinding<'binding> {
         let mut bound = self.state.shadow_cascade_data.bound.borrow_mut();
         assert!(bound.is_none(), "shadow cascades already bound");
         *bound = Some(Rc::clone(cascades));
+        // Opaque identities belong to the currently bound DOM snapshot.
+        let host = self.state.host();
+        for (root, sheets) in &cascades.scoped_sheets {
+            if let Some(node) = host.shadow_root_host(*root).and_then(|id| host.node(id)) {
+                SHADOW_SCOPE_ROOTS.with_borrow_mut(|roots| {
+                    roots.insert(OpaqueElement::new(node), Rc::clone(sheets));
+                });
+            }
+        }
     }
 
     fn ensure_bound_host(&self, host: &DomHost) {
@@ -714,6 +774,7 @@ impl<'binding> StyleDomHostBinding<'binding> {
 impl Drop for StyleDomHostBinding<'_> {
     fn drop(&mut self) {
         self.state.bound_container_sizes.take();
+        SHADOW_SCOPE_ROOTS.replace(std::mem::take(&mut self.previous_shadow_scope_roots));
         self.state.clear_node_data();
         self.state.shadow_cascade_data.bound.take();
         self.state.clear_shadow_cascade_data_after_binding();
@@ -2199,6 +2260,14 @@ impl<'a> TShadowRoot for StyleShadowRoot<'a> {
 impl<'a> TElement for StyleElement<'a> {
     type ConcreteNode = StyleNode<'a>;
     type TraversalChildrenIterator = vec::IntoIter<StyleNode<'a>>;
+
+    fn implicit_scope_for_sheet_in_shadow_root(
+        opaque_host: OpaqueElement,
+        sheet_index: usize,
+    ) -> Option<ImplicitScopeRoot> {
+        SHADOW_SCOPE_ROOTS
+            .with_borrow(|roots| roots.get(&opaque_host)?.get(sheet_index).copied()?)
+    }
 
     fn get_attr(&self, attr: &LocalName, namespace: &Namespace) -> Option<String> {
         self.as_query().get_attr(attr, namespace)
