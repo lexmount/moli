@@ -11,6 +11,7 @@ use std::{
 use super::{PageScriptHost, WindowTaskTarget};
 use crate::{
     document_runtime::DomHandle,
+    dom::native::Node,
     native_bridge::element,
     page_task_queue::{RendererPageMediaElementEventTaskId, RendererPageMediaElementEventTaskKind},
 };
@@ -132,7 +133,10 @@ struct StableWork {
 enum PlaybackOperation {
     ClockTick(RendererPageMediaElementEventTaskId),
     Boundary(MediaPlaybackBoundary),
+    Abort,
     Emptied,
+    TimeUpdate,
+    DownloadComplete,
     VolumeChange,
     Play,
     Waiting,
@@ -167,6 +171,7 @@ impl PageScriptHost {
         {
             return Err("response does not contain audio or video data".to_owned());
         }
+        self.mark_media_resource_fetched(media, sequence);
         #[cfg(all(
             feature = "media-ext",
             any(target_os = "linux", target_os = "macos"),
@@ -328,6 +333,48 @@ impl PageScriptHost {
                 .get()
                 .unwrap_or(Err(MediaPlayError::Abort));
             promise.settle(scope, result.err());
+        }
+    }
+
+    pub(crate) fn reset_media_element_for_load(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media: DomHandle,
+    ) {
+        let Some(element) = self.dom_host().node(media).and_then(Node::as_element) else {
+            return;
+        };
+        let network_state = element.media_network_state();
+        let position = element.media_current_time();
+        #[cfg(all(
+            feature = "media-ext",
+            any(target_os = "linux", target_os = "macos"),
+            target_pointer_width = "64"
+        ))]
+        let position = self.video_current_time(media).unwrap_or(position);
+        #[cfg(all(
+            feature = "media-ext",
+            any(target_os = "linux", target_os = "macos"),
+            target_pointer_width = "64"
+        ))]
+        self.reset_video_playback(scope, media);
+        self.reset_media_playback_for_load(scope, media);
+        let _ = self.cancel_pending_media_load_sequence(media);
+        // Resource selection updates currentSrc after resolving a new source.
+        let _ = self.set_media_error_code(media, None);
+        let _ = self.set_media_paused(media, true);
+        let _ = self.set_media_current_time(media, 0.0);
+        let _ = self.set_media_seeking(media, false);
+        let _ = self.set_media_ready_state(media, 0);
+        let _ = self.set_media_network_state(media, 0);
+        if matches!(network_state, 1 | 2) {
+            self.queue_playback(scope, media, PlaybackOperation::Abort, Vec::new());
+        }
+        if network_state != 0 {
+            self.queue_playback(scope, media, PlaybackOperation::Emptied, Vec::new());
+            if position != 0.0 {
+                self.queue_playback(scope, media, PlaybackOperation::TimeUpdate, Vec::new());
+            }
         }
     }
 
@@ -582,12 +629,17 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn queue_media_emptied(
+    pub(crate) fn queue_media_download_complete(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
     ) {
-        self.queue_playback(scope, media, PlaybackOperation::Emptied, Vec::new());
+        self.queue_playback(
+            scope,
+            media,
+            PlaybackOperation::DownloadComplete,
+            Vec::new(),
+        );
     }
 
     pub(crate) fn queue_media_seeked(
@@ -849,8 +901,23 @@ impl MediaPlaybackTask {
                     boundary,
                 );
             }
+            PlaybackOperation::Abort => {
+                fire(scope, host, self.media, "abort");
+                None
+            }
             PlaybackOperation::Emptied => {
                 fire(scope, host, self.media, "emptied");
+                None
+            }
+            PlaybackOperation::TimeUpdate => {
+                fire(scope, host, self.media, "timeupdate");
+                None
+            }
+            PlaybackOperation::DownloadComplete => {
+                fire(scope, host, self.media, "progress");
+                if unsafe { &*host }.playback_is_current(self.media, self.document, self.epoch) {
+                    fire(scope, host, self.media, "suspend");
+                }
                 None
             }
             PlaybackOperation::VolumeChange => {
