@@ -101,7 +101,6 @@ css/css-conditional/container-queries/scroll-state/at-container-stuck-parsing.ht
 css/css-conditional/container-queries/scroll-state/at-container-stuck-serialization.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-computed.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-parsing.html
-css/css-conditional/container-queries/style-container-for-shadow-dom.html
 css/css-counter-styles/counter-style-at-rule/prefix-suffix-syntax.html
 css/css-counter-styles/counter-style-at-rule/speak-as-syntax.html
 css/css-counter-styles/counter-style-at-rule/symbols-syntax.html
@@ -326,9 +325,6 @@ css/css-flexbox/svg-root-as-flex-item-002.html
 css/css-flexbox/table-as-item-fixed-min-width-3.html
 css/css-flexbox/table-as-item-stretch-cross-size-5.html
 css/css-flexbox/table-with-infinite-max-intrinsic-width.html
-css/css-forms/parsing/checkmark-pseudo-element.html
-css/css-forms/parsing/picker-icon-pseudo-element.html
-css/css-forms/parsing/picker-select-pseudo-element.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-001.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-002.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-001.html
@@ -1332,7 +1328,6 @@ css/css-shadow/keyframes-004.html
 css/css-shadow/keyframes-006.html
 css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
-css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
 css/css-shadow/stylesheet-title-002.html
 css/css-size-adjust/parsing/text-size-adjust-computed.html
