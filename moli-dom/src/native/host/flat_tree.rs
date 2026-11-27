@@ -11,20 +11,19 @@ impl DomHost {
         Some(self.shadow_root_host(parent).unwrap_or(parent))
     }
 
-    /// A focused node and its ancestors through the first top-layer element,
-    /// crossing shadow roots to their hosts.
-    pub fn focus_within_ancestors(&self, focused: DomHandle) -> impl Iterator<Item = DomHandle> {
-        std::iter::successors(Some(focused), |&node| {
+    /// A focused node and its flat-tree element ancestors through the first
+    /// top-layer element, inclusive.
+    pub fn focus_within_ancestors(
+        &self,
+        focused: Option<DomHandle>,
+    ) -> impl Iterator<Item = DomHandle> {
+        std::iter::successors(focused, |&node| {
             if self.is_in_top_layer(node) {
                 return None;
             }
-            self.focus_within_parent(node)
+            self.flat_tree_parent(node)
         })
-    }
-
-    fn focus_within_parent(&self, node: DomHandle) -> Option<DomHandle> {
-        let parent = self.parent_node(node)?;
-        Some(self.shadow_root_host(parent).unwrap_or(parent))
+        .filter(|&handle| self.element(handle).is_some())
     }
 
     /// Ancestors whose selector state can change when `element` enters or
@@ -33,11 +32,10 @@ impl DomHost {
         &self,
         element: DomHandle,
     ) -> impl Iterator<Item = DomHandle> {
-        self.focus_within_parent(element)
-            .filter(|_| self.element_matches_focus_within(element))
-            .into_iter()
-            .flat_map(|parent| self.focus_within_ancestors(parent))
-            .filter(|&handle| self.element(handle).is_some())
+        self.focus_within_ancestors(
+            self.flat_tree_parent(element)
+                .filter(|_| self.element_matches_focus_within(element)),
+        )
     }
 
     pub fn is_in_top_layer(&self, handle: DomHandle) -> bool {

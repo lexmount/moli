@@ -220,10 +220,7 @@ pub fn stylo_focus_change_handles(
 ) -> impl Iterator<Item = NodeId> {
     let mut handles = indexmap::IndexSet::new();
     for focused in [previous, next].into_iter().flatten() {
-        handles.extend(
-            host.focus_within_ancestors(focused)
-                .filter(|&handle| host.element(handle).is_some()),
-        );
+        handles.extend(host.focus_within_ancestors(Some(focused)));
         let mut current = focused;
         while let Some(shadow_host) = host
             .containing_shadow_root(current)
@@ -259,7 +256,7 @@ pub fn stylo_focus_within_state_matches_handle(
     focused: NodeId,
     handle: NodeId,
 ) -> bool {
-    host.focus_within_ancestors(focused)
+    host.focus_within_ancestors(Some(focused))
         .any(|ancestor| ancestor == handle)
 }
 
