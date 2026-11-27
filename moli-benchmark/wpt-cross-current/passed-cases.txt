@@ -3060,6 +3060,8 @@ css/css-shadow/font-face-006.html
 css/css-shadow/font-face-007.html
 css/css-shadow/font-face-008.html
 css/css-shadow/font-face-009.html
+css/css-shadow/has-slotted-manual-assignment.html
+css/css-shadow/has-slotted-query-selector.html
 css/css-shadow/host-context-parsing.html
 css/css-shadow/host-descendant-invalidation.html
 css/css-shadow/host-dom-001.html
