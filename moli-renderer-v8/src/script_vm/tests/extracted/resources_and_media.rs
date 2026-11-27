@@ -885,6 +885,29 @@ async fn removing_pending_image_preserves_request_and_document_delay_until_event
     server.await.expect("detached image server should finish");
 }
 #[test]
+fn media_selection_skips_an_unparseable_source_url() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-source-selection.test/",
+        concat!(
+            "<!doctype html><body>",
+            "<audio id='clip' preload='none'>",
+            "<source src='http://['>",
+            "<source src='data:audio/mpeg;base64,AA=='>",
+            "</audio>",
+        ),
+    );
+    let owner = vm.current_main_document_task_owner().unwrap();
+    let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
+    vm.apply_main_document_interactive_lifecycle_action(interactive)
+        .unwrap();
+    assert_eq!(
+        vm.eval("document.getElementById('clip').currentSrc")
+            .unwrap(),
+        "data:audio/mpeg;base64,AA=="
+    );
+}
+
+#[test]
 fn media_preload_none_defers_automatic_load_until_explicit_load() {
     let mut vm = new_parsed_test_vm(
         "https://media-preload-none.test/",
