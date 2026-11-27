@@ -1017,6 +1017,54 @@ fn exec_command_inline_fonts_preserve_selection_and_typing_style() {
 }
 
 #[test]
+fn exec_command_font_name_retains_other_formatting_and_applies_to_typing() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-name.test/",
+        "<!doctype html><div contenteditable><font face=monospace color=red>abc</font>d</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const events = [];
+  const setFamily = value => document.execCommand("fontName", false, value);
+  const family = () => document.queryCommandValue("fontName");
+  const mixed = () => document.queryCommandIndeterm("fontName");
+  editor.addEventListener("input", event => events.push([event.inputType, event.data]));
+  selection.selectAllChildren(editor);
+  const different = family() === "monospace" && mixed();
+  const applied = setFamily("Arial, serif");
+  const unified = family() === "Arial, serif" && !mixed() && selection.toString() === "abcd" &&
+    editor.querySelector('font[color="red"]')?.textContent === "abc";
+  const event = JSON.stringify(events) === '[["formatFontName","Arial, serif"]]';
+
+  editor.textContent = "foo";
+  selection.collapse(editor.firstChild, 3);
+  document.execCommand("styleWithCSS", false, "true");
+  const eventCount = events.length;
+  const pending = setFamily("monospace") && family() === "monospace" &&
+    editor.innerHTML === "foo" && events.length === eventCount;
+  document.execCommand("insertParagraph");
+  const restored = family() === "monospace";
+  document.execCommand("italic");
+  document.execCommand("insertText", false, "x");
+  const typedStyle = getComputedStyle(selection.anchorNode.parentElement);
+  const styled = typedStyle.fontFamily === "monospace" && typedStyle.fontStyle === "italic";
+  selection.collapse(editor.firstChild, 0);
+  const cleared = family() === getComputedStyle(editor).fontFamily && family() !== "monospace";
+  const unchanged = editor.innerHTML;
+  const invalid = setFamily("42px") && editor.innerHTML === unchanged;
+  return [different, applied, unified, event, pending, restored, styled, cleared, invalid].join("|");
+})()
+"#,
+        )
+        .expect("fontName editing probe should evaluate");
+    assert_eq!(result, "true|true|true|true|true|true|true|true|true");
+}
+
+#[test]
 fn exec_command_insert_html_uses_the_native_editing_range() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-html.test/",
