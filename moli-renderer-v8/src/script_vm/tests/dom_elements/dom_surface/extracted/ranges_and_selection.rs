@@ -961,6 +961,62 @@ fn exec_command_insert_text_preserves_inline_formatting_at_text_boundaries() {
 }
 
 #[test]
+fn exec_command_inline_fonts_preserve_selection_and_typing_style() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-inline-fonts.test/",
+        "<!doctype html><div contenteditable><b>foo<i>bar</i>baz</b></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const events = [];
+  editor.addEventListener("input", event => events.push([event.inputType, event.data, event.isTrusted]));
+  const innerText = editor.querySelector("i").firstChild;
+  selection.setBaseAndExtent(innerText, 3, innerText, 1);
+  const range = selection.getRangeAt(0);
+  const before = document.queryCommandState("bold") && document.queryCommandState("italic");
+  const removed = document.execCommand("bold");
+  const rangePreserved = selection.getRangeAt(0) === range && selection.direction === "backward";
+  const unbolded = selection.toString() === "ar" && !document.queryCommandState("bold") &&
+    document.queryCommandState("italic") && editor.textContent === "foobarbaz";
+  const event = events.length === 1 && JSON.stringify(events[0]) === '["formatBold",null,true]';
+
+  editor.textContent = "abcd";
+  selection.setBaseAndExtent(editor.firstChild, 1, editor, 1);
+  const applied = document.execCommand("bold") && selection.toString() === "bcd" &&
+    editor.innerHTML === "a<b>bcd</b>" && document.queryCommandState("bold");
+  selection.selectAllChildren(editor);
+  const mixed = document.queryCommandIndeterm("bold") && !document.queryCommandState("bold");
+  const stacked = document.execCommand("bold") && document.execCommand("italic") &&
+    editor.innerHTML === "<b><i>abcd</i></b>";
+
+  editor.textContent = "foo";
+  selection.collapse(editor.firstChild, 3);
+  document.execCommand("styleWithCSS", false, "true");
+  const eventCount = events.length;
+  const pending = document.execCommand("italic") && document.queryCommandState("italic") &&
+    editor.innerHTML === "foo" && events.length === eventCount;
+  const typed = document.execCommand("insertParagraph") && document.queryCommandState("italic") &&
+    document.execCommand("insertText", false, "x") &&
+    selection.anchorNode.data === "x" &&
+    getComputedStyle(selection.anchorNode.parentElement).fontStyle === "italic";
+  selection.collapse(editor.firstChild, 0);
+  const cleared = !document.queryCommandState("italic");
+  return [before, removed, rangePreserved, unbolded, event, applied, mixed, stacked, pending, typed, cleared].join("|");
+})()
+"#,
+        )
+        .expect("inline editing command probe should evaluate");
+    assert_eq!(
+        result,
+        "true|true|true|true|true|true|true|true|true|true|true"
+    );
+}
+
+#[test]
 fn exec_command_insert_html_uses_the_native_editing_range() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-html.test/",
