@@ -291,6 +291,10 @@ fn schedule_media_selection(
         }
         return;
     }
+    if !explicit && !element.has_attribute_ns("", "src") && !has_media_source_child(runtime, handle)
+    {
+        return;
+    }
     if !explicit
         && element
             .attribute("loading")
@@ -374,12 +378,8 @@ fn queue_media_load(
         continue_media_source_selection(scope, runtime_ptr, handle, pending.id(), trigger);
         return;
     }
-    let has_src = element.attribute("src").is_some();
-    let use_child_sources = !has_src
-        && runtime
-            .dom_host()
-            .child_handles(handle)
-            .any(|child| runtime.dom_host().is_html_element_named(child, "source"));
+    let has_src = element.has_attribute_ns("", "src");
+    let use_child_sources = !has_src && has_media_source_child(runtime, handle);
     if !has_src && !use_child_sources {
         let _ = runtime.set_media_network_state(handle, 0);
         return;
@@ -1207,6 +1207,12 @@ fn matches_media_source_hints(runtime: &PageScriptHost, node: &Node, source: &El
         return false;
     }
     true
+}
+
+fn has_media_source_child(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    dom.child_handles(handle)
+        .any(|child| dom.is_html_element_named(child, "source"))
 }
 
 fn selected_media_source(
