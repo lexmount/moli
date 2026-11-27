@@ -324,18 +324,10 @@ fn inline_measurement_fixed_width_survives_unused_parent_width_changes() {
         assert_eq!(world.inline_numeric_reuse.as_ref().unwrap().hits(), 0);
     }
 
-    // Width normalization must not merge different purposes, definiteness,
-    // or actual known sizes, even when a particular result happens to match.
+    // A different purpose or known size still changes the measurement key.
     for changed in [
         LayoutInput {
             sizing_purpose: SizingPurpose::IntrinsicContribution,
-            ..wide
-        },
-        LayoutInput {
-            known_dimensions_are_definite: Size {
-                width: false,
-                height: false,
-            },
             ..wide
         },
         LayoutInput {
@@ -360,6 +352,29 @@ fn inline_measurement_fixed_width_survives_unused_parent_width_changes() {
             0
         );
     }
+
+    // Definiteness affects child constraints. These pure-text probes have
+    // no inline objects, so the result can be shared with a nondefinite probe.
+    let mut world = text_world(true);
+    let indefinite = LayoutInput {
+        known_dimensions_are_definite: Size {
+            width: false,
+            height: false,
+        },
+        ..wide
+    };
+    measure(&mut world, narrow, true);
+    world.inline_numeric_reuse.as_mut().unwrap().reset_hits();
+    let expected = measure(&mut text_world(false), indefinite, true);
+    assert_eq!(measure(&mut world, indefinite, true), expected);
+    assert_eq!(
+        world
+            .inline_numeric_reuse
+            .as_ref()
+            .unwrap()
+            .measurement_hits(),
+        1
+    );
 }
 
 #[test]

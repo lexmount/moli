@@ -4,7 +4,10 @@ use std::num::NonZeroU32;
 
 use slotmap::SecondaryMap;
 use style::Atom;
-use taffy::{LayoutOutput, RunMode, Style};
+use taffy::{
+    AvailableSpace, CompactLength, LayoutOutput, Line, RequestedAxis, RunMode, Size, Style,
+    WritingMode,
+};
 
 use super::{InlineNumericInputs, cache_slot};
 use crate::LayoutBoxId;
@@ -25,6 +28,36 @@ pub(crate) struct InlineMeasurementInputs {
 impl InlineMeasurementInputs {
     fn comparison_key(mut self, style: &Style<Atom>) -> Self {
         self.numeric = self.numeric.comparison_key(style);
+        let layout = &mut self.numeric.layout;
+        // The pure-text leaf computes both axes. These inputs affect only
+        // child sizing, and an eligible inline context has no inline objects.
+        layout.axis = RequestedAxis::Both;
+        layout.known_dimensions_are_definite = Size {
+            width: true,
+            height: true,
+        };
+        layout.vertical_margins_are_collapsible = Line::FALSE;
+        if self.numeric.writing_mode == WritingMode::HorizontalTb {
+            // Text uses the available inline width and its measured line height.
+            // A known height already overrides available height in the leaf.
+            layout.available_space.height = AvailableSpace::MaxContent;
+            if layout.parent_writing_mode == WritingMode::HorizontalTb
+                && [
+                    style.size.height.into_raw(),
+                    style.min_size.height.into_raw(),
+                    style.max_size.height.into_raw(),
+                ]
+                .into_iter()
+                .all(|raw| {
+                    raw.tag() == CompactLength::AUTO_TAG
+                        || (raw.tag() == CompactLength::LENGTH_TAG && raw.value().is_finite())
+                })
+            {
+                // Keep the basis for percentage box edges and height constraints.
+                // With horizontal axes and absolute/auto heights, only width is used.
+                layout.parent_size.height = None;
+            }
+        }
         self
     }
 }
@@ -163,7 +196,7 @@ impl InlineMeasurements {
 mod tests {
     use super::*;
     use crate::{LayoutDisplay, style::InlineDirection};
-    use taffy::{AvailableSpace, Rect, Size, WritingMode};
+    use taffy::{Dimension, Rect};
 
     fn inputs(width: f32) -> InlineMeasurementInputs {
         InlineMeasurementInputs {
@@ -216,6 +249,47 @@ mod tests {
         assert_eq!(
             accepted.lookup(current, final_input, &style),
             Some(LayoutOutput::DEFAULT)
+        );
+    }
+
+    #[test]
+    fn pure_text_measurements_keep_height_dependencies_in_the_key() {
+        let mut original = inputs(100.0);
+        original.numeric.layout.parent_size.height = Some(200.0);
+        original.numeric.layout.available_space.height = AvailableSpace::Definite(80.0);
+        let mut changed = original;
+        changed.numeric.layout.parent_size.height = Some(260.0);
+        changed.numeric.layout.available_space.height = AvailableSpace::Definite(90.0);
+        changed.numeric.layout.axis = RequestedAxis::Horizontal;
+
+        let auto = Style::default();
+        assert_eq!(
+            original.comparison_key(&auto),
+            changed.comparison_key(&auto)
+        );
+        let percent = Style {
+            size: Size {
+                width: Dimension::length(100.0),
+                height: Dimension::percent(0.5),
+            },
+            ..Style::default()
+        };
+        assert_ne!(
+            original.comparison_key(&percent),
+            changed.comparison_key(&percent)
+        );
+
+        original.numeric.writing_mode = WritingMode::VerticalRl;
+        changed.numeric.writing_mode = WritingMode::VerticalRl;
+        assert_ne!(
+            original.comparison_key(&auto),
+            changed.comparison_key(&auto)
+        );
+        changed = original;
+        changed.numeric.layout.known_dimensions.height = Some(25.0);
+        assert_ne!(
+            original.comparison_key(&auto),
+            changed.comparison_key(&auto)
         );
     }
 

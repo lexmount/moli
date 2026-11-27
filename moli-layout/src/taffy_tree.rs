@@ -2418,9 +2418,8 @@ where
             && let Some(reuse) = self.inline_numeric_reuse.as_mut()
             && let Some(output) = reuse.lookup_measurement(id, measurement_inputs, &style)
         {
-            // Size-only pure-text probes neither position children nor publish
-            // accepted lines. Keep every constraint/purpose and baseline mode
-            // exact, independently of the owner's final-layout key.
+            // The size cache preserves the effective constraints, purpose, and
+            // baseline mode independently of the owner's accepted lines.
             return output;
         }
         let final_numeric_inputs = numeric_inputs.filter(|_| !self.measure_baselines);
