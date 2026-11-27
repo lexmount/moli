@@ -19,16 +19,6 @@ impl DocumentRuntime {
             .then_some(active)
     }
 
-    pub(super) fn focus_within_handles_for_active_element_before_tree_change(
-        &self,
-        active: DomHandle,
-    ) -> Vec<DomHandle> {
-        self.dom_host
-            .focus_within_ancestors(active)
-            .filter(|&handle| self.dom_host.element(handle).is_some())
-            .collect()
-    }
-
     pub(super) fn reset_focus_for_non_preserving_connected_move_before_insert(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
