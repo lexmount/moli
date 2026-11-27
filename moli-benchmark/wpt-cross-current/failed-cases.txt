@@ -1443,7 +1443,6 @@ css/css-shadow/keyframes-006.html
 css/css-shadow/part/interaction-with-pseudo-elements.html
 css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
-css/css-shadow/shadow-host-removal-invalidation.html
 css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
 css/css-shadow/stylesheet-title-002.html

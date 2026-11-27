@@ -3088,6 +3088,7 @@ css/css-shadow/part/simple.html
 css/css-shadow/part/style-sharing.html
 css/css-shadow/scope-pseudo-in-shadow.html
 css/css-shadow/shadow-cascade-order-001.html
+css/css-shadow/shadow-host-removal-invalidation.html
 css/css-shadow/shadow-host-style-sharing.html
 css/css-shadow/shadow-multiple-links.html
 css/css-shadow/shadow-reassign-dynamic-003.html
