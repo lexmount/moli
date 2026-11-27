@@ -63,7 +63,9 @@ use crate::runtime::{
 };
 use crate::util::node_wrapper_from_handle;
 #[cfg(feature = "molio")]
-use crate::{host::EventTargetHandle, native_bridge::OwnerDispatchScope};
+use crate::{
+    host::EventTargetHandle, native_bridge::OwnerDispatchScope, runtime::RendererViewportEditAction,
+};
 
 fn related_target_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -870,7 +872,7 @@ impl ScriptVm {
     }
 
     pub(crate) fn copy_or_cut_viewport_selection(&mut self, cut: bool) -> Result<Option<String>> {
-        let result = self.with_default_context_scope(|scope, host| {
+        let result = self.with_native_callback_scope(|scope, host| {
             Ok(
                 crate::context_bootstrap::viewport_edit::copy_or_cut_viewport_selection(
                     scope, host, cut,
@@ -886,7 +888,7 @@ impl ScriptVm {
         paste: &crate::runtime::RendererViewportPaste,
         sequence: Option<u64>,
     ) -> Result<bool> {
-        let result = self.with_default_context_scope(|scope, host| {
+        let result = self.with_native_callback_scope(|scope, host| {
             Ok(editing.paste_from_clipboard(scope, host, paste, sequence))
         });
         self.finish_input_event_dispatch_turn(result)
@@ -910,8 +912,14 @@ impl ScriptVm {
         editing: &mut crate::context_bootstrap::viewport_edit::ViewportEditing,
         edit: crate::runtime::RendererViewportEdit,
     ) -> Result<bool> {
-        let result =
-            self.with_default_context_scope(|scope, host| Ok(editing.apply(scope, host, edit)));
+        let result = if matches!(
+            edit.action,
+            RendererViewportEditAction::Cut { .. } | RendererViewportEditAction::Paste { .. }
+        ) {
+            self.with_native_callback_scope(|scope, host| Ok(editing.apply(scope, host, edit)))
+        } else {
+            self.with_default_context_scope(|scope, host| Ok(editing.apply(scope, host, edit)))
+        };
         self.finish_input_command_checkpoint(result)
     }
 }
