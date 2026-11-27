@@ -204,7 +204,8 @@ pub fn is_valid_css_color(value: &str) -> bool {
     parse_specified_color(value).is_some()
 }
 
-fn parse_specified_color(value: &str) -> Option<Color> {
+/// Parse a specified color while retaining unresolved color functions and keywords.
+pub fn parse_specified_color(value: &str) -> Option<Color> {
     with_detached_style_context(|context| {
         Parser::new(value)
             .parse_entirely(|input| Color::parse(context, input))

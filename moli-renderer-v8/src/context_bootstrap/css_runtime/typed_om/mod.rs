@@ -7,6 +7,8 @@ use crate::{
 use cssparser::{Parser, Token};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
+mod colors;
+pub(in crate::context_bootstrap) use colors::build_css_color_constructor_template;
 mod indexed;
 mod map;
 // Keep the registry entry, constructor template, intrinsic binding and
@@ -81,4 +83,5 @@ pub(in crate::context_bootstrap) fn install_css_typed_om_template_bindings<'s>(
     math::install(scope, template, interface_name);
     map::install_computed_style_map_template_bindings(scope, template, interface_name);
     values::install_typed_value_template_bindings(scope, template, interface_name);
+    colors::install(scope, template, interface_name, profile);
 }

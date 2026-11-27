@@ -131,6 +131,9 @@ pub(super) fn serialize<'s>(
     if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
         return unparsed::serialize(scope, object);
     }
+    if web_api_interfaces::CSSColorValue::is_instance(scope, object) {
+        return super::colors::serialize(scope, object);
+    }
     if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
         return transforms::serialize(scope, object);
     }

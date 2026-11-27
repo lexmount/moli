@@ -13,10 +13,10 @@ pub(super) use install::install_css_runtime_state;
 pub(crate) use install::install_css_runtime_state_for_document;
 pub(super) use promise::resolved_promise;
 pub(in crate::context_bootstrap) use typed_om::{
-    css_keyword_value_constructor_callback, css_transform_value_constructor_callback,
-    css_unit_value_constructor_callback, css_unparsed_value_constructor_callback,
-    css_variable_reference_value_constructor_callback, install_css_typed_om_template_bindings,
-    math, transforms,
+    build_css_color_constructor_template, css_keyword_value_constructor_callback,
+    css_transform_value_constructor_callback, css_unit_value_constructor_callback,
+    css_unparsed_value_constructor_callback, css_variable_reference_value_constructor_callback,
+    install_css_typed_om_template_bindings, math, transforms,
 };
 
 #[cfg(test)]

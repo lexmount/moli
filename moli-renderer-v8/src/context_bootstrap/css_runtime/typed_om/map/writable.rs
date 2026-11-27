@@ -226,6 +226,10 @@ fn native_input<'s>(
     Some(
         if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
             TypedInput::Unparsed(unparsed::serialize(scope, object)?)
+        } else if !name.starts_with("--")
+            && web_api_interfaces::CSSColorValue::is_instance(scope, object)
+        {
+            TypedInput::Text(values::serialize(scope, object)?)
         } else if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
             TypedInput::Math(math::snapshot(scope, object)?)
         } else if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {

@@ -204,6 +204,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     CssStyleRule,
     CssStyleSheet,
     CssKeywordValue,
+    CssColor,
     CssUnparsedValue,
     CssVariableReferenceValue,
     CssMath(style::typed_om::expression::MathOperator),
