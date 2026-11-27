@@ -52,6 +52,7 @@ mod lifecycle;
 mod link;
 mod live_collections;
 mod queries;
+mod remove_format;
 mod state;
 mod structure;
 
