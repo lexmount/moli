@@ -1266,8 +1266,6 @@ css/css-rhythm/parsing/block-step-size-valid.html
 css/css-rhythm/parsing/block-step-valid.html
 css/css-shadow/font-face-001.html
 css/css-shadow/font-face-005.html
-css/css-shadow/has-slotted-manual-assignment.html
-css/css-shadow/has-slotted-query-selector.html
 css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
