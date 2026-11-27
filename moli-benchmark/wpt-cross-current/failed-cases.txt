@@ -78,7 +78,6 @@ css/css-color/parsing/color-computed-hsl.html
 css/css-color/parsing/color-invalid-color-mix-function.html
 css/css-color/parsing/color-valid-color-function.html
 css/css-color/parsing/color-valid-color-layers-function.html
-css/css-color/parsing/color-valid-color-mix-function.html
 css/css-color/parsing/color-valid-contrast-color-function.html
 css/css-color/parsing/color-valid-hsl.html
 css/css-color/parsing/color-valid-hwb.html
