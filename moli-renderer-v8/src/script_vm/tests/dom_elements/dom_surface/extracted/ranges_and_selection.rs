@@ -1190,6 +1190,77 @@ fn exec_command_unlink_preserves_ranges_and_link_metadata() {
 }
 
 #[test]
+fn exec_command_remove_format_keeps_unselected_formatting_and_selection_direction() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-format.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = document.getSelection();
+  const events = [];
+  editor.addEventListener("input", event =>
+    events.push([event.inputType, event.target === editor, event.isTrusted, event.cancelable]));
+
+  editor.innerHTML = '<p><b id="original"><i>abcd</i></b></p>';
+  const original = editor.querySelector("b");
+  const text = original.firstChild.firstChild;
+  selection.setBaseAndExtent(text, 3, text, 1);
+  const range = selection.getRangeAt(0);
+  const supported = document.queryCommandSupported("removeFormat")
+    && document.queryCommandEnabled("removeFormat");
+  const applied = document.execCommand("ReMoVeFoRmAt");
+  const split = editor.innerHTML === '<p><b id="original"><i>a</i></b>bc<b><i>d</i></b></p>'
+    && editor.querySelector("b") === original;
+  const selected = editor.firstChild.childNodes[1];
+  const backward = selection.getRangeAt(0) === range && selection.toString() === "bc"
+    && selection.anchorNode === selected && selection.anchorOffset === 2
+    && selection.focusNode === selected && selection.focusOffset === 0;
+
+  editor.innerHTML = '<a href="#target" style="font-weight: bold; color: red; border-width: 2px"><b>link</b></a>'
+    + '<span contenteditable="false"><b>protected</b></span>';
+  const link = editor.firstChild;
+  const linkText = link.firstChild.firstChild;
+  const protectedBold = editor.lastChild.firstChild;
+  selection.selectAllChildren(editor);
+  const keptLink = document.execCommand("removeFormat") && editor.firstChild === link
+    && link.firstChild === linkText && link.getAttribute("href") === "#target"
+    && link.style.color === "" && link.style.fontWeight === "" && link.style.borderTopWidth === "2px";
+  const keptProtected = editor.lastChild.firstChild === protectedBold;
+  selection.collapse(linkText, 2);
+  const noOp = document.execCommand("removeFormat") && selection.anchorNode === linkText
+    && selection.anchorOffset === 2 && events.length === 2;
+
+  editor.innerHTML = '<p style="font-weight: bold !important; color: red; margin-left: 2px">foobarbaz</p>';
+  const paragraph = editor.firstChild;
+  selection.setBaseAndExtent(paragraph.firstChild, 3, paragraph.firstChild, 6);
+  const keptBlock = document.execCommand("removeFormat") && editor.firstChild === paragraph
+    && paragraph.style.fontWeight === "" && paragraph.style.color === ""
+    && paragraph.style.marginLeft === "2px" && paragraph.childNodes.length === 3
+    && selection.toString() === "bar" && paragraph.childNodes[1].data === "bar"
+    && [paragraph.firstChild, paragraph.lastChild].every(node =>
+      node.style.getPropertyPriority("font-weight") === "important" && node.style.color !== "");
+  editor.contentEditable = "plaintext-only";
+  const disabled = !document.queryCommandEnabled("removeFormat") && !document.execCommand("removeFormat");
+  return JSON.stringify({supported, applied, split, backward, keptLink, keptProtected, noOp, keptBlock, disabled, events});
+})()
+"##,
+        )
+        .expect("removeFormat should clear the selected formatting and keep the same selection");
+    assert_eq!(
+        result,
+        concat!(
+            r#"{"supported":true,"applied":true,"split":true,"backward":true,"#,
+            r#""keptLink":true,"keptProtected":true,"noOp":true,"keptBlock":true,"disabled":true,"#,
+            r#""events":[["formatRemove",true,true,false],["formatRemove",true,true,false],["formatRemove",true,true,false]]}"#,
+        )
+    );
+}
+
+#[test]
 fn exec_command_insert_horizontal_rule_splits_content_and_preserves_protected_nodes() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-rule.test/",
