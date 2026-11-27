@@ -13,8 +13,10 @@ use super::to_backend_color;
 use crate::geometry::{device_transform, finite_nonnegative, finite_or_zero};
 use anyrender::PaintScene;
 use anyrender::{Filter, filters::FilterEffect};
+use anyrender_vello_cpu::{GlyphInkBounds, GlyphMeasurer};
 use moli_layout::{
-    PaintColor, PaintSnapshot, PaintTextDecoration, PaintTextDecorationStyle, PaintTextShadow,
+    PaintColor, PaintGlyphRun, PaintSnapshot, PaintTextDecoration, PaintTextDecorationStyle,
+    PaintTextShadow, PaintTextStroke,
 };
 use peniko::kurbo::{Affine, BezPath, Cap, Rect, Stroke, Vec2};
 use peniko::{Fill, Mix};
@@ -41,7 +43,7 @@ pub(super) fn paint_text_shadow(
         f64::from(snapshot.viewport.css_width),
         f64::from(snapshot.viewport.css_height),
     );
-    let blur = finite_nonnegative(shadow.blur_radius) * 0.5;
+    let blur = text_shadow_blur(shadow);
     if blur > 0.0 {
         scene.push_layer(
             Mix::Normal,
@@ -112,10 +114,7 @@ pub(super) fn paint_glyph_run(
             y: glyph.y,
         })
     };
-    let stroke = run.stroke.as_ref().and_then(|stroke| {
-        (finite_nonnegative(stroke.width()) > 0.0 && stroke.color.alpha > 0.0)
-            .then(|| (stroke, stroke.outline()))
-    });
+    let stroke = text_stroke(run);
     let stroke_first = stroke
         .as_ref()
         .is_some_and(|(stroke, _)| stroke.paint_first);
@@ -193,6 +192,74 @@ pub(super) fn paint_glyph_run(
     if !stroke_first {
         paint_stroke(scene);
     }
+}
+
+fn text_stroke(run: &PaintGlyphRun) -> Option<(&PaintTextStroke, std::borrow::Cow<'_, Stroke>)> {
+    let stroke = run.stroke.as_ref()?;
+    (finite_nonnegative(stroke.width()) > 0.0 && stroke.color.alpha > 0.0)
+        .then(|| (stroke, stroke.outline()))
+}
+
+pub(crate) fn text_shadow_blur(shadow: &PaintTextShadow) -> f32 {
+    finite_nonnegative(shadow.blur_radius) * 0.5
+}
+
+/// Device ink before clip and filtering, using the same prepared glyphs as
+/// drawing. A shadow offsets the actual input positions and uses fill only.
+pub(crate) fn glyph_ink(
+    measurer: &mut GlyphMeasurer,
+    snapshot: &PaintSnapshot,
+    run: &PaintGlyphRun,
+    offset: Option<moli_layout::PaintPoint>,
+    scale: f64,
+) -> Result<Option<Rect>, ()> {
+    let font = &snapshot.font(run.font).ok_or(())?.font;
+    // Core Text outlines are drawn independently of Vello glyph preparation.
+    // Keep full damage bounds when their device ink has not been measured.
+    #[cfg(all(target_os = "ios", target_arch = "aarch64", target_abi = ""))]
+    if moli_system_fonts::native_outline_font_name(font.data.id()).is_some() {
+        return Err(());
+    }
+    if !run.font_size.is_finite() || run.font_size <= 0.0 {
+        return Err(());
+    }
+    let embolden = backend_glyph_embolden(run.glyph_embolden);
+    let transform = device_transform(run.transform, scale);
+    let glyph_transform = backend_glyph_transform(run.glyph_skew_radians);
+    let mut bounds: Option<Rect> = None;
+    let mut include = |hint, stroke: Option<&Stroke>| {
+        for ink in measurer.measure(
+            font,
+            run.font_size,
+            hint,
+            &run.normalized_coords,
+            embolden,
+            stroke,
+            transform,
+            glyph_transform,
+            run.glyphs.iter().map(|glyph| anyrender::Glyph {
+                id: glyph.id,
+                x: offset.map_or(glyph.x, |offset| glyph.x + finite_or_zero(offset.x)),
+                y: offset.map_or(glyph.y, |offset| glyph.y + finite_or_zero(offset.y)),
+            }),
+        ) {
+            match ink {
+                GlyphInkBounds::Empty => {}
+                GlyphInkBounds::Bounds { bounds: glyph, .. } if glyph.is_finite() => {
+                    bounds = Some(bounds.map_or(glyph, |old| old.union(glyph)));
+                }
+                _ => return Err(()),
+            }
+        }
+        Ok(())
+    };
+    include(embolden == Vec2::ZERO, None)?;
+    if offset.is_none()
+        && let Some((_, stroke)) = text_stroke(run)
+    {
+        include(false, Some(stroke.as_ref()))?;
+    }
+    Ok(bounds)
 }
 
 pub(super) fn paint_text_decoration(

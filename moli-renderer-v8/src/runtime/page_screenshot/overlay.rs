@@ -65,6 +65,10 @@ pub(in crate::runtime) struct OverlayState {
 }
 
 impl OverlayState {
+    pub(super) fn has_highlight(&self) -> bool {
+        self.highlight.is_some()
+    }
+
     #[inline]
     pub(in crate::runtime) fn captures_pointer(&self) -> bool {
         !matches!(self.picker, Picker::Idle)

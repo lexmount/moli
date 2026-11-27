@@ -1572,3 +1572,65 @@ fn raster_damage_repaints_changed_image_rows_with_exact_pixels() {
         .position(|(actual, expected)| actual != expected);
     assert_eq!(first_difference, None, "first mismatched BGRA pixel");
 }
+
+#[test]
+fn retained_tile_culls_color_layer_draws_without_cutting_blur_inputs() {
+    let mut snapshot = snapshot(512, 256, 1.0);
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 512.0, 256.0)),
+        transform: PaintTransform2D::IDENTITY,
+        filter: Some(PaintFilter::Invert(1.0)),
+    });
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(20.0, 10.0, 10.0, 30.0),
+        PaintColor::new(1.0, 0.0, 0.0, 1.0),
+    ));
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(280.0, 10.0, 10.0, 30.0),
+        PaintColor::new(0.0, 1.0, 0.0, 1.0),
+    ));
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(230.0, 0.0, 80.0, 100.0)),
+        transform: PaintTransform2D::IDENTITY,
+        filter: Some(PaintFilter::Blur(6.0)),
+    });
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(246.0, 56.0, 8.0, 24.0),
+        PaintColor::new(0.0, 0.0, 1.0, 1.0),
+    ));
+    snapshot.push_fragment(PaintFragment::PopLayer);
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let full = raster_snapshot(&snapshot).unwrap();
+    let all_commands = snapshot.fragments.len();
+    let mut scene = RetainedPaintScene::new(Arc::new(snapshot)).unwrap();
+    let viewport = RasterRegion {
+        x: 256,
+        y: 0,
+        width: 256,
+        height: 256,
+    };
+    let mut pixels = vec![0; 256 * 256 * 4];
+    let metrics = scene
+        .paint_with_overlay(viewport, &mut pixels, None)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(metrics.recorded_commands, all_commands - 1);
+    assert_ne!(pixel(&full, 256, 68), [255, 255, 255, 255]);
+    for (full_row, tile_row) in full
+        .rgba
+        .as_chunks::<{ 512 * 4 }>()
+        .0
+        .iter()
+        .zip(pixels.as_chunks::<{ 256 * 4 }>().0)
+    {
+        assert_eq!(&full_row[256 * 4..], tile_row);
+    }
+}

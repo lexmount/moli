@@ -13,7 +13,11 @@ mod scrollbar;
 mod table;
 mod text;
 
-use std::{collections::HashMap, fmt::Debug, hash::Hash};
+use std::{
+    collections::HashMap,
+    fmt::Debug,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use background::{project_background_color, project_background_layers};
 use border::{BorderImageGeometry, border_image_area, project_box_border};
@@ -62,6 +66,17 @@ pub(crate) struct PaintProjectionMetrics {
 pub(crate) struct PaintProjectionResult {
     pub(crate) snapshot: PaintSnapshot,
     pub(crate) metrics: PaintProjectionMetrics,
+    pub(crate) viewport_overlay: Option<PaintSnapshot>,
+    pub(crate) separable: bool,
+}
+
+impl PaintProjectionResult {
+    pub(crate) fn into_recordings(self) -> Option<crate::ScreenPaintRecordings> {
+        self.separable.then_some(crate::ScreenPaintRecordings {
+            document: self.snapshot,
+            viewport: self.viewport_overlay,
+        })
+    }
 }
 
 /// Paint-property-tree cursor for clips within a stacking context.
@@ -187,6 +202,7 @@ pub(crate) fn project_paint_snapshot<N>(
     capture: ResolvedPaintCapture,
     content_size: crate::LayoutSize,
     links: Option<LinkProjection>,
+    retained: Option<(crate::LayoutRect, &[bool])>,
     parent_cull_rect: Option<crate::LayoutRect>,
     paint_frame: &mut dyn FnMut(
         LayoutBoxId,
@@ -197,6 +213,7 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     let root = projection.world.root;
+    let interest = retained.map(|(interest, _)| interest);
     let (canvas_color, propagated_background) = if capture.include_backgrounds {
         canvas_background(projection.world, root, capture.base_background_color)
     } else {
@@ -217,8 +234,10 @@ where
         event_count: projection.metadata.events.len(),
         ..PaintProjectionMetrics::default()
     };
-    let mut current_cull =
-        PaintCullRegion::for_capture(capture.viewport_rect, snapshot.pixel_grid());
+    let mut current_cull = PaintCullRegion::for_capture(
+        interest.unwrap_or(capture.viewport_rect),
+        snapshot.pixel_grid(),
+    );
     if let Some(rect) = parent_cull_rect {
         current_cull = current_cull.intersect(rect);
     }
@@ -281,16 +300,60 @@ where
     let mut context_cull_regions = Vec::new();
     let mut context_layers = Vec::new();
     let mut active_clips = ActivePaintClipChain::default();
+    let retain_scene = interest.is_some();
     let mut event_index = 0usize;
     let mut inline_text = HashMap::new();
+    let mut document = None;
+    let mut separable = true;
+    let viewport_rect = crate::LayoutRect::new(
+        0.0,
+        0.0,
+        projection.viewport.css_width as f32,
+        projection.viewport.css_height as f32,
+    );
+    let document_rect = interest.unwrap_or(capture.viewport_rect);
+    let viewport_events = retained.map(|(_, anchored)| {
+        projection
+            .metadata
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| {
+                anchored[projection
+                    .geometry(projection.world.boxes.index_of(event.owner()))
+                    .coordinate_space
+                    .index()]
+                .then_some(index)
+            })
+            .collect::<Vec<_>>()
+    });
     while event_index < projection.metadata.events.len() {
         let event = projection.metadata.events[event_index];
+        let viewport_anchored = viewport_events
+            .as_ref()
+            .is_some_and(|events| events.binary_search(&event_index).is_ok());
+        if interest.is_some() && current_cull != PaintCullRegion::Infinite {
+            current_cull = PaintCullRegion::for_capture(
+                if viewport_anchored {
+                    viewport_rect
+                } else {
+                    document_rect
+                },
+                snapshot.pixel_grid(),
+            );
+        }
         if let PaintOrderEvent::PushStackingContext(_) = event {
             // Context boundaries reset per-fragment clips even when the
             // complete balanced range is outside this capture.
             active_clips.clear(&mut snapshot);
-            if cull_plan.event_misses(event_index, current_cull)
-                && let Some(pop_index) = cull_plan.matching_pop(event_index)
+            if let Some(pop_index) = cull_plan.matching_pop(event_index)
+                && cull_plan.event_misses(event_index, current_cull)
+                && (viewport_anchored
+                    || !viewport_events.as_ref().is_some_and(|events| {
+                        events
+                            .get(events.partition_point(|index| *index < event_index))
+                            .is_some_and(|index| *index < pop_index)
+                    }))
             {
                 metrics.culled_event_count = metrics
                     .culled_event_count
@@ -337,6 +400,61 @@ where
             current_cull
         };
 
+        if viewport_anchored {
+            let (_, anchored) = retained.expect("viewport events require retained paint");
+            // A viewport-local clip cannot use a moving document ancestor.
+            let index = projection.world.boxes.index_of(event.owner());
+            for mut clip in [
+                projection.geometry(index).clip_chain,
+                projection.metadata.boxes[index].content_clip,
+            ] {
+                while let Some(node_id) = clip {
+                    let node = &projection.clip_chain[node_id.index()];
+                    if node.kind != LayoutClipKind::Viewport
+                        && !anchored[node.coordinate_space.index()]
+                    {
+                        separable = false;
+                    }
+                    clip = node.parent;
+                }
+            }
+            if document.is_none() {
+                // The compositor can switch spaces only between complete
+                // scopes. A parent effect that spans the boundary remains on
+                // the ordinary one-pass path.
+                separable &= context_layers.iter().all(|state: &ContextPaintState| {
+                    state.effect_layers == 0
+                        && state.filter_output_clips == 0
+                        && !state.mask_layer
+                        && !state.clip_path_layer
+                });
+                if separable {
+                    active_clips.clear(&mut snapshot);
+                    if capture.clip_to_viewport {
+                        snapshot.push_fragment(PaintFragment::PopLayer);
+                    }
+                    document = Some(std::mem::replace(
+                        &mut snapshot,
+                        PaintSnapshot::new(projection.viewport, PaintColor::TRANSPARENT),
+                    ));
+                    if capture.clip_to_viewport {
+                        snapshot.push_fragment(PaintFragment::PushClip {
+                            shape: PaintShape::Rect(viewport_rect),
+                            transform: capture.viewport_to_surface,
+                        });
+                    }
+                }
+            }
+        }
+        let before = snapshot.fragments.len();
+        let capture = if document.is_some() {
+            ResolvedPaintCapture {
+                viewport_rect,
+                ..capture
+            }
+        } else {
+            capture
+        };
         match event {
             PaintOrderEvent::BoxOutsetShadow(id) => {
                 active_clips.transition_to(
@@ -486,7 +604,25 @@ where
                 // CSS applies filter functions in list order. Nest the list in
                 // reverse so pop order evaluates f1, f2, ... while every CPU
                 // layer contains one backend-supported filter node.
-                for filter in filters.effects.iter().rev() {
+                for (filter_index, filter) in filters.effects.iter().enumerate().rev() {
+                    if retain_scene
+                        && document.is_none()
+                        && matches!(
+                            filter,
+                            crate::PaintFilter::Blur(_) | crate::PaintFilter::DropShadow { .. }
+                        )
+                        && let Some(owner) = layout_box.source()
+                    {
+                        let mut key = DefaultHasher::new();
+                        owner.hash(&mut key);
+                        snapshot.retained_effects.push((
+                            snapshot.fragments.len(),
+                            crate::PaintEffectId {
+                                owner: key.finish(),
+                                filter_index,
+                            },
+                        ));
+                    }
                     snapshot.push_fragment(PaintFragment::PushLayer {
                         opacity: 1.0,
                         blend_mode: crate::PaintBlendMode::Normal,
@@ -761,6 +897,40 @@ where
                     .expect("stacking cull regions are structurally balanced");
             }
         }
+        if retain_scene && document.is_none() && snapshot.fragments.len() > before {
+            let owner = match event {
+                PaintOrderEvent::InlineBox { owner, fragment } => {
+                    projection.world.boxes[owner]
+                        .inline_layout
+                        .as_ref()
+                        .expect("inline-box paint event has its formatting context")
+                        .fragments
+                        .boxes[fragment]
+                        .box_id
+                }
+                _ => event.owner(),
+            };
+            let layout_box = &projection.world.boxes[owner];
+            let mut key = DefaultHasher::new();
+            layout_box.source().or(layout_box.owner()).hash(&mut key);
+            layout_box.pseudo().hash(&mut key);
+            layout_box
+                .anonymous_reason()
+                .map(|reason| reason as u8)
+                .hash(&mut key);
+            std::mem::discriminant(&event).hash(&mut key);
+            snapshot.retained_chunk_anchors.push((before, key.finish()));
+        }
+        if document.is_some() && !viewport_anchored {
+            // Later document ink would cover the viewport suffix. Preserve the
+            // original stacking order by rejecting that split.
+            separable &= snapshot.fragments[before..].iter().all(|fragment| {
+                matches!(
+                    fragment,
+                    PaintFragment::PushClip { .. } | PaintFragment::PopLayer
+                )
+            });
+        }
         event_index += 1;
     }
     active_clips.clear(&mut snapshot);
@@ -770,7 +940,19 @@ where
     if capture.clip_to_viewport {
         snapshot.push_fragment(PaintFragment::PopLayer);
     }
-    Ok(PaintProjectionResult { snapshot, metrics })
+    let viewport_overlay = document.map(|document| std::mem::replace(&mut snapshot, document));
+    separable &= viewport_overlay.as_ref().is_none_or(|overlay| {
+        overlay.fragments.iter().all(|fragment| {
+            !matches!(fragment, PaintFragment::PushLayer { blend_mode, .. }
+                if *blend_mode != crate::PaintBlendMode::Normal)
+        })
+    });
+    Ok(PaintProjectionResult {
+        snapshot,
+        metrics,
+        viewport_overlay,
+        separable,
+    })
 }
 
 fn clipped_replaced_cull_region<N: Copy + Debug + Eq + Hash>(
@@ -905,7 +1087,7 @@ fn pop_clips(count: usize, snapshot: &mut PaintSnapshot) {
     }
 }
 
-fn canvas_background<N>(
+pub(crate) fn canvas_background<N>(
     world: &LayoutWorld<N>,
     root: LayoutBoxId,
     base_background_color: PaintColor,

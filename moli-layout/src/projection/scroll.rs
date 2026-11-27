@@ -209,6 +209,16 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         self.placements[index].transform
     }
 
+    pub(crate) fn non_root_offsets<'a>(
+        &'a self,
+        boxes: &'a [FrozenLayoutBox<N>],
+    ) -> impl Iterator<Item = LayoutPoint> + 'a {
+        self.scroll_sources
+            .iter()
+            .filter(|(id, _)| *id != self.root)
+            .map(|(id, _)| boxes[id.index()].scroll_extent.applied_offset)
+    }
+
     pub(crate) fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
             + self.placements.capacity() * size_of::<BoxPlacement>()
