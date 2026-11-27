@@ -960,7 +960,6 @@ css/css-conditional/container-queries/at-container-parsing.html
 css/css-conditional/container-queries/at-container-serialization.html
 css/css-conditional/container-queries/at-container-style-parsing.html
 css/css-conditional/container-queries/at-container-style-serialization.html
-css/css-conditional/container-queries/container-computed.html
 css/css-conditional/container-queries/container-inheritance.html
 css/css-conditional/container-queries/container-inner-at-rules.html
 css/css-conditional/container-queries/container-longhand-animation-type.html
@@ -984,7 +983,6 @@ css/css-conditional/container-queries/query-evaluation-style.html
 css/css-conditional/container-queries/registered-color-style-queries.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-computed.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-parsing.html
-css/css-conditional/container-queries/style-container-for-shadow-dom.html
 css/css-conditional/container-queries/style-container-invalidation-inheritance.html
 css/css-conditional/container-queries/style-query-change-with-ancestor-zoom.html
 css/css-conditional/container-queries/style-query-container-name-change.html
@@ -2017,7 +2015,6 @@ css/css-flexbox/padding-overflow.html
 css/css-flexbox/parsing/flex-basis-computed.html
 css/css-flexbox/parsing/flex-basis-invalid.html
 css/css-flexbox/parsing/flex-basis-valid.html
-css/css-flexbox/parsing/flex-computed.html
 css/css-flexbox/parsing/flex-direction-computed.html
 css/css-flexbox/parsing/flex-direction-invalid.html
 css/css-flexbox/parsing/flex-direction-valid.html
@@ -2178,9 +2175,6 @@ css/css-font-loading/nonexistent-file-url.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-computed.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-invalid.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-valid.html
-css/css-forms/parsing/checkmark-pseudo-element.html
-css/css-forms/parsing/picker-icon-pseudo-element.html
-css/css-forms/parsing/picker-select-pseudo-element.html
 css/css-grid/abspos/absolute-positioning-changing-containing-block-001.html
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html
 css/css-grid/abspos/absolute-positioning-grid-container-containing-block-001.html
@@ -2532,7 +2526,6 @@ css/css-grid/child-border-box-and-max-content-001.html
 css/css-grid/child-border-box-and-max-content-002.html
 css/css-grid/chrome-bug-001.html
 css/css-grid/chrome-crash-001.html
-css/css-grid/computed-grid-column.html
 css/css-grid/dynamic-grid-with-auto-fill.html
 css/css-grid/dynamic-grid-within-flexbox.html
 css/css-grid/empty-grid-within-flexbox.html
@@ -2963,7 +2956,6 @@ css/css-grid/layout-algorithm/grid-stretch-respects-min-size-001.html
 css/css-grid/layout-algorithm/grid-track-ignores-max-size-001.html
 css/css-grid/min-size-auto-overflow-clip.html
 css/css-grid/nested-grid-item-block-size-001.html
-css/css-grid/parsing/grid-area-computed.html
 css/css-grid/parsing/grid-area-invalid.html
 css/css-grid/parsing/grid-area-shorthand.html
 css/css-grid/parsing/grid-auto-columns-computed.html
@@ -2976,12 +2968,10 @@ css/css-grid/parsing/grid-auto-rows-computed.html
 css/css-grid/parsing/grid-auto-rows-invalid.html
 css/css-grid/parsing/grid-auto-rows-valid.html
 css/css-grid/parsing/grid-column-invalid.html
-css/css-grid/parsing/grid-column-shortest-serialization.html
 css/css-grid/parsing/grid-column-shorthand.html
 css/css-grid/parsing/grid-columns-rows-get-set-multiple.html
 css/css-grid/parsing/grid-content-sized-columns-resolution.html
 css/css-grid/parsing/grid-row-invalid.html
-css/css-grid/parsing/grid-row-shortest-serialization.html
 css/css-grid/parsing/grid-row-shorthand.html
 css/css-grid/parsing/grid-shorthand-invalid.html
 css/css-grid/parsing/grid-shorthand-serialization.html
@@ -2998,7 +2988,6 @@ css/css-grid/parsing/grid-template-columns-computed.html
 css/css-grid/parsing/grid-template-columns-crash.html
 css/css-grid/parsing/grid-template-columns-invalid.html
 css/css-grid/parsing/grid-template-columns-valid.html
-css/css-grid/parsing/grid-template-important.html
 css/css-grid/parsing/grid-template-node-not-connected.html
 css/css-grid/parsing/grid-template-repeat-auto-computed-withcontent-001.html
 css/css-grid/parsing/grid-template-repeat-auto-computed-withcontent-002.html
@@ -3229,8 +3218,6 @@ css/css-shadow/font-face-006.html
 css/css-shadow/font-face-007.html
 css/css-shadow/font-face-008.html
 css/css-shadow/font-face-009.html
-css/css-shadow/has-slotted-manual-assignment.html
-css/css-shadow/has-slotted-query-selector.html
 css/css-shadow/host-context-parsing.html
 css/css-shadow/host-descendant-invalidation.html
 css/css-shadow/host-dom-001.html
@@ -3297,7 +3284,6 @@ css/css-shadow/slotted-invalidation.html
 css/css-shadow/slotted-link.html
 css/css-shadow/slotted-matches.html
 css/css-shadow/slotted-nested.html
-css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-slot.html
 css/css-size-adjust/inheritance.html
 css/css-size-adjust/parsing/text-size-adjust-invalid.html
@@ -3919,9 +3905,7 @@ css/css-values/dynamic-viewport-units-rule-cache.html
 css/css-values/exp-log-compute.html
 css/css-values/exp-log-invalid.html
 css/css-values/exp-log-serialize.html
-css/css-values/getComputedStyle-border-radius-001.html
 css/css-values/getComputedStyle-border-radius-002.html
-css/css-values/getComputedStyle-border-radius-003.html
 css/css-values/getComputedStyle-calc-mixed-units-001.html
 css/css-values/getComputedStyle-calc-mixed-units-002.html
 css/css-values/hypot-pow-sqrt-computed.html
@@ -4275,7 +4259,6 @@ css/cssom/cssom-cssText-serialize.html
 css/cssom/cssom-cssstyledeclaration-set.html
 css/cssom/cssom-fontfacerule-constructors.html
 css/cssom/cssom-fontfacerule.html
-css/cssom/cssom-getPropertyValue-common-checks.html
 css/cssom/cssom-pagerule.html
 css/cssom/cssom-ruleTypeAndOrder.html
 css/cssom/cssom-setProperty-shorthand.html
