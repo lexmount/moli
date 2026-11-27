@@ -375,8 +375,8 @@ pub use runtime::{
     RendererPageNavigationState, RendererViewportCursor, RendererViewportCursorKind,
     RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
     RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
-    RendererViewportPaste, RendererViewportPointerInput, RendererViewportState,
-    RendererViewportSubscription, RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererViewportPointerInput, RendererViewportState, RendererViewportSubscription,
+    RendererViewportWheelInput, RendererViewportWheelPhase,
 };
 pub use service_worker_runtime::ServiceWorkerResourceStore;
 pub use shared_worker_runtime::RendererSharedWorkerRuntimeDiagnostics;
