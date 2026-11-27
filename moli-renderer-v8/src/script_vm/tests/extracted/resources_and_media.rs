@@ -931,6 +931,32 @@ fn media_selection_resolves_whitespace_source_urls_against_the_document() {
 }
 
 #[test]
+fn inserting_a_child_source_preserves_a_deferred_media_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-source-insertion.test/",
+        "<!doctype html><audio preload='none'><source src='first.wav'></audio>",
+    );
+    let owner = vm.current_main_document_task_owner().unwrap();
+    let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
+    vm.apply_main_document_interactive_lifecycle_action(interactive)
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+            const clip = document.querySelector('audio');
+            const selected = clip.currentSrc;
+            const next = document.createElement('source');
+            next.src = 'second.wav';
+            clip.prepend(next);
+            JSON.stringify([selected, clip.currentSrc]);
+        "#
+        )
+        .unwrap(),
+        r#"["https://media-source-insertion.test/first.wav","https://media-source-insertion.test/first.wav"]"#,
+    );
+}
+
+#[test]
 fn media_preload_none_defers_automatic_load_until_explicit_load() {
     let mut vm = new_parsed_test_vm(
         "https://media-preload-none.test/",
