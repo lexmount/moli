@@ -74,7 +74,6 @@ css/css-color/parsing/color-valid-hwb.html
 css/css-color/parsing/color-valid-lab.html
 css/css-color/parsing/color-valid-rgb.html
 css/css-color/parsing/opacity-valid.html
-css/css-conditional/container-queries/container-computed.html
 css/css-conditional/container-queries/container-ident-function.html
 css/css-conditional/container-queries/idlharness.html
 css/css-conditional/container-queries/scroll-state/at-container-scrollable-parsing.html
@@ -270,7 +269,6 @@ css/css-flexbox/negative-overflow-003.html
 css/css-flexbox/negative-overflow-004-no-padding.html
 css/css-flexbox/ortho-table-item-001.html
 css/css-flexbox/overflow-top-left.html
-css/css-flexbox/parsing/flex-computed.html
 css/css-flexbox/percentage-heights-003.html
 css/css-flexbox/percentage-heights-013.html
 css/css-flexbox/percentage-padding-003.html
@@ -534,7 +532,6 @@ css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-004.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-005.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-006.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-007.html
-css/css-grid/computed-grid-column.html
 css/css-grid/firefox-bug-1881495.html
 css/css-grid/grid-definition/grid-auto-repeat-aspect-ratio-001.html
 css/css-grid/grid-definition/grid-auto-repeat-aspect-ratio-002.html
@@ -1161,11 +1158,7 @@ css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-l
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-rl.html
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim.html
 css/css-grid/layout-algorithm/grid-template-flexible-rerun-track-sizing.html
-css/css-grid/parsing/grid-area-computed.html
 css/css-grid/parsing/grid-area-valid.html
-css/css-grid/parsing/grid-column-shortest-serialization.html
-css/css-grid/parsing/grid-row-shortest-serialization.html
-css/css-grid/parsing/grid-template-important.html
 css/css-grid/subgrid/align-self-baseline-with-subgrid-mbp.html
 css/css-grid/subgrid/baseline-001.html
 css/css-grid/subgrid/grid-gap-002.html
@@ -1770,8 +1763,6 @@ css/css-values/ch-empty-pseudo-recalc-on-font-load.html
 css/css-values/ch-pseudo-recalc-on-font-load.html
 css/css-values/ch-recalc-on-font-load.html
 css/css-values/clamp-length-computed.html
-css/css-values/getComputedStyle-border-radius-001.html
-css/css-values/getComputedStyle-border-radius-003.html
 css/css-values/getComputedStyle-calc-mixed-units-003.html
 css/css-values/ident-function-computed.html
 css/css-values/ident-function-parsing.html
@@ -1897,7 +1888,6 @@ css/cssom-view/table-with-border-client-width-height.html
 css/cssom-view/window-scroll-arguments.html
 css/cssom-view/window-scroll-promise-interruption.html
 css/cssom-view/window-scroll-promises.html
-css/cssom/cssom-getPropertyValue-common-checks.html
 css/cssom/flex-serialization.html
 css/cssom/font-family-serialization-001.html
 css/cssom/font-variant-shorthand-serialization.html
@@ -1990,6 +1980,7 @@ editing/other/delete.html
 editing/other/insert-br-tag-on-text-node-removal-with-non-editable-elements.html
 editing/other/inserttext-after-bold-in-font-face-monospace.html
 editing/other/paste_text_with_text_transform.html
+editing/other/removeformat_background_color.html
 editing/other/restoration.html
 editing/plaintext-only/insertHTML.html?white-space=normal
 editing/plaintext-only/insertHTML.html?white-space=pre
