@@ -50,6 +50,12 @@ impl<'a> QueryElement<'a> {
                 state |= S::OPTIONAL_;
             }
         }
+        if mask.intersects(S::HAS_SLOTTED)
+            && element.is_html_element("slot")
+            && self.matches_has_slotted()
+        {
+            state |= S::HAS_SLOTTED;
+        }
         if mask.intersects(S::READONLY | S::READWRITE) {
             state |= if self.matches_read_write_pseudo() {
                 S::READWRITE
@@ -139,6 +145,13 @@ impl<'a> QueryElement<'a> {
             };
         }
         state & mask
+    }
+
+    pub(super) fn matches_has_slotted(self) -> bool {
+        !self
+            .host
+            .assigned_nodes_for_slot_with_options(self.handle, true)
+            .is_empty()
     }
 
     pub(super) fn matches_modal_pseudo(self) -> bool {

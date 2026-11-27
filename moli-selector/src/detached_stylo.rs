@@ -447,6 +447,7 @@ where
             | NonTSPseudoClass::Active
             | NonTSPseudoClass::Hover
             | NonTSPseudoClass::Fullscreen
+            | NonTSPseudoClass::HasSlotted
             | NonTSPseudoClass::Autofill
             | NonTSPseudoClass::Open
             | NonTSPseudoClass::ServoNonZeroBorder
