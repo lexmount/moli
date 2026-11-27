@@ -5106,12 +5106,20 @@ pub enum RendererPageCommand {
     #[cfg(feature = "molio")]
     CopyViewportSelection(RendererDocumentLifecycleIdentity),
     #[cfg(feature = "molio")]
-    CutViewportSelection(RendererDocumentLifecycleIdentity),
+    CutViewportSelection {
+        document: RendererDocumentLifecycleIdentity,
+        sequence: Option<u64>,
+    },
     #[cfg(feature = "molio")]
     PasteViewportText {
         document: RendererDocumentLifecycleIdentity,
-        paste: super::RendererViewportPaste,
+        text: Option<String>,
         sequence: Option<u64>,
+    },
+    #[cfg(feature = "molio")]
+    CompleteCanceledClipboardEdit {
+        document: RendererDocumentLifecycleIdentity,
+        sequence: u64,
     },
     #[cfg(feature = "molio")]
     ApplyViewportEdit(super::RendererViewportEdit),
