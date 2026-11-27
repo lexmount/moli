@@ -190,6 +190,10 @@ pub fn parse_typed_style_value(
         // Read the original AST: shorthand serialization collapses a literal
         // 0px into `baseline`, losing its numeric type.
         vertical_align_values(&block, css_text, &serialized)
+    } else if let Some((start, end)) = id.as_shorthand().ok().and_then(logical_length_pair) {
+        let (start, _) = block.get(PropertyDeclarationId::Longhand(start))?;
+        let (end, _) = block.get(PropertyDeclarationId::Longhand(end))?;
+        matching_longhand_values(start, end)
     } else {
         block.property_value_to_typed_value_list(&id).ok()?
     };
@@ -216,6 +220,38 @@ fn will_change_typed_values(declaration: &PropertyDeclaration) -> Option<TypedVa
     } else {
         None
     }
+}
+
+fn logical_length_pair(shorthand: ShorthandId) -> Option<(LonghandId, LonghandId)> {
+    if !matches!(
+        shorthand,
+        ShorthandId::MarginBlock
+            | ShorthandId::MarginInline
+            | ShorthandId::PaddingBlock
+            | ShorthandId::PaddingInline
+            | ShorthandId::InsetBlock
+            | ShorthandId::InsetInline
+    ) {
+        return None;
+    }
+    let mut longhands = shorthand.longhands();
+    Some((longhands.next()?, longhands.next()?))
+}
+
+fn matching_longhand_values(
+    start: &PropertyDeclaration,
+    end: &PropertyDeclaration,
+) -> Option<TypedValueList> {
+    // The shorthand can expose one typed component when both sides serialize
+    // to the same value. Distinct sides remain a single opaque CSSStyleValue.
+    let mut start_css = String::new();
+    let mut end_css = String::new();
+    start.to_css(&mut start_css).ok()?;
+    end.to_css(&mut end_css).ok()?;
+    if start_css != end_css {
+        return None;
+    }
+    start.to_typed_value_list()
 }
 
 fn specified_two_axis_values(
@@ -366,6 +402,29 @@ mod tests {
 
             let pair = parse_typed_style_value(property, "5% 7px", None).unwrap();
             assert_eq!(pair.css_text, "5% 7px");
+            assert!(pair.values.is_none());
+        }
+    }
+
+    #[test]
+    fn logical_shorthands_reify_matching_lengths_and_percentages() {
+        for property in [
+            "margin-block",
+            "margin-inline",
+            "padding-block",
+            "padding-inline",
+            "inset-block",
+            "inset-inline",
+        ] {
+            for (text, unit) in [("3px", "px"), ("20% 20%", "percent")] {
+                let scalar = parse_typed_style_value(property, text, None).unwrap();
+                assert!(matches!(
+                    scalar.values.unwrap().native().unwrap().values.as_slice(),
+                    [TypedValue::Numeric(NumericValue::Unit(value))] if value.unit_str() == unit
+                ));
+            }
+            let pair = parse_typed_style_value(property, "3px 20%", None).unwrap();
+            assert_eq!(pair.css_text, "3px 20%");
             assert!(pair.values.is_none());
         }
     }
