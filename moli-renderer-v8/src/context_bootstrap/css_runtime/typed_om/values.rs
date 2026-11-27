@@ -1,6 +1,8 @@
 use super::*;
 use crate::{native_bridge::element::ComputedTypedStyleValue, web_api_interfaces};
-use moli_css_parse::{CssDeclaredNumericValue, TypedImageValue, TypedStyleValueList};
+use moli_css_parse::{
+    CssDeclaredNumericValue, CssDeclaredUnitValue, TypedImageValue, TypedStyleValueList,
+};
 use moli_webapi::css_values::{CssKeywordValueObjectDeclaration, css_keyword_value, image_value};
 pub(super) use moli_webapi::css_values::{
     associated_property, css_unit_value_number, css_unit_value_unit, keyword_value,
@@ -10,7 +12,7 @@ use style::{
     Atom,
     properties::ComputedValues,
     properties_and_values::value::{ComputedValueComponent, ValueInner},
-    typed_om::{NumericValue, ToTyped, TypedValue},
+    typed_om::{NumericValue, ToTyped, TypedValue, UnitValue},
 };
 use style_traits::ToCss;
 
@@ -65,12 +67,8 @@ pub(super) fn from_parsed<'s>(
                     .bind(scope)
                     .expect("CSSKeywordValue declaration should bind"),
                 TypedValue::Numeric(NumericValue::Unit(unit)) => {
-                    let name = native_unit_name(unit.unit_str());
-                    let number = sources
-                        .get(index)
-                        .and_then(|text| number::from_literal(text, unit.unit_str()))
-                        .unwrap_or_else(|| f64::from(unit.value));
-                    unit_value(scope, number, name.to_owned())
+                    let unit = projected_unit(sources.get(index).map(String::as_str), &unit);
+                    unit_value(scope, unit.value, unit.unit)
                 }
                 TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
                 TypedValue::Numeric(value @ NumericValue::Math(_)) => math::from_declared(
@@ -83,6 +81,32 @@ pub(super) fn from_parsed<'s>(
         })
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default()
+}
+
+fn projected_unit(source: Option<&str>, unit: &UnitValue) -> CssDeclaredUnitValue {
+    CssDeclaredUnitValue {
+        value: source
+            .and_then(|text| number::from_literal(text, unit.unit_str()))
+            .unwrap_or_else(|| f64::from(unit.value)),
+        unit: native_unit_name(unit.unit_str()).to_owned(),
+    }
+}
+
+pub(super) fn snapshot_projected_numeric<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: &str,
+    value: &NumericValue,
+) -> Option<CssDeclaredNumericValue> {
+    match value {
+        NumericValue::Unit(unit) => Some(CssDeclaredNumericValue::Unit(projected_unit(
+            Some(source),
+            unit,
+        ))),
+        NumericValue::Math(_) => {
+            let object = math::from_declared(scope, source, value)?;
+            math::snapshot_declared_math(scope, object)
+        }
+    }
 }
 
 #[derive(WebApiFunctionTemplate)]
