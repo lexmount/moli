@@ -8,6 +8,7 @@ use super::super::{
     resolve_url_like_attribute, set_reflected_attribute, should_block_dangling_markup_subresource,
 };
 use crate::document_runtime::DocumentSubresourceCspKind;
+use crate::dom::native::{Element, Node};
 use crate::native_bridge::{
     MediaLoadSequenceId, PageScriptHost, PendingMediaCanPlayFollowup,
     PendingMediaLoadTerminalFollowup,
@@ -64,6 +65,27 @@ pub(in crate::native_bridge) fn media_src_setter_function<'s>(
         queue_media_load_if_source_or_loading_change(scope, runtime_ptr, handle, "src");
     }
     rv.set_undefined();
+}
+
+pub(in crate::native_bridge) fn media_current_src_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) =
+        html_media_element_getter_receiver(scope, args.this(), "currentSrc")
+    else {
+        return;
+    };
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .map(Element::media_current_src)
+        .unwrap_or_default();
+    if let Some(value) = v8_string(scope, value) {
+        rv.set(value.into());
+    }
 }
 
 pub(in crate::native_bridge) fn media_cross_origin_getter_function<'s>(
@@ -228,6 +250,7 @@ fn queue_media_load(
         target_pointer_width = "64"
     ))]
     if runtime.reset_adopted_video(scope, handle) {
+        runtime.dom_host_mut().set_media_current_src(handle, "");
         let _ = runtime.set_media_ready_state(handle, 0);
         let _ = runtime.set_media_network_state(handle, 0);
     }
@@ -240,6 +263,7 @@ fn queue_media_load(
         // the queued callback remains harmless because the new sequence gets a
         // different id.
         let _ = runtime.cancel_pending_media_load_sequence(handle);
+        runtime.dom_host_mut().set_media_current_src(handle, "");
         let _ = runtime.set_media_ready_state(handle, 0);
         let _ = runtime.set_media_network_state(handle, 0);
     }
@@ -264,6 +288,9 @@ fn queue_media_load(
             return;
         }
     };
+    runtime
+        .dom_host_mut()
+        .set_media_current_src(handle, selected_source.request_url.as_str());
     if let Some(deferral) = media_load_deferral(runtime, handle, trigger) {
         if deferral == MediaLoadDeferral::Lazy {
             register_lazy_media_load_candidate_if_media(runtime, handle);
@@ -313,6 +340,7 @@ pub(super) fn reset_media_load_state(
     handle: crate::document_runtime::DomHandle,
 ) -> bool {
     let _ = runtime.cancel_pending_media_load_sequence(handle);
+    runtime.dom_host_mut().set_media_current_src(handle, "");
     let error_changed = runtime.set_media_error_code(handle, None);
     let paused_changed = runtime.set_media_paused(handle, true);
     let time_changed = runtime.set_media_current_time(handle, 0.0);

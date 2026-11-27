@@ -614,6 +614,15 @@ impl DomHost {
         did_change
     }
 
+    pub fn set_media_current_src(&mut self, handle: DomHandle, selected_url: &str) {
+        if let Some(element) = self
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+        {
+            element.set_media_current_src(selected_url);
+        }
+    }
+
     pub fn set_media_current_time(&mut self, handle: DomHandle, current_time: f64) -> bool {
         let did_change = {
             let Some(element) = self

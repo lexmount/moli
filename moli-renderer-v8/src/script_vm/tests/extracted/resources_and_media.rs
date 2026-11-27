@@ -925,6 +925,10 @@ fn media_preload_none_defers_automatic_load_until_explicit_load() {
         "automatic resource selection must not start preload=none media"
     );
     assert_eq!(
+        vm.eval("clip.currentSrc").unwrap(),
+        "data:audio/mpeg;base64,AA=="
+    );
+    assert_eq!(
         vm.eval(
             "JSON.stringify({ready: clip.readyState, network: clip.networkState, events: __preloadNoneEvents})"
         )

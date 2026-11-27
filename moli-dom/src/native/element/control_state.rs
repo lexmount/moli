@@ -166,6 +166,7 @@ pub struct ElementControlState {
     media_seeking: Option<bool>,
     media_seek_token: u64,
     media_playback_rate: Option<f64>,
+    media_current_src: Option<Box<str>>,
     media_current_time: Option<f64>,
     media_ready_state: Option<u32>,
     media_network_state: Option<u32>,
@@ -445,6 +446,16 @@ impl ElementControlState {
 
     pub fn media_current_time(&self) -> Option<f64> {
         self.media_current_time
+    }
+
+    pub(super) fn media_current_src(&self) -> &str {
+        self.media_current_src.as_deref().unwrap_or_default()
+    }
+
+    pub(super) fn set_media_current_src(&mut self, selected_url: &str) {
+        if self.media_current_src() != selected_url {
+            self.media_current_src = (!selected_url.is_empty()).then(|| selected_url.into());
+        }
     }
 
     pub fn media_ready_state(&self) -> Option<u32> {

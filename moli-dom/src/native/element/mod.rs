@@ -1051,6 +1051,16 @@ impl Element {
         self.control_state().media_current_time().unwrap_or(0.0)
     }
 
+    pub fn media_current_src(&self) -> &str {
+        self.control_state().media_current_src()
+    }
+
+    pub fn set_media_current_src(&mut self, selected_url: &str) {
+        if self.is_html_media() {
+            self.control_state_mut().set_media_current_src(selected_url);
+        }
+    }
+
     pub fn set_media_current_time(&mut self, current_time: f64) -> bool {
         if !self.is_html_media() {
             return false;
