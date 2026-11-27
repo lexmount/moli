@@ -11,16 +11,18 @@ mod values;
 pub(super) use composed::selection_composed_boundary_order;
 pub(super) use dispatch::{boundary_order, selection_dispatch_change};
 pub(crate) use editing::{
-    EditingAlignment, EditingAlignmentState, EditingFont, EditingFontOverrides, EditingFontState,
-    EditingListKind, EditingListState, FormatBlockState, align_editable_selection,
-    delete_editable_selection, editable_selection_alignment_state, editable_selection_font_state,
+    EditingAlignment, EditingAlignmentState, EditingFont, EditingFontFamilyState,
+    EditingFontOverrides, EditingFontState, EditingListKind, EditingListState, FormatBlockState,
+    align_editable_selection, delete_editable_selection, editable_selection_alignment_state,
+    editable_selection_font_family_state, editable_selection_font_state,
     editable_selection_format_block_state, editable_selection_list_state, editing_fonts_at_caret,
     format_block_host_allows_children, format_editable_selection, indent_editable_selection,
     link_editable_selection, remove_editable_selection_formatting,
     replace_editable_selection_fragment, replace_editable_selection_horizontal_rule,
     replace_editable_selection_line_break, replace_editable_selection_paragraph,
     replace_editable_selection_text, replace_editable_selection_with_image,
-    toggle_editable_selection_font, toggle_editable_selection_list, unlink_editable_selection,
+    set_editable_selection_font_family, toggle_editable_selection_font,
+    toggle_editable_selection_list, unlink_editable_selection,
 };
 pub(crate) use focus::focus_element_selection;
 pub(super) use text::{first_text_descendant, last_text_descendant, text_length};
