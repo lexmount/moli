@@ -24,7 +24,9 @@ use super::realtime_environment::RealtimeEnvironmentState;
 use super::realtime_events::RealtimeRenderingEvents;
 use super::realtime_rendering::RealtimeFrameState;
 #[cfg(feature = "devtools")]
-use super::screencast_paint::{RendererScreencastPaintSession, ScreenPaintConsumers};
+use super::screencast_paint::{
+    RendererScreencastPaintSession, ScreenPaintConsumers, ScreenPaintRecording,
+};
 use crate::{
     document_runtime::DomHandle,
     layout_renderer::{
@@ -334,13 +336,14 @@ impl PageScriptHost {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn paint_current_screen_layout(
+    pub(crate) fn prepare_screen_capture(
         &self,
         session: Option<&RendererScreencastPaintSession>,
         viewport: LayoutViewport,
         capture: moli_layout::PaintCaptureRequest,
         reason: LayoutFlushReason,
-    ) -> Result<Option<moli_layout::PaintSnapshot>, LayoutError> {
+        retain_recording: bool,
+    ) -> Result<Option<(crate::runtime::ImageCaptureInput, bool)>, LayoutError> {
         let Some(state) = &self.realtime_layout_state else {
             return Ok(None);
         };
@@ -378,7 +381,7 @@ impl PageScriptHost {
                 return Ok(None);
             }
         }
-        self.ensure_current_screen_layout(reason)?;
+        let published_layout = self.update_screen_layout(reason, None)?;
         let paint_geometry =
             RefCell::new(HashMap::<DomHandle, crate::layout_renderer::SvgGeometry>::new());
         let snapshot = {
@@ -389,15 +392,41 @@ impl PageScriptHost {
             if session.is_some() && !retained.has_full_paint() {
                 return Ok(None);
             }
-            self.paint_retained_document(
-                &layout.latest_layout,
-                retained,
-                tree,
-                capture,
-                None,
-                &self.css_image_paint_snapshot(),
-                &paint_geometry,
-            )
+            let images = self.css_image_paint_snapshot();
+            if retain_recording
+                && let Some(recorded) = self.with_retained_paint_sources(
+                    &layout.latest_layout,
+                    tree,
+                    &images,
+                    &paint_geometry,
+                    |css_images, replaced_image, solve_svg, inline_svg| {
+                        Self::document_scroll_paint_input(
+                            tree,
+                            retained,
+                            &layout.screen_paint_recording,
+                            capture,
+                            self.visual_resource_generation(),
+                            css_images,
+                            replaced_image,
+                            solve_svg,
+                            inline_svg,
+                        )
+                    },
+                )
+            {
+                Ok(recorded)
+            } else {
+                self.paint_retained_document(
+                    &layout.latest_layout,
+                    retained,
+                    tree,
+                    capture,
+                    None,
+                    &images,
+                    &paint_geometry,
+                )
+                .map(crate::runtime::ImageCaptureInput::Viewport)
+            }
         };
         let snapshot = match snapshot {
             Ok(snapshot) => snapshot,
@@ -413,7 +442,135 @@ impl PageScriptHost {
                 }
             }
         }
-        Ok(Some(snapshot))
+        Ok(Some((snapshot, published_layout)))
+    }
+
+    #[cfg(feature = "devtools")]
+    fn document_scroll_paint_input(
+        tree: &moli_layout::FrozenLayoutTree<DomHandle>,
+        retained: &moli_layout::RetainedLayoutWorld<DomHandle>,
+        recording: &RefCell<Option<Box<ScreenPaintRecording>>>,
+        capture: moli_layout::PaintCaptureRequest,
+        resource_generation: u64,
+        css_images: &dyn Fn(DomHandle, &str) -> moli_layout::LayoutCssImageState,
+        live_replaced_images: &dyn Fn(
+            DomHandle,
+            moli_layout::LayoutReplacedKind,
+        ) -> Option<moli_layout::LayoutImageResource>,
+        solve_svg: &moli_layout::SvgLayoutLookup<'_, DomHandle>,
+        inline_svg: &moli_layout::InlineSvgImageLookup<'_, DomHandle>,
+    ) -> Option<crate::runtime::ImageCaptureInput> {
+        use moli_layout::{LayoutTransform2D, PaintCaptureRegion, PaintCaptureSurface, PaintColor};
+
+        let viewport = tree.viewport;
+        let surface = PaintCaptureSurface::for_viewport(viewport);
+        let native_viewport = match capture.region {
+            PaintCaptureRegion::Viewport => true,
+            PaintCaptureRegion::TransformedViewport {
+                surface: output,
+                transform,
+                scroll_scale,
+            } => {
+                output == surface && transform == LayoutTransform2D::IDENTITY && scroll_scale == 0.0
+            }
+            _ => false,
+        };
+        if !native_viewport
+            || surface.device_scale != 1.0
+            || capture
+                .max_width
+                .is_some_and(|limit| limit < viewport.css_width)
+            || capture
+                .max_height
+                .is_some_and(|limit| limit < viewport.css_height)
+            || !capture.include_backgrounds
+            || capture.clip_filter_outset != 0.0
+            || capture.base_background_color != PaintColor::WHITE
+        {
+            return None;
+        }
+        let scroll = tree.viewport_scroll;
+        let origin = |value: f32| {
+            (value.is_finite() && value >= 0.0 && value.fract() == 0.0).then_some(value as u32)
+        };
+        let viewport = moli_paint::RasterRegion {
+            x: origin(scroll.x)?,
+            y: origin(scroll.y)?,
+            width: viewport.css_width,
+            height: viewport.css_height,
+        };
+        let content = moli_paint::RasterRegion {
+            x: 0,
+            y: 0,
+            width: tree.content_size.width.ceil() as u32,
+            height: tree.content_size.height.ceil() as u32,
+        };
+        if !content.contains(viewport) {
+            return None;
+        }
+        let inner_scroll = tree.non_root_scroll_offsets()?;
+        let mut slot = recording.borrow_mut();
+        let recording = slot.get_or_insert_with(Box::default).as_mut();
+        match &*recording {
+            ScreenPaintRecording::Unsupported => return None,
+            ScreenPaintRecording::Ready {
+                resource_generation: previous,
+                coverage,
+                inner_scroll: previous_scroll,
+                ..
+            } if *previous == resource_generation
+                && coverage.contains(viewport)
+                && inner_scroll.eq(previous_scroll.iter().copied()) => {}
+            _ => {
+                let coverage = viewport.paint_interest((content.width, content.height));
+                let interest = moli_layout::LayoutRect::new(
+                    coverage.x as f32,
+                    coverage.y as f32,
+                    coverage.width as f32,
+                    coverage.height as f32,
+                );
+                let projected = retained.paint_document_scroll_recording(
+                    tree,
+                    interest,
+                    capture.base_background_color,
+                    css_images,
+                    live_replaced_images,
+                    solve_svg,
+                    inline_svg,
+                );
+                let Some(projected) = projected.ok().flatten().filter(|snapshots| {
+                    moli_paint::validate_retained_snapshot(&snapshots.document).is_ok()
+                        && snapshots.viewport.as_ref().is_none_or(|overlay| {
+                            moli_paint::validate_retained_snapshot(overlay).is_ok()
+                        })
+                }) else {
+                    *recording = ScreenPaintRecording::Unsupported;
+                    return None;
+                };
+                *recording = ScreenPaintRecording::Ready {
+                    resource_generation,
+                    coverage,
+                    inner_scroll: tree.non_root_scroll_offsets()?.collect(),
+                    document: std::sync::Arc::new(projected.document),
+                    viewport_overlay: projected.viewport.map(std::sync::Arc::new),
+                };
+            }
+        }
+        let ScreenPaintRecording::Ready {
+            coverage,
+            document,
+            viewport_overlay,
+            ..
+        } = &*recording
+        else {
+            unreachable!("resolved document paint recording");
+        };
+        Some(crate::runtime::ImageCaptureInput::Document {
+            recording: document.clone(),
+            viewport_overlay: viewport_overlay.clone(),
+            coverage: *coverage,
+            viewport,
+        })
     }
 
     #[cfg(feature = "devtools")]
@@ -427,6 +584,77 @@ impl PageScriptHost {
         images: &crate::native_bridge::CssImagePaintSnapshot,
         paint_geometry: &RefCell<HashMap<DomHandle, crate::layout_renderer::SvgGeometry>>,
     ) -> Result<PaintSnapshot, LayoutError> {
+        self.with_retained_paint_sources(
+            layouts,
+            tree,
+            images,
+            paint_geometry,
+            |css_image, replaced_image, solve_svg, inline_svg| {
+                retained.paint(
+                    tree,
+                    capture,
+                    cull_rect,
+                    css_image,
+                    replaced_image,
+                    solve_svg,
+                    inline_svg,
+                    &mut |frame, capture, cull_rect| {
+                        let Some(document) =
+                            self.child_browsing_context_document_handle(frame.source)
+                        else {
+                            return Ok(None);
+                        };
+                        let Some(root) = self
+                            .dom_host()
+                            .dom()
+                            .document_element_handle_for_document(document)
+                        else {
+                            return Ok(None);
+                        };
+                        let placement = || {
+                            let owner = self.current_child_document_task_owner(frame.source)?;
+                            let child = layouts.member(document)?;
+                            (child.owner == Some(owner)
+                                && child.frame == Some(frame.source)
+                                && child.tree.source_root() == root
+                                && child.tree.viewport == frame.viewport)
+                                .then_some((layouts.work(document)?, child.tree.as_ref()))
+                        };
+                        let (work, child_tree) =
+                            placement().ok_or(LayoutError::PaintProjectionNotRequested)?;
+                        self.paint_retained_document(
+                            layouts,
+                            work,
+                            child_tree,
+                            capture,
+                            cull_rect,
+                            images,
+                            paint_geometry,
+                        )
+                        .map(Some)
+                    },
+                )
+            },
+        )
+    }
+
+    #[cfg(feature = "devtools")]
+    fn with_retained_paint_sources<R>(
+        &self,
+        layouts: &LatestLayoutTreeCache,
+        tree: &FrozenLayoutTree<DomHandle>,
+        images: &crate::native_bridge::CssImagePaintSnapshot,
+        paint_geometry: &RefCell<HashMap<DomHandle, crate::layout_renderer::SvgGeometry>>,
+        paint: impl FnOnce(
+            &dyn Fn(DomHandle, &str) -> moli_layout::LayoutCssImageState,
+            &dyn Fn(
+                DomHandle,
+                moli_layout::LayoutReplacedKind,
+            ) -> Option<moli_layout::LayoutImageResource>,
+            &moli_layout::SvgLayoutLookup<'_, DomHandle>,
+            &moli_layout::InlineSvgImageLookup<'_, DomHandle>,
+        ) -> R,
+    ) -> R {
         let css_image = |root, url: &str| {
             self.layout_document_for_source(root)
                 .map_or_else(moli_layout::LayoutCssImageState::default, |document| {
@@ -479,49 +707,7 @@ impl PageScriptHost {
                 }
                 image
             };
-        retained.paint(
-            tree,
-            capture,
-            cull_rect,
-            &css_image,
-            &replaced_image,
-            &solve_svg,
-            &inline_svg,
-            &mut |frame, capture, cull_rect| {
-                let Some(document) = self.child_browsing_context_document_handle(frame.source)
-                else {
-                    return Ok(None);
-                };
-                let Some(root) = self
-                    .dom_host()
-                    .dom()
-                    .document_element_handle_for_document(document)
-                else {
-                    return Ok(None);
-                };
-                let placement = || {
-                    let owner = self.current_child_document_task_owner(frame.source)?;
-                    let child = layouts.member(document)?;
-                    (child.owner == Some(owner)
-                        && child.frame == Some(frame.source)
-                        && child.tree.source_root() == root
-                        && child.tree.viewport == frame.viewport)
-                        .then_some((layouts.work(document)?, child.tree.as_ref()))
-                };
-                let (work, child_tree) =
-                    placement().ok_or(LayoutError::PaintProjectionNotRequested)?;
-                self.paint_retained_document(
-                    layouts,
-                    work,
-                    child_tree,
-                    capture,
-                    cull_rect,
-                    images,
-                    paint_geometry,
-                )
-                .map(Some)
-            },
-        )
+        paint(&css_image, &replaced_image, &solve_svg, &inline_svg)
     }
 
     /// Drop computation data without changing geometry or scheduling.

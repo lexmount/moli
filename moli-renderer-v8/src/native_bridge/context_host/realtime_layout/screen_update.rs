@@ -153,7 +153,7 @@ impl PageScriptHost {
         &self,
         reason: LayoutFlushReason,
     ) -> Result<(), LayoutError> {
-        self.update_screen_layout(reason, None)
+        self.update_screen_layout(reason, None).map(|_| ())
     }
 
     pub(in crate::native_bridge::context_host) fn ensure_layout_current(
@@ -267,7 +267,7 @@ impl PageScriptHost {
         };
         // With no subframes, the root read also satisfies the page barrier.
         let path = (!self.child_browsing_contexts.is_empty()).then_some(path);
-        self.update_screen_layout(reason, path)
+        self.update_screen_layout(reason, path).map(|_| ())
     }
 
     fn screen_document_path(&self, mut document: DomHandle) -> Option<SmallVec<[DomHandle; 4]>> {
@@ -285,11 +285,11 @@ impl PageScriptHost {
         Some(path)
     }
 
-    fn update_screen_layout(
+    pub(super) fn update_screen_layout(
         &self,
         reason: LayoutFlushReason,
         mut path: Option<SmallVec<[DomHandle; 4]>>,
-    ) -> Result<(), LayoutError> {
+    ) -> Result<bool, LayoutError> {
         let _active = ActiveLayoutPass::enter(&self.layout_pass_active)?;
         let state = self
             .realtime_layout_state
@@ -317,7 +317,7 @@ impl PageScriptHost {
                 state.clear_publication();
                 self.did_complete_screen_layout(state);
             }
-            return Ok(());
+            return Ok(false);
         }
         let start = Instant::now();
         let retain_paint = state.has_screen_paint_consumers();
@@ -522,11 +522,12 @@ impl PageScriptHost {
                 update.inputs.iter().map(|input| input.document).collect();
         }
         let metrics = update.metrics;
-        self.publish_screen_update(state, context, update, feedback, retain_paint)?;
+        let published =
+            self.publish_screen_update(state, context, update, feedback, retain_paint)?;
         if let Some(metrics) = metrics {
             self.record_layout_pass(metrics);
         }
-        Ok(())
+        Ok(published)
     }
 
     fn retire_screen_subtree(
@@ -595,6 +596,7 @@ impl PageScriptHost {
             feedback,
             retain_paint && state.has_screen_paint_consumers(),
         )
+        .map(|_| ())
     }
 
     fn publish_screen_update(
@@ -604,7 +606,7 @@ impl PageScriptHost {
         mut update: ScreenUpdate,
         feedback: LayoutPassFeedback<'_>,
         retain_paint: bool,
-    ) -> Result<(), LayoutError> {
+    ) -> Result<bool, LayoutError> {
         let complete = update.visible.is_some();
         let is_retired = |document| {
             update.visible.as_ref().map_or_else(
@@ -640,7 +642,7 @@ impl PageScriptHost {
                     self.did_complete_screen_layout(state);
                 }
             }
-            return Ok(());
+            return Ok(false);
         }
         if !self.screen_source_matches(state, context, &update.inputs) {
             return Err(screen_source_changed());
@@ -692,6 +694,11 @@ impl PageScriptHost {
                 }
             }
             if changes_geometry {
+                #[cfg(feature = "devtools")]
+                if update.documents.contains_key(&context.document) || is_retired(context.document)
+                {
+                    layout.screen_paint_recording.get_mut().take();
+                }
                 layout.latest_layout.apply_updates(
                     context.document,
                     update.documents,
@@ -738,7 +745,7 @@ impl PageScriptHost {
         if complete && !state.has_complete_publication.get() {
             self.did_complete_screen_layout(state);
         }
-        Ok(())
+        Ok(changes_geometry)
     }
 
     fn reuse_screen_document(
