@@ -5,6 +5,7 @@ use super::line_break::is_inline_container;
 use super::{
     boundary_order, is_inline_formatting, lift_editing_boundary, move_editing_nodes,
     new_editing_range, range_insert_node_at_boundary, split_editing_ancestor,
+    unwrap_editing_element,
 };
 use crate::context_bootstrap::selection::{
     selection_dispatch_change, selection_range, selection_store,
@@ -205,27 +206,7 @@ pub(crate) fn unlink_editable_selection(
                     .then_some(())?;
                 continue;
             }
-            let dom = unsafe { &*runtime_ptr }.dom_host();
-            let parent = dom.parent_node(anchor)?;
-            let destination = Boundary {
-                container: parent,
-                offset: dom.child_index(parent, anchor)? as u32,
-            };
-            let children = dom.child_handles(anchor).collect::<Vec<_>>();
-            let count = children.len() as u32;
-            move_editing_nodes(scope, runtime_ptr, children, parent, Some(anchor))?;
-            unsafe { &mut *runtime_ptr }
-                .remove_child_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    parent,
-                    anchor,
-                )
-                .then_some(())?;
-            let dom = unsafe { &*runtime_ptr }.dom_host();
-            for (bookmark, after) in bookmarks.iter_mut().zip([false, true]) {
-                bookmark.follow_removed_container(dom, anchor, destination, count, after);
-            }
+            unwrap_editing_element(scope, runtime_ptr, anchor, &mut bookmarks)?;
             unwrapped = true;
         }
         if unwrapped {
