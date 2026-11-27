@@ -72,6 +72,8 @@ pub(crate) enum TextEditInputType {
     FormatJustifyRight,
     FormatOutdent,
     FormatRemove,
+    FormatStrikeThrough,
+    FormatUnderline,
     InsertText,
     #[cfg(feature = "molio")]
     InsertCompositionText,
@@ -111,6 +113,8 @@ impl TextEditInputType {
             Self::FormatJustifyRight => "formatJustifyRight",
             Self::FormatOutdent => "formatOutdent",
             Self::FormatRemove => "formatRemove",
+            Self::FormatStrikeThrough => "formatStrikeThrough",
+            Self::FormatUnderline => "formatUnderline",
             Self::InsertText => "insertText",
             #[cfg(feature = "molio")]
             Self::InsertCompositionText => "insertCompositionText",
@@ -160,6 +164,8 @@ impl TextEditInputType {
             | Self::FormatJustifyRight
             | Self::FormatOutdent
             | Self::FormatRemove
+            | Self::FormatStrikeThrough
+            | Self::FormatUnderline
             | Self::InsertHorizontalRule
             | Self::InsertLineBreak
             | Self::InsertOrderedList

@@ -1,8 +1,8 @@
 use super::insert_text::rich_editing_host_for_selection;
 use crate::context_bootstrap::{
-    EditingFont, EditingFontFamilyState, EditingFontState, editable_selection_font_family_state,
-    editable_selection_font_state, set_editable_selection_font_family,
-    toggle_editable_selection_font,
+    EditingFontFamilyState, EditingInlineStyle, EditingInlineStyleState,
+    editable_selection_font_family_state, editable_selection_inline_style_state,
+    set_editable_selection_font_family, toggle_editable_selection_inline_style,
 };
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
@@ -11,13 +11,13 @@ use crate::native_bridge::{
     node_owner_document_relevant_context,
 };
 
-pub(super) fn inline_font_command_state(
+pub(super) fn inline_style_command_state(
     runtime: &PageScriptHost,
     document: DomHandle,
-    font: EditingFont,
-) -> Option<EditingFontState> {
+    style: EditingInlineStyle,
+) -> Option<EditingInlineStyleState> {
     let host = rich_editing_host_for_selection(runtime, document)?;
-    editable_selection_font_state(runtime, document, host, font)
+    editable_selection_inline_style_state(runtime, document, host, style)
 }
 
 pub(super) fn font_family_command_state(
@@ -36,16 +36,16 @@ pub(super) fn font_family_command_state(
     )
 }
 
-pub(super) enum InlineFontCommand<'a> {
-    Toggle(EditingFont),
+pub(super) enum InlineStyleCommand<'a> {
+    Toggle(EditingInlineStyle),
     SetFamily(&'a str),
 }
 
-pub(super) fn exec_command_inline_font(
+pub(super) fn exec_command_inline_style(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
-    command: InlineFontCommand<'_>,
+    command: InlineStyleCommand<'_>,
 ) -> bool {
     let Some(host) = rich_editing_host_for_selection(unsafe { &*runtime_ptr }, document) else {
         return false;
@@ -55,18 +55,20 @@ pub(super) fn exec_command_inline_font(
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     let (changed, input_type, data) = match command {
-        InlineFontCommand::Toggle(font) => {
-            let input_type = match font {
-                EditingFont::Bold => TextEditInputType::FormatBold,
-                EditingFont::Italic => TextEditInputType::FormatItalic,
+        InlineStyleCommand::Toggle(style) => {
+            let input_type = match style {
+                EditingInlineStyle::Bold => TextEditInputType::FormatBold,
+                EditingInlineStyle::Italic => TextEditInputType::FormatItalic,
+                EditingInlineStyle::Underline => TextEditInputType::FormatUnderline,
+                EditingInlineStyle::StrikeThrough => TextEditInputType::FormatStrikeThrough,
             };
             (
-                toggle_editable_selection_font(scope, runtime_ptr, document, host, font),
+                toggle_editable_selection_inline_style(scope, runtime_ptr, document, host, style),
                 input_type,
                 None,
             )
         }
-        InlineFontCommand::SetFamily(value) => (
+        InlineStyleCommand::SetFamily(value) => (
             set_editable_selection_font_family(scope, runtime_ptr, document, host, value),
             TextEditInputType::FormatFontName,
             Some(value),

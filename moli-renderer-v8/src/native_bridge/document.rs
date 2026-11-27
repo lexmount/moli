@@ -42,7 +42,7 @@ mod detached_surface;
 mod format_block;
 mod hit_test;
 mod indentation;
-mod inline_font;
+mod inline_style;
 mod insert_break;
 mod insert_html;
 mod insert_image;
