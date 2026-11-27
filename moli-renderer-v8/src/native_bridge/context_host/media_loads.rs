@@ -1,10 +1,11 @@
 use super::{
-    MediaLoadSequenceId, OwnerDispatchScope, PageScriptHost, PendingMediaLoadDelay,
-    PendingMediaLoadNetworkState, PendingMediaLoadSequence, WindowExecutionContextOwner,
+    MediaLoadSequenceId, MediaSourceCursor, OwnerDispatchScope, PageScriptHost,
+    PendingMediaLoadDelay, PendingMediaLoadNetworkState, PendingMediaLoadSequence,
+    WindowExecutionContextOwner,
 };
 use crate::{
     document_runtime::DomHandle,
-    dom::native::Node,
+    dom::native::{DomMutationEffects, Node},
     frame_owner_model::{FrameDocumentMediaLoadDelayBinding, FrameDocumentTaskOwner},
 };
 
@@ -38,7 +39,27 @@ impl PageScriptHost {
         let task_document_handle = self
             .resolve_media_element_task_context(scope, task_target)?
             .document_handle;
-        let load_delay = if owner_document_handle == self.dom_host().document_handle() {
+        let load_delay = self.acquire_media_load_delay(media_handle, owner_document_handle);
+        let pending = PendingMediaLoadSequence::new(
+            self.next_media_load_sequence_id(),
+            owner_document_handle,
+            task_target,
+            task_document_handle,
+            load_delay,
+        );
+        if !self.insert_pending_media_load_sequence(media_handle, pending) {
+            let _ = self.settle_pending_media_load_sequence(pending, true);
+            return None;
+        }
+        Some(pending)
+    }
+
+    fn acquire_media_load_delay(
+        &mut self,
+        media_handle: DomHandle,
+        owner_document_handle: DomHandle,
+    ) -> Option<PendingMediaLoadDelay> {
+        if owner_document_handle == self.dom_host().document_handle() {
             self.accept_current_main_media_load_delay(media_handle)
                 .map(PendingMediaLoadDelay::Main)
         } else {
@@ -57,19 +78,133 @@ impl PageScriptHost {
                         .accept_current_child_media_load_delay(child_handle, owner, media_handle)
                 })
                 .map(PendingMediaLoadDelay::Child)
-        };
-        let pending = PendingMediaLoadSequence::new(
-            self.next_media_load_sequence_id(),
-            owner_document_handle,
-            task_target,
-            task_document_handle,
-            load_delay,
-        );
-        if !self.insert_pending_media_load_sequence(media_handle, pending) {
-            let _ = self.settle_pending_media_load_sequence(pending, true);
+        }
+    }
+
+    pub(crate) fn begin_media_source_cursor(
+        &mut self,
+        handle: DomHandle,
+        sequence: MediaLoadSequenceId,
+    ) {
+        if let Some(pending) = self.pending_media_load_sequences.get_mut(&handle)
+            && pending.id == sequence
+        {
+            pending.child_sources = Some(MediaSourceCursor {
+                before: None,
+                candidate: None,
+                can_continue: true,
+            });
+        }
+    }
+
+    pub(crate) fn media_source_cursor_mut(
+        &mut self,
+        handle: DomHandle,
+        sequence: MediaLoadSequenceId,
+    ) -> Option<&mut MediaSourceCursor> {
+        self.pending_media_load_sequences
+            .get_mut(&handle)
+            .filter(|pending| pending.id == sequence)?
+            .child_sources
+            .as_mut()
+    }
+
+    pub(crate) fn stop_media_source_selection(
+        &mut self,
+        handle: DomHandle,
+        sequence: MediaLoadSequenceId,
+    ) {
+        if let Some(pending) = self.pending_media_load_sequences.get_mut(&handle)
+            && pending.id == sequence
+        {
+            pending.child_sources = None;
+        }
+    }
+
+    pub(crate) fn wait_for_media_source(
+        &mut self,
+        handle: DomHandle,
+        sequence: MediaLoadSequenceId,
+        before: Option<DomHandle>,
+    ) {
+        if let Some(pending) = self.pending_media_load_sequences.get_mut(&handle)
+            && pending.id == sequence
+            && let Some(cursor) = pending.child_sources.as_mut()
+        {
+            pending.network_state = PendingMediaLoadNetworkState::WaitingForSource;
+            cursor.before = before;
+            cursor.can_continue = true;
+            cursor.candidate = None;
+        }
+    }
+
+    pub(crate) fn prepare_media_source_attempt(
+        &mut self,
+        handle: DomHandle,
+        sequence: MediaLoadSequenceId,
+    ) -> Option<MediaLoadSequenceId> {
+        let previous = self.pending_media_load_sequence(handle)?;
+        if previous.id != sequence {
             return None;
         }
-        Some(pending)
+        match previous.network_state {
+            PendingMediaLoadNetworkState::Unbound => return Some(sequence),
+            PendingMediaLoadNetworkState::Pending(_) | PendingMediaLoadNetworkState::Ready => {
+                return None;
+            }
+            PendingMediaLoadNetworkState::Failed
+            | PendingMediaLoadNetworkState::WaitingForSource => {}
+        }
+        let next = self.next_media_load_sequence_id();
+        let load_delay = if previous.delaying_load_event {
+            previous.load_delay
+        } else {
+            self.acquire_media_load_delay(handle, previous.owner_document_handle)
+        };
+        self.retire_pending_media_text_track_gates(sequence);
+        let pending = self.pending_media_load_sequences.get_mut(&handle)?;
+        pending.id = next;
+        pending.load_delay = load_delay;
+        pending.delaying_load_event = true;
+        pending.network_state = PendingMediaLoadNetworkState::Unbound;
+        pending.terminal_followup_queued = false;
+        pending.pending_text_track_count = 0;
+        pending.canplay_waiting_for_text_tracks = false;
+        Some(next)
+    }
+
+    pub(crate) fn reconcile_media_source_mutations(
+        &mut self,
+        effects: &DomMutationEffects,
+    ) -> Vec<DomHandle> {
+        let mut resume = Vec::new();
+        if self.pending_media_load_sequences.is_empty() {
+            return resume;
+        }
+        for mutation in effects.style().child_list_mutations() {
+            let handle = mutation.target();
+            let Some(cursor) = self
+                .pending_media_load_sequences
+                .get_mut(&handle)
+                .and_then(|pending| pending.child_sources.as_mut())
+            else {
+                continue;
+            };
+            let removed = mutation.removed_nodes();
+            if cursor.before.is_some_and(|node| removed.contains(&node)) {
+                cursor.before = mutation.previous_sibling();
+            }
+            if cursor.candidate.is_some_and(|node| removed.contains(&node)) {
+                cursor.candidate = None;
+            }
+            if cursor.can_continue
+                && !mutation.added_nodes().is_empty()
+                && !resume.contains(&handle)
+            {
+                resume.push(handle);
+            }
+        }
+        resume
     }
 
     pub(crate) fn pending_media_load_sequence_is_current(
@@ -468,7 +603,9 @@ fn pending_media_load_terminal_followup(
     let followup = match pending.network_state {
         PendingMediaLoadNetworkState::Ready => PendingMediaLoadTerminalFollowup::Ready,
         PendingMediaLoadNetworkState::Failed => PendingMediaLoadTerminalFollowup::Failed,
-        PendingMediaLoadNetworkState::Unbound | PendingMediaLoadNetworkState::Pending(_) => {
+        PendingMediaLoadNetworkState::Unbound
+        | PendingMediaLoadNetworkState::Pending(_)
+        | PendingMediaLoadNetworkState::WaitingForSource => {
             return None;
         }
     };
