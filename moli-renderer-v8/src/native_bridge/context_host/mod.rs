@@ -677,6 +677,7 @@ pub(crate) enum PendingMediaLoadDelay {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PendingMediaLoadSequence {
     id: MediaLoadSequenceId,
+    selection_id: MediaLoadSequenceId,
     owner_document_handle: DomHandle,
     load_delay: Option<PendingMediaLoadDelay>,
     delaying_load_event: bool,
@@ -684,8 +685,17 @@ pub(crate) struct PendingMediaLoadSequence {
     task_document_handle: DomHandle,
     network_state: PendingMediaLoadNetworkState,
     event_state: PendingMediaLoadEventState,
+    child_sources: Option<MediaSourceCursor>,
     pending_text_track_count: usize,
     canplay_waiting_for_text_tracks: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MediaSourceCursor {
+    // The cursor is immediately after this node, or before the first child.
+    pub(crate) before: Option<DomHandle>,
+    pub(crate) candidate: Option<DomHandle>,
+    pub(crate) can_continue: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -703,6 +713,7 @@ pub(crate) enum PendingMediaLoadNetworkState {
     Ready,
     PolicySkipped,
     Failed,
+    WaitingForSource,
 }
 
 impl PendingMediaLoadSequence {
@@ -715,6 +726,7 @@ impl PendingMediaLoadSequence {
     ) -> Self {
         Self {
             id,
+            selection_id: id,
             owner_document_handle,
             load_delay,
             delaying_load_event: true,
@@ -722,6 +734,7 @@ impl PendingMediaLoadSequence {
             task_document_handle,
             network_state: PendingMediaLoadNetworkState::Unbound,
             event_state: PendingMediaLoadEventState::BeforeLoadStart,
+            child_sources: None,
             pending_text_track_count: 0,
             canplay_waiting_for_text_tracks: false,
         }
@@ -729,6 +742,18 @@ impl PendingMediaLoadSequence {
 
     pub(crate) fn id(self) -> MediaLoadSequenceId {
         self.id
+    }
+
+    pub(crate) fn selection_id(self) -> MediaLoadSequenceId {
+        self.selection_id
+    }
+
+    pub(crate) fn child_sources(self) -> Option<MediaSourceCursor> {
+        self.child_sources
+    }
+
+    pub(crate) fn waiting_for_source(self) -> bool {
+        self.network_state == PendingMediaLoadNetworkState::WaitingForSource
     }
 
     pub(crate) fn owner_document_handle(self) -> DomHandle {
@@ -753,7 +778,8 @@ impl PendingMediaLoadSequence {
             PendingMediaLoadNetworkState::Unbound
             | PendingMediaLoadNetworkState::Ready
             | PendingMediaLoadNetworkState::PolicySkipped
-            | PendingMediaLoadNetworkState::Failed => None,
+            | PendingMediaLoadNetworkState::Failed
+            | PendingMediaLoadNetworkState::WaitingForSource => None,
         }
     }
 }

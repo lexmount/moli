@@ -5867,7 +5867,7 @@ fn remote_playback_opt_out_is_a_live_media_boolean_attribute() {
 #[test]
 fn media_src_presence_controls_fallback_to_child_candidates() {
     let mut vm = new_storage_html_test_vm("https://media.test/path/index.html");
-    let result = vm
+    let initial = vm
         .eval(
             r###"
     (() => {
@@ -5885,17 +5885,24 @@ fn media_src_presence_controls_fallback_to_child_candidates() {
             }
             audio.appendChild(candidates);
             document.body.appendChild(audio);
-            return audio.currentSrc;
         }
-        if (pick() !== "https://media.test/path/clips/fallback.wav") return "fallback";
-        if (pick("") !== "" || pick("http://[") !== "") return "invalid direct source";
-        if (pick("../direct.wav") !== "https://media.test/direct.wav") return "priority";
-        return "ok";
+        pick();
+        pick("");
+        pick("http://[");
+        pick("../direct.wav");
+        return [...document.querySelectorAll("audio")].every(audio => audio.currentSrc === "");
     })()
     "###,
         )
         .unwrap();
-    assert_eq!(result, "ok");
+    assert_eq!(initial, "true");
+    let sources = vm
+        .eval(r#"JSON.stringify([...document.querySelectorAll("audio")].map(audio => audio.currentSrc))"#)
+        .unwrap();
+    assert_eq!(
+        sources,
+        r#"["https://media.test/path/clips/fallback.wav","","","https://media.test/direct.wav"]"#
+    );
 }
 
 #[test]
