@@ -760,6 +760,7 @@ impl PageScriptHost {
         self.selection_record_registry
             .document_record(document)?
             .editing_font_overrides
+            .clone()
     }
 
     pub(crate) fn set_document_editing_font_overrides(

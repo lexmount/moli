@@ -39,8 +39,9 @@ pub(crate) use horizontal_rule::replace_editable_selection_horizontal_rule;
 pub(crate) use image::replace_editable_selection_with_image;
 pub(crate) use indentation::indent_editable_selection;
 pub(crate) use inline_font::{
-    EditingFont, EditingFontOverrides, EditingFontState, editable_selection_font_state,
-    editing_fonts_at_caret, toggle_editable_selection_font,
+    EditingFont, EditingFontFamilyState, EditingFontOverrides, EditingFontState,
+    editable_selection_font_family_state, editable_selection_font_state, editing_fonts_at_caret,
+    set_editable_selection_font_family, toggle_editable_selection_font,
 };
 use inline_font::{insert_text_with_editing_fonts, typing_font_changes};
 pub(crate) use line_break::replace_editable_selection_line_break;
