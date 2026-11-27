@@ -3681,6 +3681,7 @@ css/css-values/getComputedStyle-border-radius-002.html
 css/css-values/getComputedStyle-calc-mixed-units-001.html
 css/css-values/getComputedStyle-calc-mixed-units-002.html
 css/css-values/hypot-pow-sqrt-computed.html
+css/css-values/hypot-pow-sqrt-invalid.html
 css/css-values/hypot-pow-sqrt-serialize.html
 css/css-values/if-range-with-attr-crash.html
 css/css-values/lh-rlh-percentage-line-height-with-zoom.html

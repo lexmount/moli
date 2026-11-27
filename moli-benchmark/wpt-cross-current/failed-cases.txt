@@ -1992,7 +1992,6 @@ css/css-values/clamp-length-computed.html
 css/css-values/getComputedStyle-border-radius-001.html
 css/css-values/getComputedStyle-border-radius-003.html
 css/css-values/getComputedStyle-calc-mixed-units-003.html
-css/css-values/hypot-pow-sqrt-invalid.html
 css/css-values/ident-function-computed.html
 css/css-values/ident-function-parsing.html
 css/css-values/if-conditionals.html
