@@ -1733,6 +1733,7 @@ html/semantics/forms/form-submission-target/rel-form-target.html
 html/semantics/forms/form-submission-target/rel-input-target.html
 html/semantics/forms/historical.html
 html/semantics/forms/textfieldselection/selection.html
+html/semantics/forms/the-input-element/input-type-change-value.html
 html/semantics/forms/the-select-element/customizable-select/base-appearance-inheritance.html
 html/semantics/forms/the-select-element/customizable-select/select-base-appearance-computed-style.html
 html/semantics/forms/the-select-element/customizable-select/select-value-selectedOption.html
@@ -2052,6 +2053,7 @@ svg/geometry/animations/ry-composition.html
 svg/geometry/animations/x-composition.html
 svg/geometry/animations/y-composition.html
 svg/interact/scripted/svg-root-border-radius.html
+svg/styling/css-var-dom-interface.html
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html
 svg/types/scripted/SVGGraphicsElement.getBBox-09.html
 svg/types/scripted/SVGGraphicsElement.getCTM-empty-viewBox.html
