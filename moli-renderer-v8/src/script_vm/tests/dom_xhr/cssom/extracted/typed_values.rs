@@ -1,6 +1,71 @@
 use super::*;
 
 #[test]
+fn typed_color_objects_parse_serialize_and_validate_mutation() {
+    let mut vm = new_parsed_test_vm("https://typed-colors.test/", "<!doctype html><body></body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  function assert(ok, message) { if (!ok) throw new Error(message); }
+  function throws(name, operation) {
+    try { operation(); } catch (error) {
+      assert(error.name === name, 'expected ' + name + ', got ' + error.name);
+      return;
+    }
+    throw new Error('expected ' + name);
+  }
+
+  const r = new CSSMathSum(CSS.percent(10), CSS.percent(20));
+  const rgb = new CSSRGB(r, 0.5, CSS.number(255), 0.25);
+  assert(rgb instanceof CSSColorValue && rgb instanceof CSSStyleValue, 'color inheritance');
+  assert(rgb.r === r && rgb.g.value === 50 && rgb.alpha.value === 25, 'RGB components');
+  throws('SyntaxError', () => { rgb.r = CSS.px(1); });
+  assert(rgb.r === r, 'invalid write preserves the component');
+  const element = document.createElement('div');
+  element.attributeStyleMap.set('color', rgb);
+  assert(element.style.color !== '', 'typed color declaration');
+  const missing = new CSSKeywordValue('none');
+  rgb.r = missing;
+  assert(rgb.r === missing && rgb.toString().startsWith('rgb(none'), 'missing component');
+
+  const hsl = CSSColorValue.parse('hsl(195, 100%, 50%)');
+  assert(hsl instanceof CSSHSL && hsl.h.unit === 'deg' && hsl.h.value === 195, 'HSL parsing');
+  assert(CSSColorValue.parse('#00bfff').b.value === 255, 'RGB parsing');
+  assert(CSSColorValue.parse('GrayText').value === 'graytext', 'system color keyword');
+  throws('SyntaxError', () => CSSColorValue.parse('initial'));
+  throws('TypeError', () => new CSSHSL(CSS.px(1), 0.5, 0.5));
+
+  const color = CSSColorValue.parse('color(display-p3 0 0.5 1 / 0.25)');
+  assert(color instanceof CSSColor && color.colorSpace.value === 'display-p3', 'predefined space');
+  const channels = color.channels;
+  assert(Array.isArray(channels) && channels.length === 3 && channels[1].value === 50, 'channels');
+  throws('SyntaxError', () => channels.push(CSS.px(2)));
+  assert(channels.length === 3 && !Reflect.set(channels, '5', 1), 'dense channels');
+  assert(!Reflect.deleteProperty(channels, '0') && !Reflect.set(channels, 'length', 4), 'no holes');
+  color.channels = [0.4, CSS.percent(50), 'none'];
+  assert(color.channels === channels && channels[0].value === 40 && channels[2].value === 'none',
+         'replace contents of the same array');
+  Object.defineProperty(channels, '1', { value: 0.3 });
+  assert(channels[1].value === 30 && CSSStyleValue.prototype.toString.call(color) ===
+         'color(display-p3 40% 30% none / 25%)', 'native serialization after mutation');
+  Object.defineProperty(channels, 'label', {
+    get() { return this.marker; },
+    set(value) { this.marker = value; },
+  });
+  const derived = Object.create(channels);
+  derived.label = 'derived array';
+  assert(derived.label === 'derived array' && channels.label === undefined,
+         'ordinary property access preserves the receiver');
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
