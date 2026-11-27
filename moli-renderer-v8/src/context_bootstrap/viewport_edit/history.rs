@@ -1,6 +1,8 @@
 //! Native undo for plain form controls. Rich editors handle the keydown
 //! themselves. Never retain passwords or an unbounded trail of field values.
+use super::editor::Editor;
 use super::*;
+use crate::native_bridge::element::{is_text_control_user_editable, text_control_value};
 
 struct Change {
     before: String,
@@ -23,7 +25,10 @@ impl ControlHistory {
         editor: Editor,
         composition: Option<&Composition>,
     ) {
-        if editor.map.is_some() || editor.password || active_target(host) != Some(editor.target) {
+        if !editor.is_text_control()
+            || editor.password
+            || active_target(host) != Some(editor.target)
+        {
             return;
         }
         let target = editor.target;
