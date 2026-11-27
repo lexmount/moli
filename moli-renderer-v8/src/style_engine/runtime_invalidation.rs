@@ -115,38 +115,37 @@ impl MoliStyleEngine {
                 return None;
             };
             let invalidates_subtree = world
-                    .document_state
-                    .try_with_retained_style_system(|retained| {
-                        let mut names = SmallVec::<[LocalName; 4]>::new();
-                        for candidate in [
-                            Some(name.as_str()),
-                            name.rsplit_once(':').map(|(_, local)| local),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            names.push(LocalName::from(candidate));
-                            if candidate.bytes().any(|byte| byte.is_ascii_uppercase()) {
-                                names
-                                    .push(LocalName::from(candidate.to_ascii_lowercase().as_str()));
-                            }
+                .document_state
+                .try_with_retained_style_system(|retained| {
+                    let mut names = SmallVec::<[LocalName; 4]>::new();
+                    for candidate in [
+                        Some(name.as_str()),
+                        name.rsplit_once(':').map(|(_, local)| local),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        names.push(LocalName::from(candidate));
+                        if candidate.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                            names.push(LocalName::from(candidate.to_ascii_lowercase().as_str()));
                         }
-                        let references_attribute = |data: &style::stylist::CascadeData| {
-                            names.iter().any(|name| {
-                                data.might_have_attribute_dependency_in_container(name)
-                                    != ContainerAttributeDependencyKind::None
-                            })
-                        };
-                        retained
-                            .stylist
-                            .iter_origins()
-                            .any(|(data, _)| references_attribute(data))
-                            || retained
-                                .shadow_cascade_data
-                                .iter()
-                                .any(|(_, data)| references_attribute(data))
-                    })
-                    .unwrap_or(false);
+                    }
+                    let references_attribute = |data: &style::stylist::CascadeData| {
+                        names.iter().any(|name| {
+                            data.might_have_attribute_dependency_in_container(name)
+                                != ContainerAttributeDependencyKind::None
+                        })
+                    };
+                    retained
+                        .stylist
+                        .iter_origins()
+                        .any(|(data, _)| references_attribute(data))
+                        || retained
+                            .shadow_cascade_data
+                            .iter()
+                            .any(|(_, data)| references_attribute(data))
+                })
+                .unwrap_or(false);
             invalidates_subtree.then_some(*element)
         }));
         if !roots.is_empty() {
@@ -599,7 +598,12 @@ fn html_auto_directionality_roots_for_mutations(
                 }
             }
             StyleMutationEffect::SlotAssignment { slot, .. } => record_root(*slot),
-            StyleMutationEffect::Attribute { element, namespace: None, name, .. } if name == "dir" => {
+            StyleMutationEffect::Attribute {
+                element,
+                namespace: None,
+                name,
+                ..
+            } if name == "dir" => {
                 record_root(*element);
                 if let Some(parent) = host.parent_node(*element) {
                     record_root(parent);
