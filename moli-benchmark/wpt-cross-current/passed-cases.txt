@@ -965,6 +965,7 @@ css/css-conditional/container-queries/query-container-name-dynamic.html
 css/css-conditional/container-queries/query-container-name.html
 css/css-conditional/container-queries/query-evaluation-style.html
 css/css-conditional/container-queries/registered-color-style-queries.html
+css/css-conditional/container-queries/style-container-for-shadow-dom.html
 css/css-conditional/container-queries/style-container-invalidation-inheritance.html
 css/css-conditional/container-queries/style-query-change-with-ancestor-zoom.html
 css/css-conditional/container-queries/style-query-container-name-change.html
@@ -2125,6 +2126,9 @@ css/css-font-loading/nonexistent-file-url.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-computed.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-invalid.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-valid.html
+css/css-forms/parsing/checkmark-pseudo-element.html
+css/css-forms/parsing/picker-icon-pseudo-element.html
+css/css-forms/parsing/picker-select-pseudo-element.html
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html
 css/css-grid/abspos/absolute-positioning-grid-container-containing-block-001.html
 css/css-grid/abspos/abspos-in-flexbox-in-grid-crash.html
@@ -3117,6 +3121,7 @@ css/css-shadow/slotted-invalidation.html
 css/css-shadow/slotted-link.html
 css/css-shadow/slotted-matches.html
 css/css-shadow/slotted-nested.html
+css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-slot.html
 css/css-size-adjust/inheritance.html
 css/css-size-adjust/parsing/text-size-adjust-invalid.html
