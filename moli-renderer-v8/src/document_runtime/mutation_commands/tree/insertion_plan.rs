@@ -3,7 +3,7 @@ use super::{
     focus::TreeFocusRemovalPlan,
     live_ranges::LiveRangePreInsertPlan,
     node_iterators::NodeIteratorRemovalPlan,
-    resources::{ImageRelevantMutationPlan, InsertionSubtreePlan, MediaRelevantMutationPlan},
+    resources::{ImageRelevantMutationPlan, InsertionSubtreePlan},
 };
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
@@ -37,7 +37,6 @@ pub(in crate::document_runtime::mutation_commands) struct TreeInsertionPlan<'a> 
     pub(super) node_iterator_plan: Vec<NodeIteratorRemovalPlan>,
     pub(super) subtree_plan: InsertionSubtreePlan,
     pub(super) image_relevant_mutation_plan: ImageRelevantMutationPlan,
-    pub(super) media_relevant_mutation_plan: MediaRelevantMutationPlan,
     pub(super) option_selectedness_before_insert: Option<Vec<(DomHandle, bool)>>,
     pub(in crate::document_runtime::mutation_commands) selected_option_owners_before_insert:
         Vec<(DomHandle, DomHandle)>,
@@ -114,11 +113,6 @@ impl DocumentRuntime {
         } else {
             Default::default()
         };
-        let media_relevant_mutation_plan = if subtree_plan.may_have_media_sources {
-            self.media_relevant_mutation_plan_before_insert(parent, insertion_roots)
-        } else {
-            Default::default()
-        };
         let option_selectedness_before_insert = (options.selectedness_policy.captures()
             && subtree_plan.may_have_options)
             .then(|| self.option_selectedness_before_insert(insertion_roots));
@@ -145,7 +139,6 @@ impl DocumentRuntime {
             node_iterator_plan,
             subtree_plan,
             image_relevant_mutation_plan,
-            media_relevant_mutation_plan,
             option_selectedness_before_insert,
             selected_option_owners_before_insert,
             post_connection_steps,
