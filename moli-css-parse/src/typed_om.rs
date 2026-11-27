@@ -3,7 +3,8 @@
 use cssparser::Parser;
 use style::{
     context::QuirksMode,
-    custom_properties::SpecifiedValue,
+    custom_properties::{AttrTaint, SpecifiedValue},
+    parser::{Parse, ParserContext},
     properties::{
         CSSWideKeyword, Importance, LonghandId, PropertyDeclaration, PropertyDeclarationBlock,
         PropertyDeclarationId, PropertyId, ShorthandId, SourcePropertyDeclaration,
@@ -11,7 +12,7 @@ use style::{
     },
     stylesheets::{CssRuleType, CssRuleTypes, Origin, UrlExtraData},
     typed_om::{KeywordValue, ToTyped, TypedValue, TypedValueList, UnparsedValue},
-    values::specified::{AlignmentBaseline, BaselineSource, WillChange},
+    values::specified::{AlignmentBaseline, BaselineSource, Number, WillChange},
 };
 use style_traits::ParsingMode;
 
@@ -68,6 +69,44 @@ pub struct ParsedTypedStyleValue {
     pub values: Option<TypedStyleValueList>,
 }
 
+/// These SVG stroke properties accept a number in addition to length and percentage.
+pub fn is_svg_stroke_length(property: &PropertyId) -> bool {
+    matches!(
+        property.longhand_id(),
+        Some(LonghandId::StrokeWidth | LonghandId::StrokeDashoffset | LonghandId::StrokeDasharray)
+    )
+}
+
+fn specified_svg_stroke_number(
+    property: &PropertyId,
+    css_text: &str,
+    url_data: &UrlExtraData,
+) -> Option<Number> {
+    if !is_svg_stroke_length(property) {
+        return None;
+    }
+    let context = ParserContext::new(
+        Origin::Author,
+        url_data,
+        Some(CssRuleType::Style),
+        ParsingMode::DEFAULT,
+        QuirksMode::NoQuirks,
+        Default::default(),
+        None,
+        None,
+        AttrTaint::default(),
+    );
+    Parser::new(css_text)
+        .parse_entirely(|input| {
+            if property.longhand_id() == Some(LonghandId::StrokeDashoffset) {
+                Number::parse(&context, input)
+            } else {
+                Number::parse_non_negative(&context, input)
+            }
+        })
+        .ok()
+}
+
 /// Parse exactly one value, never a declaration list or an !important suffix.
 /// Interface exposure and Chromium compatibility property aliases belong to the
 /// caller. Use Stylo's property grammar with the system font shorthand
@@ -97,11 +136,20 @@ pub fn parse_typed_style_value(
         .cloned()
         .unwrap_or_else(|| url::Url::parse("about:blank").expect("static URL"));
     let url_data = UrlExtraData::from(base_url);
+    // The SVG stroke grammar accepts unitless user coordinates. Stylo
+    // stores them as lengths. Preserve the specified number's type for
+    // Typed OM and adapt numeric calculations to the native length grammar.
+    let svg_number = specified_svg_stroke_number(&id, css_text, &url_data);
+    let svg_length = svg_number
+        .as_ref()
+        .and_then(Number::as_calc)
+        .map(|_| format!("calc({css_text} * 1px)"));
+    let declaration_text = svg_length.as_deref().unwrap_or(css_text);
     let mut declarations = SourcePropertyDeclaration::default();
     parse_one_declaration_into(
         &mut declarations,
         id.clone(),
-        css_text,
+        declaration_text,
         Origin::Author,
         &url_data,
         None,
@@ -134,6 +182,8 @@ pub fn parse_typed_style_value(
         let (declaration, _) =
             block.get(PropertyDeclarationId::Longhand(LonghandId::WillChange))?;
         will_change_typed_values(declaration)
+    } else if let Some(svg_number) = svg_number {
+        svg_number.to_typed_value_list()
     } else if matches!(id.as_shorthand(), Ok(ShorthandId::VerticalAlign)) {
         // CSS Inline expands vertical-align into baseline longhands, but
         // Typed OM explicitly exposes its scalar numeric/keyword forms.

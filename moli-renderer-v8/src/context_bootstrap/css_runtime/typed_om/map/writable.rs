@@ -342,8 +342,11 @@ fn coerce_values<'s>(
     // The computed-style compatibility table covers only some shorthands.
     // Use the parser's property identity so typed numeric objects cannot slip
     // through an omitted shorthand by serializing into valid CSS text.
-    let shorthand =
-        PropertyId::parse_enabled_for_all_content(property).is_ok_and(|id| id.is_shorthand());
+    let property_id = PropertyId::parse_enabled_for_all_content(property).ok();
+    let shorthand = property_id.as_ref().is_some_and(PropertyId::is_shorthand);
+    let svg_stroke_length = property_id
+        .as_ref()
+        .is_some_and(moli_css_parse::is_svg_stroke_length);
     let mut texts = Vec::with_capacity(inputs.len());
     let mut typed_values = Vec::new();
     let mut preserve_unit_text = false;
@@ -470,6 +473,23 @@ fn coerce_values<'s>(
         let parsed = parsed.ok_or(CoercionError::Invalid)?;
         if (multiple || append) && is_unparsed(&parsed) {
             return Err(CoercionError::Invalid);
+        }
+        // A stroke's native declaration stores user units as a length. Keep
+        // the specified number for string writes and for typed numbers whose
+        // out-of-range value required the calculation fallback.
+        if svg_stroke_length
+            && retained.is_none()
+            && let Some([TypedValue::Numeric(value)]) = parsed
+                .values
+                .as_ref()
+                .and_then(moli_css_parse::TypedStyleValueList::native)
+                .map(|list| list.values.as_slice())
+            && value.numeric_type().matches_number()
+        {
+            retained = Some(
+                values::snapshot_projected_numeric(scope, &text, value)
+                    .ok_or(CoercionError::Invalid)?,
+            );
         }
         let count = typed_value_count(&parsed);
         if count == 1 {
