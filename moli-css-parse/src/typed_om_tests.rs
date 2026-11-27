@@ -1,6 +1,7 @@
 //! Verify that CSSOM parsing and native Typed OM projection agree.
 use std::ops::ControlFlow;
-use style::typed_om::{NumericValue, TypedValue};
+use style::typed_om::{NumericValue, TypedValue, UnparsedSegment};
+use style_traits::ToCss;
 
 struct Projection {
     css_text: String,
@@ -29,6 +30,226 @@ fn parse(name: &str, text: &str) -> Option<Projection> {
 
 fn native_values(parsed: Projection) -> Vec<TypedValue> {
     parsed.values.expect("typed values")
+}
+
+#[test]
+fn matching_keyword_axes_reify_as_a_specified_keyword() {
+    for (property, same_axes, keyword, different_axes) in [
+        ("border-image-repeat", "round round", "round", "round space"),
+        ("scroll-snap-align", "end end", "end", "end start"),
+    ] {
+        let scalar = parse(property, same_axes).unwrap();
+        assert_eq!(scalar.css_text, keyword);
+        assert!(matches!(
+            scalar.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == keyword
+        ));
+
+        let pair = parse(property, different_axes).unwrap();
+        assert_eq!(pair.css_text, different_axes);
+        assert!(pair.values.is_none());
+    }
+}
+
+#[test]
+fn corner_radius_reifies_a_specified_scalar() {
+    for property in ["border-top-left-radius", "border-start-start-radius"] {
+        let scalar = parse(property, "5% 5%").unwrap();
+        assert_eq!(scalar.css_text, "5%");
+        assert!(matches!(
+            scalar.values.unwrap().as_slice(),
+            [TypedValue::Numeric(NumericValue::Unit(unit))] if unit.unit_str() == "percent"
+        ));
+
+        let pair = parse(property, "5% 7px").unwrap();
+        assert_eq!(pair.css_text, "5% 7px");
+        assert!(pair.values.is_none());
+    }
+}
+
+#[test]
+fn logical_shorthands_reify_matching_lengths_and_percentages() {
+    for property in [
+        "margin-block",
+        "margin-inline",
+        "padding-block",
+        "padding-inline",
+        "inset-block",
+        "inset-inline",
+        "scroll-padding-block",
+        "scroll-padding-inline",
+    ] {
+        for (text, unit) in [("3px", "px"), ("20% 20%", "percent")] {
+            let scalar = parse(property, text).unwrap();
+            assert!(matches!(
+                scalar.values.unwrap().as_slice(),
+                [TypedValue::Numeric(NumericValue::Unit(value))] if value.unit_str() == unit
+            ));
+        }
+        let pair = parse(property, "3px 20%").unwrap();
+        assert_eq!(pair.css_text, "3px 20%");
+        assert!(pair.values.is_none());
+    }
+}
+
+#[test]
+fn initial_baseline_shift_interpolates_from_zero() {
+    use style::properties::{ComputedValues, style_structs::Font};
+    use style::values::animated::{Animate, Context, Procedure, ToAnimatedValue};
+    use style::values::computed::{BaselineShift, Length, LengthPercentage};
+    let style = ComputedValues::initial_values_with_font_override(Font::initial_values());
+    let context = Context { style: &style };
+    let initial = style.clone_baseline_shift();
+    assert_eq!(initial.to_css_string(), "0px");
+    let shift = BaselineShift::Length(LengthPercentage::new_length(Length::new(8.0)));
+    let initial = initial.to_animated_value(&context);
+    let shift = shift.to_animated_value(&context);
+    let midpoint = initial
+        .animate(&shift, Procedure::Interpolate { progress: 0.5 })
+        .unwrap();
+    assert_eq!(
+        BaselineShift::from_animated_value(midpoint).to_css_string(),
+        "4px"
+    );
+}
+
+#[test]
+fn vertical_align_keeps_typed_scalars_despite_native_shorthand_expansion() {
+    for (source, unit) in [("0px", "px"), ("0%", "percent"), ("3em", "em")] {
+        let values = native_values(parse("vertical-align", source).unwrap());
+        assert!(
+            matches!(&values[0], TypedValue::Numeric(NumericValue::Unit(value)) if value.unit_str() == unit),
+            "{source}"
+        );
+    }
+    for source in ["baseline", "super", "initial", "inherit", r"\62 aseline"] {
+        let values = native_values(parse("vertical-align", source).unwrap());
+        assert!(matches!(&values[0], TypedValue::Keyword(_)), "{source}");
+    }
+    for source in ["calc(0px + 0em)", "calc(0% + 0%)"] {
+        let values = native_values(parse("vertical-align", source).unwrap());
+        assert!(matches!(&values[0], TypedValue::Numeric(_)), "{source}");
+    }
+    let compound = parse("vertical-align", "first 2px").unwrap();
+    assert!(compound.values.is_none());
+    assert!(parse("background", "0px").unwrap().values.is_none());
+}
+
+#[test]
+fn css_wide_keywords_reify_across_longhands_and_shorthands() {
+    for property in [
+        "all",
+        "width",
+        "color",
+        "animation-name",
+        "margin",
+        "margin-inline",
+        "background",
+        "background-position",
+        "border",
+    ] {
+        for keyword in ["initial", "inherit", "unset", "revert", "revert-layer"] {
+            let source = format!("/**/{} /**/", keyword.to_ascii_uppercase());
+            let parsed = parse(property, &source).unwrap_or_else(|| panic!("{property}: {source}"));
+            let values = native_values(parsed);
+            assert_eq!(values.len(), 1, "{property}: {keyword}");
+            assert!(
+                matches!(&values[0], TypedValue::Keyword(value) if value.0 == keyword),
+                "{property}: {keyword}"
+            );
+        }
+    }
+    for property in ["all", "margin"] {
+        let parsed = parse(property, r"\69 nherit").unwrap();
+        assert!(matches!(
+            &native_values(parsed)[0], TypedValue::Keyword(value) if value.0 == "inherit"
+        ));
+    }
+    for (property, source) in [
+        ("margin", "initial 1px"),
+        ("margin", "initial, inherit"),
+        ("all", "auto"),
+        ("unknown-property", "initial"),
+    ] {
+        assert!(parse(property, source).is_none());
+    }
+    for (property, source) in [
+        ("margin", "auto"),
+        ("background", "none"),
+        ("font", "medium serif"),
+    ] {
+        assert!(parse(property, source).unwrap().values.is_none());
+    }
+    for (property, source) in [
+        ("all", "var(--x, initial)"),
+        ("margin", "var(--x, initial)"),
+        ("--x", "initial"),
+    ] {
+        let parsed = parse(property, source).unwrap();
+        assert!(matches!(&native_values(parsed)[0], TypedValue::Unparsed(_)));
+    }
+}
+
+#[test]
+fn typed_property_parsing_uses_grammar_and_property_types() {
+    for (name, value) in [
+        ("width", "10deg"),
+        ("margin", "10deg"),
+        ("display", "block; color: red"),
+        ("width", "1px !important"),
+        ("--x", "one; two"),
+        ("--x", "!important"),
+        ("--x", ""),
+        ("--x", "/**/"),
+    ] {
+        assert!(parse(name, value).is_none(), "{name}: {value}");
+    }
+    let parsed = parse("width", "0").unwrap();
+    let TypedValue::Numeric(NumericValue::Unit(value)) = &native_values(parsed)[0] else {
+        panic!("length zero must remain a dimension");
+    };
+    assert_eq!(value.unit_str(), "px");
+    assert_eq!(value.value, 0.0);
+    assert_eq!(
+        parse("transition-duration", "1s, 2s")
+            .unwrap()
+            .values
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(parse("margin", "1px").unwrap().values.is_none());
+    assert!(parse("color", "red").unwrap().values.is_none());
+}
+
+#[test]
+fn unparsed_projection_retains_empty_nested_and_non_var_fallbacks() {
+    let parsed = parse("margin", "calc(1px + var(--x, env(foo, var(--y,))))").unwrap();
+    let TypedValue::Unparsed(parts) = &native_values(parsed)[0] else {
+        panic!("unparsed shorthand");
+    };
+    assert!(matches!(&parts[0], UnparsedSegment::String(text) if text == "calc(1px + "));
+    let UnparsedSegment::VariableReference(reference) = &parts[1] else {
+        panic!("outer reference");
+    };
+    assert_eq!(reference.variable, "--x");
+    assert!(reference.has_fallback);
+    assert!(
+        matches!(&reference.fallback[0], UnparsedSegment::String(text) if text == " env(foo, ")
+    );
+    let UnparsedSegment::VariableReference(inner) = &reference.fallback[1] else {
+        panic!("inner reference");
+    };
+    assert!(inner.has_fallback);
+    assert!(inner.fallback.is_empty());
+    assert!(matches!(&reference.fallback[2], UnparsedSegment::String(text) if text == ")"));
+    assert!(matches!(&parts[2], UnparsedSegment::String(text) if text == ")"));
+    let TypedValue::Unparsed(eof) = &native_values(parse("--x", "var(--eof").unwrap())[0] else {
+        panic!("unparsed value")
+    };
+    assert!(
+        matches!(&eof[0], UnparsedSegment::VariableReference(value) if value.variable == "--eof" && !value.has_fallback)
+    );
 }
 
 #[test]
