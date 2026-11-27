@@ -161,6 +161,12 @@ impl PageScriptHost {
         origin_clean: bool,
         network_id: Option<u64>,
     ) -> Result<bool, String> {
+        if moli_web_mime::extract_response_mime_type(&response.headers)
+            .is_some_and(|mime| mime.type_() == "text")
+            && moli_web_mime::sniff_audio_video_mime_type(response.body_bytes()).is_none()
+        {
+            return Err("response does not contain audio or video data".to_owned());
+        }
         #[cfg(all(
             feature = "media-ext",
             any(target_os = "linux", target_os = "macos"),
