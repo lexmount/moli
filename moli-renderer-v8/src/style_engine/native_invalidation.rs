@@ -172,12 +172,12 @@ impl PendingNativeInvalidation {
         }
 
         // Retire removed roots before dropping history for consumed fragments.
-        engine.invalidate_detached_style_subtrees(host, self.detached_roots);
+        engine.invalidate_detached_style_subtrees(host, self.detached_roots.drain(..));
         let cleanup = engine.invalidation_cleanup_for_world(world);
         cleanup.invalidate_subtrees(
             host,
             self.deferred_child_list_parents
-                .into_iter()
+                .drain(..)
                 .filter_map(|parent| html_auto_directionality_root(host, parent)),
         );
         retain_live_structural_mutation_effects(host, &mut self.structures);
@@ -185,41 +185,61 @@ impl PendingNativeInvalidation {
         let dom_adapter = &engine.dom_adapter;
         let mut targets = self
             .attribute_hints
-            .into_iter()
+            .drain(..)
             .filter(|&(handle, _)| host.owner_document_handle(handle) == Some(world.document))
             .collect::<Vec<_>>();
         for &(handle, hint) in &targets {
             dom_adapter.mark_element_style_dirty(handle, hint);
         }
-        let mut subtrees = self.subtrees;
         let has_relative_selectors =
             |data: &style::stylist::CascadeData| data.relative_invalidation_map_attributes().used;
-        let Some((relative_selectors, extra_snapshot_dependencies)) = world
-            .document_state
-            .try_with_retained_style_system(|retained| {
-                let relative = retained
-                    .stylist
-                    .iter_origins()
-                    .any(|(data, _)| has_relative_selectors(data))
-                    || retained
-                        .shadow_cascade_data
-                        .iter()
-                        .any(|(_, data)| has_relative_selectors(data));
-                let snapshots = relative
-                    || !retained.shadow_cascade_data.is_empty()
-                    || retained
+        let has_slot_state = |data: &style::stylist::CascadeData| {
+            data.has_state_dependency(ElementState::HAS_SLOTTED)
+        };
+        let Some((relative_selectors, extra_snapshot_dependencies, slot_state_dependencies)) =
+            world
+                .document_state
+                .try_with_retained_style_system(|retained| {
+                    let relative = retained
                         .stylist
                         .iter_origins()
-                        .any(|(data, _)| data.has_nth_of_dependencies());
-                (relative, snapshots)
-            })
+                        .any(|(data, _)| has_relative_selectors(data))
+                        || retained
+                            .shadow_cascade_data
+                            .iter()
+                            .any(|(_, data)| has_relative_selectors(data));
+                    let snapshots = relative
+                        || !retained.shadow_cascade_data.is_empty()
+                        || retained
+                            .stylist
+                            .iter_origins()
+                            .any(|(data, _)| data.has_nth_of_dependencies());
+                    let slot_state = host.has_shadow_roots()
+                        && (retained
+                            .stylist
+                            .iter_origins()
+                            .any(|(data, _)| has_slot_state(data))
+                            || retained
+                                .shadow_cascade_data
+                                .iter()
+                                .any(|(_, data)| has_slot_state(data)));
+                    (relative, snapshots, slot_state)
+                })
         else {
+            let mut subtrees = self.subtrees;
             subtrees.extend(self.original_parents);
             subtrees.extend(self.structures.iter().filter_map(mutation_root));
             cleanup.invalidate_subtrees(host, subtrees);
             cleanup.retain_native_invalidation_targets(host, targets);
             return;
         };
+
+        if slot_state_dependencies {
+            for slot in slots_with_changed_flattened_assignments(host, &self.structures) {
+                self.record_state_without_snapshot(host, slot, ElementState::HAS_SLOTTED);
+            }
+        }
+        let mut subtrees = self.subtrees;
 
         let replay_removal = self.snapshots.is_empty()
             && self
@@ -310,6 +330,41 @@ impl PendingNativeInvalidation {
         subtrees.extend(self.connected_roots);
         cleanup.invalidate_subtrees(host, subtrees);
     }
+}
+
+fn slots_with_changed_flattened_assignments(
+    host: &DomHost,
+    mutations: &[StyleMutationEffect],
+) -> IndexSet<DomHandle> {
+    let is_slot = |handle| {
+        host.node(handle)
+            .is_some_and(|node| node.is_html_element_named("slot"))
+    };
+    let mut slots = IndexSet::new();
+    for mutation in mutations {
+        let mut current = match mutation {
+            StyleMutationEffect::SlotAssignment { slot, .. } => Some(*slot),
+            StyleMutationEffect::ChildList { parent, .. } => Some(*parent),
+            _ => None,
+        };
+        while let Some(slot) = current {
+            if !is_slot(slot) || host.containing_shadow_root(slot).is_none() || !slots.insert(slot)
+            {
+                break;
+            }
+            // A nested slot contributes its flattened nodes through assignment
+            // or as a direct fallback child of an empty slot.
+            current = host.assigned_slot_for_node(slot).or_else(|| {
+                host.parent_node(slot).filter(|&parent| {
+                    is_slot(parent)
+                        && host
+                            .assigned_nodes_for_slot_with_options(parent, false)
+                            .is_empty()
+                })
+            });
+        }
+    }
+    slots
 }
 
 /// A series of splices can hide an original adjacent pair from the single-node

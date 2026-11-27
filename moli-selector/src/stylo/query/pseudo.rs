@@ -52,6 +52,9 @@ impl<'a> QueryElement<'a> {
         if self.matches_placeholder_shown_pseudo() {
             state |= ElementState::PLACEHOLDER_SHOWN;
         }
+        if element.is_html_element("slot") && self.matches_has_slotted() {
+            state |= ElementState::HAS_SLOTTED;
+        }
         if element.autofilled() {
             state |= ElementState::AUTOFILL;
         }
@@ -114,6 +117,13 @@ impl<'a> QueryElement<'a> {
             CssDirection::Rtl => state |= ElementState::RTL,
         }
         state
+    }
+
+    pub(super) fn matches_has_slotted(self) -> bool {
+        !self
+            .host
+            .assigned_nodes_for_slot_with_options(self.handle, true)
+            .is_empty()
     }
 
     pub(super) fn matches_modal_pseudo(self) -> bool {
