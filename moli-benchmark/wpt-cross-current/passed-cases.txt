@@ -4367,7 +4367,6 @@ css/selectors/quirks-mode-import.html
 css/selectors/scope-selector.html
 css/selectors/selector-after-font-family.html
 css/selectors/selector-placeholder-shown-emptify-placeholder.html
-css/selectors/selectors-4/lang-singleton-subtag-matching.html
 css/selectors/selectors-attr-many-2.html
 css/selectors/selectors-case-sensitive-001.html
 css/selectors/spurious-brace-crash.html
