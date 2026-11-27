@@ -149,7 +149,7 @@ fn html_presentation_attribute_applies(element: &Element, name: &str) -> bool {
     match name {
         "hidden" => true,
         "align" => html_block_alignment(local_name).is_some() || is_html_table_row_part(local_name),
-        "color" | "size" => local_name == "font",
+        "color" | "size" | "face" => local_name == "font",
         "frameborder" => local_name == "iframe",
         "cellpadding" | "cellspacing" => local_name == "table",
         "bgcolor" | "valign" => local_name == "table" || is_html_table_row_part(local_name),
@@ -246,6 +246,14 @@ impl QueryElement<'_> {
                     block.push(
                         PropertyDeclaration::FontSize(FontSize::from_html_size(size)),
                         Importance::Normal,
+                    );
+                }
+                if let Some(value) = element.attribute_ns("", "face") {
+                    append_parsed_presentation_declaration(
+                        *self,
+                        LonghandId::FontFamily,
+                        value,
+                        &mut block,
                     );
                 }
             }
