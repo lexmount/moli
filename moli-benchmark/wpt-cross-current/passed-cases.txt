@@ -888,6 +888,7 @@ css/css-cascade/scope-media.html
 css/css-cascade/scope-nesting.html
 css/css-cascade/scope-overlapping-has.html
 css/css-cascade/scope-proximity.html
+css/css-cascade/scope-shadow.html
 css/css-cascade/scope-specificity.html
 css/css-cascade/scope-style-sharing-001.html
 css/css-cascade/scope-style-sharing-002.html
