@@ -2728,7 +2728,6 @@ svg/geometry/animations/x-composition.html
 svg/geometry/animations/y-composition.html
 svg/interact/scripted/svg-pointer-events-bbox.html
 svg/interact/scripted/svg-root-border-radius.html
-svg/styling/css-var-dom-interface.html
 svg/styling/presentation-attributes-irrelevant.html
 svg/styling/presentation-attributes-relevant.html
 svg/styling/presentation-attributes-unknown.html
