@@ -2013,8 +2013,6 @@ css/css-values/integer_interpolation_round_half_towards_positive_infinity_z_inde
 css/css-values/lh-rlh-on-root-001.html
 css/css-values/lh-unit-003.html
 css/css-values/line-break-ch-unit.html
-css/css-values/progress-computed.html
-css/css-values/progress-serialize.html
 css/css-values/rcap-invalidation.html
 css/css-values/rex-invalidation.html
 css/css-values/sign-in-keyframes-with-relative-units.html

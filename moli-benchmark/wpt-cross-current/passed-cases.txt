@@ -3709,7 +3709,9 @@ css/css-values/minmax-time-serialize.html
 css/css-values/mod-length-degrees-crash.html
 css/css-values/percentage-without-context.html
 css/css-values/premature-comment-crash.html
+css/css-values/progress-computed.html
 css/css-values/progress-invalid.html
+css/css-values/progress-serialize.html
 css/css-values/random-in-keyframe.html
 css/css-values/rch-invalidation.html
 css/css-values/rem-length-degrees-crash.html
