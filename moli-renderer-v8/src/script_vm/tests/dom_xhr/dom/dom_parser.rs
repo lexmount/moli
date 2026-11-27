@@ -103,12 +103,13 @@ fn dom_parser_applies_insertion_steps_to_completed_trees() {
     '<details name="g" open></details><details name="g" open></details><audio src="clip.mp3"></audio>',
     'text/html');
   const group = doc.querySelectorAll('details');
-  return [group[0].open, group[1].open, doc.querySelector('audio').currentSrc].join('|');
+  const audio = doc.querySelector('audio');
+  return [group[0].open, group[1].open, audio.src, audio.currentSrc].join('|');
 })()
 "#,
         )
         .expect("finish inert details groups and media");
-    assert_eq!(result, "true|false|https://dom-parser.test/clip.mp3");
+    assert_eq!(result, "true|false|https://dom-parser.test/clip.mp3|");
 }
 
 #[test]

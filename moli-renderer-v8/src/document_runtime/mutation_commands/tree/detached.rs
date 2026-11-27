@@ -27,7 +27,6 @@ impl DocumentRuntime {
             node_iterator_plan: Vec::new(),
             subtree_plan: self.insertion_subtree_plan(roots),
             image_relevant_mutation_plan: Default::default(),
-            media_relevant_mutation_plan: Default::default(),
             option_selectedness_before_insert: None,
             post_connection_steps: Vec::new(),
         };

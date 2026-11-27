@@ -2265,6 +2265,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     inserted_meta_elements: SmallVec<[DomHandle; 1]>,
     connected_style_csp_roots: SmallVec<[DomHandle; 1]>,
     changed_text_controls: Vec<(DomHandle, bool)>,
+    media_selection_resumes: Vec<DomHandle>,
     number_list_attribute_projections:
         Vec<context_bootstrap::svg_runtime::NumberListAttributeProjection>,
     svg_animation_documents: Vec<DomHandle>,
@@ -2299,9 +2300,14 @@ pub(super) fn finish_runtime_mutation_effects(
         inserted_meta_elements,
         connected_style_csp_roots,
         changed_text_controls,
+        media_selection_resumes,
         number_list_attribute_projections,
         svg_animation_documents,
     } = result;
+
+    for handle in media_selection_resumes {
+        crate::native_bridge::element::queue_media_load_if_needed(scope, host_ptr, handle);
+    }
 
     for document in svg_animation_documents {
         if unsafe { &*host_ptr }.document_ready_state_for_handle(document) == "complete" {
@@ -2732,6 +2738,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         inserted_meta_elements: SmallVec::from_slice(effects.tree().inserted_meta_elements()),
         connected_style_csp_roots: SmallVec::from_slice(effects.tree().connected_roots()),
         changed_text_controls: Vec::new(),
+        media_selection_resumes: Vec::new(),
         number_list_attribute_projections: Vec::new(),
         svg_animation_documents: if document_followups_deferred_to_parser_owner {
             Vec::new()
@@ -2754,6 +2761,8 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);
     let mut result = prepare_runtime_mutation_effects(dom_host, &effects, options);
+    result.media_selection_resumes =
+        unsafe { &mut *host_ptr }.reconcile_media_source_mutations(&effects);
     // Collection only copies weak registrations and captured attribute values.
     // Project them into V8 after all mutable DOM borrows have been released.
     result.number_list_attribute_projections =

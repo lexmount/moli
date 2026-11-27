@@ -23,11 +23,6 @@ pub(super) struct ImageRelevantMutationPlan {
 }
 
 #[derive(Default)]
-pub(super) struct MediaRelevantMutationPlan {
-    pub(super) media: Vec<DomHandle>,
-}
-
-#[derive(Default)]
 pub(super) struct InsertionSubtreePlan {
     pub(super) node_count: usize,
     pub(super) may_have_images: bool,
@@ -97,12 +92,7 @@ impl DocumentRuntime {
         if insertion_plan.subtree_plan.may_have_lazy_media
             || insertion_plan.subtree_plan.may_have_media_sources
         {
-            self.queue_inserted_media_loads(
-                scope,
-                host_ptr,
-                insertion_plan.insertion_roots,
-                &insertion_plan.media_relevant_mutation_plan,
-            );
+            self.queue_inserted_media_loads(scope, host_ptr, insertion_plan.insertion_roots);
         }
         if insertion_plan.subtree_plan.may_have_text_tracks {
             self.queue_inserted_text_track_loads(scope, host_ptr, insertion_plan.insertion_roots);
@@ -279,29 +269,6 @@ impl DocumentRuntime {
         plan
     }
 
-    pub(super) fn media_relevant_mutation_plan_before_insert(
-        &self,
-        new_parent: DomHandle,
-        roots: &[DomHandle],
-    ) -> MediaRelevantMutationPlan {
-        let mut plan = MediaRelevantMutationPlan::default();
-        for &root in roots {
-            if !self.dom_host.is_html_element_named(root, "source") {
-                continue;
-            }
-            // The post-insert walk handles the destination as a new candidate.
-            // A move out of a different media element also affects that source list.
-            if let Some(old_parent) = self.dom_host.parent_node(root)
-                && old_parent != new_parent
-                && (self.dom_host.is_html_element_named(old_parent, "audio")
-                    || self.dom_host.is_html_element_named(old_parent, "video"))
-            {
-                push_unique_handle(&mut plan.media, old_parent);
-            }
-        }
-        plan
-    }
-
     pub(super) fn image_relevant_mutation_plan_before_remove(
         &self,
         parent: DomHandle,
@@ -359,7 +326,6 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         roots: &[DomHandle],
-        mutation_plan: &MediaRelevantMutationPlan,
     ) {
         let mut stack = preorder_stack(roots);
         let mut media = Vec::new();
@@ -389,17 +355,8 @@ impl DocumentRuntime {
             }
             self.push_child_handles(&mut stack, handle);
         }
-        for &handle in &mutation_plan.media {
-            push_unique_handle(&mut media, handle);
-        }
         for handle in media {
-            if mutation_plan.media.contains(&handle) {
-                crate::native_bridge::element::queue_media_load_if_source_or_loading_change(
-                    scope, host_ptr, handle, "src",
-                );
-            } else {
-                crate::native_bridge::element::queue_media_load_if_needed(scope, host_ptr, handle);
-            }
+            crate::native_bridge::element::queue_media_load_if_needed(scope, host_ptr, handle);
         }
     }
 
@@ -432,24 +389,6 @@ impl DocumentRuntime {
             {
                 unsafe { &mut *host_ptr }.schedule_media_pause_if_removed(scope, handle);
             }
-        }
-
-        if self
-            .dom_host
-            .is_html_element_named(removal_plan.root, "source")
-            && (self
-                .dom_host
-                .is_html_element_named(removal_plan.parent, "audio")
-                || self
-                    .dom_host
-                    .is_html_element_named(removal_plan.parent, "video"))
-        {
-            crate::native_bridge::element::queue_media_load_if_source_or_loading_change(
-                scope,
-                host_ptr,
-                removal_plan.parent,
-                "src",
-            );
         }
     }
 
