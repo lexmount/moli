@@ -33,223 +33,231 @@ fn native_values(parsed: Projection) -> Vec<TypedValue> {
 }
 
 #[test]
-fn native_default_keywords_reify_while_compound_values_remain_opaque() {
-    use style::typed_om::TypedValue;
+fn matching_scroll_snap_axes_reify_as_a_specified_keyword() {
+    let scalar = parse("scroll-snap-align", "end end").unwrap();
+    assert_eq!(scalar.css_text, "end");
+    assert!(matches!(
+        scalar.values.unwrap().as_slice(),
+        [TypedValue::Keyword(value)] if value.0 == "end"
+    ));
 
-    crate::ensure_stylo_browser_compat_prefs();
-    for (property, keyword, compound) in [
-        ("counter-increment", "none", "chapter 3"),
-        ("counter-reset", "none", "chapter 3"),
-        ("counter-set", "none", "chapter 3"),
-        ("quotes", "none", "\"a\" \"b\""),
-        ("font-feature-settings", "normal", "\"kern\" 1"),
-        ("font-variation-settings", "normal", "\"wght\" 400"),
-        ("font-variant-alternates", "normal", "swash(foo)"),
-        ("font-language-override", "normal", "\"ENG\""),
-        ("transition-property", "none", "width"),
+    let pair = parse("scroll-snap-align", "end start").unwrap();
+    assert_eq!(pair.css_text, "end start");
+    assert!(pair.values.is_none());
+}
+
+#[test]
+fn parsed_border_image_repeat_is_a_pair_even_when_cssom_serializes_one_keyword() {
+    for (css, serialized) in [
+        ("round", "round"),
+        ("round round", "round"),
+        ("round space", "round space"),
     ] {
-        for source in [
-            keyword.to_owned(),
-            keyword.to_ascii_uppercase(),
-            format!("\\6e {}", &keyword[1..]),
-        ] {
-            let parsed =
-                parse(property, &source).unwrap_or_else(|| panic!("valid {property}: {source}"));
-            assert_eq!(parsed.css_text, keyword);
-            let values = parsed.values.unwrap();
-            assert!(
-                matches!(values.as_slice(),
-                [TypedValue::Keyword(value)] if value.0 == keyword),
-                "{property}: {source}"
-            );
-        }
-        let parsed =
-            parse(property, compound).unwrap_or_else(|| panic!("valid {property}: {compound}"));
-        assert!(parsed.values.is_none(), "{property}: {compound}");
+        let pair = parse("border-image-repeat", css).unwrap();
+        assert_eq!(pair.css_text, serialized);
+        assert!(pair.values.is_none(), "{css}");
     }
 }
 
 #[test]
-fn native_font_alternates_reify_keywords_without_exposing_function_arguments() {
-    use style::typed_om::TypedValue;
-
-    crate::ensure_stylo_browser_compat_prefs();
-    for (source, expected) in [
-        ("normal", "normal"),
-        ("historical-forms", "historical-forms"),
-        ("HISTORICAL-FORMS", "historical-forms"),
-        ("h\\69storical-forms", "historical-forms"),
-    ] {
-        let parsed = parse("font-variant-alternates", source).unwrap();
-        assert_eq!(parsed.css_text, expected);
+fn corner_radius_reifies_a_specified_scalar() {
+    for property in ["border-top-left-radius", "border-start-start-radius"] {
+        let scalar = parse(property, "5% 5%").unwrap();
+        assert_eq!(scalar.css_text, "5%");
         assert!(matches!(
-            parsed.values.unwrap().as_slice(),
-            [TypedValue::Keyword(value)] if value.0 == expected
+            scalar.values.unwrap().as_slice(),
+            [TypedValue::Numeric(NumericValue::Unit(unit))] if unit.unit_str() == "percent"
         ));
-    }
-    for source in [
-        "stylistic(foo)",
-        "styleset(foo, bar)",
-        "character-variant(foo, bar)",
-        "swash(foo)",
-        "ornaments(foo)",
-        "annotation(foo)",
-        "historical-forms swash(foo)",
-        "swash(foo) historical-forms",
-        "swash(foo) annotation(bar)",
-    ] {
-        let parsed = parse("font-variant-alternates", source).unwrap();
-        assert!(parsed.values.is_none(), "{source}");
+
+        let pair = parse(property, "5% 7px").unwrap();
+        assert_eq!(pair.css_text, "5% 7px");
+        assert!(pair.values.is_none());
     }
 }
 
 #[test]
-fn native_scoped_names_preserve_decoded_identifiers_and_opaque_lists() {
-    use style::typed_om::TypedValue;
-
-    crate::ensure_stylo_browser_compat_prefs();
-    for property in ["anchor-scope", "timeline-scope"] {
-        for (source, expected) in [
-            ("none", "none"),
-            ("ALL", "all"),
-            ("--a", "--a"),
-            ("--A", "--A"),
-            ("--é", "--é"),
-            ("--foo\\2e bar", "--foo.bar"),
-            ("--foo\\20 bar", "--foo bar"),
-            ("--foo\\5c bar", "--foo\\bar"),
-        ] {
-            let parsed = parse(property, source).unwrap();
+fn logical_shorthands_reify_matching_lengths_and_percentages() {
+    for property in [
+        "margin-block",
+        "margin-inline",
+        "padding-block",
+        "padding-inline",
+        "inset-block",
+        "inset-inline",
+        "scroll-padding-block",
+        "scroll-padding-inline",
+    ] {
+        for (text, unit) in [("3px", "px"), ("20% 20%", "percent")] {
+            let scalar = parse(property, text).unwrap();
             assert!(matches!(
-                parsed.values.unwrap().as_slice(),
-                [TypedValue::Keyword(value)] if value.0 == expected
+                scalar.values.unwrap().as_slice(),
+                [TypedValue::Numeric(NumericValue::Unit(value))] if value.unit_str() == unit
             ));
         }
-        for source in ["--a, --b", "--a, --a", "--A, --a", "--foo\\2e bar, --é"] {
-            let parsed = parse(property, source).unwrap();
-            assert!(parsed.values.is_none(), "{property}: {source}");
-        }
+        let pair = parse(property, "3px 20%").unwrap();
+        assert_eq!(pair.css_text, "3px 20%");
+        assert!(pair.values.is_none());
     }
 }
 
 #[test]
-fn native_font_style_keywords_preserve_angular_and_calculated_values() {
-    use style::typed_om::{ToTyped, TypedValue};
-    use style::values::computed::font::FontStyle as ComputedFontStyle;
+fn initial_baseline_shift_interpolates_from_zero() {
+    use style::properties::{ComputedValues, style_structs::Font};
+    use style::values::animated::{Animate, Context, Procedure, ToAnimatedValue};
+    use style::values::computed::{BaselineShift, Length, LengthPercentage};
+    let style = ComputedValues::initial_values_with_font_override(Font::initial_values());
+    let context = Context { style: &style };
+    let initial = style.clone_baseline_shift();
+    assert_eq!(initial.to_css_string(), "0px");
+    let shift = BaselineShift::Length(LengthPercentage::new_length(Length::new(8.0)));
+    let initial = initial.to_animated_value(&context);
+    let shift = shift.to_animated_value(&context);
+    let midpoint = initial
+        .animate(&shift, Procedure::Interpolate { progress: 0.5 })
+        .unwrap();
+    assert_eq!(
+        BaselineShift::from_animated_value(midpoint).to_css_string(),
+        "4px"
+    );
+}
 
-    crate::ensure_stylo_browser_compat_prefs();
-    for (source, expected) in [
-        ("normal", "normal"),
-        ("ITALIC", "italic"),
-        ("oblique", "oblique"),
-        ("o\\62lique", "oblique"),
-        ("oblique 0deg", "normal"),
-        ("oblique 14deg", "oblique"),
-    ] {
-        let parsed = parse("font-style", source).unwrap();
-        assert_eq!(parsed.css_text, expected);
-        assert!(matches!(
-            parsed.values.unwrap().as_slice(),
-            [TypedValue::Keyword(value)] if value.0 == expected
-        ));
-    }
-    for source in [
-        "oblique 23deg",
-        "oblique -10deg",
-        "oblique calc(7deg + 7deg)",
-        "oblique calc(0deg)",
-        "oblique calc(200deg)",
-    ] {
-        let parsed = parse("font-style", source).unwrap();
-        assert!(parsed.values.is_none(), "{source}");
-    }
-    for (style, keyword) in [
-        (ComputedFontStyle::NORMAL, "normal"),
-        (ComputedFontStyle::ITALIC, "italic"),
-        (ComputedFontStyle::OBLIQUE, "oblique"),
-    ] {
-        let values = style.to_typed_value_list().unwrap();
-        assert!(matches!(values.values.as_slice(),
-            [TypedValue::Keyword(value)] if value.0 == keyword));
-    }
-    for degrees in [-90., -10., 23., 90.] {
+#[test]
+fn vertical_align_keeps_typed_scalars_despite_native_shorthand_expansion() {
+    for (source, unit) in [("0px", "px"), ("0%", "percent"), ("3em", "em")] {
+        let values = native_values(parse("vertical-align", source).unwrap());
         assert!(
-            ComputedFontStyle::oblique(degrees)
-                .to_typed_value_list()
-                .is_none()
+            matches!(&values[0], TypedValue::Numeric(NumericValue::Unit(value)) if value.unit_str() == unit),
+            "{source}"
         );
     }
+    for source in ["baseline", "super", "initial", "inherit", r"\62 aseline"] {
+        let values = native_values(parse("vertical-align", source).unwrap());
+        assert!(matches!(&values[0], TypedValue::Keyword(_)), "{source}");
+    }
+    for source in ["calc(0px + 0em)", "calc(0% + 0%)"] {
+        let values = native_values(parse("vertical-align", source).unwrap());
+        assert!(matches!(&values[0], TypedValue::Numeric(_)), "{source}");
+    }
+    let compound = parse("vertical-align", "first 2px").unwrap();
+    assert!(compound.values.is_none());
+    assert!(parse("background", "0px").unwrap().values.is_none());
 }
 
 #[test]
-fn native_font_palette_builtin_keywords_leave_named_palettes_opaque() {
-    use style::typed_om::TypedValue;
-
-    crate::ensure_stylo_browser_compat_prefs();
-    for (source, expected) in [
-        ("normal", "normal"),
-        ("NORMAL", "normal"),
-        ("light", "light"),
-        ("LIGHT", "light"),
-        ("dark", "dark"),
-        ("d\\61rk", "dark"),
+fn css_wide_keywords_reify_across_longhands_and_shorthands() {
+    for property in [
+        "all",
+        "width",
+        "color",
+        "animation-name",
+        "margin",
+        "margin-inline",
+        "background",
+        "background-position",
+        "border",
     ] {
-        let parsed = parse("font-palette", source).unwrap();
-        assert_eq!(parsed.css_text, expected);
+        for keyword in ["initial", "inherit", "unset", "revert", "revert-layer"] {
+            let source = format!("/**/{} /**/", keyword.to_ascii_uppercase());
+            let parsed = parse(property, &source).unwrap_or_else(|| panic!("{property}: {source}"));
+            let values = native_values(parsed);
+            assert_eq!(values.len(), 1, "{property}: {keyword}");
+            assert!(
+                matches!(&values[0], TypedValue::Keyword(value) if value.0 == keyword),
+                "{property}: {keyword}"
+            );
+        }
+    }
+    for property in ["all", "margin"] {
+        let parsed = parse(property, r"\69 nherit").unwrap();
         assert!(matches!(
-            parsed.values.unwrap().as_slice(),
-            [TypedValue::Keyword(value)] if value.0 == expected
+            &native_values(parsed)[0], TypedValue::Keyword(value) if value.0 == "inherit"
         ));
     }
-    for source in [
-        "--foo",
-        "--Fóo",
-        "--normal",
-        "--foo\\2e bar",
-        "--foo\\20 bar",
+    for (property, source) in [
+        ("margin", "initial 1px"),
+        ("margin", "initial, inherit"),
+        ("all", "auto"),
+        ("unknown-property", "initial"),
     ] {
-        let parsed = parse("font-palette", source).unwrap();
-        assert!(parsed.values.is_none(), "{source}");
+        assert!(parse(property, source).is_none());
     }
-    assert!(parse("font-palette", "Augusta").is_none());
+    for (property, source) in [
+        ("margin", "auto"),
+        ("background", "none"),
+        ("font", "medium serif"),
+    ] {
+        assert!(parse(property, source).unwrap().values.is_none());
+    }
+    for (property, source) in [
+        ("all", "var(--x, initial)"),
+        ("margin", "var(--x, initial)"),
+        ("--x", "initial"),
+    ] {
+        let parsed = parse(property, source).unwrap();
+        assert!(matches!(&native_values(parsed)[0], TypedValue::Unparsed(_)));
+    }
 }
 
 #[test]
-fn native_column_count_numbers_reify_without_changing_range_validation() {
-    use style::typed_om::{NumericValue, TypedValue};
-
-    crate::ensure_stylo_browser_compat_prefs();
-    for (source, expected) in [("1", 1.0), ("2", 2.0), ("12", 12.0)] {
-        let parsed = parse("column-count", source).unwrap();
-        assert!(matches!(
-            parsed.values.unwrap().as_slice(),
-            [TypedValue::Numeric(NumericValue::Unit(value))]
-                if value.unit_str() == "number" && value.value == expected
-        ));
-    }
-    for source in [
-        "calc(0)",
-        "calc(-3.14)",
-        "calc(3.14)",
-        "calc(2 + 3)",
-        "min(2, 3)",
+fn typed_property_parsing_uses_grammar_and_property_types() {
+    for (name, value) in [
+        ("width", "10deg"),
+        ("margin", "10deg"),
+        ("display", "block; color: red"),
+        ("width", "1px !important"),
+        ("--x", "one; two"),
+        ("--x", "!important"),
+        ("--x", ""),
+        ("--x", "/**/"),
     ] {
-        let parsed = parse("column-count", source).unwrap();
-        assert!(matches!(
-            parsed.values.unwrap().as_slice(),
-            [TypedValue::Numeric(_)]
-        ));
+        assert!(parse(name, value).is_none(), "{name}: {value}");
     }
-    for source in ["auto", "AUTO", "\\61 uto"] {
-        let parsed = parse("column-count", source).unwrap();
-        assert!(matches!(
-            parsed.values.unwrap().as_slice(),
-            [TypedValue::Keyword(value)] if value.0 == "auto"
-        ));
-    }
-    for source in ["0", "-1", "1.5", "none", "2px", "50%", "1 2"] {
-        assert!(parse("column-count", source).is_none());
-    }
+    let parsed = parse("width", "0").unwrap();
+    let TypedValue::Numeric(NumericValue::Unit(value)) = &native_values(parsed)[0] else {
+        panic!("length zero must remain a dimension");
+    };
+    assert_eq!(value.unit_str(), "px");
+    assert_eq!(value.value, 0.0);
+    assert_eq!(
+        parse("transition-duration", "1s, 2s")
+            .unwrap()
+            .values
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(parse("margin", "1px").unwrap().values.is_none());
+    assert!(parse("color", "red").unwrap().values.is_none());
+}
+
+#[test]
+fn unparsed_projection_retains_empty_nested_and_non_var_fallbacks() {
+    let parsed = parse("margin", "calc(1px + var(--x, env(foo, var(--y,))))").unwrap();
+    let TypedValue::Unparsed(parts) = &native_values(parsed)[0] else {
+        panic!("unparsed shorthand");
+    };
+    assert!(matches!(&parts[0], UnparsedSegment::String(text) if text == "calc(1px + "));
+    let UnparsedSegment::VariableReference(reference) = &parts[1] else {
+        panic!("outer reference");
+    };
+    assert_eq!(reference.variable, "--x");
+    assert!(reference.has_fallback);
+    assert!(
+        matches!(&reference.fallback[0], UnparsedSegment::String(text) if text == " env(foo, ")
+    );
+    let UnparsedSegment::VariableReference(inner) = &reference.fallback[1] else {
+        panic!("inner reference");
+    };
+    assert!(inner.has_fallback);
+    assert!(inner.fallback.is_empty());
+    assert!(matches!(&reference.fallback[2], UnparsedSegment::String(text) if text == ")"));
+    assert!(matches!(&parts[2], UnparsedSegment::String(text) if text == ")"));
+    let TypedValue::Unparsed(eof) = &native_values(parse("--x", "var(--eof").unwrap())[0] else {
+        panic!("unparsed value")
+    };
+    assert!(
+        matches!(&eof[0], UnparsedSegment::VariableReference(value) if value.variable == "--eof" && !value.has_fallback)
+    );
 }
 
 #[test]
@@ -343,65 +351,223 @@ fn native_text_size_adjust_reifies_specified_and_computed_percentages() {
 }
 
 #[test]
-fn unparsed_projection_retains_empty_nested_and_non_var_fallbacks() {
-    let parsed = parse("margin", "calc(1px + var(--x, env(foo, var(--y,))))").unwrap();
-    let TypedValue::Unparsed(parts) = &native_values(parsed)[0] else {
-        panic!("unparsed shorthand");
-    };
-    assert!(matches!(&parts[0], UnparsedSegment::String(text) if text == "calc(1px + "));
-    let UnparsedSegment::VariableReference(reference) = &parts[1] else {
-        panic!("outer reference");
-    };
-    assert_eq!(reference.variable, "--x");
-    assert!(reference.has_fallback);
-    assert!(
-        matches!(&reference.fallback[0], UnparsedSegment::String(text) if text == " env(foo, ")
-    );
-    let UnparsedSegment::VariableReference(inner) = &reference.fallback[1] else {
-        panic!("inner reference");
-    };
-    assert!(inner.has_fallback);
-    assert!(inner.fallback.is_empty());
-    assert!(matches!(&reference.fallback[2], UnparsedSegment::String(text) if text == ")"));
-    assert!(matches!(&parts[2], UnparsedSegment::String(text) if text == ")"));
-    let TypedValue::Unparsed(eof) = &native_values(parse("--x", "var(--eof").unwrap())[0] else {
-        panic!("unparsed value")
-    };
-    assert!(
-        matches!(&eof[0], UnparsedSegment::VariableReference(value) if value.variable == "--eof" && !value.has_fallback)
-    );
+fn native_column_count_numbers_reify_without_changing_range_validation() {
+    use style::typed_om::{NumericValue, TypedValue};
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for (source, expected) in [("1", 1.0), ("2", 2.0), ("12", 12.0)] {
+        let parsed = parse("column-count", source).unwrap();
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Numeric(NumericValue::Unit(value))]
+                if value.unit_str() == "number" && value.value == expected
+        ));
+    }
+    for source in [
+        "calc(0)",
+        "calc(-3.14)",
+        "calc(3.14)",
+        "calc(2 + 3)",
+        "min(2, 3)",
+    ] {
+        let parsed = parse("column-count", source).unwrap();
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Numeric(_)]
+        ));
+    }
+    for source in ["auto", "AUTO", "\\61 uto"] {
+        let parsed = parse("column-count", source).unwrap();
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == "auto"
+        ));
+    }
+    for source in ["0", "-1", "1.5", "none", "2px", "50%", "1 2"] {
+        assert!(parse("column-count", source).is_none());
+    }
 }
 
 #[test]
-fn typed_property_parsing_uses_grammar_and_property_types() {
-    for (name, value) in [
-        ("width", "10deg"),
-        ("margin", "10deg"),
-        ("display", "block; color: red"),
-        ("width", "1px !important"),
-        ("--x", "one; two"),
-        ("--x", "!important"),
-        ("--x", ""),
-        ("--x", "/**/"),
+fn native_font_palette_builtin_keywords_leave_named_palettes_opaque() {
+    use style::typed_om::TypedValue;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for (source, expected) in [
+        ("normal", "normal"),
+        ("NORMAL", "normal"),
+        ("light", "light"),
+        ("LIGHT", "light"),
+        ("dark", "dark"),
+        ("d\\61rk", "dark"),
     ] {
-        assert!(parse(name, value).is_none(), "{name}: {value}");
+        let parsed = parse("font-palette", source).unwrap();
+        assert_eq!(parsed.css_text, expected);
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == expected
+        ));
     }
-    let parsed = parse("width", "0").unwrap();
-    let TypedValue::Numeric(NumericValue::Unit(value)) = &native_values(parsed)[0] else {
-        panic!("length zero must remain a dimension");
-    };
-    assert_eq!(value.unit_str(), "px");
-    assert_eq!(value.value, 0.0);
-    assert_eq!(
-        parse("transition-duration", "1s, 2s")
-            .unwrap()
-            .values
-            .unwrap()
-            .len(),
-        2
-    );
-    assert!(parse("margin", "1px").unwrap().values.is_none());
-    assert!(parse("color", "red").unwrap().values.is_none());
+    for source in [
+        "--foo",
+        "--Fóo",
+        "--normal",
+        "--foo\\2e bar",
+        "--foo\\20 bar",
+    ] {
+        let parsed = parse("font-palette", source).unwrap();
+        assert!(parsed.values.is_none(), "{source}");
+    }
+    assert!(parse("font-palette", "Augusta").is_none());
+}
+
+#[test]
+fn native_font_style_keywords_preserve_angular_and_calculated_values() {
+    use style::typed_om::{ToTyped, TypedValue};
+    use style::values::computed::font::FontStyle as ComputedFontStyle;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for (source, expected) in [
+        ("normal", "normal"),
+        ("ITALIC", "italic"),
+        ("oblique", "oblique"),
+        ("o\\62lique", "oblique"),
+        ("oblique 0deg", "normal"),
+        ("oblique 14deg", "oblique"),
+    ] {
+        let parsed = parse("font-style", source).unwrap();
+        assert_eq!(parsed.css_text, expected);
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == expected
+        ));
+    }
+    for source in [
+        "oblique 23deg",
+        "oblique -10deg",
+        "oblique calc(7deg + 7deg)",
+        "oblique calc(0deg)",
+        "oblique calc(200deg)",
+    ] {
+        let parsed = parse("font-style", source).unwrap();
+        assert!(parsed.values.is_none(), "{source}");
+    }
+    for (style, keyword) in [
+        (ComputedFontStyle::NORMAL, "normal"),
+        (ComputedFontStyle::ITALIC, "italic"),
+        (ComputedFontStyle::OBLIQUE, "oblique"),
+    ] {
+        let values = style.to_typed_value_list().unwrap();
+        assert!(matches!(values.values.as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == keyword));
+    }
+    for degrees in [-90., -10., 23., 90.] {
+        assert!(
+            ComputedFontStyle::oblique(degrees)
+                .to_typed_value_list()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn native_scoped_names_preserve_decoded_identifiers_and_opaque_lists() {
+    use style::typed_om::TypedValue;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for property in ["anchor-scope", "timeline-scope"] {
+        for (source, expected) in [
+            ("none", "none"),
+            ("ALL", "all"),
+            ("--a", "--a"),
+            ("--A", "--A"),
+            ("--é", "--é"),
+            ("--foo\\2e bar", "--foo.bar"),
+            ("--foo\\20 bar", "--foo bar"),
+            ("--foo\\5c bar", "--foo\\bar"),
+        ] {
+            let parsed = parse(property, source).unwrap();
+            assert!(matches!(
+                parsed.values.unwrap().as_slice(),
+                [TypedValue::Keyword(value)] if value.0 == expected
+            ));
+        }
+        for source in ["--a, --b", "--a, --a", "--A, --a", "--foo\\2e bar, --é"] {
+            let parsed = parse(property, source).unwrap();
+            assert!(parsed.values.is_none(), "{property}: {source}");
+        }
+    }
+}
+
+#[test]
+fn native_font_alternates_reify_keywords_without_exposing_function_arguments() {
+    use style::typed_om::TypedValue;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for (source, expected) in [
+        ("normal", "normal"),
+        ("historical-forms", "historical-forms"),
+        ("HISTORICAL-FORMS", "historical-forms"),
+        ("h\\69storical-forms", "historical-forms"),
+    ] {
+        let parsed = parse("font-variant-alternates", source).unwrap();
+        assert_eq!(parsed.css_text, expected);
+        assert!(matches!(
+            parsed.values.unwrap().as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == expected
+        ));
+    }
+    for source in [
+        "stylistic(foo)",
+        "styleset(foo, bar)",
+        "character-variant(foo, bar)",
+        "swash(foo)",
+        "ornaments(foo)",
+        "annotation(foo)",
+        "historical-forms swash(foo)",
+        "swash(foo) historical-forms",
+        "swash(foo) annotation(bar)",
+    ] {
+        let parsed = parse("font-variant-alternates", source).unwrap();
+        assert!(parsed.values.is_none(), "{source}");
+    }
+}
+
+#[test]
+fn native_default_keywords_reify_while_compound_values_remain_opaque() {
+    use style::typed_om::TypedValue;
+
+    crate::ensure_stylo_browser_compat_prefs();
+    for (property, keyword, compound) in [
+        ("counter-increment", "none", "chapter 3"),
+        ("counter-reset", "none", "chapter 3"),
+        ("counter-set", "none", "chapter 3"),
+        ("quotes", "none", "\"a\" \"b\""),
+        ("font-feature-settings", "normal", "\"kern\" 1"),
+        ("font-variation-settings", "normal", "\"wght\" 400"),
+        ("font-variant-alternates", "normal", "swash(foo)"),
+        ("font-language-override", "normal", "\"ENG\""),
+        ("transition-property", "none", "width"),
+    ] {
+        for source in [
+            keyword.to_owned(),
+            keyword.to_ascii_uppercase(),
+            format!("\\6e {}", &keyword[1..]),
+        ] {
+            let parsed =
+                parse(property, &source).unwrap_or_else(|| panic!("valid {property}: {source}"));
+            assert_eq!(parsed.css_text, keyword);
+            let values = parsed.values.unwrap();
+            assert!(
+                matches!(values.as_slice(),
+                [TypedValue::Keyword(value)] if value.0 == keyword),
+                "{property}: {source}"
+            );
+        }
+        let parsed =
+            parse(property, compound).unwrap_or_else(|| panic!("valid {property}: {compound}"));
+        assert!(parsed.values.is_none(), "{property}: {compound}");
+    }
 }
 
 #[test]
@@ -443,56 +609,6 @@ fn logical_border_and_scroll_pairs_reify_only_matching_sides() {
         ("overflow", "visible hidden"),
     ] {
         assert!(parse(property, text).unwrap().values.is_none());
-    }
-}
-
-#[test]
-fn initial_baseline_shift_interpolates_from_zero() {
-    use style::properties::{ComputedValues, style_structs::Font};
-    use style::values::animated::{Animate, Context, Procedure, ToAnimatedValue};
-    use style::values::computed::{BaselineShift, Length, LengthPercentage};
-    let style = ComputedValues::initial_values_with_font_override(Font::initial_values());
-    let context = Context { style: &style };
-    let initial = style.clone_baseline_shift();
-    assert_eq!(initial.to_css_string(), "0px");
-    let shift = BaselineShift::Length(LengthPercentage::new_length(Length::new(8.0)));
-    let initial = initial.to_animated_value(&context);
-    let shift = shift.to_animated_value(&context);
-    let midpoint = initial
-        .animate(&shift, Procedure::Interpolate { progress: 0.5 })
-        .unwrap();
-    assert_eq!(
-        BaselineShift::from_animated_value(midpoint).to_css_string(),
-        "4px"
-    );
-}
-
-#[test]
-fn corner_radius_reifies_a_specified_scalar() {
-    for property in ["border-top-left-radius", "border-start-start-radius"] {
-        let scalar = parse(property, "5% 5%").unwrap();
-        assert_eq!(scalar.css_text, "5%");
-        assert!(matches!(
-            scalar.values.unwrap().as_slice(),
-            [TypedValue::Numeric(NumericValue::Unit(unit))] if unit.unit_str() == "percent"
-        ));
-
-        let pair = parse(property, "5% 7px").unwrap();
-        assert_eq!(pair.css_text, "5% 7px");
-        assert!(pair.values.is_none());
-    }
-}
-
-#[test]
-fn parsed_border_image_repeat_is_a_pair_even_when_cssom_serializes_one_keyword() {
-    for (css, serialized) in [
-        ("round", "round"),
-        ("round round", "round"),
-        ("round space", "round space"),
-    ] {
-        let pair = parse("border-image-repeat", css).unwrap();
-        assert_eq!(pair.css_text, serialized);
-        assert!(pair.values.is_none(), "{css}");
     }
 }
 
