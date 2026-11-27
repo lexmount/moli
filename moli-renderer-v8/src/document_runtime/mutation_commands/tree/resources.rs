@@ -209,12 +209,10 @@ impl DocumentRuntime {
             if !self.dom_host.is_html_element_named(root, "source") {
                 continue;
             }
-            if self.dom_host.is_html_element_named(new_parent, "audio")
-                || self.dom_host.is_html_element_named(new_parent, "video")
-            {
-                push_unique_handle(&mut plan.media, new_parent);
-            }
+            // The post-insert walk handles the destination as a new candidate.
+            // A move out of a different media element also affects that source list.
             if let Some(old_parent) = self.dom_host.parent_node(root)
+                && old_parent != new_parent
                 && (self.dom_host.is_html_element_named(old_parent, "audio")
                     || self.dom_host.is_html_element_named(old_parent, "video"))
             {
@@ -303,8 +301,15 @@ impl DocumentRuntime {
                 push_unique_handle(&mut media, handle);
             } else if self.dom_host.is_html_element_named(handle, "source")
                 && let Some(parent) = self.dom_host.parent_node(handle)
-                && (self.dom_host.is_html_element_named(parent, "audio")
-                    || self.dom_host.is_html_element_named(parent, "video"))
+                && self
+                    .dom_host
+                    .node(parent)
+                    .and_then(Node::as_element)
+                    .is_some_and(|element| {
+                        (element.is_html_element("audio") || element.is_html_element("video"))
+                            && !element.has_attribute_ns("", "src")
+                            && element.media_network_state() == 0
+                    })
             {
                 push_unique_handle(&mut media, parent);
             }
