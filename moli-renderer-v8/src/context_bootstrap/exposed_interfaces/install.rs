@@ -261,8 +261,9 @@ pub(crate) fn initialize_window_proxy_intrinsics(scope: &mut v8::PinScope<'_, '_
     initialize_ecmascript_intrinsic_registry(scope, global);
     capture_ecmascript_intrinsic(scope, global, "Error")?;
     capture_ecmascript_intrinsic(scope, global, "Promise")?;
-    moli_webapi_declare::capture_web_api_reflect_set(scope)
-        .ok_or_else(|| anyhow!("native Reflect.set is unavailable during WindowProxy bootstrap"))?;
+    moli_webapi_declare::capture_web_api_reflect_methods(scope).ok_or_else(|| {
+        anyhow!("native Reflect methods are unavailable during WindowProxy bootstrap")
+    })?;
     install_web_api_intrinsic_resolver(scope, resolve_web_api_intrinsic);
     Ok(())
 }
@@ -278,8 +279,8 @@ pub(crate) fn capture_eager_intrinsic_interfaces<'s>(
     let registry = ExposedInterfaceTemplateRegistry::current(scope)
         .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
     initialize_ecmascript_intrinsic_registry(scope, global);
-    moli_webapi_declare::capture_web_api_reflect_set(scope)
-        .ok_or_else(|| anyhow!("native Reflect.set is unavailable during realm bootstrap"))?;
+    moli_webapi_declare::capture_web_api_reflect_methods(scope)
+        .ok_or_else(|| anyhow!("native Reflect methods are unavailable during realm bootstrap"))?;
     capture_ecmascript_intrinsic(scope, global, "Error")?;
     capture_ecmascript_intrinsic(scope, global, "Promise")?;
     let realm = IntrinsicInterfaceRegistry::initialize_for_current_context(

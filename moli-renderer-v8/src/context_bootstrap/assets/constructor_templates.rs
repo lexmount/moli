@@ -11,16 +11,17 @@ use super::super::{
     close_watchers::close_watcher_constructor_callback,
     css_fontface_runtime::font_face_constructor_callback,
     css_runtime::{
-        css_keyword_value_constructor_callback, css_math_clamp_constructor_callback,
-        css_math_invert_constructor_callback, css_math_max_constructor_callback,
-        css_math_min_constructor_callback, css_math_negate_constructor_callback,
-        css_math_product_constructor_callback, css_math_sum_constructor_callback,
-        css_matrix_component_constructor_callback, css_perspective_constructor_callback,
-        css_rotate_constructor_callback, css_scale_constructor_callback,
-        css_skew_constructor_callback, css_skew_x_constructor_callback,
-        css_skew_y_constructor_callback, css_transform_value_constructor_callback,
-        css_translate_constructor_callback, css_unit_value_constructor_callback,
-        css_unparsed_value_constructor_callback, css_variable_reference_value_constructor_callback,
+        build_css_color_constructor_template, css_keyword_value_constructor_callback,
+        css_math_clamp_constructor_callback, css_math_invert_constructor_callback,
+        css_math_max_constructor_callback, css_math_min_constructor_callback,
+        css_math_negate_constructor_callback, css_math_product_constructor_callback,
+        css_math_sum_constructor_callback, css_matrix_component_constructor_callback,
+        css_perspective_constructor_callback, css_rotate_constructor_callback,
+        css_scale_constructor_callback, css_skew_constructor_callback,
+        css_skew_x_constructor_callback, css_skew_y_constructor_callback,
+        css_transform_value_constructor_callback, css_translate_constructor_callback,
+        css_unit_value_constructor_callback, css_unparsed_value_constructor_callback,
+        css_variable_reference_value_constructor_callback,
     },
     css_stylesheet_runtime::css_style_sheet_constructor_callback,
     dom_quad::dom_quad_constructor_callback,
@@ -1163,6 +1164,9 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             ))
             .length(1)
             .build(scope)
+        }
+        ConstructorKind::CssColor => {
+            build_css_color_constructor_template(scope, spec.interface.name())
         }
         ConstructorKind::CssUnitValue => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(

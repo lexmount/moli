@@ -201,7 +201,8 @@ pub fn parse_css_color_scheme_flags(value: &str) -> Option<ColorSchemeFlags> {
         .map(|scheme| scheme.bits)
 }
 
-fn parse_specified_color(value: &str) -> Option<Color> {
+/// Parse a specified color while retaining unresolved color functions and keywords.
+pub fn parse_specified_color(value: &str) -> Option<Color> {
     let url_data = UrlExtraData::from(url::Url::parse("about:blank").ok()?);
     let context = ParserContext::new(
         Origin::Author,
