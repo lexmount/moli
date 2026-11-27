@@ -5,7 +5,7 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary
 use crate::util::node_wrapper_from_handle;
 
 use super::block_selection::node_edges;
-use super::{move_editing_nodes, preserve_editing_font_overrides};
+use super::{move_editing_nodes, preserve_editing_style_overrides};
 
 #[derive(Clone, Copy)]
 pub(super) enum SelectionBookmark {
@@ -184,7 +184,7 @@ pub(super) fn restore_editing_selection<'s>(
     };
     let anchor_node = node_wrapper_from_handle(scope, anchor.container)?;
     let focus_node = node_wrapper_from_handle(scope, focus.container)?;
-    preserve_editing_font_overrides(scope, anchor.container, |scope| {
+    preserve_editing_style_overrides(scope, anchor.container, |scope| {
         selection_store(
             scope,
             selection,
