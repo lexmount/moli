@@ -203,16 +203,14 @@ pub(crate) fn create_external_drag_data_store(
 #[cfg(feature = "molio")]
 pub(in crate::context_bootstrap) fn create_clipboard_data_transfer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    mode: DragDataStoreMode,
     paste: Option<&str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let backing = new_drag_data_store_backing(scope, "none");
-    let mode = if let Some(text) = paste {
+    if let Some(text) = paste {
         let items = private_property_as_array(scope, backing, DATA_TRANSFER_STORE_ITEMS_SLOT)?;
         append_string_item(scope, items, "text/plain", text)?;
-        DragDataStoreMode::ReadOnly
-    } else {
-        DragDataStoreMode::ReadWrite
-    };
+    }
     let owner = DataTransferShellDeclaration::default().bind(scope).ok()?;
     initialize_data_transfer_object(scope, owner, backing, mode, "none")?;
     Some(owner)

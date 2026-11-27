@@ -382,16 +382,20 @@ impl PageVm {
             RendererPageCommand::ReadViewportEditor => Ok(RendererPageReply::ViewportEditor(self.read_viewport_state())),
             #[cfg(feature = "molio")]
             RendererPageCommand::ReadViewportSelection(document) => self
-                .read_viewport_selection(document, false)
+                .read_viewport_selection(document)
                 .map(RendererPageReply::OptionalString),
             #[cfg(feature = "molio")]
             RendererPageCommand::CopyViewportSelection(document) => self
-                .read_viewport_selection(document, true)
+                .copy_or_cut_viewport_selection(document, false)
                 .map(RendererPageReply::OptionalString),
             #[cfg(feature = "molio")]
             RendererPageCommand::CutViewportSelection(document) => self
-                .cut_viewport_selection(document)
+                .copy_or_cut_viewport_selection(document, true)
                 .map(RendererPageReply::OptionalString),
+            #[cfg(feature = "molio")]
+            RendererPageCommand::PasteViewportText { document, text, sequence } => self
+                .paste_viewport_text(document, text.as_deref(), sequence)
+                .map(RendererPageReply::Bool),
             #[cfg(feature = "molio")]
             RendererPageCommand::ApplyViewportEdit(edit) => self.apply_viewport_edit(edit).map(RendererPageReply::ViewportEdit),
             #[cfg(feature = "molio")]

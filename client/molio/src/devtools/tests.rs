@@ -15,8 +15,8 @@ use tokio::sync::oneshot;
 use super::{DockSide, Event, Pane, Result, Update};
 use crate::{
     browser::{self, BrowserWindow},
-    host::{BrowserHost, KeyInput, TabCommand, TabConnection},
-    surface::{dom_key, modifiers},
+    host::{BrowserHost, ClipboardAction, KeyInput, TabCommand, TabConnection},
+    surface::{dom_key, modifiers, viewport_key_input},
 };
 
 fn wait_for(
@@ -336,8 +336,17 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     )
     .await??;
     let (reply, text) = oneshot::channel();
+    let copy = Keystroke::parse(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    })?;
     pane.commands
-        .send(TabCommand::Copy { document, reply })
+        .send(TabCommand::Clipboard {
+            document,
+            key: viewport_key_input("keydown", &copy, false, None),
+            action: ClipboardAction::Copy(reply),
+        })
         .map_err(|_| anyhow::anyhow!("lost inspector"))?;
     let copied = tokio::time::timeout(Duration::from_secs(5), text).await??;
     assert_eq!(copied.as_ref(), Some(&expected));
