@@ -16,6 +16,8 @@ anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c
 moli-image = { path = "../moli-image" }
 moli-layout = { path = "../moli-layout" }
 peniko = "0.6.0"
+vello_common = "0.2.0"
+vello_cpu = { version = "0.2.0", features = ["f32_pipeline"] }
 
 [dev-dependencies]
 glifo = { version = "0.3.0", default-features = false }

@@ -177,6 +177,7 @@ mod paint_space_tests {
                 LayoutPoint::ZERO,
             ),
             paint,
+            viewport_fixed: false,
         });
         let anchor = match &parent {
             Some(parent) => ProjectionAnchor::Parent(parent),

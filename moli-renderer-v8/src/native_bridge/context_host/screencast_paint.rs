@@ -49,6 +49,20 @@ impl PartialEq for RendererScreencastPaintSession {
 
 impl Eq for RendererScreencastPaintSession {}
 
+#[derive(Default)]
+pub(super) enum ScreenPaintRecording {
+    #[default]
+    Unresolved,
+    Unsupported,
+    Ready {
+        resource_generation: u64,
+        coverage: moli_paint::RasterRegion,
+        inner_scroll: Vec<moli_layout::LayoutPoint>,
+        document: Arc<moli_layout::PaintSnapshot>,
+        viewport_overlay: Option<Arc<moli_layout::PaintSnapshot>>,
+    },
+}
+
 struct ScreenPaintConsumer {
     closed: watch::Receiver<()>,
     cleanup: JoinHandle<()>,

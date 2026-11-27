@@ -198,7 +198,7 @@ impl ScriptVm {
         self._context_host.borrow().has_screencast_paint_for_test()
     }
 
-    #[cfg(feature = "devtools")]
+    #[cfg(all(feature = "devtools", any(test, feature = "molio")))]
     pub(crate) fn paint_current_screen_layout(
         &mut self,
         session: Option<&crate::runtime::RendererScreencastPaintSession>,
@@ -206,12 +206,34 @@ impl ScriptVm {
         capture: moli_layout::PaintCaptureRequest,
         reason: moli_layout::LayoutFlushReason,
     ) -> Result<Option<moli_layout::PaintSnapshot>> {
+        match self.prepare_screen_capture(session, viewport, capture, reason, false)? {
+            Some(crate::runtime::ImageCaptureInput::Viewport(snapshot)) => Ok(Some(snapshot)),
+            None => Ok(None),
+            Some(crate::runtime::ImageCaptureInput::Document { .. }) => {
+                unreachable!("viewport capture did not request a document recording")
+            }
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn prepare_screen_capture(
+        &mut self,
+        session: Option<&crate::runtime::RendererScreencastPaintSession>,
+        viewport: moli_layout::PaintViewport,
+        capture: moli_layout::PaintCaptureRequest,
+        reason: moli_layout::LayoutFlushReason,
+        retain_recording: bool,
+    ) -> Result<Option<crate::runtime::ImageCaptureInput>> {
         let (document, painted) = {
             let host = self._context_host.borrow();
-            let painted = host.paint_current_screen_layout(session, viewport, capture, reason)?;
+            let painted =
+                host.prepare_screen_capture(session, viewport, capture, reason, retain_recording)?;
             (host.document_handle(), painted)
         };
-        if painted.is_some() && !self.is_debugger_paused() {
+        let Some((painted, published_layout)) = painted else {
+            return Ok(None);
+        };
+        if !self.is_debugger_paused() {
             let images = self
                 ._context_host
                 .borrow()
@@ -219,11 +241,13 @@ impl ScriptVm {
             if let Some(images) = images {
                 self.prepare_css_images_for_paint(&images, capture.include_backgrounds);
             }
-            if reason == moli_layout::LayoutFlushReason::Screenshot {
+            if reason == moli_layout::LayoutFlushReason::Screenshot
+                || (retain_recording && published_layout)
+            {
                 self.queue_post_layout_observable_work(document);
             }
         }
-        Ok(painted)
+        Ok(Some(painted))
     }
 
     #[cfg(feature = "devtools")]

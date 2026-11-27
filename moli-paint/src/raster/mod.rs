@@ -10,6 +10,10 @@
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
 mod filters;
+mod recording;
+pub use recording::{RetainedPaintScene, validate_retained_snapshot};
+mod tiles;
+pub use tiles::{RasterRegion, TileRasterMetrics};
 #[cfg(test)]
 mod tests;
 
@@ -21,9 +25,9 @@ use crate::validation::validate_fragment_stream;
 use crate::{PaintError, RasterImage};
 use anyrender::ImageRenderer;
 use anyrender::PaintScene;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
+use anyrender_vello_cpu::{VelloCpuImageRenderer, VelloCpuScenePainter};
 use filters::{apply_software_color_filter, is_software_color_filter};
-use moli_layout::{PaintCaptureSurface, PaintColor, PaintFragment, PaintSnapshot};
+use moli_layout::{PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot};
 use peniko::kurbo::{Affine, Rect};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
@@ -31,7 +35,8 @@ use peniko::{
 };
 #[cfg(feature = "molio")]
 use std::ops::Range;
-use std::sync::Arc;
+use std::{borrow::Borrow, sync::Arc};
+use vello_cpu::{PixmapMut, RenderContext, Resources};
 
 /// Maximum estimated RGBA bytes simultaneously owned by the output and nested
 /// filter surfaces in one raster call.
@@ -231,7 +236,6 @@ pub fn raster_snapshot_rows_into(
         &mut recording,
         snapshot,
         &snapshot.fragments,
-        f64::from(snapshot.surface.device_scale),
         layout,
         Rect::new(
             0.0,
@@ -267,8 +271,6 @@ fn validated_snapshot_layout(snapshot: &PaintSnapshot) -> Result<RasterBufferLay
 
 /// Paints premultiplied RGBA into the supplied pixel buffer.
 fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pixels: &mut [u8]) {
-    let scale = f64::from(snapshot.surface.device_scale);
-
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
         |scene| {
@@ -277,7 +279,6 @@ fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pix
                 scene,
                 snapshot,
                 &snapshot.fragments,
-                scale,
                 dimensions,
                 Rect::new(
                     0.0,
@@ -400,13 +401,38 @@ fn paint_fragment_stream(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
     fragments: &[PaintFragment],
-    scale: f64,
     dimensions: RasterBufferLayout,
     output: Rect,
 ) {
+    paint_fragment_stream_in_region(scene, snapshot, fragments, dimensions, output, None, None);
+}
+
+fn raster_scene(width: u32, height: u32) -> VelloCpuScenePainter {
+    VelloCpuScenePainter {
+        render_ctx: RenderContext::new(width as u16, height as u16),
+        resources: Resources::new(),
+    }
+}
+
+/// Color-only effects can request their output pixels in the recording's
+/// interest region. A pixel-moving ancestor needs the canonical inputs
+/// outside that region as well.
+fn paint_fragment_stream_in_region<P: PaintScene, F: Borrow<PaintFragment>>(
+    scene: &mut P,
+    snapshot: &PaintSnapshot,
+    fragments: &[F],
+    dimensions: RasterBufferLayout,
+    output: Rect,
+    interest: Option<RasterRegion>,
+    mut identify_filter: Option<&mut dyn FnMut(&mut P, usize)>,
+) -> u64 {
+    let scale = f64::from(snapshot.surface.device_scale);
     let mut index = 0usize;
+    let mut clip_scopes = Vec::new();
+    let mut sampling_layers = 0usize;
+    let mut readback_pixels = 0;
     while index < fragments.len() {
-        let fragment = &fragments[index];
+        let fragment = fragments[index].borrow();
         let isolated_filter = match fragment {
             PaintFragment::PushLayer {
                 filter: Some(filter),
@@ -415,6 +441,35 @@ fn paint_fragment_stream(
             _ => None,
         };
         let Some(filter) = isolated_filter else {
+            if interest.is_some() {
+                match fragment {
+                    PaintFragment::PushLayer { filter, .. } => {
+                        let moves_pixels = matches!(
+                            filter,
+                            Some(PaintFilter::Blur(_) | PaintFilter::DropShadow { .. })
+                        );
+                        sampling_layers += usize::from(moves_pixels);
+                        clip_scopes.push(moves_pixels);
+                    }
+                    PaintFragment::PushClip { .. } => clip_scopes.push(false),
+                    PaintFragment::PopLayer => {
+                        sampling_layers -=
+                            usize::from(clip_scopes.pop().expect("validated scopes"));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(identify_filter) = &mut identify_filter
+                && matches!(
+                    fragment,
+                    PaintFragment::PushLayer {
+                        filter: Some(_),
+                        ..
+                    }
+                )
+            {
+                identify_filter(scene, index);
+            }
             paint_fragment(scene, snapshot, fragment, scale, output);
             index += 1;
             continue;
@@ -438,20 +493,57 @@ fn paint_fragment_stream(
         // clip/opacity/blend contract. This surface belongs only to this raster
         // call and is never cached by screenshot or screencast.
         let mut filtered_rgba = Vec::new();
-        let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
-        renderer.render_to_vec(
-            |filtered_scene| {
-                paint_fragment_stream(
-                    filtered_scene,
-                    snapshot,
-                    &fragments[index + 1..end],
-                    scale,
-                    dimensions,
-                    output,
-                );
-            },
-            &mut filtered_rgba,
-        );
+        let region = if sampling_layers == 0 { interest } else { None };
+        let full = RasterRegion {
+            x: 0,
+            y: 0,
+            width: dimensions.width,
+            height: dimensions.height,
+        };
+        if let Some(region) = region.filter(|region| *region != full) {
+            let width = region.x + region.width;
+            let height = region.y + region.height;
+            let stride = width as usize * 4;
+            let mut prefix = vec![0; stride * height as usize];
+            let mut painter = raster_scene(dimensions.width, dimensions.height);
+            readback_pixels += paint_fragment_stream_in_region(
+                &mut painter,
+                snapshot,
+                &fragments[index + 1..end],
+                dimensions,
+                output,
+                Some(region),
+                None,
+            );
+            painter.render_ctx.flush();
+            let pixmap = PixmapMut::new(width as u16, height as u16, &mut prefix)
+                .expect("filter storage has a checked shape");
+            painter.render_ctx.render(pixmap, &mut painter.resources);
+            let start = region.y as usize * stride + region.x as usize * 4;
+            let row_bytes = region.width as usize * 4;
+            filtered_rgba.reserve_exact(row_bytes * region.height as usize);
+            for row in 0..region.height as usize {
+                let offset = start + row * stride;
+                filtered_rgba.extend_from_slice(&prefix[offset..offset + row_bytes]);
+            }
+        } else {
+            VelloCpuImageRenderer::new(dimensions.width, dimensions.height).render_to_vec(
+                |filtered_scene| {
+                    readback_pixels += paint_fragment_stream_in_region(
+                        filtered_scene,
+                        snapshot,
+                        &fragments[index + 1..end],
+                        dimensions,
+                        output,
+                        None,
+                        None,
+                    );
+                },
+                &mut filtered_rgba,
+            );
+        }
+        let region = region.unwrap_or(full);
+        readback_pixels += u64::from(region.width) * u64::from(region.height);
         unpremultiply::<false>(&mut filtered_rgba);
         apply_software_color_filter(&mut filtered_rgba, filter);
 
@@ -469,8 +561,8 @@ fn paint_fragment_stream(
                 data: Blob::new(Arc::new(filtered_rgba)),
                 format: ImageFormat::Rgba8,
                 alpha_type: ImageAlphaType::Alpha,
-                width: dimensions.width,
-                height: dimensions.height,
+                width: region.width,
+                height: region.height,
             },
             sampler: ImageSampler {
                 x_extend: Extend::Pad,
@@ -479,16 +571,20 @@ fn paint_fragment_stream(
                 alpha: 1.0,
             },
         };
-        scene.draw_image(image.as_ref(), Affine::IDENTITY);
+        scene.draw_image(
+            image.as_ref(),
+            Affine::translate((f64::from(region.x), f64::from(region.y))),
+        );
         scene.pop_layer();
         index = end + 1;
     }
+    readback_pixels
 }
 
-fn matching_layer_pop(fragments: &[PaintFragment], push_index: usize) -> usize {
+fn matching_layer_pop(fragments: &[impl Borrow<PaintFragment>], push_index: usize) -> usize {
     let mut depth = 0usize;
     for (index, fragment) in fragments.iter().enumerate().skip(push_index) {
-        match fragment {
+        match fragment.borrow() {
             PaintFragment::PushLayer { .. } | PaintFragment::PushClip { .. } => depth += 1,
             PaintFragment::PopLayer => {
                 depth -= 1;

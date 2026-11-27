@@ -8,6 +8,8 @@ use moli_layout::{
 use super::layout_snapshot::LatestLayoutTreeCache;
 #[cfg(feature = "devtools")]
 use super::layout_snapshot::PublishedFrameGeometry;
+#[cfg(feature = "devtools")]
+use super::screencast_paint::ScreenPaintRecording;
 use crate::{
     css_resource_urls::{CompletedStylesheetWebFont, StylesheetLoadBlockingResource},
     document_runtime::DomHandle,
@@ -58,6 +60,8 @@ pub(super) struct DocumentLayoutState {
     /// The working tree for this publication and the next Realtime pass.
     /// The frozen tree remains available while the next pass owns the world.
     retained_layout: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    #[cfg(feature = "devtools")]
+    pub(super) screen_paint_recording: std::cell::RefCell<Option<Box<ScreenPaintRecording>>>,
     /// Last used content viewport published by each live iframe owner's
     /// parent layout. Blink keeps the equivalent size on LocalFrameView; it is
     /// separate from the single latest-tree slot because a later fresh layout
@@ -237,6 +241,8 @@ impl DocumentLayoutState {
         retain_paint: bool,
         #[cfg(feature = "devtools")] frame_geometry: PublishedFrameGeometry,
     ) {
+        #[cfg(feature = "devtools")]
+        self.screen_paint_recording.get_mut().take();
         self.retained_layout = retained;
         if !retain_paint {
             self.discard_screen_paint();
@@ -257,10 +263,14 @@ impl DocumentLayoutState {
     }
 
     pub(super) fn take_retained_layout(&mut self) -> Option<Box<RetainedLayoutWorld<DomHandle>>> {
+        #[cfg(feature = "devtools")]
+        self.screen_paint_recording.get_mut().take();
         self.retained_layout.take()
     }
 
     pub(super) fn discard_screen_paint(&mut self) {
+        #[cfg(feature = "devtools")]
+        self.screen_paint_recording.get_mut().take();
         if let Some(retained) = &mut self.retained_layout {
             if retained.can_reuse_layout() {
                 retained.discard_paint();
@@ -292,9 +302,15 @@ impl DocumentLayoutState {
             style::servo_arc::Arc<style::properties::ComputedValues>,
         )>,
     ) -> bool {
-        self.retained_layout
+        let updated = self
+            .retained_layout
             .as_mut()
-            .is_some_and(|retained| retained.update_repaint_styles(styles))
+            .is_some_and(|retained| retained.update_repaint_styles(styles));
+        #[cfg(feature = "devtools")]
+        if updated {
+            self.screen_paint_recording.get_mut().take();
+        }
+        updated
     }
 
     pub(super) fn update_screen_style_projection(
@@ -316,6 +332,8 @@ impl DocumentLayoutState {
             return false;
         };
         self.latest_layout.replace_projection(tree);
+        #[cfg(feature = "devtools")]
+        self.screen_paint_recording.get_mut().take();
         self.mark_visual_state_dirty();
         true
     }
@@ -350,6 +368,8 @@ impl DocumentLayoutState {
     }
 
     pub(super) fn clear_latest_layout(&mut self) {
+        #[cfg(feature = "devtools")]
+        self.screen_paint_recording.get_mut().take();
         self.latest_layout.clear();
         self.retained_layout = None;
         self.mark_visual_state_dirty();
