@@ -1631,7 +1631,17 @@ async fn main_media_source_mutation_replaces_sequence_without_stale_settlement()
         "document.getElementById('clip').removeAttribute('src');",
         None,
     )
-    .expect("removing media source should cancel the canplay continuation");
+    .expect("removing src should preserve the in-flight media load");
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .pending_media_load_sequence(media)
+            .expect("removing src should preserve the canplay continuation")
+            .id(),
+        second.id()
+    );
+    vm.exec("document.getElementById('clip').load();", None)
+        .expect("explicit load should cancel the canplay continuation");
     assert!(
         vm._context_host
             .borrow()
@@ -1917,7 +1927,7 @@ async fn main_media_source_restart_cancels_exact_network_request_and_stale_termi
     server.await.expect("cancelled media server should finish");
 }
 #[tokio::test]
-async fn main_media_source_children_reselect_through_parent_sequence() {
+async fn main_media_source_mutations_preserve_selection_until_explicit_load() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_parsed_page_task_executor_test_vm(
         "https://main-media-source-child.test/",
@@ -1963,15 +1973,13 @@ async fn main_media_source_children_reselect_through_parent_sequence() {
         "document.getElementById('source').src = 'data:video/webm;base64,AQ==';",
         None,
     )
-    .expect("source child mutation should restart parent selection");
-    let second = vm
+    .expect("source child src should be writable");
+    let current = vm
         ._context_host
         .borrow()
         .pending_media_load_sequence(media)
-        .expect("source child mutation should replace the parent sequence");
-    assert_ne!(first.id(), second.id());
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "stale source child media task")
-        .await;
+        .expect("source child mutation should preserve the parent sequence");
+    assert_eq!(first.id(), current.id());
     for phase in [
         "loadstart",
         "durationchange",
@@ -1979,6 +1987,7 @@ async fn main_media_source_children_reselect_through_parent_sequence() {
         "loadedmetadata",
         "loadeddata",
         "canplay",
+        "canplaythrough",
     ] {
         run_next_page_media_element_event_for_test(
             &mut vm,
@@ -2003,13 +2012,31 @@ async fn main_media_source_children_reselect_through_parent_sequence() {
         "#,
         None,
     )
-    .expect("source child removal and insertion should reselect");
+    .expect("source child replacement should be possible while media is ready");
     assert!(
         vm._context_host
             .borrow()
             .pending_media_load_sequence(media)
-            .is_some(),
-        "inserting a replacement source child must create a new parent sequence"
+            .is_none(),
+        "replacing a source child must preserve the loaded media"
+    );
+    assert_eq!(
+        vm.eval("document.getElementById('clip').currentSrc")
+            .expect("current source should be readable"),
+        "data:video/webm;base64,AA=="
+    );
+    vm.exec("document.getElementById('clip').load();", None)
+        .expect("explicit load should restart resource selection");
+    let replacement = vm
+        ._context_host
+        .borrow()
+        .pending_media_load_sequence(media)
+        .expect("explicit load should select the replacement source");
+    assert_ne!(first.id(), replacement.id());
+    assert_eq!(
+        vm.eval("document.getElementById('clip').currentSrc")
+            .expect("replacement source should be readable"),
+        "data:video/webm;base64,Ag=="
     );
 }
 #[tokio::test]
