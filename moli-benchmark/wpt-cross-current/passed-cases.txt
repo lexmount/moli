@@ -5121,6 +5121,7 @@ editing/other/legacy-edit-command.html?command=readonly&param=false
 editing/other/legacy-edit-command.html?command=readonly&param=true
 editing/other/link-boundaries-insertion.html
 editing/other/non-html-document.html
+editing/other/removeformat_background_color.html
 editing/other/selectall-in-editinghost.html
 editing/other/selectall-without-focus.html
 editing/plaintext-only/delete-around-linebreak-or-block-boundary.html?white-space=normal

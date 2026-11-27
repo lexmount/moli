@@ -2228,7 +2228,6 @@ editing/other/inline-editing-host-has-placeholder-with-before-pseudo-element.htm
 editing/other/insert-br-tag-on-text-node-removal-with-non-editable-elements.html
 editing/other/inserttext-after-bold-in-font-face-monospace.html
 editing/other/paste_text_with_text_transform.html
-editing/other/removeformat_background_color.html
 editing/other/restoration.html
 editing/plaintext-only/delete-part-of-white-spaces.html?white-space=pre
 editing/plaintext-only/delete-part-of-white-spaces.html?white-space=pre-wrap
