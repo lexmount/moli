@@ -5,9 +5,9 @@ use super::format_block::{
     exec_command_format_block, format_block_command_host, format_block_command_state,
 };
 use super::indentation::exec_command_indent;
-use super::inline_font::{
-    InlineFontCommand, exec_command_inline_font, font_family_command_state,
-    inline_font_command_state,
+use super::inline_style::{
+    InlineStyleCommand, exec_command_inline_style, font_family_command_state,
+    inline_style_command_state,
 };
 use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
@@ -27,7 +27,7 @@ use crate::native_bridge::element::{
     run_document_copy_command,
 };
 use crate::{
-    context_bootstrap::{EditingAlignment, EditingFont, EditingListKind},
+    context_bootstrap::{EditingAlignment, EditingInlineStyle, EditingListKind},
     custom_elements,
     document_runtime::{DomHandle, EventTargetHandle},
     dom::native::{DocumentReadyState, DomStringValue, Node, ParagraphSeparator},
@@ -666,16 +666,20 @@ enum EditingCommand {
     Outdent,
     RemoveFormat,
     SelectAll,
+    StrikeThrough,
     StyleWithCss,
+    Underline,
     Unlink,
     UseCss,
 }
 
 impl EditingCommand {
-    fn inline_font(self) -> Option<EditingFont> {
+    fn inline_style(self) -> Option<EditingInlineStyle> {
         match self {
-            Self::Bold => Some(EditingFont::Bold),
-            Self::Italic => Some(EditingFont::Italic),
+            Self::Bold => Some(EditingInlineStyle::Bold),
+            Self::Italic => Some(EditingInlineStyle::Italic),
+            Self::StrikeThrough => Some(EditingInlineStyle::StrikeThrough),
+            Self::Underline => Some(EditingInlineStyle::Underline),
             _ => None,
         }
     }
@@ -827,13 +831,16 @@ fn execute_document_editing_command<'s>(
             let applied = exec_command_remove_format(scope, runtime_ptr, document_handle);
             rv.set(v8::Boolean::new(scope, applied).into());
         }
-        EditingCommand::Bold | EditingCommand::Italic => {
-            let font = command.inline_font().expect("inline font command");
-            let applied = exec_command_inline_font(
+        EditingCommand::Bold
+        | EditingCommand::Italic
+        | EditingCommand::StrikeThrough
+        | EditingCommand::Underline => {
+            let style = command.inline_style().expect("inline style command");
+            let applied = exec_command_inline_style(
                 scope,
                 runtime_ptr,
                 document_handle,
-                InlineFontCommand::Toggle(font),
+                InlineStyleCommand::Toggle(style),
             );
             rv.set(v8::Boolean::new(scope, applied).into());
         }
@@ -841,11 +848,11 @@ fn execute_document_editing_command<'s>(
             let Some(value) = editing_command_value(scope, args) else {
                 return;
             };
-            let applied = exec_command_inline_font(
+            let applied = exec_command_inline_style(
                 scope,
                 runtime_ptr,
                 document_handle,
-                InlineFontCommand::SetFamily(&value),
+                InlineStyleCommand::SetFamily(&value),
             );
             rv.set(v8::Boolean::new(scope, applied).into());
         }
@@ -1034,6 +1041,8 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             | EditingCommand::JustifyRight
             | EditingCommand::Outdent
             | EditingCommand::RemoveFormat
+            | EditingCommand::StrikeThrough
+            | EditingCommand::Underline
             | EditingCommand::Unlink,
         ) => rich_editing_host_for_selection(runtime, document_handle).is_some(),
         Ok(EditingCommand::SelectAll) => {
@@ -1074,8 +1083,8 @@ pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s
             .is_some_and(|state| state.indeterminate),
         Ok(EditingCommand::FontName) => font_family_command_state(runtime, document_handle)
             .is_some_and(|state| state.indeterminate),
-        Ok(command) if let Some(font) = command.inline_font() => {
-            inline_font_command_state(runtime, document_handle, font)
+        Ok(command) if let Some(style) = command.inline_style() => {
+            inline_style_command_state(runtime, document_handle, style)
                 .is_some_and(|state| state.indeterminate)
         }
         Ok(command) if let Some(alignment) = command.alignment() => {
@@ -1117,8 +1126,8 @@ pub(in crate::native_bridge) fn node_document_query_command_state_callback<'s>(
                     .and_then(Node::as_document)
                     .is_some_and(|document| document.css_styling_enabled())
         }
-        Ok(command) if let Some(font) = command.inline_font() => {
-            inline_font_command_state(runtime, document_handle, font)
+        Ok(command) if let Some(style) = command.inline_style() => {
+            inline_style_command_state(runtime, document_handle, style)
                 .is_some_and(|state| state.active)
         }
         Ok(command) if let Some(alignment) = command.alignment() => {
