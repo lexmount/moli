@@ -1,5 +1,7 @@
-use super::block_selection::{is_inline_node, node_edges, ordered_selection, selection_overlap};
-use super::bookmarks::{SelectionBookmark, restore_editing_selection};
+use super::block_selection::{is_inline_node, ordered_selection, selection_overlap};
+use super::bookmarks::{
+    SelectionBookmark, restore_editing_selection, split_bookmarked_element, split_bookmarked_text,
+};
 use super::{
     boundary_at_ancestor_edge, boundary_order, is_inline_formatting, is_prohibited_paragraph_child,
     lift_editing_boundary, move_editing_nodes, unwrap_editing_element,
@@ -223,72 +225,19 @@ impl RemoveFormatting<'_, '_, '_> {
             .take_while(|&node| node != host && is_editable(self.runtime(), node))
             .any(|node| inherited_formatting(self.runtime(), node).is_some());
         if is_text && (ancestor.is_some() || split_text_for_inherited_formatting) {
-            point = self.split_text(point, end)?;
+            point =
+                split_bookmarked_text(self.scope, self.runtime_ptr, point, end, self.bookmarks)?;
         }
         let Some(ancestor) = ancestor else {
             return Some(split_text_for_inherited_formatting);
         };
         loop {
             let container = point.container;
-            point = self.split_element(point)?;
+            point = split_bookmarked_element(self.scope, self.runtime_ptr, point, self.bookmarks)?;
             if container == ancestor {
                 return Some(true);
             }
         }
-    }
-
-    fn split_text(&mut self, point: Boundary, end: bool) -> Option<Boundary> {
-        let units = self.runtime().character_data_utf16_units(point.container)?;
-        // Endpoints at text edges have already been lifted into the parent.
-        let offset = point.offset as usize;
-        let trailing = unsafe { &mut *self.runtime_ptr }.split_text(
-            self.scope,
-            self.runtime_ptr,
-            point.container,
-            offset,
-            &units,
-        )?;
-        if !end {
-            for bookmark in &mut *self.bookmarks {
-                bookmark.follow_split_text(point.container, offset, trailing);
-            }
-        }
-        Some(node_edges(self.dom(), trailing)?.0)
-    }
-
-    fn split_element(&mut self, point: Boundary) -> Option<Boundary> {
-        let (before, after) = node_edges(self.dom(), point.container)?;
-        if point.offset == 0 {
-            return Some(before);
-        }
-        let children = self
-            .dom()
-            .child_handles(point.container)
-            .skip(point.offset as usize)
-            .collect::<Vec<_>>();
-        if children.is_empty() {
-            return Some(after);
-        }
-        let next = self.dom().next_sibling(point.container);
-        let runtime = unsafe { &mut *self.runtime_ptr };
-        let trailing = runtime.clone_node(self.scope, self.runtime_ptr, point.container, false)?;
-        runtime
-            .dom_host_mut()
-            .remove_attribute_ns(trailing, None, "id");
-        runtime
-            .insert_before_appending_to_current_reaction_queue(
-                self.scope,
-                self.runtime_ptr,
-                before.container,
-                trailing,
-                next,
-            )
-            .then_some(())?;
-        move_editing_nodes(self.scope, self.runtime_ptr, children, trailing, None)?;
-        for bookmark in &mut *self.bookmarks {
-            bookmark.follow_split_element(point.container, trailing);
-        }
-        Some(after)
     }
 
     fn clear_style(&mut self, handle: DomHandle, properties: &[&str]) -> Option<bool> {

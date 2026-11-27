@@ -8,6 +8,7 @@ use super::format_block::{
     exec_command_format_block, format_block_command_host, format_block_command_state,
 };
 use super::indentation::exec_command_indent;
+use super::inline_font::{exec_command_inline_font, inline_font_command_state};
 use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
 use super::insert_image::exec_command_insert_image;
@@ -23,7 +24,7 @@ use crate::native_bridge::element::{
     run_document_copy_command,
 };
 use crate::{
-    context_bootstrap::{EditingAlignment, EditingListKind},
+    context_bootstrap::{EditingAlignment, EditingFont, EditingListKind},
     custom_elements,
     document_runtime::{DomHandle, EventTargetHandle},
     dom::native::{DocumentReadyState, DomStringValue, Node, ParagraphSeparator},
@@ -697,6 +698,7 @@ fn normalized_editing_command<'s>(
 #[derive(Clone, Copy, strum::EnumString, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
 enum EditingCommand {
+    Bold,
     Copy,
     CreateLink,
     DefaultParagraphSeparator,
@@ -712,6 +714,7 @@ enum EditingCommand {
     InsertParagraph,
     InsertText,
     InsertUnorderedList,
+    Italic,
     JustifyCenter,
     JustifyFull,
     JustifyLeft,
@@ -725,6 +728,14 @@ enum EditingCommand {
 }
 
 impl EditingCommand {
+    fn inline_font(self) -> Option<EditingFont> {
+        match self {
+            Self::Bold => Some(EditingFont::Bold),
+            Self::Italic => Some(EditingFont::Italic),
+            _ => None,
+        }
+    }
+
     fn alignment(self) -> Option<EditingAlignment> {
         match self {
             Self::JustifyCenter => Some(EditingAlignment::Center),
@@ -870,6 +881,11 @@ fn execute_document_editing_command<'s>(
         }
         EditingCommand::RemoveFormat => {
             let applied = exec_command_remove_format(scope, runtime_ptr, document_handle);
+            rv.set(v8::Boolean::new(scope, applied).into());
+        }
+        EditingCommand::Bold | EditingCommand::Italic => {
+            let font = command.inline_font().expect("inline font command");
+            let applied = exec_command_inline_font(scope, runtime_ptr, document_handle, font);
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::Indent | EditingCommand::Outdent => {
@@ -1034,7 +1050,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             format_block_command_host(runtime, document_handle).is_some()
         }
         Ok(
-            EditingCommand::Indent
+            EditingCommand::Bold
+            | EditingCommand::Italic
+            | EditingCommand::Indent
             | EditingCommand::InsertHorizontalRule
             | EditingCommand::InsertImage
             | EditingCommand::InsertOrderedList
@@ -1083,6 +1101,10 @@ pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s
     let indeterminate = match command.parse::<EditingCommand>() {
         Ok(EditingCommand::FormatBlock) => format_block_command_state(runtime, document_handle)
             .is_some_and(|state| state.indeterminate),
+        Ok(command) if let Some(font) = command.inline_font() => {
+            inline_font_command_state(runtime, document_handle, font)
+                .is_some_and(|state| state.indeterminate)
+        }
         Ok(command) if let Some(alignment) = command.alignment() => {
             alignment_command_state(runtime, document_handle)
                 .is_some_and(|state| state.is_indeterminate(alignment))
@@ -1121,6 +1143,10 @@ pub(in crate::native_bridge) fn node_document_query_command_state_callback<'s>(
                     .node(document_handle)
                     .and_then(Node::as_document)
                     .is_some_and(|document| document.css_styling_enabled())
+        }
+        Ok(command) if let Some(font) = command.inline_font() => {
+            inline_font_command_state(runtime, document_handle, font)
+                .is_some_and(|state| state.active)
         }
         Ok(command) if let Some(alignment) = command.alignment() => {
             alignment_command_state(runtime, document_handle)
