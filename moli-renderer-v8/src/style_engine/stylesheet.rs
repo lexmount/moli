@@ -470,8 +470,8 @@ fn implicit_scope_root_for_stylesheet_owner(
     if host.is_shadow_root(parent) {
         // A sheet directly under a ShadowRoot has the same implicit scope
         // as a sheet adopted there. Stylo resolves Constructed against the
-        // current host. ShadowHost would require a per-sheet lookup on
-        // TElement, which the adapter does not provide.
+        // current host. Only sheets nested under an element in the shadow
+        // tree need the per-sheet lookup on TElement.
         return Some(ImplicitScopeRoot::Constructed);
     }
     host.node(parent)?.as_element()?;
