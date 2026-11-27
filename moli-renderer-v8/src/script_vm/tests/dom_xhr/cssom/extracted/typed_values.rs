@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn typed_svg_stroke_numbers_preserve_specified_units_and_compute_as_lengths() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-svg-stroke.test/",
+        "<!doctype html><svg><rect id=target></rect></svg>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const map = target.attributeStyleMap;
+  const computed = target.computedStyleMap();
+  for (const property of ['stroke-width', 'stroke-dashoffset', 'stroke-dasharray']) {
+    const assert = (condition, message) => {
+      if (!condition) throw new Error(property + ' ' + message);
+    };
+    const parsed = CSSStyleValue.parse(property, '3.125');
+    assert(parsed.unit === 'number' && parsed.value === 3.125, 'parse user units');
+    map.set(property, CSS.number(3.125));
+    assert(map.get(property).equals(parsed), 'retain the typed number');
+    assert(computed.get(property).equals(CSS.px(3.125)), 'compute to pixels');
+
+    map.set(property, 'calc(4.5 - 1.375)');
+    const calculation = map.get(property);
+    assert(calculation instanceof CSSMathSum && calculation.to('number').value === 3.125,
+           'reify the authored unitless calculation');
+    assert(computed.get(property).equals(CSS.px(3.125)), 'compute the calculation');
+
+    map.set(property, CSS.number(-2.5));
+    const negative = map.get(property);
+    const signed = property === 'stroke-dashoffset';
+    assert(signed ? negative.equals(CSS.number(-2.5)) :
+           negative instanceof CSSMathSum && negative.to('number').value === -2.5,
+           'retain the specified negative number');
+    assert(computed.get(property).equals(CSS.px(signed ? -2.5 : 0)),
+           'apply the native computed range');
+
+    target.style.setProperty(property, '2px');
+    assert(map.get(property).equals(CSS.px(2)), 'replace declaration-owned metadata');
+  }
+  try {
+    map.set('width', CSS.number(0));
+  } catch (error) {
+    if (error instanceof TypeError) return true;
+    throw error;
+  }
+  throw new Error('ordinary CSS lengths should still reject a typed number');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn typed_color_objects_parse_serialize_and_validate_mutation() {
     let mut vm = new_parsed_test_vm("https://typed-colors.test/", "<!doctype html><body></body>");
     let result = vm
