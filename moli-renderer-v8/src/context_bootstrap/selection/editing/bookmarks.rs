@@ -41,6 +41,14 @@ impl SelectionBookmark {
         }
     }
 
+    pub(super) fn follow_split_element(&mut self, original: DomHandle, trailing: DomHandle) {
+        if let Self::Beside { child, after: true } = self
+            && *child == original
+        {
+            *child = trailing;
+        }
+    }
+
     pub(super) fn follow_removed_container(
         &mut self,
         dom: &DomHost,

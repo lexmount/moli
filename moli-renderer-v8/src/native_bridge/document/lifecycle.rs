@@ -13,6 +13,7 @@ use super::insert_text::{
     editing_insertion_target, exec_command_insert_text, rich_editing_host_for_selection,
 };
 use super::link::{create_link_command_target, exec_command_link};
+use super::remove_format::exec_command_remove_format;
 use super::{
     PageScriptHost, document_has_browsing_context, document_receiver_runtime_and_handle,
     is_html_document, throw_dom_exception,
@@ -656,6 +657,7 @@ enum EditingCommand {
     JustifyLeft,
     JustifyRight,
     Outdent,
+    RemoveFormat,
     SelectAll,
     StyleWithCss,
     Unlink,
@@ -804,6 +806,10 @@ fn execute_document_editing_command<'s>(
                 return;
             };
             let applied = exec_command_format_block(scope, runtime_ptr, document_handle, &value);
+            rv.set(v8::Boolean::new(scope, applied).into());
+        }
+        EditingCommand::RemoveFormat => {
+            let applied = exec_command_remove_format(scope, runtime_ptr, document_handle);
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::Indent | EditingCommand::Outdent => {
@@ -987,6 +993,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             | EditingCommand::JustifyLeft
             | EditingCommand::JustifyRight
             | EditingCommand::Outdent
+            | EditingCommand::RemoveFormat
             | EditingCommand::Unlink,
         ) => rich_editing_host_for_selection(runtime, document_handle).is_some(),
         Ok(EditingCommand::SelectAll) => {

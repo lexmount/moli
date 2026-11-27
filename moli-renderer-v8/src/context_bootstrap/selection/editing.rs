@@ -24,6 +24,7 @@ mod link;
 mod list;
 mod paragraph_break;
 mod paragraphs;
+mod remove_format;
 pub(crate) use alignment::{
     EditingAlignment, EditingAlignmentState, align_editable_selection,
     editable_selection_alignment_state,
@@ -44,6 +45,7 @@ pub(crate) use list::{
 };
 pub(crate) use paragraph_break::replace_editable_selection_paragraph;
 use paragraphs::normalize_fragment_for_fixed_paragraph;
+pub(crate) use remove_format::remove_editable_selection_formatting;
 
 pub(crate) fn replace_editable_selection_text(
     scope: &mut v8::PinScope<'_, '_>,
@@ -406,6 +408,28 @@ fn move_editing_nodes(
                 reference,
             )
             .then_some(())?;
+    }
+    Some(())
+}
+
+fn unwrap_editing_element(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    element: DomHandle,
+    bookmarks: &mut [bookmarks::SelectionBookmark; 2],
+) -> Option<()> {
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let (destination, _) = block_selection::node_edges(dom, element)?;
+    let parent = destination.container;
+    let children = dom.child_handles(element).collect::<Vec<_>>();
+    let count = children.len() as u32;
+    move_editing_nodes(scope, runtime_ptr, children, parent, Some(element))?;
+    unsafe { &mut *runtime_ptr }
+        .remove_child_appending_to_current_reaction_queue(scope, runtime_ptr, parent, element)
+        .then_some(())?;
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    for (bookmark, after) in bookmarks.iter_mut().zip([false, true]) {
+        bookmark.follow_removed_container(dom, element, destination, count, after);
     }
     Some(())
 }
