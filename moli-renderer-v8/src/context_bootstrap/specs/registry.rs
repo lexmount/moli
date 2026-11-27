@@ -465,6 +465,42 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CSSColorValue::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSRGB::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSHSL::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSHWB::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSLab::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSLCH::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSOKLab::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSOKLCH::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSColor::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::CSSKeywordValue::DESCRIPTOR,
         kind: ConstructorKind::CssKeywordValue,
     },
