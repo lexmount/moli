@@ -7,7 +7,7 @@ pub(crate) use devtools::{
 };
 
 use crate::context_bootstrap::{
-    editing_fonts_at_caret, replace_editable_selection_text, selection_value_for_window,
+    editing_styles_at_caret, replace_editable_selection_text, selection_value_for_window,
 };
 use crate::dom::{
     forms::{ButtonTypeState, InputType},
@@ -396,7 +396,7 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
         .owner_document_handle(handle)
         .filter(|&document| {
             !replacement_text.is_empty()
-                && editing_fonts_at_caret(runtime, document, handle).is_some()
+                && editing_styles_at_caret(runtime, document, handle).is_some()
         });
     let Some(target) = node_wrapper_from_handle(scope, handle) else {
         return false;
