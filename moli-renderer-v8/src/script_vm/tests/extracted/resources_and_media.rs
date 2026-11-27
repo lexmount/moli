@@ -896,9 +896,10 @@ async fn removing_pending_image_preserves_request_and_document_delay_until_event
     );
     server.await.expect("detached image server should finish");
 }
-#[test]
-fn media_selection_skips_an_unparseable_source_url() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test]
+async fn media_selection_skips_an_unparseable_source_url() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://media-source-selection.test/",
         concat!(
             "<!doctype html><body>",
@@ -907,32 +908,46 @@ fn media_selection_skips_an_unparseable_source_url() {
             "<source src='data:audio/mpeg;base64,AA=='>",
             "</audio>",
         ),
+        &loader,
     );
     let owner = vm.current_main_document_task_owner().unwrap();
     let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
     vm.apply_main_document_interactive_lifecycle_action(interactive)
         .unwrap();
+    vm.eval("void 0")
+        .expect("media selection should reach stable state");
     assert_eq!(
         vm.eval("document.getElementById('clip').currentSrc")
             .unwrap(),
         "data:audio/mpeg;base64,AA=="
     );
+    vm.exec("document.getElementById('clip').src = 'http://['", None)
+        .expect("invalid source should trigger resource selection");
+    assert_eq!(
+        vm.eval("document.getElementById('clip').currentSrc")
+            .expect("currentSrc should retain the selected URL"),
+        "data:audio/mpeg;base64,AA=="
+    );
 }
 
-#[test]
-fn media_selection_resolves_whitespace_source_urls_against_the_document() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test]
+async fn media_selection_resolves_whitespace_source_urls_against_the_document() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://media-whitespace-source.test/page.html",
         concat!(
             "<!doctype html><body>",
             "<audio id='attribute' preload='none' src='  '></audio>",
             "<audio id='candidate' preload='none'><source src='  '></audio>",
         ),
+        &loader,
     );
     let owner = vm.current_main_document_task_owner().unwrap();
     let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
     vm.apply_main_document_interactive_lifecycle_action(interactive)
         .unwrap();
+    vm.eval("void 0")
+        .expect("media selection should reach stable state");
     assert_eq!(
         vm.eval(
             "JSON.stringify(['attribute', 'candidate'].map(id => document.getElementById(id).currentSrc))",
@@ -968,9 +983,10 @@ fn inserting_a_child_source_preserves_a_deferred_media_selection() {
     );
 }
 
-#[test]
-fn media_preload_none_defers_automatic_load_until_explicit_load() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test]
+async fn media_preload_none_defers_automatic_load_until_explicit_load() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://media-preload-none.test/",
         concat!(
             "<!doctype html><html><head></head><body>",
@@ -978,12 +994,14 @@ fn media_preload_none_defers_automatic_load_until_explicit_load() {
             "<source src='data:audio/mpeg;base64,AA=='>",
             "</audio></body></html>",
         ),
+        &loader,
     );
     vm.exec(
         r#"
         globalThis.__preloadNoneEvents = [];
         const clip = document.getElementById("clip");
         clip.addEventListener("loadstart", () => __preloadNoneEvents.push("loadstart"));
+        clip.addEventListener("suspend", () => __preloadNoneEvents.push("suspend"));
         "#,
         None,
     )
@@ -1007,8 +1025,8 @@ fn media_preload_none_defers_automatic_load_until_explicit_load() {
         vm._context_host
             .borrow()
             .pending_media_load_sequence(media)
-            .is_none(),
-        "automatic resource selection must not start preload=none media"
+            .is_some_and(|pending| pending.preload_deferred()),
+        "automatic selection should retain the source and defer the fetch"
     );
     assert_eq!(
         vm.eval("clip.currentSrc").unwrap(),
@@ -1022,12 +1040,21 @@ fn media_preload_none_defers_automatic_load_until_explicit_load() {
         r#"{"ready":0,"network":1,"events":[]}"#
     );
     vm.dispatch_main_document_domcontentloaded_lifecycle(owner);
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "deferred loadstart").await;
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "deferred suspend").await;
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify({ready: clip.readyState, network: clip.networkState, events: __preloadNoneEvents})"
+        )
+        .expect("suspended media should remain idle"),
+        r#"{"ready":0,"network":1,"events":["loadstart","suspend"]}"#
+    );
     assert_eq!(
         vm._context_host
             .borrow()
             .current_main_document_complete_transition_is_ready(owner),
         Some(true),
-        "preload=none must not create a window-load delay"
+        "suspension must release the document load delay"
     );
 
     vm.exec("clip.load()", None)
