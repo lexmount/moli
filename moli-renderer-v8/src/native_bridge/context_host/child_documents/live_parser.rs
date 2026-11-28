@@ -449,6 +449,8 @@ impl PageScriptHost {
                     .is_some_and(|owner| {
                         self.child_document_has_script_blocking_stylesheets(owner.document_owner())
                     });
+                let render_blocking = script.fetch_metadata.render_blocking
+                    && self.element_can_block_rendering(node_id);
                 let queued = self.push_child_parser_classic_script_for_current_document(
                     child_handle,
                     document_handle,
@@ -457,6 +459,9 @@ impl PageScriptHost {
                     ),
                 );
                 if let Some(queued) = queued {
+                    if render_blocking {
+                        self.block_rendering_on(node_id, true);
+                    }
                     let cause = if waits_for_stylesheets {
                         ParserSuspensionCause::ParserClassicStylesheets { script: node_id }
                     } else {
@@ -1292,13 +1297,11 @@ impl PageScriptHost {
         // Only nested inline parser scripts bypass blocking stylesheets. A direct
         // document.write() into a script-created parser must wait for them.
         if !self.child_document_is_executing_parser_script(document_handle)
-            && self
-                .frame_owner_store
-                .current_child_document_owner(child_handle)
-                .is_some_and(|owner| {
-                    self.frame_document_stylesheets
-                        .blocks_signatures(owner, blocking_signatures_before.iter())
-                })
+            && unsafe { &*self.document_runtime }
+                .has_pending_parser_stylesheet_signatures_for_document(
+                    document_handle,
+                    blocking_signatures_before,
+                )
         {
             return false;
         }

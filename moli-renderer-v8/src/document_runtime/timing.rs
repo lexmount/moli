@@ -66,6 +66,10 @@ impl DocumentRuntime {
 }
 
 impl DocumentTiming {
+    pub(crate) fn started_at(&self) -> Instant {
+        self.started
+    }
+
     pub(crate) fn from_navigation(
         navigation: &crate::network::navigation::NavigationTiming,
     ) -> Self {

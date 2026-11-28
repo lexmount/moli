@@ -141,6 +141,7 @@ impl PageScriptHost {
         self.cancel_pending_media_loads_for_document(document_handle);
         self.cancel_pending_text_track_loads_for_document(document_handle);
         self.drop_child_browsing_context_subtree(document_handle);
+        self.clear_document_render_blockers(document_handle);
         self.cancel_child_document_script_work_for_owner(handle, retired_owner);
         self.retire_child_frame_realm_materialization_request(handle, retired_owner);
         self.note_style_subtree_context_change(document_handle);
@@ -179,6 +180,7 @@ impl PageScriptHost {
         self.cancel_child_classic_document_script_work(handle);
         self.note_style_subtree_context_change(document_handle);
         self.retire_document_popovers(document_handle);
+        self.clear_document_render_blockers(document_handle);
         self.dom_host_mut()
             .mark_subtree_disconnected_preserving_owner_document(document_handle);
         self.style_engine

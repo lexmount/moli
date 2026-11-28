@@ -154,15 +154,15 @@ pub(crate) fn apply_stylesheet_owner_css_projections(
     changes: &[DomStylesheetOwnerChange],
 ) {
     for change in changes {
+        if change.preserves_owner_state() || !owner_change_projects_css(host, change) {
+            continue;
+        }
         let owner = change.owner();
         let should_detach_cached_sheet = if host.dom_host().is_html_element_named(owner, "link") {
             owner_change_detaches_cached_link_sheet(host, change)
         } else {
             owner_change_detaches_cached_inline_sheet(host, change)
         };
-        if !owner_change_projects_css(host, change) {
-            continue;
-        }
         with_cached_node_wrapper_realm(scope, host, owner, |scope, owner_wrapper| {
             if matches!(
                 change.kind(),
