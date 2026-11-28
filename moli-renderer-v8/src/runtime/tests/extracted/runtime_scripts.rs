@@ -4399,3 +4399,59 @@ async fn navigation_follow_publishes_command_output_before_replacing_document() 
         .await
         .expect("close navigation-output page");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_for_script_truthy_polls_already_ready_promise_after_deadline_expiry() {
+    let runtime = JsRuntime::initialize();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let url = url::Url::parse("https://example.test/wait-for-script-truthy-expiry").unwrap();
+    let mut page =
+        create_test_html_page(&runtime, &loader, url, "<!doctype html><body>expiry</body>").await;
+
+    // Resolve the awaited promise inside a timer turn that overruns the wait
+    // deadline; the next poll turn must observe the already-ready result
+    // instead of failing on the expired deadline before polling.
+    page.run_async_command(RendererPageCommand::WaitForScriptTruthy {
+        expression: r#"() => new Promise(resolve => {
+            setTimeout(() => {
+                resolve(true);
+                const end = Date.now() + 650;
+                while (Date.now() < end) {}
+            }, 15);
+        })"#
+        .to_owned(),
+        timeout_ms: 500,
+        loader: loader.clone(),
+    })
+    .await
+    .expect("already-settled truthy promise must succeed even if its turn overran the deadline");
+
+    // Negative control: when the promise settles falsy (or stays pending) as
+    // the turn overruns the deadline, the wait still times out promptly.
+    let timeout_error = page
+        .run_async_command(RendererPageCommand::WaitForScriptTruthy {
+            expression: r#"() => new Promise(resolve => {
+                setTimeout(() => {
+                    resolve(false);
+                    const end = Date.now() + 650;
+                    while (Date.now() < end) {}
+                }, 15);
+            })"#
+            .to_owned(),
+            timeout_ms: 500,
+            loader: loader.clone(),
+        })
+        .await
+        .err()
+        .expect("falsy settlement past the deadline must still time out");
+    assert!(
+        timeout_error
+            .to_string()
+            .contains("timed out waiting for script to become truthy"),
+        "unexpected timeout error: {timeout_error}"
+    );
+
+    page.close_async()
+        .await
+        .expect("close wait-for-script-truthy-expiry page");
+}

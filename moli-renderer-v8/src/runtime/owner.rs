@@ -384,10 +384,11 @@ enum RenderRuntimeDispatchOutcome {
         parser_continuation_admitted: bool,
     },
     ContinueNextTurn(Box<RenderRuntimeTurn>),
-    ContinueAfterPageWakeOrDeadline {
+    ContinueAfterWakeOrDeadline {
         turn: Box<RenderRuntimeTurn>,
         wake_token: RendererPageToken,
         ready_at: Instant,
+        condition: RenderRuntimeParkCondition,
     },
     ContinueAfterPageWake {
         turn: Box<RenderRuntimeTurn>,
@@ -584,11 +585,30 @@ struct RenderRuntimeParkedTurn {
     command_admission_output_predecessor: Option<RendererOutputFence>,
 }
 
+fn take_parked_runtime_evaluate(
+    parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
+    token: RendererPageToken,
+    pending_call: PendingRuntimeEvaluateCall,
+) -> Option<RenderRuntimeParkedTurn> {
+    let index = parked_turns.iter().position(|turn| {
+        turn.wake_token == token
+            && turn.condition == (RenderRuntimeParkCondition::RuntimeEvaluate { pending_call })
+    })?;
+    parked_turns.remove(index)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RenderRuntimeParkCondition {
     PageActivity,
-    CommittedDocumentParserContinuation { parser_unblocked: bool },
-    ReplacementDocumentViewSettlement { expected_vm_creation_id: u64 },
+    RuntimeEvaluate {
+        pending_call: PendingRuntimeEvaluateCall,
+    },
+    CommittedDocumentParserContinuation {
+        parser_unblocked: bool,
+    },
+    ReplacementDocumentViewSettlement {
+        expected_vm_creation_id: u64,
+    },
 }
 
 impl RenderRuntimeParkCondition {
@@ -1384,6 +1404,56 @@ mod tests {
         assert!(!condition.admits_replacement_view_settlement(40));
         assert!(condition.admits_replacement_view_settlement(41));
         assert!(RenderRuntimeParkCondition::PageActivity.admits_page_activity());
+    }
+
+    #[test]
+    fn runtime_evaluate_ready_takes_only_the_exact_parked_call() {
+        use crate::resource_owner::ResourceOwnerId;
+
+        let token = RendererPageToken::new_for_testing(PageId::new_for_testing(1));
+        let other_page = RendererPageToken::new_for_testing(PageId::new_for_testing(2));
+        let owner = ResourceOwnerId::new();
+        let expected = PendingRuntimeEvaluateCall::new(owner, 1);
+        let condition = RenderRuntimeParkCondition::RuntimeEvaluate {
+            pending_call: expected,
+        };
+        let mut parked = VecDeque::from(
+            [
+                (token, RenderRuntimeParkCondition::PageActivity),
+                (other_page, condition),
+                (
+                    token,
+                    RenderRuntimeParkCondition::RuntimeEvaluate {
+                        pending_call: PendingRuntimeEvaluateCall::new(ResourceOwnerId::new(), 1),
+                    },
+                ),
+                (
+                    token,
+                    RenderRuntimeParkCondition::RuntimeEvaluate {
+                        pending_call: PendingRuntimeEvaluateCall::new(owner, 2),
+                    },
+                ),
+                (token, condition),
+            ]
+            .map(|(wake_token, condition)| RenderRuntimeParkedTurn {
+                reply_tx: None,
+                turn: RenderRuntimeTurn::RunPageTurn { token: wake_token },
+                wake_token,
+                ready_at: None,
+                condition,
+                command_admission_output_predecessor: None,
+            }),
+        );
+
+        assert!(!condition.admits_page_activity());
+        assert_eq!(
+            take_parked_runtime_evaluate(&mut parked, token, expected)
+                .unwrap()
+                .condition,
+            condition
+        );
+        assert_eq!(parked.len(), 4);
+        assert!(take_parked_runtime_evaluate(&mut parked, token, expected).is_none());
     }
 
     #[test]

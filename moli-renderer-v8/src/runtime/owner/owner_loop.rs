@@ -354,17 +354,18 @@ impl RendererOwnerHandle {
                                 });
                             }
                         }
-                        RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
+                        RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
                             turn,
                             wake_token,
                             ready_at,
+                            condition,
                         } => {
                             self.park_or_cancel_turn(
                                 pending_turn.reply_tx,
                                 *turn,
                                 wake_token,
                                 Some(ready_at),
-                                RenderRuntimeParkCondition::PageActivity,
+                                condition,
                                 pending_turn.command_admission_output_predecessor.take(),
                                 &mut parked_turns,
                                 &mut pending_turns,
@@ -695,17 +696,18 @@ impl RendererOwnerHandle {
                     });
                 }
             }
-            RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
+            RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
                 turn,
                 wake_token,
                 ready_at,
+                condition,
             } => {
                 self.park_or_cancel_turn(
                     Some(reply_tx),
                     *turn,
                     wake_token,
                     Some(ready_at),
-                    RenderRuntimeParkCondition::PageActivity,
+                    condition,
                     command_admission_output_predecessor.take(),
                     parked_turns,
                     pending_turns,
@@ -766,7 +768,7 @@ impl RendererOwnerHandle {
                 self.cancel_pending_turn_on_owner_local_store(continuation.into_turn());
             }
             RenderRuntimeDispatchOutcome::ContinueNextTurn(turn)
-            | RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline { turn, .. }
+            | RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline { turn, .. }
             | RenderRuntimeDispatchOutcome::ContinueAfterPageWake { turn, .. }
             | RenderRuntimeDispatchOutcome::ContinueCommittedDocumentParserAfterPageWake {
                 turn,

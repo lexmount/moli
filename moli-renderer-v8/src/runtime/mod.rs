@@ -928,26 +928,15 @@ pub(super) enum PageVmCommandWaitAdvance {
 
 pub(super) enum PageVmScriptTruthyWaitAdvance {
     Completed,
-    Progressed {
-        pending_call: Option<crate::script_vm::PendingRuntimeEvaluateCall>,
-    },
-    Waiting {
-        sleep_for: std::time::Duration,
-        pending_call: Option<crate::script_vm::PendingRuntimeEvaluateCall>,
-    },
+    Pending(crate::script_vm::PendingRuntimeEvaluateCall),
+    Falsy { sleep_for: std::time::Duration },
 }
 
 pub(super) enum PageVmRuntimeExpressionAwaitAdvance {
     Completed {
         payload: RendererRuntimeEvaluationResult,
     },
-    Progressed {
-        pending_call: Option<crate::script_vm::PendingRuntimeEvaluateCall>,
-    },
-    Waiting {
-        sleep_for: std::time::Duration,
-        pending_call: Option<crate::script_vm::PendingRuntimeEvaluateCall>,
-    },
+    Pending(crate::script_vm::PendingRuntimeEvaluateCall),
 }
 
 pub(super) fn earliest_deadline(

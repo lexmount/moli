@@ -437,7 +437,20 @@ impl RuntimeEvaluateResultMode {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PendingRuntimeEvaluateCall {
+    resource_owner_id: crate::resource_owner::ResourceOwnerId,
     call_id: i32,
+}
+
+impl PendingRuntimeEvaluateCall {
+    pub(crate) const fn new(
+        resource_owner_id: crate::resource_owner::ResourceOwnerId,
+        call_id: i32,
+    ) -> Self {
+        Self {
+            resource_owner_id,
+            call_id,
+        }
+    }
 }
 
 pub(super) enum RuntimeEvaluateOutcome {
