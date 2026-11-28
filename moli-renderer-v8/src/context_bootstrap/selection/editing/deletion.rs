@@ -194,6 +194,7 @@ pub(crate) fn delete_editable_selection(
         document,
         deletion_range,
         [from, to],
+        false,
         &is_editable,
     )?;
 

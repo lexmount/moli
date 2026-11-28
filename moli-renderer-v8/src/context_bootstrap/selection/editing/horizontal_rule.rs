@@ -56,7 +56,15 @@ pub(crate) fn replace_editable_selection_horizontal_rule(
                 container: point.container,
                 offset: point.offset,
             });
-            table::delete_contents(scope, runtime_ptr, document, deletion, bounds, &is_editable)?;
+            table::delete_contents(
+                scope,
+                runtime_ptr,
+                document,
+                deletion,
+                bounds,
+                false,
+                &is_editable,
+            )?;
         }
 
         let start = range::native_range_boundary_handles(scope, caret)?.start;
