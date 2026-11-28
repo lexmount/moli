@@ -2705,10 +2705,11 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
         page_owner: TargetPageResidenceIdentity,
         navigation: moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation,
+        source: Option<moli_core::RendererOutputCursor>,
     ) {
         let action =
             TopLevelNavigationOwnerAction::from_prepared(owner.clone(), page_owner, navigation);
-        self.publish_top_level_navigation_owner_action(action);
+        self.publish_top_level_navigation_owner_action(action, source);
     }
 
     pub(crate) fn resume_fetch_navigation_in_background(
@@ -2728,12 +2729,20 @@ impl CdpConnection {
     pub(crate) fn publish_top_level_navigation_owner_action(
         &mut self,
         action: TopLevelNavigationOwnerAction,
+        source: Option<moli_core::RendererOutputCursor>,
     ) {
         self.publish_protocol_work(move |publish_sequence| {
-            crate::domains::activity::ProtocolSchedulerWork::top_level_navigation_owner_action(
-                publish_sequence,
-                action,
-            )
+            let mut work =
+                crate::domains::activity::ProtocolSchedulerWork::top_level_navigation_owner_action(
+                    publish_sequence,
+                    action,
+                );
+            if let Some(source) = source {
+                // Starting this replacement can retire the output route of
+                // already accepted facts from the source Document.
+                work.bind_renderer_delivery_predecessor(source);
+            }
+            work
         });
     }
 
@@ -2769,6 +2778,7 @@ impl CdpConnection {
         self.publish_page_target_termination_after_command_output(
             action,
             CommandResponseFlushContext::default(),
+            None,
         );
     }
 
@@ -2776,13 +2786,17 @@ impl CdpConnection {
         &mut self,
         action: crate::domains::page::PageTargetTerminationOwnerAction,
         output: CommandResponseFlushContext,
+        source: Option<moli_core::RendererOutputCursor>,
     ) {
         self.publish_protocol_work(move |publish_sequence| {
-            let work =
+            let mut work =
             crate::domains::activity::ProtocolSchedulerWork::page_target_termination_owner_action(
                 publish_sequence,
                 action,
             );
+            if let Some(source) = source {
+                work.bind_renderer_delivery_predecessor(source);
+            }
             work.after_command_output(output)
         });
     }

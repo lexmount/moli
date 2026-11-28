@@ -175,11 +175,13 @@ impl PendingProtocolSchedulerWork {
         conn: &mut CdpConnection,
         workflow: PreparedCommandWorkflow,
         target_id: Option<String>,
+        source: Option<moli_core::RendererOutputCursor>,
     ) {
         let pending = Self {
-            work: PendingProtocolWork::Workflow(super::workflow::PendingProtocolWorkflow::prepare(
-                workflow, target_id,
-            )),
+            work: PendingProtocolWork::Workflow(
+                super::workflow::PendingProtocolWorkflow::prepare(workflow, target_id)
+                    .with_renderer_source(source),
+            ),
             access: conn.protocol_state_access(),
         };
         conn.scheduler_state

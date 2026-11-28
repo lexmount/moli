@@ -1216,25 +1216,32 @@ pub(in crate::domains) fn publish_prepared_top_level_navigation_owner_action(
     conn: &mut CdpConnection,
     command_owner: &CommandOwnerScope,
     prepared_outputs: &mut ProtocolOutputPayloads,
+    source: Option<moli_core::RendererOutputCursor>,
 ) {
     if let Some(navigation) = prepared_outputs
         .page_mut()
         .and_then(PagePreparedOutputSlot::take_top_level_location_navigation)
     {
         let (owner, navigation) = navigation.into_parts();
-        conn.publish_prepared_top_level_navigation_owner_action(command_owner, owner, navigation);
+        conn.publish_prepared_top_level_navigation_owner_action(
+            command_owner,
+            owner,
+            navigation,
+            source,
+        );
     }
 }
 
 pub(in crate::domains) fn publish_prepared_top_level_history_traversal_owner_action(
     conn: &mut CdpConnection,
     prepared_outputs: &mut ProtocolOutputPayloads,
+    source: Option<moli_core::RendererOutputCursor>,
 ) {
     if let Some(action) = prepared_outputs
         .page_mut()
         .and_then(PagePreparedOutputSlot::take_top_level_history_traversal)
     {
-        conn.publish_top_level_navigation_owner_action(action);
+        conn.publish_top_level_navigation_owner_action(action, source);
     }
 }
 

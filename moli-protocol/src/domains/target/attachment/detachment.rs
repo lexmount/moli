@@ -235,7 +235,7 @@ impl TargetDetachment {
                 output.extend_background_events(protocol);
                 context.complete(output)
             });
-            crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
+            crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
         }
         prefix
     }

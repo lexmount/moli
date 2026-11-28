@@ -1,41 +1,28 @@
 use std::collections::{HashMap, VecDeque};
 
 use moli_core::{RendererOutputCursor, RendererOutputStreamIdentity};
-use moli_protocol::{ProtocolNavigationDependency, ProtocolSchedulerWork};
+use moli_protocol::{
+    ProtocolSchedulerWork, ProtocolSchedulerWorkKind, ProtocolWorkPublishSequence,
+};
 
 use super::ProtocolOutputSequence;
 
-/// The next scheduler-owned transition for concrete protocol residence.
-///
-/// This is deliberately not a generic source signal. Every renderer
-/// publication has already been frozen before this decision is made, and
-/// the queue contains only frozen output or an exact browser-owner action.
-/// The adapter may wait, close a provisional load-binding window, or
-/// complete one ready residence. Ordinary queueing provides non-reentrance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProtocolSchedulerStep {
-    /// No concrete residence may advance in this adapter turn.
     Wait,
-    /// The selected concrete residence is ready for its single completion.
     CompleteReadyResidence,
 }
 
-#[derive(Debug)]
-/// One durable, concrete protocol-scheduler residence.
-///
-/// An admitted publication reserves its original cursor while its owned
-/// workflow projects the frozen records outside the actor. Completion fills
-/// that same position with concrete protocol events. Work produced during
-/// projection inherits the original source and exact load predecessors. The
-/// queue owns no renderer source capability or permission to rescan Page state.
-pub(super) enum ProtocolSchedulerResidence {
-    /// A frozen renderer-produced event batch with exact output and load
-    /// prerequisites.
-    RendererOutputPublication(RendererOutputPublicationWork),
-    /// A concrete browser-owner action or protocol continuation.
-    ///
-    /// The payload already owns its exact route and lifetime identity.
-    ProtocolWork { work: ProtocolSchedulerWork },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkQueue {
+    BrowserOutput,
+    OwnerAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadyProtocolTurn {
+    RendererOutput(RendererOutputCursor),
+    Work(WorkQueue, ProtocolWorkPublishSequence),
 }
 
 #[derive(Debug)]
@@ -54,31 +41,13 @@ pub(super) struct RendererOutputPublicationWork {
     predecessors: Vec<moli_core::RendererOutputFence>,
 }
 
-impl ProtocolSchedulerResidence {
-    pub(super) fn waits_for_command_output(&self) -> bool {
-        matches!(self, Self::ProtocolWork { work, .. }
-            if work.is_waiting_for_command_output())
-    }
-
-    pub(super) fn navigation_dependency(&self) -> ProtocolNavigationDependency {
-        match self {
-            // These events were already authorized and projected from a
-            // concrete renderer publication. Their exact load and output
-            // prerequisites control delivery. A new NavigationRequest on the
-            // same target must not also suspend the active document's output
-            // until that unrelated response arrives.
-            Self::RendererOutputPublication(_) => ProtocolNavigationDependency::Independent,
-            Self::ProtocolWork { work, .. } => work.navigation_dependency(),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct SchedulerQueues {
-    /// Concrete output and independent owner work in admission order.
-    pub(super) protocol_residences: VecDeque<ProtocolSchedulerResidence>,
+    renderer_outputs: VecDeque<RendererOutputPublicationWork>,
+    browser_output: VecDeque<ProtocolSchedulerWork>,
+    owner_actions: VecDeque<ProtocolSchedulerWork>,
     next_protocol_work_publish_sequence: u64,
-    /// The head of each stream owns the next delivery opportunity.
+    pub(super) next_lane: usize,
     undelivered_renderer_outputs:
         HashMap<RendererOutputStreamIdentity, VecDeque<RendererOutputCursor>>,
 }
@@ -86,8 +55,11 @@ pub(super) struct SchedulerQueues {
 impl Default for SchedulerQueues {
     fn default() -> Self {
         Self {
-            protocol_residences: VecDeque::new(),
+            renderer_outputs: VecDeque::new(),
+            browser_output: VecDeque::new(),
+            owner_actions: VecDeque::new(),
             next_protocol_work_publish_sequence: 1,
+            next_lane: 0,
             undelivered_renderer_outputs: HashMap::new(),
         }
     }
@@ -95,7 +67,29 @@ impl Default for SchedulerQueues {
 
 impl SchedulerQueues {
     pub(super) fn protocol_residence_len(&self) -> usize {
-        self.protocol_residences.len()
+        self.renderer_outputs.len() + self.browser_output.len() + self.owner_actions.len()
+    }
+
+    pub(super) fn work_queue(&self, queue: WorkQueue) -> &VecDeque<ProtocolSchedulerWork> {
+        match queue {
+            WorkQueue::OwnerAction => &self.owner_actions,
+            WorkQueue::BrowserOutput => &self.browser_output,
+        }
+    }
+
+    pub(super) fn take_work(
+        &mut self,
+        queue: WorkQueue,
+        sequence: ProtocolWorkPublishSequence,
+    ) -> ProtocolSchedulerWork {
+        let queue = match queue {
+            WorkQueue::OwnerAction => &mut self.owner_actions,
+            WorkQueue::BrowserOutput => &mut self.browser_output,
+        };
+        let index = queue
+            .binary_search_by_key(&sequence.get(), |work| work.publish_sequence().get())
+            .expect("selected work remains queued");
+        queue.remove(index).expect("selected work exists")
     }
 
     #[cfg(test)]
@@ -112,7 +106,7 @@ impl SchedulerQueues {
         &mut self,
         cursor: RendererOutputCursor,
     ) {
-        if self.renderer_output_index(cursor).is_some() {
+        if self.renderer_output(cursor).is_some() {
             return;
         }
         let fifo = self
@@ -121,19 +115,23 @@ impl SchedulerQueues {
             .or_default();
         let index = fifo.partition_point(|pending| pending.sequence() < cursor.sequence());
         fifo.insert(index, cursor);
-        let position = self.protocol_residences.iter().position(|residence| matches!(residence,
-            ProtocolSchedulerResidence::RendererOutputPublication(work)
-                if work.renderer_output_cursor.stream() == cursor.stream() && work.renderer_output_cursor.sequence() > cursor.sequence()
-        )).unwrap_or(self.protocol_residences.len());
-        self.protocol_residences.insert(
+        let position = self
+            .renderer_outputs
+            .iter()
+            .position(|work| {
+                work.renderer_output_cursor.stream() == cursor.stream()
+                    && work.renderer_output_cursor.sequence() > cursor.sequence()
+            })
+            .unwrap_or(self.renderer_outputs.len());
+        self.renderer_outputs.insert(
             position,
-            ProtocolSchedulerResidence::RendererOutputPublication(RendererOutputPublicationWork {
+            RendererOutputPublicationWork {
                 renderer_output_cursor: cursor,
                 output: ProtocolOutputSequence::empty(),
                 projection_pending: true,
                 delivery_predecessor: None,
                 predecessors: Vec::new(),
-            }),
+            },
         );
     }
 
@@ -142,17 +140,9 @@ impl SchedulerQueues {
         cursor: RendererOutputCursor,
         output: ProtocolOutputSequence,
     ) -> bool {
-        let Some(work) =
-            self.protocol_residences
-                .iter_mut()
-                .find_map(|residence| match residence {
-                    ProtocolSchedulerResidence::RendererOutputPublication(work)
-                        if work.renderer_output_cursor == cursor && work.projection_pending =>
-                    {
-                        Some(work)
-                    }
-                    _ => None,
-                })
+        let Some(work) = self
+            .renderer_output_mut(cursor)
+            .filter(|work| work.projection_pending)
         else {
             return false;
         };
@@ -171,28 +161,53 @@ impl SchedulerQueues {
         cursor: RendererOutputCursor,
         output: ProtocolOutputSequence,
     ) -> Result<(), ProtocolOutputSequence> {
-        let Some(work) =
-            self.protocol_residences
-                .iter_mut()
-                .find_map(|residence| match residence {
-                    ProtocolSchedulerResidence::RendererOutputPublication(work)
-                        if work.renderer_output_cursor == cursor =>
-                    {
-                        Some(work)
-                    }
-                    _ => None,
-                })
-        else {
+        let Some(work) = self.renderer_output_mut(cursor) else {
             return Err(output);
         };
         work.output.append(output);
         Ok(())
     }
 
-    pub(super) fn renderer_output_index(&self, cursor: RendererOutputCursor) -> Option<usize> {
-        self.protocol_residences.iter().position(|residence| matches!(residence,
-            ProtocolSchedulerResidence::RendererOutputPublication(work) if work.renderer_output_cursor == cursor
-        ))
+    pub(super) fn renderer_output(
+        &self,
+        cursor: RendererOutputCursor,
+    ) -> Option<&RendererOutputPublicationWork> {
+        self.renderer_outputs
+            .iter()
+            .find(|work| work.renderer_output_cursor == cursor)
+    }
+
+    fn renderer_output_mut(
+        &mut self,
+        cursor: RendererOutputCursor,
+    ) -> Option<&mut RendererOutputPublicationWork> {
+        self.renderer_outputs
+            .iter_mut()
+            .find(|work| work.renderer_output_cursor == cursor)
+    }
+
+    pub(super) fn next_renderer_output(
+        &self,
+        state: &moli_protocol::ProtocolWorkflowState<'_>,
+    ) -> Option<RendererOutputCursor> {
+        self.renderer_outputs
+            .iter()
+            .find(|work| self.renderer_output_is_ready(work, state))
+            .map(|work| work.renderer_output_cursor)
+    }
+
+    pub(super) fn take_renderer_output(
+        &mut self,
+        cursor: RendererOutputCursor,
+    ) -> RendererOutputPublicationWork {
+        let index = self
+            .renderer_outputs
+            .iter()
+            .position(|work| work.renderer_output_cursor == cursor)
+            .expect("selected publication remains queued");
+        let work = self.renderer_outputs.remove(index).unwrap();
+        self.finish_renderer_output_delivery(cursor);
+        work
     }
 
     pub(super) fn renderer_stream_head(
@@ -216,30 +231,12 @@ impl SchedulerQueues {
         cursor: RendererOutputCursor,
         predecessor: Option<RendererOutputCursor>,
     ) {
-        let undelivered = &self.undelivered_renderer_outputs;
-        if let Some(work) =
-            self.protocol_residences
-                .iter_mut()
-                .find_map(|residence| match residence {
-                    ProtocolSchedulerResidence::RendererOutputPublication(work)
-                        if work.renderer_output_cursor == cursor =>
-                    {
-                        Some(work)
-                    }
-                    _ => None,
-                })
-        {
-            // Projection handoff retains the exact predecessor until delivery.
-            work.delivery_predecessor = work
-                .delivery_predecessor
-                .filter(|earlier| {
-                    undelivered.get(&earlier.stream()).is_some_and(|pending| {
-                        pending
-                            .binary_search_by_key(&earlier.sequence(), |cursor| cursor.sequence())
-                            .is_ok()
-                    })
-                })
-                .or(predecessor);
+        let pending = self
+            .renderer_output(cursor)
+            .and_then(|work| work.delivery_predecessor)
+            .filter(|earlier| self.delivery_predecessor_is_pending(Some(*earlier)));
+        if let Some(work) = self.renderer_output_mut(cursor) {
+            work.delivery_predecessor = pending.or(predecessor);
         }
     }
 
@@ -270,54 +267,25 @@ impl SchedulerQueues {
         })
     }
 
-    pub(super) fn renderer_output_source_is_pending(
-        &self,
-        residence: &ProtocolSchedulerResidence,
-    ) -> bool {
-        match residence {
-            ProtocolSchedulerResidence::RendererOutputPublication(work) =>
-                work.projection_pending || self.waits_for_renderer_delivery(work),
-            ProtocolSchedulerResidence::ProtocolWork { work } => {
-                self.delivery_predecessor_is_pending(work.renderer_delivery_predecessor()) ||
-                    work.renderer_output_source().and_then(|source| self.renderer_output_index(source))
-                        .is_some_and(|index| matches!(&self.protocol_residences[index],
-                            ProtocolSchedulerResidence::RendererOutputPublication(source) if source.projection_pending))
-            }
-        }
+    pub(super) fn work_source_is_pending(&self, work: &ProtocolSchedulerWork) -> bool {
+        self.delivery_predecessor_is_pending(work.renderer_delivery_predecessor())
+            || work
+                .renderer_output_source()
+                .and_then(|cursor| self.renderer_output(cursor))
+                .is_some_and(|source| source.projection_pending)
     }
 
-    pub(super) fn residence_is_ready_to_complete(
+    pub(super) fn renderer_output_is_ready(
         &self,
-        residence: &ProtocolSchedulerResidence,
-        conn: &moli_protocol::ProtocolWorkflowState<'_>,
+        work: &RendererOutputPublicationWork,
+        state: &moli_protocol::ProtocolWorkflowState<'_>,
     ) -> bool {
-        self.residence_scheduler_step(residence, conn)
-            == ProtocolSchedulerStep::CompleteReadyResidence
-    }
-
-    pub(super) fn residence_scheduler_step(
-        &self,
-        residence: &ProtocolSchedulerResidence,
-        conn: &moli_protocol::ProtocolWorkflowState<'_>,
-    ) -> ProtocolSchedulerStep {
-        if residence.waits_for_command_output() || self.renderer_output_source_is_pending(residence)
-        {
-            return ProtocolSchedulerStep::Wait;
-        }
-        let projected = match residence {
-            ProtocolSchedulerResidence::RendererOutputPublication(work) => work
+        !work.projection_pending
+            && !self.waits_for_renderer_delivery(work)
+            && work
                 .predecessors
                 .iter()
-                .all(|fence| conn.renderer_output_cursor_is_projected(fence.cursor())),
-            ProtocolSchedulerResidence::ProtocolWork { work } => {
-                conn.protocol_work_predecessor_is_projected(work)
-            }
-        };
-        if projected {
-            ProtocolSchedulerStep::CompleteReadyResidence
-        } else {
-            ProtocolSchedulerStep::Wait
-        }
+                .all(|fence| state.renderer_output_cursor_is_projected(fence.cursor()))
     }
 
     pub(super) fn admit_protocol_work_publish_sequence(
@@ -341,7 +309,7 @@ impl SchedulerQueues {
         // fence. Keep those events and their full predecessors on the original
         // publication, so its delivery receipt cannot precede its creation fact.
         let work = if let Some(source) = work.renderer_output_source()
-            && self.renderer_output_index(source).is_some()
+            && self.renderer_output(source).is_some()
             && work.renderer_delivery_predecessor().is_none()
         {
             match work.into_renderer_fenced_output() {
@@ -349,16 +317,7 @@ impl SchedulerQueues {
                     let predecessors = output.predecessors;
                     let events = output.events;
                     let publication = self
-                        .protocol_residences
-                        .iter_mut()
-                        .find_map(|residence| match residence {
-                            ProtocolSchedulerResidence::RendererOutputPublication(work)
-                                if work.renderer_output_cursor == source =>
-                            {
-                                Some(work)
-                            }
-                            _ => None,
-                        })
+                        .renderer_output_mut(source)
                         .expect("source publication retains its output");
                     let output = ProtocolOutputSequence::from_background_events(events);
                     publication.output.append(output);
@@ -374,19 +333,10 @@ impl SchedulerQueues {
         } else {
             work
         };
-        self.protocol_residences
-            .push_back(ProtocolSchedulerResidence::ProtocolWork { work });
-    }
-
-    #[cfg(test)]
-    pub(super) fn pop_next_protocol_residence(&mut self) -> Option<ProtocolSchedulerResidence> {
-        self.protocol_residences.pop_front()
-    }
-
-    pub(super) fn take_protocol_residence_at(
-        &mut self,
-        index: usize,
-    ) -> Option<ProtocolSchedulerResidence> {
-        self.protocol_residences.remove(index)
+        if work.kind() == ProtocolSchedulerWorkKind::ProtocolObservation {
+            self.browser_output.push_back(work);
+        } else {
+            self.owner_actions.push_back(work);
+        }
     }
 }

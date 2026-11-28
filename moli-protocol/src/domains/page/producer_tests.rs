@@ -3692,6 +3692,7 @@ async fn initial_document_navigation_survives_newer_fragment_navigation() {
                             renderer_document_identity_for_test(1, 1),
                             "about:blank#newer".to_owned(),
                         ),
+                        None,
                     );
                     take_top_level_location_navigation_work_for_test(conn)
                 });
@@ -3971,6 +3972,7 @@ async fn prepared_top_level_location_navigation_waits_for_its_scheduler_turn() {
             conn,
             &CommandOwnerScope::for_session("SID-location"),
             &mut prepared,
+            None,
         )
     });
 
@@ -4058,6 +4060,7 @@ async fn document_open_replacement_keeps_requested_top_level_navigation() {
             conn,
             &CommandOwnerScope::for_session("SID-document-open-location"),
             &mut prepared,
+            None,
         )
     });
     let work = ctx.with_fixture(take_top_level_location_navigation_work_for_test);
@@ -4126,6 +4129,7 @@ async fn stale_page_residence_top_level_navigation_cannot_replace_current_page()
             conn,
             &CommandOwnerScope::for_session("SID-stale-page-location"),
             &mut prepared,
+            None,
         )
     });
     let work = ctx.with_fixture(take_top_level_location_navigation_work_for_test);

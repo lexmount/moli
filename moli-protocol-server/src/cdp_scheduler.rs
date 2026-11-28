@@ -50,7 +50,7 @@ pub(crate) use automation_dispatch::{
 };
 pub(crate) use command_dispatch::CommandTurnOutput;
 pub(crate) use frontend_control::CdpOwnerActorLifecycle;
-use protocol_residence::{ProtocolSchedulerResidence, ProtocolSchedulerStep, SchedulerQueues};
+use protocol_residence::{ProtocolSchedulerStep, ReadyProtocolTurn, SchedulerQueues, WorkQueue};
 use runtime_command_barrier::CommandOutputReleasePermit;
 
 pub(crate) struct CdpTargetHostIntegration {
@@ -172,14 +172,6 @@ fn page_screencast_interval(interval_ms: u32, every_nth_frame: u32) -> Duration 
     debug_assert!(interval_ms > 0);
     debug_assert!(every_nth_frame > 0);
     Duration::from_millis(u64::from(interval_ms)) * every_nth_frame
-}
-
-fn append_unique_target_ids(target_ids: &mut Vec<String>, additional: Vec<String>) {
-    for target_id in additional {
-        if !target_ids.contains(&target_id) {
-            target_ids.push(target_id);
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -380,6 +372,7 @@ impl ProtocolOutputSequence {
         self.events.append(&mut other.events);
     }
 
+    #[cfg(test)]
     fn navigation_gate_target_ids(
         &self,
         conn: &moli_protocol::ProtocolWorkflowState<'_>,
@@ -2093,158 +2086,84 @@ impl CdpScheduler {
         Ok(output)
     }
 
-    /// A wait may consume only the work selected when it began. Completing an
-    /// action can publish more work or insert an exact Load predecessor.
-    /// Capture just the publication identities and leave every payload in place.
+    /// A bounded drain owns only the work that existed when the wait began.
     fn complete_bounded_protocol_work(
         &mut self,
         include: impl Fn(&ProtocolSchedulerWork) -> bool,
         respect_navigation_gate: bool,
     ) -> ProtocolOutputSequence {
-        let selected: Vec<_> = self
-            .queues
-            .protocol_residences
-            .iter()
-            .filter_map(|residence| match residence {
-                ProtocolSchedulerResidence::ProtocolWork { work } if include(work) => {
-                    Some(work.publish_sequence())
-                }
-                _ => None,
-            })
-            .collect();
-        let mut out = ProtocolOutputSequence::empty();
-        let mut blocked_target_ids = Vec::new();
-        for sequence in selected {
-            let Some(index) = self.queues.protocol_residences.iter().position(|residence| matches!(
-                residence, ProtocolSchedulerResidence::ProtocolWork { work, .. } if work.publish_sequence() == sequence
-            )) else { continue };
-            let residence = &self.queues.protocol_residences[index];
-            if residence.waits_for_command_output()
-                || self.queues.renderer_output_source_is_pending(residence)
-            {
-                continue;
-            }
-            let target_ids = self.protocol_residence_navigation_gate_target_ids(residence);
-            let blocked = if respect_navigation_gate {
-                self.protocol_residence_waits_for_navigation(
-                    residence,
-                    &target_ids,
-                    &blocked_target_ids,
-                )
-            } else {
-                target_ids
+        let mut output = ProtocolOutputSequence::empty();
+        let mut selected = Vec::new();
+        for queue in [WorkQueue::BrowserOutput, WorkQueue::OwnerAction] {
+            selected.extend(
+                self.queues
+                    .work_queue(queue)
                     .iter()
-                    .any(|target| blocked_target_ids.contains(target))
-            };
-            if blocked {
-                append_unique_target_ids(&mut blocked_target_ids, target_ids);
-                continue;
-            }
-
-            let residence = &self.queues.protocol_residences[index];
-            if !self
+                    .filter(|work| include(work))
+                    .map(|work| (queue, work.publish_sequence())),
+            );
+        }
+        for (queue, sequence) in selected {
+            let ready = self
                 .state
                 .with_state(|state| {
-                    self.queues
-                        .residence_is_ready_to_complete(residence, &state)
+                    let work = self.queues.work_queue(queue);
+                    let index = work
+                        .binary_search_by_key(&sequence.get(), |work| work.publish_sequence().get())
+                        .ok()?;
+                    Some(self.work_is_ready(&work[index], &state, respect_navigation_gate))
                 })
-                .expect("live protocol actor state")
-            {
-                append_unique_target_ids(&mut blocked_target_ids, target_ids);
-                continue;
+                .expect("live protocol actor state");
+            if ready == Some(true) {
+                output.append(self.complete_ready_turn(ReadyProtocolTurn::Work(queue, sequence)));
             }
-            let residence = self
-                .queues
-                .take_protocol_residence_at(index)
-                .expect("selected work remains resident");
-            out.append(self.complete_protocol_residence(residence));
         }
-        out
+        output
     }
 
-    fn protocol_residence_navigation_gate_target_ids(
+    fn work_is_ready(
         &self,
-        residence: &ProtocolSchedulerResidence,
-    ) -> Vec<String> {
-        match residence {
-            ProtocolSchedulerResidence::RendererOutputPublication(work) => self
-                .state
-                .with_state(|state| work.output.navigation_gate_target_ids(&state))
-                .expect("live protocol actor state"),
-            ProtocolSchedulerResidence::ProtocolWork { work, .. } => work
-                .navigation_gate_target_id()
-                .map(str::to_owned)
-                .into_iter()
-                .collect(),
-        }
-    }
-
-    fn protocol_targets_have_inflight_background_navigation(&self, target_ids: &[String]) -> bool {
-        target_ids.iter().any(|target_id| {
-            self.state
-                .with_state(|state| state.has_inflight_background_navigation_for_target(target_id))
-                .expect("live protocol actor state")
-        })
-    }
-
-    /// Share this decision between readiness probing and bounded drains.
-    /// Otherwise a load-blocked observation in front can indirectly reapply
-    /// the very gate that a replacement navigation is allowed to bypass.
-    fn protocol_residence_waits_for_navigation(
-        &self,
-        residence: &ProtocolSchedulerResidence,
-        target_ids: &[String],
-        blocked_target_ids: &[String],
+        work: &ProtocolSchedulerWork,
+        state: &moli_protocol::ProtocolWorkflowState<'_>,
+        respect_navigation_gate: bool,
     ) -> bool {
-        use moli_protocol::ProtocolNavigationDependency;
-        let pending_load = self.protocol_targets_have_inflight_background_navigation(target_ids);
-        let dependency = residence.navigation_dependency();
-        if dependency == ProtocolNavigationDependency::ReplacesPendingLoad
-            && pending_load
-            && !target_ids.is_empty()
-        {
-            return false;
-        }
-        target_ids
-            .iter()
-            .any(|target| blocked_target_ids.contains(target))
-            || (dependency == ProtocolNavigationDependency::AfterLoad && pending_load)
+        !work.is_waiting_for_command_output()
+            && !self.queues.work_source_is_pending(work)
+            && state.protocol_work_predecessor_is_projected(work)
+            && !(respect_navigation_gate
+                && work.navigation_dependency()
+                    == moli_protocol::ProtocolNavigationDependency::AfterLoad
+                && work.navigation_gate_target_id().is_some_and(|target| {
+                    state.has_inflight_background_navigation_for_target(target)
+                }))
     }
 
-    fn next_ungated_protocol_residence_index(&self) -> Option<usize> {
-        // A target-local navigation is an ordering barrier only for later
-        // work from the same target. Keep those lanes ordered while allowing
-        // an independent target to advance, matching Chromium's per-frame
-        // NavigationRequest ownership.
-        let mut blocked_target_ids = Vec::new();
-        for (index, residence) in self.queues.protocol_residences.iter().enumerate() {
-            if residence.waits_for_command_output() {
-                continue;
-            }
-            if self.queues.renderer_output_source_is_pending(residence) {
-                continue;
-            }
-            let target_ids = self.protocol_residence_navigation_gate_target_ids(residence);
-            if self.protocol_residence_waits_for_navigation(
-                residence,
-                &target_ids,
-                &blocked_target_ids,
-            ) {
-                append_unique_target_ids(&mut blocked_target_ids, target_ids);
-                continue;
-            }
-            if self
-                .state
-                .with_state(|state| self.queues.residence_scheduler_step(residence, &state))
-                .expect("live protocol actor state")
-                == ProtocolSchedulerStep::Wait
-            {
-                append_unique_target_ids(&mut blocked_target_ids, target_ids);
-                continue;
-            }
-            return Some(index);
-        }
-        None
+    fn next_ready_turn(&self) -> Option<ReadyProtocolTurn> {
+        self.state
+            .with_state(|state| {
+                // Advancing one lane rotates priority. An unready action cannot
+                // stall protocol output, including facts from the same target.
+                (0..3).find_map(|offset| {
+                    let lane = (self.queues.next_lane + offset) % 3;
+                    if lane == 0 {
+                        return self
+                            .queues
+                            .next_renderer_output(&state)
+                            .map(ReadyProtocolTurn::RendererOutput);
+                    }
+                    let queue = if lane == 1 {
+                        WorkQueue::BrowserOutput
+                    } else {
+                        WorkQueue::OwnerAction
+                    };
+                    self.queues
+                        .work_queue(queue)
+                        .iter()
+                        .find(|work| self.work_is_ready(work, &state, true))
+                        .map(|work| ReadyProtocolTurn::Work(queue, work.publish_sequence()))
+                })
+            })
+            .expect("live protocol actor state")
     }
 
     pub(crate) async fn complete_interleaved_scheduler_input(
@@ -2865,47 +2784,28 @@ impl CdpScheduler {
     }
 
     fn next_protocol_scheduler_step(&self) -> ProtocolSchedulerStep {
-        let Some(index) = self.next_ungated_protocol_residence_index() else {
-            return ProtocolSchedulerStep::Wait;
-        };
-        let residence = self
-            .queues
-            .protocol_residences
-            .get(index)
-            .expect("selected protocol residence must exist");
-        self.state
-            .with_state(|state| self.queues.residence_scheduler_step(residence, &state))
-            .expect("live protocol actor state")
+        if self.next_ready_turn().is_some() {
+            ProtocolSchedulerStep::CompleteReadyResidence
+        } else {
+            ProtocolSchedulerStep::Wait
+        }
     }
 
     fn try_deliver_renderer_output(
         &mut self,
         cursor: moli_core::RendererOutputCursor,
     ) -> Option<ProtocolOutputSequence> {
-        let index = self.queues.renderer_output_index(cursor)?;
-        let residence = &self.queues.protocol_residences[index];
-        if !self
-            .state
-            .with_state(|state| {
-                self.queues
-                    .residence_is_ready_to_complete(residence, &state)
-            })
+        let publication = self.queues.renderer_output(cursor)?;
+        self.state
+            .with_state(|state| self.queues.renderer_output_is_ready(publication, &state))
             .expect("live protocol actor state")
-        {
-            return None;
-        }
-        let residence = self.queues.take_protocol_residence_at(index)?;
-        Some(self.complete_protocol_residence(residence))
+            .then(|| self.complete_ready_turn(ReadyProtocolTurn::RendererOutput(cursor)))
     }
 
     pub(crate) fn complete_next_protocol_residence(&mut self) -> ProtocolOutputSequence {
-        let Some(index) = self.next_ungated_protocol_residence_index() else {
-            return ProtocolOutputSequence::empty();
-        };
-        let Some(residence) = self.queues.take_protocol_residence_at(index) else {
-            return ProtocolOutputSequence::empty();
-        };
-        self.complete_protocol_residence(residence)
+        self.next_ready_turn()
+            .map(|turn| self.complete_ready_turn(turn))
+            .unwrap_or_default()
     }
 
     pub(crate) fn project_protocol_local_command_outputs_now(
@@ -2919,80 +2819,52 @@ impl CdpScheduler {
         self.apply_protocol_only_turn_outcome(outcome)
     }
 
-    fn complete_protocol_residence(
-        &mut self,
-        residence: ProtocolSchedulerResidence,
-    ) -> ProtocolOutputSequence {
-        let mut out = ProtocolOutputSequence::empty();
-        let runtime_trace_started = moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
-        if runtime_trace_started.is_some() {
-            tracing::info!(
-                target: "moli_cdp_runtime",
-                stage = "protocol_residence_completion_start",
-                residence = ?residence,
-                protocol_residence_len = self.queues.protocol_residence_len(),
-            );
-        }
-        let probe_started = moli_trace::command_probe_enabled().then(Instant::now);
-        if probe_started.is_some() {
-            tracing::info!(?residence, "CMD_PROBE_PROTOCOL_RESIDENCE_START");
-        }
-        if moli_trace::cdp_nav_timing_enabled() {
-            tracing::info!(?residence, stage = "scheduler_protocol_residence_start");
-        }
-        match residence {
-            ProtocolSchedulerResidence::RendererOutputPublication(work) => {
-                if moli_trace::cdp_runtime_trace_enabled() {
-                    tracing::info!(
-                        target: "moli_cdp_runtime",
-                        stage = "renderer_output_publication_release",
-                        renderer_output_cursor = ?work.renderer_output_cursor,
-                    );
-                }
-                let mut events = work.output.into_background_events();
+    fn complete_ready_turn(&mut self, turn: ReadyProtocolTurn) -> ProtocolOutputSequence {
+        let started = moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
+        let output = match turn {
+            ReadyProtocolTurn::RendererOutput(cursor) => {
+                self.queues.next_lane = 1;
+                let mut events = self
+                    .queues
+                    .take_renderer_output(cursor)
+                    .output
+                    .into_background_events();
                 self.state
                     .with_state(|state| {
                         events.retain(|event| state.background_event_is_current(event))
                     })
                     .expect("live protocol actor state");
-                out.append(ProtocolOutputSequence::from_background_events(events));
-                self.queues
-                    .finish_renderer_output_delivery(work.renderer_output_cursor);
+                ProtocolOutputSequence::from_background_events(events)
             }
-            ProtocolSchedulerResidence::ProtocolWork { work } => {
-                let work = match self.try_start_protocol_work(work) {
-                    Ok(()) => return out,
-                    Err(work) => *work,
+            ReadyProtocolTurn::Work(queue, sequence) => {
+                let work = self.queues.take_work(queue, sequence);
+                let work = match queue {
+                    WorkQueue::BrowserOutput => {
+                        self.queues.next_lane = 2;
+                        work
+                    }
+                    WorkQueue::OwnerAction => {
+                        self.queues.next_lane = 0;
+                        match self.try_start_protocol_work(work) {
+                            Ok(()) => return ProtocolOutputSequence::empty(),
+                            Err(work) => *work,
+                        }
+                    }
                 };
-                let outcome = match self
+                let outcome = self
                     .state
                     .with_state(|state| state.try_complete_protocol_scheduler_work_turn(work))
                     .expect("live protocol actor state")
-                {
-                    Ok(outcome) => outcome,
-                    Err(work) => panic!(
-                        "owner work requires the installed protocol task supervisor: {work:?}"
-                    ),
-                };
-                out.append(self.apply_protocol_only_turn_outcome(outcome));
+                    .unwrap_or_else(|work| {
+                        panic!("asynchronous owner action must use the task supervisor: {work:?}")
+                    });
+                self.apply_protocol_only_turn_outcome(outcome)
             }
+        };
+        if let Some(started) = started {
+            tracing::info!(target:"moli_cdp_runtime", stage="protocol_residence_completion_done", ?turn, messages=output.len(), elapsed_us=%started.elapsed().as_micros());
         }
-        if let Some(started) = probe_started {
-            tracing::info!(
-                elapsed_us = %started.elapsed().as_micros(),
-                "CMD_PROBE_PROTOCOL_RESIDENCE_DONE"
-            );
-        }
-        if let Some(started) = runtime_trace_started {
-            tracing::info!(
-                target: "moli_cdp_runtime",
-                stage = "protocol_residence_completion_done",
-                messages = out.len(),
-                protocol_residence_len = self.queues.protocol_residence_len(),
-                elapsed_us = %started.elapsed().as_micros(),
-            );
-        }
-        out
+        output
     }
 
     pub(crate) fn drain_background_navigation_completion(

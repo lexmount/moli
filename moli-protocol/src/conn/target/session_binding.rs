@@ -481,7 +481,9 @@ impl CdpConnection {
             }
             context.complete(crate::domains::command_output::CommandOutputPlan::default())
         });
-        super::super::PendingProtocolSchedulerWork::publish_workflow(self, workflow, target_id);
+        super::super::PendingProtocolSchedulerWork::publish_workflow(
+            self, workflow, target_id, None,
+        );
     }
 
     pub(crate) fn commit_prepared_attach_event_plan(

@@ -334,6 +334,7 @@ impl PreparedPageTargetCloseCommand {
             conn.publish_page_target_termination_after_command_output(
                 self.action,
                 context.response_flush().clone(),
+                None,
             );
         }
         if output.closes_default_target
