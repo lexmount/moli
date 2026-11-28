@@ -292,18 +292,18 @@ pub(crate) use navigation_traversal_execution::{
     resume_pending_history_traversals,
 };
 pub(crate) use selection::{
-    EditingAlignment, EditingAlignmentState, EditingFontFamilyState, EditingInlineStyle,
-    EditingInlineStyleOverrides, EditingInlineStyleState, EditingListKind, EditingListState,
-    FormatBlockState, align_editable_selection, delete_editable_selection,
-    editable_selection_alignment_state, editable_selection_font_family_state,
-    editable_selection_format_block_state, editable_selection_inline_style_state,
+    EditingAlignment, EditingAlignmentState, EditingInlineProperty, EditingInlineStyle,
+    EditingInlineStyleOverrides, EditingInlineStyleState, EditingInlineValueState, EditingListKind,
+    EditingListState, FormatBlockState, align_editable_selection, delete_editable_selection,
+    editable_selection_alignment_state, editable_selection_format_block_state,
+    editable_selection_inline_style_state, editable_selection_inline_value_state,
     editable_selection_list_state, editing_styles_at_caret, focus_element_selection,
     format_block_host_allows_children, format_editable_selection, indent_editable_selection,
     link_editable_selection, remove_editable_selection_formatting,
     replace_editable_selection_fragment, replace_editable_selection_horizontal_rule,
     replace_editable_selection_line_break, replace_editable_selection_paragraph,
     replace_editable_selection_text, replace_editable_selection_with_image,
-    set_editable_selection_font_family, toggle_editable_selection_inline_style,
+    set_editable_selection_inline_value, toggle_editable_selection_inline_style,
     toggle_editable_selection_list, unlink_editable_selection,
 };
 #[cfg(feature = "devtools")]

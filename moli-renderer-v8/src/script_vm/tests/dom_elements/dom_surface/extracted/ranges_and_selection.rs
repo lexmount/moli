@@ -1121,6 +1121,128 @@ fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
 }
 
 #[test]
+fn exec_command_colors_preserve_other_formatting_across_selection_and_typing() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-color-editing.test/",
+        r#"<!doctype html><style>:link { color: blue }</style>
+           <div contenteditable><font face="monospace" color="red">ab</font>cd</div>"#,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const events = [];
+  const exec = (command, data) => document.execCommand(command, false, data);
+  const value = command => document.queryCommandValue(command);
+  editor.addEventListener("input", event => events.push([event.inputType, event.data]));
+  const font = editor.querySelector("font");
+  selection.setBaseAndExtent(editor.lastChild, 2, font.firstChild, 0);
+  const range = selection.getRangeAt(0);
+  const mixed = document.queryCommandIndeterm("foreColor") && value("foreColor") === "rgb(255, 0, 0)";
+  const foreground = exec("foreColor", "00ff00") && font.parentNode === editor
+    && font.getAttribute("color") === "#00ff00" && font.getAttribute("face") === "monospace"
+    && value("foreColor") === "rgb(0, 255, 0)" && !document.queryCommandIndeterm("foreColor");
+  const retainedRange = selection.getRangeAt(0) === range && selection.direction === "backward"
+    && selection.toString() === "abcd";
+  const fontEvent = JSON.stringify(events) === '[["formatFontColor","rgb(0, 255, 0)"]]';
+
+  editor.innerHTML = '<p style="background-color: tan"><span style="background-color: yellow; font-style: italic">abcd</span></p>';
+  const parent = editor.querySelector("span");
+  selection.setBaseAndExtent(parent.firstChild, 1, parent.firstChild, 3);
+  const originalHighlight = value("backColor") === "rgb(255, 255, 0)"
+    && value("backColor") === value("hiliteColor");
+  const highlighted = exec("hiliteColor", "cyan") && selection.toString() === "bc"
+    && value("backColor") === "rgb(0, 255, 255)" && getComputedStyle(parent).fontStyle === "italic"
+    && getComputedStyle(parent).backgroundColor === "rgb(255, 255, 0)";
+  const backgroundEvent = JSON.stringify(events.at(-1)) === '["formatBackColor","rgb(0, 255, 255)"]';
+
+  editor.innerHTML = '<span style="background-color:yellow">ab</span>';
+  selection.collapse(editor.firstChild.firstChild, 1);
+  const pending = exec("backColor", "transparent") && exec("foreColor", "rgba(0, 0, 255, .5)")
+    && editor.textContent === "ab";
+  const typed = exec("insertText", "X") && editor.textContent === "aXb"
+    && selection.anchorNode.data === "X"
+    && getComputedStyle(selection.anchorNode.parentElement).color === "rgba(0, 0, 255, 0.5)"
+    && value("hiliteColor") === "rgba(0, 0, 0, 0)";
+  const sides = [...editor.children].filter(node => getComputedStyle(node).backgroundColor === "rgb(255, 255, 0)")
+    .map(node => node.textContent).join("|") === "a|b";
+  const beforeInvalid = editor.innerHTML;
+  const invalid = exec("foreColor", "not-a-color") && editor.innerHTML === beforeInvalid;
+
+  editor.textContent = "foobar";
+  selection.selectAllChildren(editor);
+  const rejected = !exec("foreColor", "currentColor") && editor.innerHTML === "foobar";
+  selection.collapse(editor.firstChild, 3);
+  const linked = exec("foreColor", "black") && exec("createLink", "https://example.invalid/")
+    && exec("insertText", "a") && value("foreColor") === "rgb(0, 0, 0)"
+    && editor.querySelector("a font")?.textContent === "a" && editor.textContent === "fooabar";
+
+  editor.textContent = "foobar";
+  selection.collapse(editor.firstChild, 3);
+  const linkStyle = exec("foreColor", "blue") && exec("underline")
+    && exec("createLink", "https://example.invalid/") && exec("insertText", "a")
+    && editor.querySelector("a")?.innerHTML === "a"
+    && value("foreColor") === "rgb(0, 0, 255)" && document.queryCommandState("underline");
+  return JSON.stringify({mixed, foreground, retainedRange, fontEvent, originalHighlight, highlighted, backgroundEvent, pending, typed, sides, invalid, rejected, linked, linkStyle});
+})()
+"##,
+        )
+        .expect("inline color editing probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"mixed":true,"foreground":true,"retainedRange":true,"fontEvent":true,"originalHighlight":true,"highlighted":true,"backgroundEvent":true,"pending":true,"typed":true,"sides":true,"invalid":true,"rejected":true,"linked":true,"linkStyle":true}"#
+    );
+}
+
+#[test]
+fn exec_command_background_reuses_ancestor_color_without_repainting_other_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-color-editing.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("[contenteditable]");
+  const selection = getSelection();
+  const apply = (command, text, from, to) => {
+    selection.setBaseAndExtent(text, to, text, from);
+    const range = selection.getRangeAt(0);
+    return document.execCommand(command, false, "#00ffff")
+      && selection.getRangeAt(0) === range && selection.direction === "backward"
+      && document.queryCommandValue(command) === "rgb(0, 255, 255)";
+  };
+
+  editor.innerHTML = '<span style="background-color: aqua">foo<span style="background-color: tan">bar</span>baz</span>';
+  const outer = editor.firstChild;
+  const partial = apply("hiliteColor", outer.querySelector("span").firstChild, 1, 2)
+    && selection.toString() === "a"
+    && outer.innerHTML === 'foo<span style="background-color: tan">b</span>a<span style="background-color: tan">r</span>baz';
+
+  editor.innerHTML = '<p style="background-color: aqua"><span id="keep" style="font-weight: bold; background-color: tan">abc</span></p>';
+  const retained = editor.querySelector("#keep");
+  const attributes = apply("backColor", retained.firstChild, 0, 3)
+    && selection.toString() === "abc" && editor.querySelector("#keep") === retained
+    && retained.style.backgroundColor === "" && retained.style.fontWeight === "bold";
+
+  editor.innerHTML = '<span style="background: aqua linear-gradient(red, blue)"><span style="background-color: tan">abc</span></span>';
+  const inner = editor.querySelector("span span");
+  const image = apply("hiliteColor", inner.firstChild, 0, 3)
+    && inner.parentElement === editor.firstChild
+    && getComputedStyle(inner).backgroundColor === "rgb(0, 255, 255)";
+
+  return JSON.stringify({partial, attributes, image});
+})()
+"##,
+        )
+        .expect("background editing probe should evaluate");
+    assert_eq!(result, r#"{"partial":true,"attributes":true,"image":true}"#);
+}
+
+#[test]
 fn exec_command_insert_html_uses_the_native_editing_range() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-html.test/",
