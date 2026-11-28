@@ -2548,6 +2548,20 @@ mod tests {
     use super::*;
     use crate::cdp_scheduler::command_task::CommandWaitFailure;
 
+    #[tokio::test(start_paused = true)]
+    async fn screencast_wait_wakes_on_presentation_and_keeps_timer_fallback() {
+        let ready = Notify::new();
+        let start = TokioInstant::now();
+        let deadline = start + crate::cdp_scheduler::PAGE_SCREENCAST_IDLE_POLL_INTERVAL;
+
+        ready.notify_one();
+        wait_for_page_screencast_work(Some(deadline), Some(&ready)).await;
+        assert_eq!(TokioInstant::now(), start);
+
+        wait_for_page_screencast_work(Some(deadline), Some(&ready)).await;
+        assert_eq!(TokioInstant::now(), deadline);
+    }
+
     fn empty_scheduler_inputs() -> SchedulerInputReceivers {
         let (_background_event_tx, background_event_rx) = mpsc::unbounded_channel();
         let (_navigation_tx, background_navigation_completion_rx) = mpsc::unbounded_channel();
