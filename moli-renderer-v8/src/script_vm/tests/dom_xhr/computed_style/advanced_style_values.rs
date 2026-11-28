@@ -938,6 +938,44 @@ fn legacy_font_face_inherits_and_updates_through_the_cascade() {
 }
 
 #[test]
+fn legacy_font_color_hints_inherit_and_invalidate_on_attribute_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-color-presentation.test/",
+        r#"<!doctype html><style>font.override { color: blue }</style>
+           <div style="color: black"><font color="red"><span>Text</span></font></div>"#,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const font = document.querySelector("font");
+  const style = getComputedStyle(font.firstElementChild);
+  const colors = [style.color];
+  font.setAttribute("color", "#0f0");
+  colors.push(style.color);
+  font.className = "override";
+  colors.push(style.color);
+  font.className = "";
+  font.setAttribute("color", "chucknorris");
+  colors.push(style.color);
+  font.setAttribute("color", "transparent");
+  colors.push(style.color);
+  font.setAttribute("color", "red");
+  font.removeAttribute("color");
+  font.setAttributeNS("urn:other", "color", "red");
+  colors.push(style.color);
+  return colors.join("|");
+})()
+"##,
+        )
+        .expect("font color should update inherited styles when changed");
+    assert_eq!(
+        result,
+        "rgb(255, 0, 0)|rgb(0, 255, 0)|rgb(0, 0, 255)|rgb(192, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 0)"
+    );
+}
+
+#[test]
 fn language_mutations_use_only_xml_and_supported_null_namespaces() {
     let mut vm = new_parsed_test_vm(
         "https://language-style-mutation.test/",
@@ -1714,44 +1752,6 @@ fn raw_custom_function_scanner_filters_shadow_owner_media() {
     assert_eq!(
         vm.eval(probe).expect("restored shadow function state"),
         "--shadow-print-only()",
-    );
-}
-
-#[test]
-fn legacy_font_color_hints_inherit_and_invalidate_on_attribute_changes() {
-    let mut vm = new_parsed_test_vm(
-        "https://font-color-presentation.test/",
-        r#"<!doctype html><style>font.override { color: blue }</style>
-           <div style="color: black"><font color="red"><span>Text</span></font></div>"#,
-    );
-    let result = vm
-        .eval(
-            r##"
-(() => {
-  const font = document.querySelector("font");
-  const style = getComputedStyle(font.firstElementChild);
-  const colors = [style.color];
-  font.setAttribute("color", "#0f0");
-  colors.push(style.color);
-  font.className = "override";
-  colors.push(style.color);
-  font.className = "";
-  font.setAttribute("color", "chucknorris");
-  colors.push(style.color);
-  font.setAttribute("color", "transparent");
-  colors.push(style.color);
-  font.setAttribute("color", "red");
-  font.removeAttribute("color");
-  font.setAttributeNS("urn:other", "color", "red");
-  colors.push(style.color);
-  return colors.join("|");
-})()
-"##,
-        )
-        .expect("font color should update inherited styles when changed");
-    assert_eq!(
-        result,
-        "rgb(255, 0, 0)|rgb(0, 255, 0)|rgb(0, 0, 255)|rgb(192, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 0)"
     );
 }
 
