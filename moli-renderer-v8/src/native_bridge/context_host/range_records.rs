@@ -70,6 +70,11 @@ pub(super) struct RangeRecord {
     end: RangeBoundaryPoint,
 }
 
+enum WrappedRangeBoundary {
+    Inside(RangeBoundaryPoint),
+    BetweenChildren(u32),
+}
+
 // Shared by all realms in this PageScriptHost. Creating another Window must not
 // invalidate existing wrappers; their weak finalizers retire individual records.
 pub(super) struct RangeRecordRegistry {
@@ -825,6 +830,91 @@ impl PageScriptHost {
             index,
             previous_sibling,
         );
+    }
+
+    pub(crate) fn preserve_ranges_in_editing_wrapper<'s, 'p>(
+        scope: &mut v8::PinScope<'s, 'p>,
+        runtime_ptr: *mut Self,
+        parent: DomHandle,
+        wrapper: DomHandle,
+        children: &[DomHandle],
+        wrap: impl FnOnce(&mut v8::PinScope<'s, 'p>) -> Option<()>,
+    ) -> Option<()> {
+        let runtime = unsafe { &mut *runtime_ptr };
+        let dom = unsafe { &*runtime.document_runtime }.dom_host();
+        let first = dom.child_index(parent, *children.first()?)? as u32;
+        let end = first + children.len() as u32;
+        let ranges = &mut runtime.range_record_registry;
+        let mut ids = ranges
+            .live_record_ids_for_boundary_container(scope, parent)
+            .into_iter()
+            .collect::<HashSet<_>>();
+        for &child in children {
+            ids.extend(ranges.live_record_ids_for_child_removal(scope, dom, child));
+        }
+        let saved = ids
+            .into_iter()
+            .filter_map(|id| {
+                let record = ranges.records.get(&id)?;
+                let boundaries = [record.start, record.end].map(|mut point| {
+                    let container = point.container();
+                    if container == parent {
+                        let offset = point.offset(dom)?;
+                        // The outer edges remain valid in the old parent,
+                        // while positions between wrapped children move inside.
+                        return (first < offset && offset < end)
+                            .then(|| WrappedRangeBoundary::BetweenChildren(offset - first));
+                    }
+                    children
+                        .iter()
+                        .any(|&child| is_descendant_of(dom, container, child))
+                        .then_some(WrappedRangeBoundary::Inside(point))
+                });
+                boundaries
+                    .iter()
+                    .any(Option::is_some)
+                    .then_some((id, boundaries))
+            })
+            .collect::<Vec<_>>();
+
+        let result = wrap(scope);
+        let runtime = unsafe { &mut *runtime_ptr };
+        let dom = unsafe { &*runtime.document_runtime }.dom_host();
+        let selection_links = runtime
+            .selection_record_registry
+            .linked_range_boundaries(dom, &runtime.range_record_registry);
+        let ranges = &mut runtime.range_record_registry;
+        for (id, boundaries) in saved {
+            let Some(record) = ranges.records.get_mut(&id) else {
+                continue;
+            };
+            let before = record.boundary_index_keys();
+            for (point, saved) in [&mut record.start, &mut record.end]
+                .into_iter()
+                .zip(boundaries)
+            {
+                let restored = match saved {
+                    Some(WrappedRangeBoundary::Inside(point))
+                        if is_descendant_of(dom, point.container(), wrapper) =>
+                    {
+                        Some(point)
+                    }
+                    Some(WrappedRangeBoundary::BetweenChildren(offset)) if result.is_some() => {
+                        RangeBoundaryPoint::new(dom, wrapper, offset)
+                    }
+                    _ => None,
+                };
+                if let Some(restored) = restored {
+                    *point = restored;
+                }
+            }
+            let after = record.boundary_index_keys();
+            ranges.reindex_record_boundaries_if_changed(id, before, after);
+        }
+        runtime
+            .selection_record_registry
+            .sync_linked_range_boundaries(ranges, selection_links);
+        result
     }
 
     pub(crate) fn update_live_range_records_for_text_split(
