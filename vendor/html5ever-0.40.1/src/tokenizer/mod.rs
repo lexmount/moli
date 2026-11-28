@@ -1085,6 +1085,12 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
                         self.emit_processing_instruction();
                         return ProcessResult::Continue;
                     },
+                    '\0' => {
+                        self.bad_char_error();
+                        self.current_processing_instruction_data
+                            .borrow_mut()
+                            .push_char('\u{fffd}');
+                    },
                     c => self.current_processing_instruction_data.borrow_mut().push_char(c),
                 }
             },
