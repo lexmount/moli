@@ -6,13 +6,9 @@
 //! callers must obtain these values from their owning connection, navigation,
 //! lifecycle observer, or publication boundary.
 
-use moli_core::{
-    RendererDocumentLifecycleIdentity, RendererOutputResidenceIdentity,
-    RendererOutputStreamIdentity,
-};
+use moli_core::{RendererDocumentLifecycleIdentity, RendererOutputStreamIdentity};
 
 use crate::{
-    DeferredMainDocumentLoadCompletionOutputInterest, DeferredMainDocumentLoadObservationId,
     ProtocolSchedulerWork,
     conn::{CdpConnection, DocumentNavigationToken, RendererPageResidenceIdentity},
 };
@@ -235,27 +231,6 @@ pub fn push_page_javascript_dialog(
     let dialog = crate::conn::TargetJavaScriptDialog::new(page, frame_id, dialog);
     conn.with_target_javascript_dialog_state_for_owner_mut(&owner, |state| state.push(dialog))
         .expect("dialog fixture requires target state");
-}
-
-/// Constructs one nonzero deferred-load observation identity.
-pub fn deferred_main_document_load_observation_id(
-    value: u64,
-) -> DeferredMainDocumentLoadObservationId {
-    DeferredMainDocumentLoadObservationId::from_test_value(value)
-}
-
-/// Freezes the Page and optional Document observed by a scheduler-only load
-/// wait fixture.
-pub fn deferred_main_document_load_output_interest(
-    renderer_residence: RendererOutputResidenceIdentity,
-    renderer_document: Option<RendererDocumentLifecycleIdentity>,
-) -> DeferredMainDocumentLoadCompletionOutputInterest {
-    let renderer_page = RendererPageResidenceIdentity::from_residence(renderer_residence)
-        .expect("deferred main-document load fixtures require a Page residence");
-    DeferredMainDocumentLoadCompletionOutputInterest::from_test_residence(
-        renderer_page,
-        renderer_document,
-    )
 }
 
 /// Constructs concrete stopped-loading observation work for scheduler ordering

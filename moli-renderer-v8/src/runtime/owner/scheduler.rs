@@ -924,7 +924,6 @@ impl RendererOwnerHandle {
         };
         let action = outcome.action;
         let readiness = outcome.readiness;
-        let output_ordering = action.renderer_output_ordering();
         let top_level_navigation_dispatch = entry.top_level_navigation_dispatch();
         let should_resume_ordinary = displaced_ordinary.requires_reconsideration()
             && !matches!(
@@ -951,10 +950,7 @@ impl RendererOwnerHandle {
             {
                 Ok(published) => published,
                 Err(error) => {
-                    let concrete_output = entry
-                        .page_vm_mut()
-                        .settle_renderer_output_publication()
-                        .map(|output| output.with_ordering(output_ordering));
+                    let concrete_output = entry.page_vm_mut().settle_renderer_output_publication();
                     self.restore_live_page_entry(token, entry);
                     if let Some(output) = concrete_output {
                         self.publish_renderer_output(output);
@@ -968,10 +964,7 @@ impl RendererOwnerHandle {
         } else {
             false
         };
-        let concrete_output = entry
-            .page_vm_mut()
-            .settle_renderer_output_publication()
-            .map(|output| output.with_ordering(output_ordering));
+        let concrete_output = entry.page_vm_mut().settle_renderer_output_publication();
         restore_entry_after_document_lifecycle_on_bound_owner_local_store(
             token,
             entry,
@@ -1040,7 +1033,6 @@ impl RendererOwnerHandle {
         token: RendererPageToken,
         mut entry: LivePageEntry,
         source_label: &'static str,
-        output_ordering: RendererOutputPublicationOrdering,
         parser_continuation_admitted: bool,
     ) -> RenderRuntimeDispatchOutcome {
         let has_pending_document_lifecycle_turn =
@@ -1053,10 +1045,7 @@ impl RendererOwnerHandle {
             .vm_mut()
             .publish_pending_document_location_navigation()
         {
-            let concrete_output = entry
-                .page_vm_mut()
-                .settle_renderer_output_publication()
-                .map(|output| output.with_ordering(output_ordering));
+            let concrete_output = entry.page_vm_mut().settle_renderer_output_publication();
             restore_entry_after_command_on_bound_owner_local_store(token, entry);
             if let Some(output) = concrete_output {
                 self.publish_renderer_output(output);
@@ -1066,10 +1055,7 @@ impl RendererOwnerHandle {
                 parser_continuation_admitted,
             };
         }
-        let concrete_output = entry
-            .page_vm_mut()
-            .settle_renderer_output_publication()
-            .map(|output| output.with_ordering(output_ordering));
+        let concrete_output = entry.page_vm_mut().settle_renderer_output_publication();
         restore_entry_after_command_on_bound_owner_local_store(token, entry);
         if let Some(output) = concrete_output {
             self.publish_renderer_output(output);
@@ -1149,22 +1135,6 @@ impl RendererOwnerHandle {
             }
             RendererPageScheduledTurn::Ordinary(scheduled_task) => *scheduled_task,
         };
-        // Timers can run before Load, including while a document stream stays
-        // open. Only an already reached Load can authorize a post-load output
-        // fence. Freeze that fact and its Document before the callback, which
-        // may synchronously replace the Document before settlement.
-        let turn_source_lifecycle = entry.page_vm().document_lifecycle.current_snapshot();
-        let output_ordering = if matches!(
-            &scheduled_task,
-            crate::page_task_queue::RendererPageSchedulerTask::Timer { .. }
-        ) && turn_source_lifecycle.load.is_some()
-        {
-            RendererOutputPublicationOrdering::AfterPendingPageLoad {
-                source_document: RendererDocumentLifecycleIdentity::from(turn_source_lifecycle),
-            }
-        } else {
-            RendererOutputPublicationOrdering::Unconstrained
-        };
         let executor = entry.page_vm().local_executor.clone();
         let loader = entry.page_vm().request_client.clone();
         let (mut entry, advance_result) =
@@ -1179,10 +1149,7 @@ impl RendererOwnerHandle {
         if let Err(error) = advance_result {
             let has_pending_document_lifecycle_turn =
                 has_pending_document_lifecycle_turn_on_entry(&mut entry);
-            let output = entry
-                .page_vm_mut()
-                .settle_renderer_output_publication()
-                .map(|output| output.with_ordering(output_ordering));
+            let output = entry.page_vm_mut().settle_renderer_output_publication();
             self.restore_live_page_entry(token, entry);
             if let Some(output) = output {
                 self.publish_renderer_output(output);
@@ -1214,13 +1181,7 @@ impl RendererOwnerHandle {
             };
         }
 
-        self.finish_page_turn(
-            token,
-            entry,
-            source_label,
-            output_ordering,
-            parser_continuation_admitted,
-        )
+        self.finish_page_turn(token, entry, source_label, parser_continuation_admitted)
     }
 
     pub(super) async fn run_one_owner_maintenance_turn(

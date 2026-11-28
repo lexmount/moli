@@ -44,25 +44,6 @@ pub(super) enum DocumentLifecycleNavigationTiming {
     AfterMilestone,
 }
 
-impl DocumentLifecycleTurnAction {
-    /// Freeze lifecycle-relative publication ordering before the exact
-    /// Document turn is restored to the Page residence.
-    ///
-    /// A navigation requested by a load handler is produced after the
-    /// authoritative load fact. Protocol may therefore have to retain this
-    /// batch behind that exact Document's pending `Page.loadEventFired`.
-    pub(super) const fn renderer_output_ordering(self) -> super::RendererOutputPublicationOrdering {
-        match self {
-            Self::RequestedTopLevelNavigation {
-                source_document,
-                timing: DocumentLifecycleNavigationTiming::AfterMilestone,
-                ..
-            } => super::RendererOutputPublicationOrdering::AfterPendingPageLoad { source_document },
-            _ => super::RendererOutputPublicationOrdering::Unconstrained,
-        }
-    }
-}
-
 /// Whether the stable page residence should admit another lifecycle turn.
 ///
 /// Readiness is deliberately separate from action. A turn can make progress

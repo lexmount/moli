@@ -55,16 +55,6 @@ impl RendererPageResidenceIdentity {
     pub(crate) fn new(owner_local_host_id: RendererOwnerLocalHostId, page_id: PageId) -> Self {
         Self::from_parts(owner_local_host_id, page_id)
     }
-
-    pub(crate) fn matches_residence(self, residence: RendererOutputResidenceIdentity) -> bool {
-        matches!(
-            residence,
-            RendererOutputResidenceIdentity::Page {
-                owner_local_host_id,
-                page_id,
-            } if owner_local_host_id == self.owner_local_host_id && page_id == self.page_id
-        )
-    }
 }
 
 /// Identifies one current or reserved Page attachment within a protocol target.

@@ -2,28 +2,6 @@
 use crate::conn::TargetPageResidenceIdentity;
 use crate::conn::{BackgroundProtocolEvent, CdpConnection, TargetPageProtocolAttachmentIdentity};
 
-/// Result of consuming one armed root-frame stopped-loading observation.
-///
-/// The observation is an exact-Document fact and is consumed in both cases.
-/// `Unobserved` means that no attachment had enabled the CDP `Page` domain at
-/// settlement time, so there is deliberately no protocol output to enqueue.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RootFrameStoppedLoadingSettlement {
-    Published,
-    Unobserved,
-}
-
-/// Broken owner invariants detected while settling an armed observation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RootFrameStoppedLoadingSettlementError {
-    /// The caller reported that the exact observation was armed, but the Page
-    /// slot no longer owned its pending stopped-loading fact.
-    MissingArmedObservation,
-    /// At least one `Page` subscriber existed, but its exact Page attachment
-    /// could not be frozen for deferred delivery.
-    SubscribedAttachmentUnavailable,
-}
-
 /// Frozen root-frame stopped-loading fact and its exact delivery routes.
 ///
 /// This move-only capability does not name a source that should be scanned

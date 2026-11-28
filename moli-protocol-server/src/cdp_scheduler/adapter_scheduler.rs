@@ -114,13 +114,7 @@ impl ProtocolAdapterScheduler {
     }
 
     fn advance_turn(&mut self, scheduler: &mut CdpScheduler) -> ProtocolAdapterSchedulerAdvance {
-        if self.next_scheduler_step(scheduler) == ProtocolSchedulerStep::CloseLoadBindingWindow {
-            scheduler.close_protocol_residence_load_binding_window();
-        }
         match self.next_scheduler_step(scheduler) {
-            ProtocolSchedulerStep::CloseLoadBindingWindow => {
-                unreachable!("the adapter closed the selected window")
-            }
             ProtocolSchedulerStep::CompleteReadyResidence => {
                 ProtocolAdapterSchedulerAdvance::ProtocolResidenceCompleted(
                     scheduler.complete_next_protocol_residence(),
@@ -140,13 +134,9 @@ impl ProtocolAdapterScheduler {
 
 #[cfg(test)]
 mod tests {
-    use moli_core::{PageId, RendererOutputResidenceIdentity, RendererOwnerLocalHostId};
+    use moli_core::{PageId, RendererOutputCursor, RendererOutputStreamIdentity};
     use moli_protocol::{
-        CdpConnection, ProtocolSchedulerWork,
-        test_support::{
-            deferred_main_document_load_observation_id,
-            deferred_main_document_load_output_interest, root_frame_stopped_loading_work,
-        },
+        CdpConnection, ProtocolSchedulerWork, test_support::root_frame_stopped_loading_work,
     };
     use tokio::task::LocalSet;
 
@@ -164,73 +154,56 @@ mod tests {
         )
     }
 
-    fn page_residence() -> RendererOutputResidenceIdentity {
-        RendererOutputResidenceIdentity::Page {
-            owner_local_host_id: RendererOwnerLocalHostId::new_for_testing(1),
-            page_id: PageId::new_for_testing(7),
-        }
-    }
-
     #[test]
-    fn pending_exact_load_observation_allows_independent_protocol_residence() {
-        let observation_id = deferred_main_document_load_observation_id(1);
-        let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
+    fn pending_renderer_load_projection_allows_independent_protocol_work() {
+        let (mut scheduler, _) = CdpScheduler::new(CdpConnection::new());
+        let stream =
+            RendererOutputStreamIdentity::new_page_for_protocol_test(PageId::new_for_testing(7));
+        let cursor = RendererOutputCursor::new_for_test(stream, 1);
+        scheduler
+            .queues
+            .enqueue_pending_renderer_output_projection(cursor);
         scheduler.apply_protocol_work_publications(vec![protocol_observation(1)]);
         let adapter = ProtocolAdapterScheduler::default();
-        scheduler.queues.start_main_document_load(
-            observation_id,
-            deferred_main_document_load_output_interest(page_residence(), None),
-        );
-
         assert_eq!(
             adapter.next_scheduler_step(&scheduler),
-            ProtocolSchedulerStep::CompleteReadyResidence,
-            "an exact load observation must not block independent queued work"
+            ProtocolSchedulerStep::CompleteReadyResidence
         );
-        scheduler.close_protocol_residence_load_binding_window();
+        let _ = scheduler.complete_next_protocol_residence();
+        assert_eq!(scheduler.queues.renderer_stream_head(stream), Some(cursor));
         assert_eq!(
             adapter.next_scheduler_step(&scheduler),
-            ProtocolSchedulerStep::CompleteReadyResidence,
-            "independent protocol work must remain runnable while the exact observation waits"
-        );
-        assert!(
-            !scheduler.queues.pending_loads.is_empty(),
-            "running independent work must not release the exact load observation"
+            ProtocolSchedulerStep::Wait
         );
     }
 
     #[test]
-    fn multiple_exact_load_observations_retire_independently() {
-        let first = deferred_main_document_load_observation_id(1);
-        let second = deferred_main_document_load_observation_id(2);
-        let stale = deferred_main_document_load_observation_id(3);
-        let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
-        for (id, page_id) in [(first, 7), (second, 8)] {
-            scheduler.queues.start_main_document_load(
-                id,
-                deferred_main_document_load_output_interest(
-                    RendererOutputResidenceIdentity::Page {
-                        owner_local_host_id: RendererOwnerLocalHostId::new_for_testing(1),
-                        page_id: PageId::new_for_testing(page_id),
-                    },
-                    None,
-                ),
-            );
-        }
-        assert!(scheduler.queues.finish_main_document_load(second));
-        assert_eq!(
+    fn completing_one_renderer_load_keeps_the_other_stream_pending() {
+        let (mut scheduler, _) = CdpScheduler::new(CdpConnection::new());
+        let cursors = [7, 8].map(|id| {
+            RendererOutputCursor::new_for_test(
+                RendererOutputStreamIdentity::new_page_for_protocol_test(PageId::new_for_testing(
+                    id,
+                )),
+                1,
+            )
+        });
+        for cursor in cursors {
             scheduler
                 .queues
-                .pending_loads
-                .iter()
-                .map(|pending| pending.observation_id)
-                .collect::<Vec<_>>(),
-            [first]
+                .enqueue_pending_renderer_output_projection(cursor);
+        }
+        assert!(scheduler.queues.complete_renderer_output_projection(
+            cursors[1],
+            crate::cdp_scheduler::ProtocolOutputSequence::empty()
+        ));
+        assert!(scheduler.try_deliver_renderer_output(cursors[1]).is_some());
+        assert!(scheduler.try_deliver_renderer_output(cursors[0]).is_none());
+        assert!(scheduler.try_deliver_renderer_output(cursors[1]).is_none());
+        assert_eq!(
+            scheduler.queues.renderer_stream_head(cursors[0].stream()),
+            Some(cursors[0])
         );
-        assert!(!scheduler.queues.finish_main_document_load(stale));
-        assert_eq!(scheduler.queues.pending_loads.len(), 1);
-        assert!(scheduler.queues.finish_main_document_load(first));
-        assert!(scheduler.queues.pending_loads.is_empty());
     }
 
     #[tokio::test]

@@ -280,7 +280,7 @@ fn start_owned_protocol_tail(
 }
 
 #[tokio::test]
-async fn owned_protocol_tail_stages_lifecycle_after_commit_until_its_finite_publication() {
+async fn owned_protocol_tail_preserves_the_renderer_journal_prefix_during_document_handoff() {
     use moli_core::page::{
         RendererDocumentLifecycleEvent, RendererDocumentLifecycleEventKind,
         RendererDocumentLifecycleMilestone,
@@ -302,6 +302,7 @@ async fn owned_protocol_tail_stages_lifecycle_after_commit_until_its_finite_publ
                     )
                     .await;
                     ctx.expect_result(189, json!({}), Some("SID-1"));
+                    let output_start = ctx.sent.len();
                     let previous_source = ctx.with_fixture(|conn| conn
                         .target_root_document_lifecycle_identity_for_owner(&navigation.owner)
                         .expect("the predecessor has a bound native Document"));
@@ -446,7 +447,10 @@ let slot = conn
                     else {
                         panic!("no wait remains")
                     };
-                    let (messages, _) = ctx.route_completed_command_outcome_for_test(outcome).await;
+                    let mut messages = ctx.sent[output_start..].to_vec();
+                    let prefix_len = messages.len();
+                    let (tail, _) = ctx.route_completed_command_outcome_for_test(outcome).await;
+                    messages.extend(tail);
                     ctx.with_fixture(|conn| { assert!(child_events[0].route_is_current(conn), "adoption retains the original Native child event route") });
                     ctx.with_fixture(|conn| { assert_eq!(
                         conn
@@ -456,18 +460,14 @@ let slot = conn
                         "latest unbound title",
                         "the original Document title joins its binding before load publication"
                     ) });
-                    for method in std::iter::once("Page.domContentEventFired")
-                        .chain(snapshot.load.map(|_| "Page.loadEventFired"))
-                    {
-                        assert_eq!(
-                            messages
-                                .iter()
-                                .filter(|message| message["method"] == method)
-                                .count(),
-                            1,
-                            "{method}"
-                        );
-                    }
+                    let milestone_index = |method: &str, stamp: moli_core::page::RendererLifecycleEventStamp| {
+                        let time = stamp.timestamp_micros as f64 / 1_000_000.0;
+                        let indices: Vec<_> = messages.iter().enumerate().filter_map(|(i, message)| {
+                            (message["method"] == method && message["params"]["timestamp"].as_f64() == Some(time)).then_some(i)
+                        }).collect();
+                        assert_eq!(indices.len(), 1, "{method} for the prepared document: {messages:?}");
+                        indices[0]
+                    };
                     for id in [1, 190] {
                         assert_eq!(
                             messages
@@ -481,11 +481,22 @@ let slot = conn
                         .iter()
                         .position(|message| message["id"] == 190)
                         .unwrap();
-                    let dcl = messages
-                        .iter()
-                        .position(|message| message["method"] == "Page.domContentEventFired")
-                        .unwrap();
-                    assert!(response < dcl);
+                    let dcl_index = milestone_index("Page.domContentEventFired", dcl);
+                    // Routing the native fence delivers its recorded prefix even while
+                    // the synthetic wrapper 190 is waiting for its Page handoff. A
+                    // milestone first published by the wrapper follows its response.
+                    assert!(response >= prefix_len);
+                    if !observe_commit_in_gap {
+                        assert!(dcl_index < prefix_len, "the fixture delivered the native prefix before starting the wrapper");
+                    }
+                    if dcl_index < prefix_len {
+                        assert!(dcl_index < response);
+                    } else {
+                        assert!(response < dcl_index);
+                    }
+                    if let Some(load) = snapshot.load {
+                        assert!(dcl_index < milestone_index("Page.loadEventFired", load));
+                    }
                     ctx.with_fixture(|conn| { assert!(
                         !conn
                             .runtime_session_owner_slot_for_owner(&navigation.owner)
@@ -646,17 +657,23 @@ async fn prepared_document_lifecycle_arriving_before_protocol_binding_is_replaye
                 .unwrap();
             // Consume the concrete prefix now as well. Leaving a duplicate
             // native fact queued until after binding would conceal the loss.
+            let start = ctx.sent.len();
             ctx.route_direct_command_renderer_predecessor_for_test(predecessor)
                 .await;
+            let mut messages = ctx.sent[start..].to_vec();
             let (_, visible) = ctx.with_fixture(|conn| {
                 conn.ingest_renderer_document_lifecycle_events_for_owner(&navigation.owner, events)
             });
-            assert!(visible.is_empty(), "unbound facts must not publish early");
+            assert!(
+                visible.is_empty(),
+                "duplicate journal records cannot publish twice"
+            );
             let outcome =
                 ctx.with_fixture(|conn| conn.admit_background_navigation_completion(completion));
-            let messages = ctx
-                .route_fixture_background_turns(&mut completions, outcome)
-                .await;
+            messages.extend(
+                ctx.route_fixture_background_turns(&mut completions, outcome)
+                    .await,
+            );
             let methods = std::iter::once("Page.domContentEventFired")
                 .chain(snapshot.load.map(|_| "Page.loadEventFired"));
             for method in methods {

@@ -22,34 +22,45 @@ struct OpenStreamingPage {
 }
 
 #[cfg(feature = "devtools")]
-async fn recv_timer_console_publication(
+async fn load_observed_before_timer_console(
     receiver: &mut RendererExternalActivityTestReceiver,
     page: &RendererPageHandle,
     marker: &str,
-) -> RendererOutputPublication {
+) -> Option<crate::RendererDocumentLifecycleIdentity> {
     tokio::time::timeout(Duration::from_secs(2), async {
+        let mut loaded = None;
         while let Some(publication) = receiver.recv().await {
             if !publication_is_for_page(&publication, page) {
                 continue;
             }
-            let contains_marker = publication.records().iter().any(|record| {
-                let RendererOutputItem::Observation(RendererProtocolObservation::RuntimeInspector(
-                    batch,
-                )) = record.item()
-                else {
-                    return false;
-                };
-                batch.messages.iter().any(|message| {
-                    let RendererRuntimeInspectorMessage::Protocol(message) = message else {
-                        return false;
-                    };
-                    let message = message.value();
-                    message["method"] == "Runtime.consoleAPICalled"
-                        && message["params"]["args"][0]["value"] == marker
-                })
-            });
-            if contains_marker {
-                return publication;
+            for record in publication.records() {
+                match record.item() {
+                    RendererOutputItem::Observation(
+                        RendererProtocolObservation::DocumentLifecycle(event),
+                    ) if event.kind
+                        == RendererDocumentLifecycleEventKind::Milestone(
+                            RendererDocumentLifecycleMilestone::Load,
+                        ) =>
+                    {
+                        loaded = Some(crate::RendererDocumentLifecycleIdentity {
+                            frame: event.frame,
+                            document: event.document,
+                            epoch: event.epoch,
+                        })
+                    }
+                    RendererOutputItem::Observation(
+                        RendererProtocolObservation::RuntimeInspector(batch),
+                    ) if batch.messages.iter().any(|message| {
+                        matches!(message,
+                            RendererRuntimeInspectorMessage::Protocol(message)
+                            if message.value()["method"] == "Runtime.consoleAPICalled" &&
+                                message.value()["params"]["args"][0]["value"] == marker)
+                    }) =>
+                    {
+                        return loaded;
+                    }
+                    _ => {}
+                }
             }
         }
         panic!("renderer output closed before timer console marker {marker}");
@@ -80,21 +91,20 @@ async fn timer_console_output_during_open_stream_does_not_wait_for_load() {
         })
         .await
         .expect("timer should schedule without closing the source stream");
-    let publication = recv_timer_console_publication(
+    let loaded = load_observed_before_timer_console(
         &mut source.activity_wake_rx,
         &source.page,
         "timer-before-load",
     )
     .await;
-    let ordering = publication.ordering();
+
     assert!(
         !source.body_tx.is_closed(),
         "the original parser must still be waiting for more input"
     );
     source.finish().await;
     assert_eq!(
-        ordering,
-        super::super::RendererOutputPublicationOrdering::Unconstrained,
+        loaded, None,
         "a timer that ran before Load must not acquire a Load predecessor"
     );
 }
@@ -141,8 +151,9 @@ async fn timer_console_output_after_load_keeps_source_document_when_callback_rep
     })
     .await
     .expect("replacement timer should schedule");
-    let publication =
-        recv_timer_console_publication(&mut output_rx, &page, "timer-after-load-replacement").await;
+    let loaded =
+        load_observed_before_timer_console(&mut output_rx, &page, "timer-after-load-replacement")
+            .await;
     let (replacement_snapshot, _) = page
         .run_async_command(RendererPageCommand::PageDiagnosticsSnapshot)
         .await
@@ -159,9 +170,9 @@ async fn timer_console_output_after_load_keeps_source_document_when_callback_rep
         .expect("the replacement stream should close with the page");
     assert_ne!(source_document, replacement_document);
     assert_eq!(
-        publication.ordering(),
-        super::super::RendererOutputPublicationOrdering::AfterPendingPageLoad { source_document },
-        "a post-load timer must keep its source Document's fence across replacement"
+        loaded,
+        Some(source_document),
+        "the source document's Load must precede the timer that replaces it"
     );
 }
 

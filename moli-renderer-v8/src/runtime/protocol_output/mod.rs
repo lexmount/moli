@@ -55,24 +55,8 @@ enum RendererOutputPublicationAdmission {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RendererOutputPublication {
     cursor: RendererOutputCursor,
-    ordering: RendererOutputPublicationOrdering,
     admission: RendererOutputPublicationAdmission,
     records: Vec<RendererOutputRecord>,
-}
-
-/// Ordering information that cannot be reconstructed from a concrete record
-/// after its renderer turn has ended.
-///
-/// This grants no capture capability and does not name an HTML task source.
-/// It only preserves the observable rule that post-load Page effects cannot
-/// overtake an exact pending `Page.loadEventFired` observation.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum RendererOutputPublicationOrdering {
-    #[default]
-    Unconstrained,
-    AfterPendingPageLoad {
-        source_document: crate::runtime::RendererDocumentLifecycleIdentity,
-    },
 }
 
 impl RendererOutputPublication {
@@ -88,15 +72,9 @@ impl RendererOutputPublication {
         };
         Self {
             cursor,
-            ordering: RendererOutputPublicationOrdering::Unconstrained,
             admission,
             records,
         }
-    }
-
-    pub(crate) fn with_ordering(mut self, ordering: RendererOutputPublicationOrdering) -> Self {
-        self.ordering = ordering;
-        self
     }
 
     #[cfg(feature = "devtools")]
@@ -115,10 +93,6 @@ impl RendererOutputPublication {
 
     pub fn cursor(&self) -> RendererOutputCursor {
         self.cursor
-    }
-
-    pub fn ordering(&self) -> RendererOutputPublicationOrdering {
-        self.ordering
     }
 
     pub fn records(&self) -> &[RendererOutputRecord] {
@@ -141,21 +115,6 @@ impl RendererOutputPublication {
     #[doc(hidden)]
     pub fn new_for_test(cursor: RendererOutputCursor, records: Vec<RendererOutputRecord>) -> Self {
         Self::new(cursor, records)
-    }
-
-    /// Constructs a publication with an explicit scheduler-ordering fact for
-    /// cross-crate integration tests.
-    ///
-    /// Production code derives this fact at the Page turn boundary through
-    /// [`Self::with_ordering`]. Exposing only this test constructor keeps
-    /// callers from manufacturing post-load ordering after publication.
-    #[doc(hidden)]
-    pub fn new_for_test_with_ordering(
-        cursor: RendererOutputCursor,
-        ordering: RendererOutputPublicationOrdering,
-        records: Vec<RendererOutputRecord>,
-    ) -> Self {
-        Self::new(cursor, records).with_ordering(ordering)
     }
 
     pub(crate) fn publish_to(

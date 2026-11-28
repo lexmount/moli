@@ -2,20 +2,6 @@ use super::ProtocolWorkflowState;
 use crate::conn::CommandWorkflowContext;
 
 impl ProtocolWorkflowState<'_> {
-    pub(crate) fn prepare_deferred_load_emission(
-        self,
-        completed: crate::domains::activity::MainDocumentPostLoadAction,
-        context: &mut CommandWorkflowContext,
-    ) -> Option<crate::conn::PreparedDownloadActivationDelivery> {
-        let mut events = crate::domains::command_output::BackgroundProtocolEventBuffer::default();
-        let pending = completed.prepare_emission(self.connection, &mut events);
-        context
-            .context_mut()
-            .protocol_events_mut()
-            .extend(events.into_events());
-        pending
-    }
-
     pub(crate) fn prepare_renderer_projection_batch(
         self,
         projection: crate::domains::activity::RendererOutputProjection,

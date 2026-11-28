@@ -6,8 +6,8 @@ use moli_fetch::NET_ERR_ABORTED_ERROR_TEXT;
 use crate::automation::FrontendProtocol;
 use crate::conn::{
     BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, CommittedRendererDocumentBinding,
-    DeferredMainDocumentLoadObservationId, DocumentNavigationToken, LoadPublicationState,
-    NavigationDispatchState, RendererPageResidenceIdentity,
+    DocumentNavigationToken, LoadPublicationState, NavigationDispatchState,
+    RendererPageResidenceIdentity,
 };
 use crate::domains::command_output::{BackgroundProtocolEventBuffer, CommandOutputBuffer};
 use crate::domains::network::{
@@ -50,25 +50,13 @@ pub(crate) struct MainDocumentLoadPublication {
     navigation_activity: MainDocumentNavigationActivity,
     renderer_document_binding: Option<CommittedRendererDocumentBinding>,
     pending_download: Option<RendererPendingDownloadActivation>,
-    observation_id: DeferredMainDocumentLoadObservationId,
     renderer_page_residence_identity: Option<RendererPageResidenceIdentity>,
-}
-
-/// Ready post-load work retains its scheduler identity even after interruption,
-/// when completing an empty action still settles exact output predecessors.
-pub(crate) struct MainDocumentPostLoadAction {
-    navigation_activity: MainDocumentNavigationActivity,
-    renderer_document: Option<RendererDocumentLifecycleIdentity>,
-    pending_download: Option<RendererPendingDownloadActivation>,
-    observation_id: DeferredMainDocumentLoadObservationId,
-    renderer_page_residence_identity: Option<RendererPageResidenceIdentity>,
-    run_post_load: bool,
 }
 
 impl std::fmt::Debug for MainDocumentLoadPublication {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MainDocumentLoadPublication")
-            .field("observation_id", &self.observation_id)
+            .field("binding", &self.renderer_document_binding)
             .finish_non_exhaustive()
     }
 }
@@ -273,7 +261,7 @@ impl MainDocumentNavigationActivity {
         out.extend_background_events_after_messages(load_output);
     }
 
-    fn prepare_deferred_load_completion(
+    fn finish_load(
         &mut self,
         conn: &mut CdpConnection,
         out: &mut BackgroundProtocolEventBuffer,
@@ -295,13 +283,6 @@ impl MainDocumentNavigationActivity {
                 );
             }
             return None;
-        }
-        let post_load_observation_armed = self.emit_renderer_load_completion(conn, out);
-        if post_load_observation_armed {
-            conn.settle_root_frame_stopped_loading_observation_for_owner(&self.state.owner)
-            .expect(
-                "an armed root post-load observation must settle its exact stopped-loading fact",
-            );
         }
         if timing_enabled {
             tracing::info!(
@@ -474,21 +455,6 @@ impl MainDocumentNavigationActivity {
         }
     }
 
-    fn emit_renderer_load_completion(
-        &mut self,
-        conn: &mut CdpConnection,
-        out: &mut BackgroundProtocolEventBuffer,
-    ) -> bool {
-        let armed =
-            conn.arm_root_post_load_observation_for_owner(&self.state.owner, &self.state.loader_id);
-        if armed {
-            let mut network_idle_events = Vec::new();
-            conn.emit_root_network_idle_for_owner(&self.state.owner, &mut network_idle_events);
-            out.extend_background_events(network_idle_events);
-        }
-        armed
-    }
-
     fn emit_renderer_load_boundary_facts(
         &mut self,
         binding: Option<&CommittedRendererDocumentBinding>,
@@ -568,14 +534,12 @@ impl MainDocumentLoadPublication {
         navigation_activity: MainDocumentNavigationActivity,
         renderer_document_binding: Option<CommittedRendererDocumentBinding>,
         pending_download: Option<RendererPendingDownloadActivation>,
-        observation_id: DeferredMainDocumentLoadObservationId,
         renderer_page_residence_identity: Option<RendererPageResidenceIdentity>,
     ) -> Self {
         Self {
             navigation_activity,
             renderer_document_binding,
             pending_download,
-            observation_id,
             renderer_page_residence_identity,
         }
     }
@@ -592,73 +556,45 @@ impl MainDocumentLoadPublication {
         conn: &mut CdpConnection,
         run_post_load: bool,
         out: &mut BackgroundProtocolEventBuffer,
-    ) -> MainDocumentPostLoadAction {
+    ) {
         self.navigation_activity.emit_renderer_load_boundary_facts(
             self.renderer_document_binding.as_ref(),
             conn,
             out,
         );
+        if !run_post_load {
+            return;
+        }
+        // The accepted Load already has its exact Document binding. Stopping
+        // the frame is finite even when no owner action needs a live Page.
+        let state = self.navigation_activity.state();
+        out.extend_background_events(
+            conn.finish_root_load_observations(&state.owner, &state.loader_id),
+        );
         let renderer_document = self
             .renderer_document_binding
             .as_ref()
             .map(CommittedRendererDocumentBinding::renderer_document_identity);
-        MainDocumentPostLoadAction {
-            navigation_activity: self.navigation_activity,
-            renderer_document,
-            pending_download: self.pending_download,
-            observation_id: self.observation_id,
-            renderer_page_residence_identity: self.renderer_page_residence_identity,
-            run_post_load,
-        }
-    }
-}
-
-impl MainDocumentPostLoadAction {
-    pub(crate) fn owner_scope(&self) -> &CommandOwnerScope {
-        self.navigation_activity.owner_scope()
-    }
-
-    pub(crate) fn renderer_document_identity(&self) -> Option<RendererDocumentLifecycleIdentity> {
-        self.renderer_document
-    }
-
-    pub(crate) fn session_id(&self) -> Option<&str> {
-        self.owner_scope().session_id()
-    }
-
-    pub(crate) fn target_id(&self) -> &str {
-        self.navigation_activity
-            .document_navigation_token
-            .as_ref()
-            .map_or(self.navigation_activity.state.frame_id.as_str(), |token| {
-                token.target_id.as_str()
-            })
-    }
-
-    pub(crate) fn observation_id(&self) -> DeferredMainDocumentLoadObservationId {
-        self.observation_id
-    }
-
-    pub(crate) fn renderer_page_residence_identity(&self) -> Option<RendererPageResidenceIdentity> {
-        self.renderer_page_residence_identity
-    }
-
-    pub(crate) fn prepare_emission(
-        mut self,
-        conn: &mut CdpConnection,
-        out: &mut BackgroundProtocolEventBuffer,
-    ) -> Option<crate::conn::PreparedDownloadActivationDelivery> {
-        if !self.run_post_load {
-            return None;
-        }
-        let pending_download = self.pending_download.take();
-        self.navigation_activity.prepare_deferred_load_completion(
+        if let Some(download) = self.navigation_activity.finish_load(
             conn,
             out,
-            pending_download,
-            self.renderer_page_residence_identity
-                .zip(self.renderer_document),
-        )
+            self.pending_download,
+            self.renderer_page_residence_identity.zip(renderer_document),
+        ) {
+            let target = self.navigation_activity.state.frame_id.clone();
+            let workflow =
+                crate::conn::PreparedCommandWorkflow::new(move |mut context| async move {
+                    let mut events = Vec::new();
+                    download.run(&mut events).await;
+                    context.context_mut().protocol_events_mut().extend(events);
+                    context.complete(crate::domains::command_output::CommandOutputPlan::default())
+                });
+            crate::conn::PendingProtocolSchedulerWork::publish_workflow(
+                conn,
+                workflow,
+                Some(target),
+            );
+        }
     }
 }
 
@@ -763,7 +699,6 @@ mod tests {
     use crate::conn::{
         BrowserContext, DownloadNavigation, NavigationLoadOutcome, NavigationResultProjection,
     };
-    use crate::domains::activity::{ProtocolSchedulerWork, ProtocolSchedulerWorkKind};
     use crate::domains::network::{
         CompletedDownloadProgressTransfer, CompletedMainDocumentNetworkEvents,
         MaterializedNavigationLoadOutcome, empty_main_document_progress_gate_for_test,
@@ -934,18 +869,6 @@ mod tests {
             Some(binding),
             None,
         )
-    }
-
-    fn take_deferred_load_work_for_test(conn: &mut CdpConnection) -> ProtocolSchedulerWork {
-        let [work]: [crate::ProtocolSchedulerWork; 1] = conn
-            .take_published_protocol_work()
-            .try_into()
-            .expect("one exact deferred-load work publication");
-        assert_eq!(
-            work.kind(),
-            ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction
-        );
-        work
     }
 
     fn completed_download_progress() -> CompletedDownloadProgressTransfer {
@@ -1515,8 +1438,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn interrupted_publication_retains_its_scheduler_settlement_identity() {
+    #[test]
+    fn interrupted_publication_settles_without_post_load_notifications() {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
@@ -1529,28 +1452,11 @@ mod tests {
             )),
             0
         );
-        let work = take_deferred_load_work_for_test(&mut conn);
-        let observation_id = work.main_document_load_observation_id().unwrap();
-        let owner = crate::conn::ProtocolStateOwner::new(conn);
-        let handle = owner.handle();
-        let pending = handle
-            .with_state(|state| state.try_start_owned_protocol_scheduler_work(work))
-            .unwrap()
-            .unwrap_or_else(|_| panic!("post-load workflow"))
-            .unwrap();
-        let completed = pending.wait().await;
-        assert_eq!(
-            completed.main_document_load_observation_id(),
-            Some(observation_id),
-            "interruption must still settle the exact scheduler predecessor"
-        );
-        let (events, scheduler) = handle
-            .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
-            .unwrap()
-            .into_protocol_event_parts();
+        assert!(conn.take_published_protocol_work().is_empty());
+        assert!(conn.take_scheduler_events().is_empty());
         assert!(
-            events.is_empty() && scheduler.is_empty(),
-            "an interrupted lifecycle must complete without loaded/idle/stopped notifications"
+            conn.publish_ready_main_document_load_output(&owner)
+                .is_empty()
         );
     }
 
@@ -1585,8 +1491,7 @@ mod tests {
             )),
             1
         );
-        let work = take_deferred_load_work_for_test(&mut conn);
-        drop(work);
+        assert!(conn.take_published_protocol_work().is_empty());
         assert!(
             conn.renderer_document_lifecycle_visible_state_for_session_owner(Some("SID-nav"))
                 .unwrap()
@@ -1621,7 +1526,7 @@ mod tests {
             load_count(conn.publish_ready_main_document_load_output(&owner)),
             0
         );
-        drop(take_deferred_load_work_for_test(&mut conn));
+        assert!(conn.take_published_protocol_work().is_empty());
     }
 
     #[test]
@@ -1753,57 +1658,35 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn post_load_work_rejoins_without_replaying_lifecycle_output() {
+    #[test]
+    fn duplicate_load_projection_does_not_repeat_stopped_loading() {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
         assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
-        let _ = enqueue_load_publication_for_test(&mut conn, binding);
-        assert_eq!(
-            load_count(project_lifecycle(
-                &mut conn,
-                vec![renderer_load_event_for_test(started)]
-            )),
-            1
-        );
-        let work = take_deferred_load_work_for_test(&mut conn);
-        let state = crate::conn::ProtocolStateOwner::new(conn);
-        let handle = state.handle();
-        let pending = handle
-            .with_state(|state| state.try_start_owned_protocol_scheduler_work(work))
-            .unwrap()
-            .unwrap_or_else(|_| panic!("post-load workflow"))
+        assert!(enqueue_load_publication_for_test(&mut conn, binding).is_empty());
+        let load = renderer_load_event_for_test(started);
+        let events = project_lifecycle(&mut conn, vec![load]);
+        let methods: Vec<_> = events
+            .into_iter()
+            .filter_map(BackgroundProtocolEvent::into_wire_message)
+            .filter_map(|message| message["method"].as_str().map(str::to_owned))
+            .collect();
+        let load_index = methods
+            .iter()
+            .position(|method| method == "Page.loadEventFired")
             .unwrap();
-        drop(pending.clone().wait().await);
-        let completed = pending.clone().wait().await;
-        let (events, _) = handle
-            .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
-            .unwrap()
-            .into_protocol_event_parts();
-        assert_eq!(
-            load_count(events),
-            0,
-            "post-load work never generates the load event"
-        );
-        // Consume the original durable publications before inspecting a
-        // duplicate completion. Wakes can legitimately repeat while that
-        // original FIFO remains nonempty.
-        let _original = handle
-            .with_state(|state| state.take_published_protocol_work())
+        let stopped = methods
+            .iter()
+            .position(|method| method == "Page.frameStoppedLoading")
             .unwrap();
-        let duplicate = pending.wait().await;
-        let (events, scheduler) = handle
-            .with_state(|state| state.complete_owned_protocol_scheduler_work(duplicate))
-            .unwrap()
-            .into_protocol_event_parts();
-        assert!(events.is_empty() && scheduler.is_empty());
+        assert!(load_index < stopped);
+        assert!(project_lifecycle(&mut conn, vec![load]).is_empty());
         assert!(
-            handle
-                .with_state(|state| state.take_published_protocol_work())
-                .unwrap()
+            conn.publish_ready_main_document_load_output(&owner)
                 .is_empty()
         );
+        assert!(conn.take_published_protocol_work().is_empty());
     }
 
     #[test]
@@ -1891,7 +1774,7 @@ mod tests {
             0,
             "the replacement's load must be published exactly once"
         );
-        drop(take_deferred_load_work_for_test(&mut conn));
+        assert!(conn.take_published_protocol_work().is_empty());
     }
 
     #[test]

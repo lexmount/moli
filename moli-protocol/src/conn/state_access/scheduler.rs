@@ -537,22 +537,6 @@ impl ProtocolWorkflowState<'_> {
         work.renderer_output_predecessor_is_projected(self.connection)
     }
 
-    pub fn main_document_load_completion_observes_context(
-        &self,
-        interest: &DeferredMainDocumentLoadCompletionOutputInterest,
-        context: &crate::automation::AutomationContext,
-    ) -> bool {
-        interest.observes_devtools_context(self.connection, context)
-    }
-
-    pub fn protocol_work_observes_main_document_load(
-        &self,
-        work: &crate::domains::activity::ProtocolSchedulerWork,
-        context: &crate::automation::AutomationContext,
-    ) -> bool {
-        work.observes_main_document_load_for_devtools_context(self.connection, context)
-    }
-
     pub fn background_event_is_current(&self, event: &BackgroundProtocolEvent) -> bool {
         event.route_is_current(self.connection)
     }

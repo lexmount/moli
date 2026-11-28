@@ -1,9 +1,8 @@
 use moli_core::{
     PageId, RendererDocumentLifecycleIdentity, RendererOutputCursor, RendererOutputFence,
-    RendererOutputItem, RendererOutputPublication, RendererOutputPublicationOrdering,
-    RendererOutputRecord, RendererOutputStreamControl, RendererOutputStreamIdentity,
-    RendererOutputTransportMessage, RendererProtocolObservation,
-    RendererRuntimeInspectorAsyncCompletion,
+    RendererOutputItem, RendererOutputPublication, RendererOutputRecord,
+    RendererOutputStreamControl, RendererOutputStreamIdentity, RendererOutputTransportMessage,
+    RendererProtocolObservation, RendererRuntimeInspectorAsyncCompletion,
     page::{
         RendererDocumentLifecycleEvent, RendererDocumentLifecycleEventKind,
         RendererDocumentLifecycleMilestone, RendererDocumentToken, RendererFrameToken,
@@ -11,10 +10,7 @@ use moli_core::{
     },
 };
 use moli_protocol::{
-    BackgroundProtocolEvent, CdpConnection, CdpSchedulerEvent,
-    DeferredMainDocumentLoadCompletionOutputAction,
-    DeferredMainDocumentLoadCompletionOutputInterest, DeferredMainDocumentLoadPredecessorCandidate,
-    ProtocolSchedulerWork,
+    BackgroundProtocolEvent, CdpConnection, CdpSchedulerEvent, ProtocolSchedulerWork,
     automation::{
         AutomationCommand, AutomationContext, AutomationEvent, AutomationResult,
         BrowserDownloadWillBeginEvent, DevToolsCreateTargetCommand, DevToolsFrameId,
@@ -24,8 +20,7 @@ use moli_protocol::{
     },
     conn::RuntimeInspectorResponseReady,
     test_support::{
-        arm_background_navigation_request, deferred_main_document_load_observation_id,
-        deferred_main_document_load_output_interest,
+        arm_background_navigation_request,
         root_frame_stopped_loading_work as make_root_frame_stopped_loading_work,
         root_frame_stopped_loading_work_for_target, settle_background_navigation_request,
     },
@@ -767,16 +762,13 @@ fn protocol_output_sequence_preserves_background_event_sidecar() {
 }
 
 #[test]
-fn load_ordering_splits_network_observations_from_page_side_effects() {
+fn mixed_network_and_page_observations_keep_their_source_order() {
     let network = network_response_event(DevToolsNetworkResourceType::EventSource, "REQ-sse");
     let page_effect = download_will_begin_event("FRAME-nav", "download-after-load");
     let output =
         ProtocolOutputSequence::from_background_events(vec![network.clone(), page_effect.clone()]);
 
-    let (load_independent, load_ordered) = output.split_network_observations();
-
-    assert_eq!(load_independent.into_background_events(), vec![network]);
-    assert_eq!(load_ordered.into_background_events(), vec![page_effect]);
+    assert_eq!(output.into_background_events(), vec![network, page_effect]);
 }
 
 fn download_will_begin_event(frame_id: &str, guid: &str) -> BackgroundProtocolEvent {
@@ -1100,34 +1092,17 @@ fn renderer_output_record(page_id: PageId, sequence: u64) -> RendererOutputRecor
     ))
 }
 
-fn renderer_publication(
-    page_id: PageId,
-    sequence: u64,
-    ordering: RendererOutputPublicationOrdering,
-) -> RendererOutputTransportMessage {
+fn renderer_publication(page_id: PageId, sequence: u64) -> RendererOutputTransportMessage {
     let stream = RendererOutputStreamIdentity::new_page_for_protocol_test(page_id);
-    RendererOutputPublication::new_for_test_with_ordering(
+    RendererOutputPublication::new_for_test(
         RendererOutputCursor::new_for_test(stream, sequence),
-        ordering,
         vec![renderer_output_record(page_id, sequence)],
     )
     .into()
 }
 
 fn unconstrained_renderer_publication(page_id: PageId) -> RendererOutputTransportMessage {
-    renderer_publication(page_id, 1, RendererOutputPublicationOrdering::Unconstrained)
-}
-
-fn post_load_renderer_publication(
-    page_id: PageId,
-    lifecycle_document_id: u64,
-) -> RendererOutputTransportMessage {
-    let source_document = root_document_lifecycle_identity(page_id, lifecycle_document_id);
-    renderer_publication(
-        page_id,
-        1,
-        RendererOutputPublicationOrdering::AfterPendingPageLoad { source_document },
-    )
+    renderer_publication(page_id, 1)
 }
 
 fn publication_cursor(publication: &RendererOutputTransportMessage) -> RendererOutputCursor {
@@ -1201,7 +1176,6 @@ fn delayed_command_wake_cannot_hold_or_reorder_published_work() {
     );
 
     for _ in 0..2 {
-        scheduler.close_protocol_residence_load_binding_window();
         assert_eq!(
             scheduler.next_protocol_scheduler_step(),
             ProtocolSchedulerStep::CompleteReadyResidence
@@ -1252,7 +1226,7 @@ fn lifecycle_work_observes_only_its_existing_command_output_permit() {
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::Wait
     );
-    scheduler.close_protocol_residence_load_binding_window();
+
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::Wait
@@ -1268,7 +1242,7 @@ fn lifecycle_work_observes_only_its_existing_command_output_permit() {
         Some(1),
         "an independent target need not wait for an earlier command"
     );
-    scheduler.close_protocol_residence_load_binding_window();
+
     let _ = scheduler.complete_next_protocol_residence();
     assert_eq!(scheduler.queues.protocol_residence_len(), 1);
     assert_eq!(
@@ -1284,7 +1258,7 @@ fn lifecycle_work_observes_only_its_existing_command_output_permit() {
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
     );
-    scheduler.close_protocol_residence_load_binding_window();
+
     let _ = scheduler.complete_next_protocol_residence();
     assert_eq!(scheduler.queues.protocol_residence_len(), 0);
 }
@@ -1321,7 +1295,7 @@ async fn abandoned_command_output_wakes_lifecycle_work_without_reporting_a_flush
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
     );
-    scheduler.close_protocol_residence_load_binding_window();
+
     let _ = scheduler.complete_next_protocol_residence();
     assert_eq!(
         scheduler.queues.protocol_residence_len(),
@@ -1364,7 +1338,6 @@ fn command_dependent_retirement_does_not_block_its_targets_output() {
         if bounded_drain {
             let _ = scheduler.complete_bounded_protocol_work(|_| true, true);
         } else {
-            scheduler.close_protocol_residence_load_binding_window();
             let _ = scheduler.complete_next_protocol_residence();
         }
         assert_eq!(
@@ -1378,175 +1351,137 @@ fn command_dependent_retirement_does_not_block_its_targets_output() {
         let _ = scheduler.finish_command_dispatch_output_flush(Some(
             super::CommandOutputReleasePermit::new(permit, None),
         ));
-        scheduler.close_protocol_residence_load_binding_window();
+
         let _ = scheduler.complete_next_protocol_residence();
         assert_eq!(scheduler.queues.protocol_residence_len(), 0);
     }
 }
 
-fn future_load_candidate(
-    publication: &moli_core::RendererOutputTransportMessage,
-) -> DeferredMainDocumentLoadPredecessorCandidate {
-    DeferredMainDocumentLoadPredecessorCandidate::from_renderer_publication(publication)
-        .expect("timer publication should be eligible for an exact future load predecessor")
-}
-
-fn load_interest_for_publication(
-    publication: &moli_core::RendererOutputTransportMessage,
-) -> DeferredMainDocumentLoadCompletionOutputInterest {
-    let RendererOutputTransportMessage::Publication(publication) = publication else {
-        panic!("test fixture must contain one concrete publication");
-    };
-    let RendererOutputPublicationOrdering::AfterPendingPageLoad { source_document } =
-        publication.ordering()
-    else {
-        panic!("test fixture must carry exact post-load ordering");
-    };
-    deferred_main_document_load_output_interest(
-        publication.cursor().stream().residence(),
-        Some(source_document),
-    )
-}
-
-#[test]
-fn only_post_load_renderer_output_can_become_a_future_load_predecessor_candidate() {
-    let page_id = PageId::new_for_testing(7);
-    let post_load = post_load_renderer_publication(page_id, 1);
-    assert!(
-        DeferredMainDocumentLoadPredecessorCandidate::from_renderer_publication(&post_load)
-            .is_some(),
-        "only a publication carrying typed post-load ordering may become a candidate"
-    );
-
-    let unconstrained = unconstrained_renderer_publication(page_id);
-    assert!(
-        DeferredMainDocumentLoadPredecessorCandidate::from_renderer_publication(&unconstrained)
-            .is_none(),
-        "ordinary concrete output is not inferred to be post-load from its payload"
-    );
-
-    let control: RendererOutputTransportMessage = RendererOutputStreamControl::Opened {
-        stream: RendererOutputStreamIdentity::new_page_for_protocol_test(page_id),
-    }
-    .into();
-    assert!(
-        DeferredMainDocumentLoadPredecessorCandidate::from_renderer_publication(&control).is_none(),
-        "stream lifetime control is never Page output"
-    );
-}
-
-#[test]
-fn renderer_output_publication_waits_for_its_exact_load_predecessors() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let first = deferred_main_document_load_observation_id(1);
-    let second = deferred_main_document_load_observation_id(2);
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Runtime.consoleAPICalled"})]),
-        vec![first, second],
-        None,
-    );
-
-    queues.close_front_load_binding_window();
-    let owner = moli_protocol::ProtocolStateOwner::new(CdpConnection::new());
-    assert!(
-        !owner
-            .with_state(|state| queues.should_complete_next_residence(&state))
-            .unwrap()
-    );
-    queues.satisfy_load_predecessor(second);
-    assert!(
-        !owner
-            .with_state(|state| queues.should_complete_next_residence(&state))
-            .unwrap(),
-        "an unrelated completed load must not release the frozen batch early"
-    );
-    queues.satisfy_load_predecessor(first);
-    assert!(
-        owner
-            .with_state(|state| queues.should_complete_next_residence(&state))
-            .unwrap()
-    );
-}
-
-#[test]
-fn pending_renderer_projection_keeps_its_load_window_while_peer_work_advances() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let candidate = future_load_candidate(&publication);
-    let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
-    scheduler.queues.enqueue_pending_renderer_output_projection(
-        cursor,
-        Vec::new(),
-        Some(candidate),
-    );
-    scheduler
-        .apply_protocol_work_publications(vec![root_frame_stopped_loading_work(1, "FRAME-peer")]);
-    assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(1));
-    scheduler.close_protocol_residence_load_binding_window();
-    let _ = scheduler.complete_ready_protocol_residences_for_external_load_wait();
-    assert_eq!(
-        scheduler.queues.protocol_residence_len(),
-        1,
-        "only the pending projection remains"
-    );
-    assert_eq!(
-        scheduler.queues.renderer_output_order(cursor),
-        Some((Vec::new(), Some(candidate)))
-    );
-    assert!(scheduler.queues.complete_renderer_output_projection(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
-    ));
-    assert!(scheduler.try_deliver_renderer_output(cursor).is_none());
-    assert_eq!(
-        scheduler.next_protocol_scheduler_step(),
-        ProtocolSchedulerStep::CloseLoadBindingWindow
-    );
-    scheduler.close_protocol_residence_load_binding_window();
-    assert_eq!(
-        scheduler.next_protocol_scheduler_step(),
-        ProtocolSchedulerStep::CompleteReadyResidence
-    );
-}
-
-#[test]
-fn renderer_owner_work_waits_for_its_original_projection_and_exact_load() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let load = deferred_main_document_load_observation_id(1);
-    let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
+/// Retain a real publication until its explicit cross-stream creation receipt.
+fn hold_delivery(
+    scheduler: &mut CdpScheduler,
+    cursor: RendererOutputCursor,
+) -> RendererOutputCursor {
+    let creation = publication_cursor(&renderer_publication(PageId::new_for_testing(1234), 1));
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(cursor, vec![load], None);
-    scheduler.apply_protocol_work_publications(vec![
+        .enqueue_pending_renderer_output_projection(creation);
+    scheduler
+        .queues
+        .bind_renderer_delivery_predecessor(cursor, Some(creation));
+    creation
+}
+
+fn release_delivery(scheduler: &mut CdpScheduler, creation: RendererOutputCursor) {
+    assert!(
+        scheduler
+            .queues
+            .complete_renderer_output_projection(creation, ProtocolOutputSequence::empty())
+    );
+    assert!(
+        scheduler
+            .try_deliver_renderer_output(creation)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn timers_and_load_use_their_own_stream_across_command_and_external_drains() {
+    for timer_before_load in [false, true] {
+        for through_command in [false, true] {
+            let (mut scheduler, _) = CdpScheduler::new(CdpConnection::new());
+            let first = publication_cursor(&renderer_publication(PageId::new_for_testing(7), 1));
+            let second = RendererOutputCursor::new_for_test(first.stream(), 2);
+            let peer = publication_cursor(&renderer_publication(PageId::new_for_testing(8), 1));
+            let timer = json!({"method": "Runtime.consoleAPICalled"});
+            let load = json!({"method": "Page.loadEventFired"});
+            let expected = if timer_before_load {
+                [timer, load]
+            } else {
+                [load, timer]
+            };
+            scheduler
+                .queues
+                .enqueue_pending_renderer_output_projection(first);
+            scheduler.queues.enqueue_renderer_output_publication(
+                second,
+                ProtocolOutputSequence::from_messages(vec![expected[1].clone()]),
+            );
+            scheduler.queues.enqueue_renderer_output_publication(
+                peer,
+                ProtocolOutputSequence::from_messages(vec![json!({"id":24})]),
+            );
+            let drain = if through_command {
+                scheduler.complete_ready_protocol_residences_after_command()
+            } else {
+                scheduler.complete_ready_protocol_residences_for_external_load_wait()
+            };
+            assert!(drain.is_empty());
+            assert!(scheduler.try_deliver_renderer_output(second).is_none());
+            assert_eq!(
+                scheduler
+                    .try_deliver_renderer_output(peer)
+                    .unwrap()
+                    .into_messages(),
+                [json!({"id":24})]
+            );
+            assert!(scheduler.queues.complete_renderer_output_projection(
+                first,
+                ProtocolOutputSequence::from_messages(vec![expected[0].clone()])
+            ));
+            assert_eq!(
+                scheduler
+                    .complete_renderer_output_predecessor_before_runtime_response(
+                        &RendererOutputFence::new_for_test(second)
+                    )
+                    .into_messages(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn pending_renderer_projection_keeps_its_position_while_peer_work_advances() {
+    let (mut scheduler, _) = CdpScheduler::new(CdpConnection::new());
+    let cursor = publication_cursor(&renderer_publication(PageId::new_for_testing(7), 1));
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(cursor);
+    scheduler
+        .queues
+        .enqueue_protocol_work(observable_protocol_work(1));
+    assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(1));
+    let _ = scheduler.complete_next_protocol_residence();
+    assert_eq!(scheduler.queues.protocol_residence_len(), 1);
+    assert!(scheduler.try_deliver_renderer_output(cursor).is_none());
+}
+
+#[test]
+fn renderer_owner_work_waits_for_its_original_projection() {
+    let (mut scheduler, _) = CdpScheduler::new(CdpConnection::new());
+    let cursor = publication_cursor(&renderer_publication(PageId::new_for_testing(7), 1));
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(cursor);
+    scheduler.queues.enqueue_protocol_work(
         moli_protocol::test_support::protocol_work_from_renderer_output(
-            root_frame_stopped_loading_work(1, "FRAME-source"),
+            moli_protocol::test_support::retired_location_navigation_work_for_target(
+                1,
+                "BID-owner".into(),
+                "TID-owner".into(),
+                root_document_lifecycle_identity(PageId::new_for_testing(7), 1),
+            ),
             cursor,
         ),
-    ]);
-    let Some(ProtocolSchedulerResidence::ProtocolWork {
-        load_predecessors, ..
-    }) = scheduler.queues.protocol_residences.get(1)
-    else {
-        panic!("the original owner work stays queued");
-    };
-    assert_eq!(load_predecessors, &[load]);
-    scheduler.queues.close_future_load_predecessor_window();
+    );
     assert!(
         scheduler
             .complete_ready_protocol_residences_after_command()
             .is_empty()
     );
     assert_eq!(scheduler.next_ungated_protocol_residence_index(), None);
-    scheduler.queues.satisfy_load_predecessor(load);
-    assert_eq!(
-        scheduler.next_ungated_protocol_residence_index(),
-        None,
-        "load completion alone cannot release unfinished source work"
-    );
     assert!(
         scheduler
             .queues
@@ -1561,22 +1496,15 @@ fn renderer_owner_work_waits_for_its_original_projection_and_exact_load() {
 
 #[test]
 fn complete_creation_delivery_blocks_child_across_specialized_drains() {
-    let parent = publication_cursor(&post_load_renderer_publication(
-        PageId::new_for_testing(7),
-        1,
-    ));
-    let child = publication_cursor(&post_load_renderer_publication(
-        PageId::new_for_testing(8),
-        1,
-    ));
-    let load = deferred_main_document_load_observation_id(1);
+    let parent = publication_cursor(&renderer_publication(PageId::new_for_testing(7), 1));
+    let child = publication_cursor(&renderer_publication(PageId::new_for_testing(8), 1));
     let (mut scheduler, _tasks) = CdpScheduler::new(CdpConnection::new());
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(parent, vec![load], None);
+        .enqueue_pending_renderer_output_projection(parent);
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(child, Vec::new(), None);
+        .enqueue_pending_renderer_output_projection(child);
     scheduler
         .queues
         .bind_renderer_delivery_predecessor(child, Some(parent));
@@ -1602,7 +1530,6 @@ fn complete_creation_delivery_blocks_child_across_specialized_drains() {
             .is_empty()
     );
     assert_eq!(scheduler.queues.protocol_residence_len(), 2);
-    scheduler.queues.satisfy_load_predecessor(load);
     let parent_work = scheduler.queues.protocol_residences.pop_front().unwrap();
     let mut output = scheduler.complete_protocol_residence(parent_work);
     output.append(scheduler.try_deliver_renderer_output(child).unwrap());
@@ -1637,7 +1564,7 @@ fn fenced_creation_stays_in_the_complete_source_publication() {
     let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(creation, Vec::new(), None);
+        .enqueue_pending_renderer_output_projection(creation);
     scheduler
         .queues
         .complete_renderer_output_projection(creation, ProtocolOutputSequence::empty());
@@ -1665,7 +1592,7 @@ fn fenced_creation_stays_in_the_complete_source_publication() {
     );
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(child, Vec::new(), None);
+        .enqueue_pending_renderer_output_projection(child);
     scheduler
         .queues
         .bind_renderer_delivery_predecessor(child, Some(creation));
@@ -1704,7 +1631,6 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                     let native_publication =
                         unconstrained_renderer_publication(PageId::new_for_testing(92));
                     let native = publication_cursor(&native_publication);
-                    let load = deferred_main_document_load_observation_id(1);
                     let mut conn = CdpConnection::new();
                     bind_renderer_page_output_stream_to_retired_owner(&mut conn, native.stream());
                     conn.admit_renderer_output(
@@ -1720,14 +1646,10 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                             json!({"method":"CSS.styleSheetAdded"}),
                             json!({"method":"CSS.styleSheetRemoved"}),
                         ]),
-                        Vec::new(),
-                        None,
                     );
-                    scheduler.queues.enqueue_pending_renderer_output_projection(
-                        native,
-                        vec![load],
-                        None,
-                    );
+                    scheduler
+                        .queues
+                        .enqueue_pending_renderer_output_projection(native);
                     scheduler
                         .queues
                         .append_renderer_output_projection(
@@ -1768,6 +1690,7 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                             json!({"method":"CSS.styleSheetRemoved"}),
                         ]
                     );
+                    let receipt = hold_delivery(&mut scheduler, native);
                     assert!(
                         scheduler
                             .ingest_renderer_publication_now(native_publication)
@@ -1793,7 +1716,7 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                         scheduler.complete_next_protocol_residence().is_empty(),
                         "projection alone cannot release the navigation tail"
                     );
-                    scheduler.queues.satisfy_load_predecessor(load);
+                    release_delivery(&mut scheduler, receipt);
                     let commit = if bounded_drain {
                         scheduler.complete_renderer_output_predecessor_before_runtime_response(
                             &RendererOutputFence::new_for_test(native),
@@ -1876,12 +1799,12 @@ fn command_output_keeps_its_response_while_admitting_shared_publications() {
 
 #[test]
 fn renderer_output_handoff_keeps_before_and_after_response_order() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
+    let publication = renderer_publication(PageId::new_for_testing(7), 1);
     let cursor = publication_cursor(&publication);
     let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(cursor, Vec::new(), None);
+        .enqueue_pending_renderer_output_projection(cursor);
     scheduler
         .queues
         .append_renderer_output_projection(
@@ -1911,15 +1834,12 @@ fn renderer_output_handoff_keeps_before_and_after_response_order() {
 
 #[test]
 fn concrete_renderer_output_precedes_work_published_by_the_same_ingress() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
+    let publication = renderer_publication(PageId::new_for_testing(7), 1);
     let cursor = publication_cursor(&publication);
-    let load = deferred_main_document_load_observation_id(1);
     let mut queues = SchedulerQueues::default();
     queues.enqueue_renderer_output_publication(
         cursor,
         ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
-        vec![load],
-        None,
     );
     queues.enqueue_protocol_work(root_frame_stopped_loading_work(1, "FRAME-1"));
 
@@ -1935,250 +1855,9 @@ fn concrete_renderer_output_precedes_work_published_by_the_same_ingress() {
     ));
 }
 
-#[test]
-fn protocol_work_published_by_held_ingress_inherits_exact_load_predecessor() {
-    let load = deferred_main_document_load_observation_id(1);
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
-    scheduler.queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
-        vec![load],
-        None,
-    );
-    scheduler.apply_protocol_work_publications(vec![
-        moli_protocol::test_support::protocol_work_from_renderer_output(
-            root_frame_stopped_loading_work(1, "FRAME-1"),
-            cursor,
-        ),
-    ]);
-    assert!(
-        matches!(scheduler.queues.protocol_residences.back(), Some(ProtocolSchedulerResidence::ProtocolWork { load_predecessors, .. }) if load_predecessors == &[load])
-    );
-
-    // Even an explicit client-turn yield cannot release work inherited from
-    // this still-held source; the exact load observation remains necessary.
-    scheduler.queues.close_load_binding_window_at(1);
-    assert_eq!(
-        scheduler.next_protocol_scheduler_step(),
-        ProtocolSchedulerStep::Wait,
-        "a yielded client turn cannot satisfy the exact load predecessor"
-    );
-    scheduler.queues.satisfy_load_predecessor(load);
-    assert_eq!(
-        scheduler.next_protocol_scheduler_step(),
-        ProtocolSchedulerStep::CompleteReadyResidence
-    );
-}
-
-#[test]
-fn newly_published_load_binds_every_residence_from_deferred_renderer_ingress() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let candidate = future_load_candidate(&publication);
-    let interest = load_interest_for_publication(&publication);
-    let load = deferred_main_document_load_observation_id(1);
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
-        Vec::new(),
-        Some(candidate),
-    );
-    queues.enqueue_protocol_work(
-        moli_protocol::test_support::protocol_work_from_renderer_output(
-            root_frame_stopped_loading_work(1, "FRAME-1"),
-            cursor,
-        ),
-    );
-
-    assert_eq!(
-        queues.bind_main_document_load_predecessor(load, &interest),
-        0,
-        "the load owner action must be inserted before every residence produced by the ingress"
-    );
-    assert!(matches!(
-        queues.protocol_residences.front(),
-        Some(ProtocolSchedulerResidence::RendererOutputPublication(work))
-            if work.load_predecessors == [load]
-    ));
-    assert!(matches!(
-        queues.protocol_residences.get(1),
-        Some(ProtocolSchedulerResidence::ProtocolWork {
-            load_predecessors,
-            ..
-        }) if load_predecessors == &[load]
-    ));
-}
-
-#[test]
-fn future_load_predecessor_candidate_cannot_bind_another_page_load() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let candidate = future_load_candidate(&publication);
-    let unrelated_page_publication = post_load_renderer_publication(PageId::new_for_testing(8), 1);
-    let unrelated_interest = load_interest_for_publication(&unrelated_page_publication);
-    let load = deferred_main_document_load_observation_id(1);
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Runtime.consoleAPICalled"})]),
-        Vec::new(),
-        Some(candidate),
-    );
-
-    assert_eq!(
-        queues.bind_main_document_load_predecessor(load, &unrelated_interest),
-        queues.protocol_residence_len(),
-        "a load observation may bind only output from its exact Page"
-    );
-    assert!(matches!(
-        queues.protocol_residences.front(),
-        Some(ProtocolSchedulerResidence::RendererOutputPublication(work))
-            if work.load_predecessors.is_empty()
-    ));
-}
-
-#[test]
-fn after_load_candidate_cannot_bind_another_document_on_the_same_page() {
-    let page_id = PageId::new_for_testing(7);
-    let replacement_document = root_document_lifecycle_identity(page_id, 2);
-    let publication = post_load_renderer_publication(page_id, 1);
-    let cursor = publication_cursor(&publication);
-    let candidate =
-        DeferredMainDocumentLoadPredecessorCandidate::from_renderer_publication(&publication)
-            .expect("after-load lifecycle output should expose an exact Document candidate");
-    let replacement_interest = deferred_main_document_load_output_interest(
-        publication.residence(),
-        Some(replacement_document),
-    );
-    let load = deferred_main_document_load_observation_id(1);
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({
-            "method": "Page.frameStartedNavigating"
-        })]),
-        Vec::new(),
-        Some(candidate),
-    );
-
-    assert_eq!(
-        queues.bind_main_document_load_predecessor(load, &replacement_interest),
-        queues.protocol_residence_len(),
-        "an after-load action may bind only the exact source Document's load observation"
-    );
-    assert!(matches!(
-        queues.protocol_residences.front(),
-        Some(ProtocolSchedulerResidence::RendererOutputPublication(work))
-            if work.load_predecessors.is_empty()
-    ));
-}
-
-#[test]
-fn old_document_timer_output_does_not_wait_behind_replacement_document_load() {
-    let page_id = PageId::new_for_testing(7);
-    let publication = post_load_renderer_publication(page_id, 1);
-    let replacement_interest = deferred_main_document_load_output_interest(
-        publication.residence(),
-        Some(root_document_lifecycle_identity(page_id, 2)),
-    );
-
-    assert_eq!(
-        replacement_interest.route_output_while_waiting(&publication),
-        DeferredMainDocumentLoadCompletionOutputAction::ProcessNow,
-        "a timer turn must retain the Document that authorized it across replacement"
-    );
-    assert!(
-        !replacement_interest.observes_predecessor_candidate(future_load_candidate(&publication)),
-        "a replacement Document must not adopt the old timer publication as its load successor"
-    );
-}
-
-#[test]
-fn scheduler_turn_closes_the_provisional_load_binding_window() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let candidate = future_load_candidate(&publication);
-    let interest = load_interest_for_publication(&publication);
-    let unrelated_later_load = deferred_main_document_load_observation_id(1);
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Runtime.consoleAPICalled"})]),
-        Vec::new(),
-        Some(candidate),
-    );
-    queues.enqueue_protocol_work(
-        moli_protocol::test_support::protocol_work_from_renderer_output(
-            root_frame_stopped_loading_work(1, "FRAME-1"),
-            cursor,
-        ),
-    );
-
-    queues.close_front_load_binding_window();
-
-    assert_eq!(
-        queues.bind_main_document_load_predecessor(unrelated_later_load, &interest),
-        queues.protocol_residence_len(),
-        "a later command must not retroactively bind work after its client-turn boundary"
-    );
-    assert!(matches!(
-        queues.protocol_residences.front(),
-        Some(ProtocolSchedulerResidence::RendererOutputPublication(work))
-            if work.load_predecessors.is_empty()
-    ));
-    assert!(matches!(
-        queues.protocol_residences.get(1),
-        Some(ProtocolSchedulerResidence::ProtocolWork {
-            load_predecessors,
-            ..
-        }) if load_predecessors.is_empty()
-    ));
-}
-
-#[test]
-fn executing_ordinary_work_closes_a_later_provisional_load_binding_window() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let candidate = future_load_candidate(&publication);
-    let interest = load_interest_for_publication(&publication);
-    let unrelated_later_load = deferred_main_document_load_observation_id(1);
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_protocol_work(observable_protocol_work(1));
-    queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Runtime.consoleAPICalled"})]),
-        Vec::new(),
-        Some(candidate),
-    );
-
-    let (mut scheduler, _completions) = CdpScheduler::new(CdpConnection::new());
-    scheduler.queues = queues;
-    let messages = scheduler.complete_next_protocol_residence().into_messages();
-    assert_eq!(
-        messages,
-        [json!({"method":"Tracing.dataCollected", "params":{"sequence":1}})]
-    );
-    let queues = &mut scheduler.queues;
-
-    assert_eq!(
-        queues.bind_main_document_load_predecessor(unrelated_later_load, &interest),
-        queues.protocol_residence_len(),
-        "executing independent queued work closes earlier candidates without a permission-only turn"
-    );
-    assert!(matches!(
-        queues.protocol_residences.front(),
-        Some(ProtocolSchedulerResidence::RendererOutputPublication(work))
-            if work.load_predecessors.is_empty()
-    ));
-}
-
 #[tokio::test]
 async fn runtime_response_releases_its_frozen_renderer_publication_predecessor() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(1), 1);
-    let candidate = future_load_candidate(&publication);
+    let publication = renderer_publication(PageId::new_for_testing(1), 1);
     let cursor = publication_cursor(&publication);
     let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
     scheduler.queues.enqueue_renderer_output_publication(
@@ -2186,8 +1865,6 @@ async fn runtime_response_releases_its_frozen_renderer_publication_predecessor()
         ProtocolOutputSequence::from_messages(vec![json!({
             "method": "Page.navigatedWithinDocument"
         })]),
-        Vec::new(),
-        Some(candidate),
     );
 
     let output = scheduler.complete_renderer_output_predecessor_before_runtime_response(
@@ -2197,15 +1874,14 @@ async fn runtime_response_releases_its_frozen_renderer_publication_predecessor()
     assert_eq!(
         output.into_messages(),
         vec![json!({"method": "Page.navigatedWithinDocument"})],
-        "a provisional load-binding window must close before its later Runtime response"
+        "the publication must precede its later Runtime response"
     );
     assert_eq!(scheduler.queues.protocol_residence_len(), 0);
 }
 
 #[tokio::test]
-async fn runtime_response_cannot_release_renderer_output_with_an_exact_load_predecessor() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(1), 1);
-    let load = deferred_main_document_load_observation_id(1);
+async fn runtime_response_cannot_release_renderer_output_with_an_exact_delivery_predecessor() {
+    let publication = renderer_publication(PageId::new_for_testing(1), 1);
     let cursor = publication_cursor(&publication);
     let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
     scheduler.queues.enqueue_renderer_output_publication(
@@ -2213,16 +1889,13 @@ async fn runtime_response_cannot_release_renderer_output_with_an_exact_load_pred
         ProtocolOutputSequence::from_messages(vec![json!({
             "method": "Runtime.consoleAPICalled"
         })]),
-        vec![load],
-        None,
     );
 
+    let receipt = hold_delivery(&mut scheduler, cursor);
     let later = RendererOutputCursor::new_for_test(cursor.stream(), cursor.sequence() + 1);
     scheduler.queues.enqueue_renderer_output_publication(
         later,
         ProtocolOutputSequence::from_messages(vec![json!({"id": 7, "result": {}})]),
-        Vec::new(),
-        None,
     );
     let boundary = RendererOutputFence::new_for_test(later);
     assert!(
@@ -2230,21 +1903,19 @@ async fn runtime_response_cannot_release_renderer_output_with_an_exact_load_pred
             .complete_renderer_output_predecessor_before_runtime_response(&boundary)
             .is_empty()
     );
-    assert_eq!(scheduler.queues.protocol_residence_len(), 2);
+    assert_eq!(scheduler.queues.protocol_residence_len(), 3);
     let peer = publication_cursor(&unconstrained_renderer_publication(
         PageId::new_for_testing(2),
     ));
     scheduler.queues.enqueue_renderer_output_publication(
         peer,
         ProtocolOutputSequence::from_messages(vec![json!({"id": 8})]),
-        Vec::new(),
-        None,
     );
     assert_eq!(
         scheduler.complete_next_protocol_residence().into_messages(),
         [json!({"id":8})]
     );
-    scheduler.queues.satisfy_load_predecessor(load);
+    release_delivery(&mut scheduler, receipt);
     let output = scheduler.complete_renderer_output_predecessor_before_runtime_response(&boundary);
     assert_eq!(
         output.into_messages(),
@@ -2253,86 +1924,6 @@ async fn runtime_response_cannot_release_renderer_output_with_an_exact_load_pred
             json!({"id":7,"result":{}})
         ]
     );
-}
-
-#[test]
-fn load_publication_cannot_become_a_successor_of_its_own_post_load_action() {
-    let page = PageId::new_for_testing(7);
-    let document = root_document_lifecycle_identity(page, 1);
-    let parent = renderer_publication(
-        page,
-        1,
-        RendererOutputPublicationOrdering::AfterPendingPageLoad {
-            source_document: document,
-        },
-    );
-    let timer = renderer_publication(
-        page,
-        2,
-        RendererOutputPublicationOrdering::AfterPendingPageLoad {
-            source_document: document,
-        },
-    );
-    let mut queues = SchedulerQueues::default();
-    for publication in [&parent, &timer] {
-        queues.enqueue_pending_renderer_output_projection(
-            publication_cursor(publication),
-            Vec::new(),
-            Some(future_load_candidate(publication)),
-        );
-    }
-    queues.close_load_publication_window(publication_cursor(&parent));
-    let observation = deferred_main_document_load_observation_id(1);
-    assert_eq!(
-        queues.bind_main_document_load_predecessor(
-            observation,
-            &load_interest_for_publication(&parent)
-        ),
-        1
-    );
-    let (parent_predecessors, parent_candidate) = queues
-        .renderer_output_order(publication_cursor(&parent))
-        .unwrap();
-    assert!(
-        parent_predecessors.is_empty() && parent_candidate.is_none(),
-        "the publication carrying Load cannot depend on its post-load successor"
-    );
-    assert_eq!(
-        queues
-            .renderer_output_order(publication_cursor(&timer))
-            .unwrap()
-            .0,
-        [observation],
-        "a later timer must keep its exact load predecessor"
-    );
-}
-
-#[test]
-fn provisional_load_binding_prevents_specialized_wait_drain_from_overtaking_ingress() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let candidate = future_load_candidate(&publication);
-    let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
-    scheduler.queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
-        Vec::new(),
-        Some(candidate),
-    );
-    scheduler.queues.enqueue_protocol_work(
-        moli_protocol::test_support::protocol_work_from_renderer_output(
-            root_frame_stopped_loading_work(1, "FRAME-1"),
-            cursor,
-        ),
-    );
-
-    assert!(
-        scheduler
-            .complete_ready_protocol_residences_for_external_load_wait()
-            .is_empty(),
-        "a specialized wait drain must not steal same-ingress work before command completion gets its load-binding opportunity"
-    );
-    assert_eq!(scheduler.queues.protocol_residence_len(), 2);
 }
 
 #[tokio::test]
@@ -2373,19 +1964,6 @@ async fn external_load_wait_cannot_publish_post_load_before_held_load_output() {
             .cloned()
             .filter_map(BackgroundProtocolEvent::into_wire_message)
             .collect()
-    }
-
-    async fn external_drain(
-        scheduler: &mut CdpScheduler,
-        receivers: &mut super::CdpSchedulerEventReceivers,
-    ) -> ProtocolOutputSequence {
-        let mut output = scheduler.complete_ready_protocol_residences_for_external_load_wait();
-        while !scheduler.queues.pending_loads.is_empty() {
-            let completed = receivers.protocol_work_completion_rx.recv().await.unwrap();
-            output.append(scheduler.complete_protocol_work(completed).unwrap());
-        }
-        output.append(scheduler.complete_ready_protocol_residences_for_external_load_wait());
-        output
     }
 
     tokio::task::LocalSet::new().run_until(async {
@@ -2443,7 +2021,7 @@ async fn external_load_wait_cannot_publish_post_load_before_held_load_output() {
             // Consume real Native publications until the Document has produced
             // Load. Retain that frozen batch at the scheduler delivery boundary
             // instead of handing it to the client.
-            let mut frozen = loop {
+            let frozen = loop {
                 let input = receivers.recv_interleaved_input().await.unwrap();
                 let output = scheduler.complete_interleaved_scheduler_input(&mut receivers, input).await
                     .unwrap_or_else(|failure| panic!("lifecycle projection failed: {:?}", failure.into_parts().1));
@@ -2453,36 +2031,12 @@ async fn external_load_wait_cannot_publish_post_load_before_held_load_output() {
                 }
                 client.extend(projected);
             };
-            let source = scheduler.queues.protocol_residences.iter().find_map(|residence| match residence {
-                ProtocolSchedulerResidence::ProtocolWork { work, .. }
-                    if work.kind() == moli_protocol::ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction => {
-                        work.renderer_output_source()
-                    }
-                _ => None,
-            }).expect("ready post-load work must retain its producing Native cursor");
-            while !scheduler.state.with_state(|state| state.renderer_output_cursor_is_projected(source)).unwrap() {
-                let input = receivers.recv_interleaved_input().await.unwrap();
-                frozen.append(scheduler.complete_interleaved_scheduler_input(&mut receivers, input).await
-                    .unwrap_or_else(|failure| panic!("source projection failed: {:?}", failure.into_parts().1)));
-            }
-            assert!(scheduler.queues.renderer_output_order(source).is_none(),
-                "the completed source is retained below at its delivery boundary");
-            assert!(scheduler.queues.pending_loads.is_empty());
-            scheduler.queues.enqueue_renderer_output_publication(source, frozen, Vec::new(), None);
-            let held = scheduler.queues.protocol_residences.pop_back().unwrap();
-            scheduler.queues.protocol_residences.push_front(held);
-
-            // Settle any work the specialized drain started, so this checks
-            // actual notifications, including frameStoppedLoading and idle.
-            let premature = external_drain(&mut scheduler, &mut receivers).await;
-            assert!(premature.is_empty(),
-                "post-load notifications overtook the held Load: {:?}", messages(&premature));
-            assert!(scheduler.queues.pending_loads.is_empty());
-
-            client.extend(scheduler.complete_renderer_output_predecessor_before_runtime_response(
-                &RendererOutputFence::new_for_test(source),
-            ).into_messages());
-            client.extend(external_drain(&mut scheduler, &mut receivers).await.into_messages());
+            let held = messages(&frozen);
+            assert!(held.iter().any(|event| event["method"] == "Page.frameStoppedLoading"),
+                "Load and stopped-loading must share the journal publication: {held:?}");
+            let external = messages(&scheduler.complete_ready_protocol_residences_for_external_load_wait());
+            assert!(!external.iter().any(|event| event["method"] == "Page.frameStoppedLoading"));
+            client.extend(held);
             let load = client.iter().position(|event| event["method"] == "Page.loadEventFired").unwrap();
             let stopped = client.iter().position(|event| event["method"] == "Page.frameStoppedLoading").unwrap();
             let document_request = client.iter().find(|event| event["method"] == "Network.requestWillBeSent"
@@ -2494,59 +2048,6 @@ async fn external_load_wait_cannot_publish_post_load_before_held_load_output() {
             server.abort();
         }).await.expect("held-load ordering fixture should finish");
     }).await;
-}
-
-#[tokio::test]
-async fn specialized_wait_yield_closes_candidate_retained_in_the_main_fifo() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let candidate = future_load_candidate(&publication);
-    let interest = load_interest_for_publication(&publication);
-    let unrelated_later_load = deferred_main_document_load_observation_id(1);
-    let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
-    scheduler.queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Runtime.consoleAPICalled"})]),
-        Vec::new(),
-        Some(candidate),
-    );
-    scheduler.apply_protocol_work_publications(vec![root_frame_stopped_loading_work(1, "FRAME-1")]);
-
-    let _ = scheduler.complete_ready_protocol_residences_for_external_load_wait();
-
-    assert_eq!(
-        scheduler
-            .queues
-            .bind_main_document_load_predecessor(unrelated_later_load, &interest),
-        scheduler.queues.protocol_residence_len(),
-        "a specialized wait turn must close candidates retained outside its checked-out snapshot"
-    );
-}
-
-#[test]
-fn scheduler_holds_concrete_renderer_output_until_its_exact_load_predecessor_finishes() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-    let cursor = publication_cursor(&publication);
-    let load = deferred_main_document_load_observation_id(1);
-    let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
-    scheduler.queues.enqueue_renderer_output_publication(
-        cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Runtime.consoleAPICalled"})]),
-        vec![load],
-        None,
-    );
-
-    scheduler.close_protocol_residence_load_binding_window();
-    assert_eq!(
-        scheduler.next_protocol_scheduler_step(),
-        ProtocolSchedulerStep::Wait,
-        "the exact load predecessor owns scheduler readiness"
-    );
-    scheduler.queues.satisfy_load_predecessor(load);
-    assert_eq!(
-        scheduler.next_protocol_scheduler_step(),
-        ProtocolSchedulerStep::CompleteReadyResidence
-    );
 }
 
 #[tokio::test]
@@ -2612,7 +2113,7 @@ fn ordinary_protocol_work_is_ready_without_a_permission_turn() {
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
     );
-    scheduler.close_protocol_residence_load_binding_window();
+
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
@@ -2667,7 +2168,7 @@ fn concrete_protocol_output_rejects_missing_earlier_publication() {
 
 #[tokio::test]
 async fn pending_navigation_does_not_suspend_projected_renderer_notifications() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
+    let publication = renderer_publication(PageId::new_for_testing(7), 1);
     let mut conn = CdpConnection::new();
     let navigation = arm_background_navigation_request(&mut conn, "LOADER-next");
     let (mut scheduler, _protocol_completions) = CdpScheduler::new(conn);
@@ -2675,15 +2176,8 @@ async fn pending_navigation_does_not_suspend_projected_renderer_notifications() 
     scheduler.queues.enqueue_renderer_output_publication(
         publication_cursor(&publication),
         ProtocolOutputSequence::from_messages(vec![message.clone()]),
-        Vec::new(),
-        Some(future_load_candidate(&publication)),
     );
 
-    assert_eq!(
-        scheduler.next_protocol_scheduler_step(),
-        ProtocolSchedulerStep::CloseLoadBindingWindow
-    );
-    scheduler.close_protocol_residence_load_binding_window();
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
@@ -2704,10 +2198,9 @@ async fn pending_navigation_does_not_suspend_projected_renderer_notifications() 
 }
 
 #[tokio::test]
-async fn navigation_notification_snapshot_preserves_exact_load_predecessors() {
-    let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
+async fn navigation_notification_drain_preserves_explicit_delivery_predecessor() {
+    let publication = renderer_publication(PageId::new_for_testing(7), 1);
     let cursor = publication_cursor(&publication);
-    let load = deferred_main_document_load_observation_id(1);
     let mut conn = CdpConnection::new();
     let navigation = arm_background_navigation_request(&mut conn, "LOADER-next");
     let (mut scheduler, _protocol_completions) = CdpScheduler::new(conn);
@@ -2715,9 +2208,8 @@ async fn navigation_notification_snapshot_preserves_exact_load_predecessors() {
     scheduler.queues.enqueue_renderer_output_publication(
         cursor,
         ProtocolOutputSequence::from_messages(vec![message.clone()]),
-        vec![load],
-        None,
     );
+    let receipt = hold_delivery(&mut scheduler, cursor);
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::Wait
@@ -2728,9 +2220,9 @@ async fn navigation_notification_snapshot_preserves_exact_load_predecessors() {
             .complete_renderer_output_predecessor_before_runtime_response(&fence)
             .is_empty()
     );
-    assert_eq!(scheduler.queues.protocol_residence_len(), 1);
+    assert_eq!(scheduler.queues.protocol_residence_len(), 2);
 
-    scheduler.queues.satisfy_load_predecessor(load);
+    release_delivery(&mut scheduler, receipt);
     assert_eq!(
         scheduler
             .complete_renderer_output_predecessor_before_runtime_response(&fence)
@@ -2779,7 +2271,7 @@ async fn background_navigation_blocks_only_its_target_protocol_residences() {
         ProtocolSchedulerStep::CompleteReadyResidence,
         "the independent target must advance around target A's navigation"
     );
-    scheduler.close_protocol_residence_load_binding_window();
+
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
@@ -2997,8 +2489,6 @@ fn replacement_navigation_cannot_bypass_its_explicit_delivery_predecessor() {
                 "REQ-before-replacement",
                 &target,
             )),
-            Vec::new(),
-            None,
         );
         scheduler.apply_protocol_work_publications(vec![
             moli_protocol::test_support::protocol_work_from_renderer_output(
@@ -3042,7 +2532,7 @@ fn replacement_navigation_cannot_bypass_its_explicit_delivery_predecessor() {
 
 #[tokio::test]
 async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_owner() {
-    for (bounded_drain, inherits_load_predecessor) in
+    for (bounded_drain, source_is_held) in
         [(false, false), (true, false), (false, true), (true, true)]
     {
         let mut conn = CdpConnection::new();
@@ -3066,10 +2556,11 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
                 root_document_lifecycle_identity(PageId::new_for_testing(99), 1),
             ),
         ];
-        if inherits_load_predecessor {
+        let mut receipt = None;
+        if source_is_held {
             // A navigation published by a still-loading document must reach
             // its owner before that load completes, so it can cancel the load.
-            let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
+            let publication = renderer_publication(PageId::new_for_testing(7), 1);
             let cursor = publication_cursor(&publication);
             scheduler.queues.enqueue_renderer_output_publication(
                 cursor,
@@ -3078,9 +2569,8 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
                     "REQ-held-source",
                     &target,
                 )),
-                vec![deferred_main_document_load_observation_id(1)],
-                None,
             );
+            receipt = Some(hold_delivery(&mut scheduler, cursor));
             scheduler.apply_protocol_work_publications(
                 publications
                     .into_iter()
@@ -3096,7 +2586,7 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
         }
         assert_eq!(
             scheduler.next_ungated_protocol_residence_index(),
-            Some(if inherits_load_predecessor { 2 } else { 1 }),
+            Some(if source_is_held { 3 } else { 1 }),
             "replacement must reach its owner even behind a load-blocked observation"
         );
         if bounded_drain {
@@ -3106,12 +2596,11 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
                     .is_empty()
             );
         } else {
-            scheduler.close_protocol_residence_load_binding_window();
             assert!(scheduler.complete_next_protocol_residence().is_empty());
         }
         assert_eq!(
             scheduler.queues.protocol_residences.len(),
-            if inherits_load_predecessor { 2 } else { 1 },
+            if source_is_held { 3 } else { 1 },
             "the held observation remains, while the replacement action is consumed"
         );
         assert!(
@@ -3130,15 +2619,8 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
                 .with_state(|state| state.settle_background_navigation_for_test(&navigation))
                 .unwrap()
         );
-        if inherits_load_predecessor {
-            assert_eq!(
-                scheduler.next_ungated_protocol_residence_index(),
-                None,
-                "settling a navigation request does not settle the separate exact load observation"
-            );
-            scheduler
-                .queues
-                .satisfy_load_predecessor(deferred_main_document_load_observation_id(1));
+        if let Some(receipt) = receipt {
+            release_delivery(&mut scheduler, receipt);
         }
         assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(0));
     }
@@ -3469,47 +2951,6 @@ fn foreground_load_wait_network_barrier_drains_subresources_if_document_response
     assert_eq!(output_request_ids(barrier.finish()), ["REQ-script"]);
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn adapter_closes_provisional_load_window_and_delivers_in_the_same_turn() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
-            let cursor = publication_cursor(&publication);
-            let (mut scheduler, _completions) = CdpScheduler::new(CdpConnection::new());
-            let message =
-                json!({"method":"Runtime.consoleAPICalled", "params":{"marker":"single-turn"}});
-            scheduler.queues.enqueue_renderer_output_publication(
-                cursor,
-                ProtocolOutputSequence::from_messages(vec![message.clone()]),
-                Vec::new(),
-                Some(future_load_candidate(&publication)),
-            );
-            assert_eq!(
-                scheduler.next_protocol_scheduler_step(),
-                ProtocolSchedulerStep::CloseLoadBindingWindow
-            );
-            let mut adapter = super::ProtocolAdapterScheduler::default();
-            adapter.schedule_turn_if_needed(&scheduler, false);
-            let input = adapter.recv_input().await;
-            let super::ProtocolAdapterSchedulerAdvance::ProtocolResidenceCompleted(output) =
-                adapter.advance_input(&mut scheduler, input)
-            else {
-                panic!("one adapter turn closes the binding window and delivers ready output")
-            };
-            assert_eq!(output.into_messages(), [message]);
-            assert_eq!(scheduler.queues.protocol_residence_len(), 0);
-            assert_eq!(
-                scheduler.queues.bind_main_document_load_predecessor(
-                    deferred_main_document_load_observation_id(1),
-                    &load_interest_for_publication(&publication)
-                ),
-                0,
-                "a later unrelated load cannot recover the closed candidate"
-            );
-        })
-        .await;
-}
-
 #[tokio::test]
 async fn attachment_churn_needs_no_browser_readiness_waiter_and_reclaims_native_cleanup() {
     async fn command(
@@ -3648,23 +3089,18 @@ async fn attachment_churn_needs_no_browser_readiness_waiter_and_reclaims_native_
 #[test]
 fn later_same_stream_publication_waits_for_earlier_resident_output() {
     let page_id = PageId::new_for_testing(9);
-    let earlier_pub = post_load_renderer_publication(page_id, 1);
+    let earlier_pub = renderer_publication(page_id, 1);
     let earlier = publication_cursor(&earlier_pub);
     let later = RendererOutputCursor::new_for_test(earlier.stream(), earlier.sequence() + 1);
-    let candidate = future_load_candidate(&earlier_pub);
     let (mut scheduler, _tasks) = CdpScheduler::new(CdpConnection::new());
 
-    // Case 1: an earlier post-load timer publication is held behind its
-    // provisional load-binding window while a later unconstrained response on
-    // the exact same stream finishes projection.
-    scheduler.queues.enqueue_pending_renderer_output_projection(
-        earlier,
-        Vec::new(),
-        Some(candidate),
-    );
+    // Both outputs are ready, and only the earlier can be selected.
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(later, Vec::new(), None);
+        .enqueue_pending_renderer_output_projection(earlier);
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(later);
     assert!(scheduler.queues.complete_renderer_output_projection(
         earlier,
         ProtocolOutputSequence::from_messages(vec![json!({
@@ -3684,11 +3120,6 @@ fn later_same_stream_publication_waits_for_earlier_resident_output() {
         scheduler.try_deliver_renderer_output(later).is_none(),
         "a later publication on the same stream must not overtake an undelivered earlier batch"
     );
-    assert_eq!(
-        scheduler.next_protocol_scheduler_step(),
-        ProtocolSchedulerStep::CloseLoadBindingWindow
-    );
-    scheduler.close_protocol_residence_load_binding_window();
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
@@ -3720,10 +3151,10 @@ fn later_same_stream_publication_waits_for_earlier_resident_output() {
     let fourth = RendererOutputCursor::new_for_test(earlier.stream(), earlier.sequence() + 3);
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(third, Vec::new(), None);
+        .enqueue_pending_renderer_output_projection(third);
     scheduler
         .queues
-        .enqueue_pending_renderer_output_projection(fourth, Vec::new(), None);
+        .enqueue_pending_renderer_output_projection(fourth);
     assert!(scheduler.queues.complete_renderer_output_projection(
         fourth,
         ProtocolOutputSequence::from_messages(vec![json!({"id": 8, "result": {}})]),

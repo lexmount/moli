@@ -854,16 +854,7 @@ impl TargetPageSlot {
             return false;
         };
         request.settle_background_completion();
-        if request.committed
-            && (request.renderer_commit.is_none()
-                || self
-                    .renderer_document_lifecycle
-                    .binding
-                    .as_ref()
-                    .is_some_and(|binding| binding.navigation.as_ref() == Some(&request.token)))
-        {
-            self.pending_navigation_request = None;
-        }
+        self.retire_completed_document_navigation();
         true
     }
 
@@ -1000,6 +991,7 @@ impl TargetPageSlot {
         self.pending_navigation_request.as_ref().filter(|request| {
             request.renderer_commit.is_some()
                 && (!request.committed
+                    || self.renderer_document_lifecycle.at_adoption.is_none()
                     || self
                         .renderer_document_lifecycle
                         .binding
@@ -1377,15 +1369,7 @@ impl TargetPageSlot {
         };
         self.committed_document_navigation = Some(token.clone());
         request.committed = true;
-        // A prepared native commit still owns the unbound lifecycle prefix.
-        // The protocol tail can now wait independently after marking commit;
-        // retain this same request until its exact binding consumes that prefix.
-        if request.background_work != BackgroundWorkState::Running
-            && request.renderer_commit.is_none()
-        {
-            request.retire_without_cancellation();
-            self.pending_navigation_request = None;
-        }
+        self.retire_completed_document_navigation();
         true
     }
 
@@ -1404,15 +1388,14 @@ impl TargetPageSlot {
         owns_prefix
     }
 
-    fn retire_bound_prepared_document_navigation(&mut self) {
-        let Some(binding) = self.renderer_document_lifecycle.binding.as_ref() else {
+    /// The native commit's early output route lives until its exact Page is
+    /// adopted, even if the background completion was acknowledged first.
+    fn retire_completed_document_navigation(&mut self) {
+        if self.prepared_document_navigation_handoff().is_some() {
             return;
-        };
+        }
         if let Some(request) = self.pending_navigation_request.as_mut().filter(|request| {
-            request.committed
-                && request.background_work != BackgroundWorkState::Running
-                && binding.navigation.as_ref() == Some(&request.token)
-                && request.renderer_commit.is_some()
+            request.committed && request.background_work != BackgroundWorkState::Running
         }) {
             request.retire_without_cancellation();
             self.pending_navigation_request = None;
@@ -1509,7 +1492,7 @@ impl TargetPageSlot {
             self.start_renderer_document_lifecycle(binding, initial_snapshot);
         }
         self.renderer_document_lifecycle.at_adoption = Some(lifecycle_snapshot);
-        self.retire_bound_prepared_document_navigation();
+        self.retire_completed_document_navigation();
     }
 
     fn start_renderer_document_lifecycle(
@@ -1649,10 +1632,63 @@ impl TargetPageSlot {
             .is_some()
     }
 
+    /// The renderer may publish Started before its native commit record. Once
+    /// that record identifies the prepared Document, projection uses its
+    /// reserved frame and loader even while page adoption is pending.
+    fn bind_prepared_journal_lifecycle(
+        &mut self,
+        events: &mut Vec<RendererDocumentLifecycleEvent>,
+    ) {
+        let Some((_, binding)) = self.prepared_document_output_binding() else {
+            return;
+        };
+        if self
+            .renderer_document_lifecycle
+            .binding
+            .as_ref()
+            .is_some_and(|current| current.shares_document_owner_with(&binding))
+        {
+            return;
+        }
+        let Some(commit) = self
+            .pending_navigation_request
+            .as_mut()
+            .and_then(|request| request.renderer_commit.as_mut())
+        else {
+            return;
+        };
+        // The failed Network transaction owns the error-page frame prefix.
+        if commit.fact.unreachable_url.is_some() {
+            return;
+        }
+        let matches_document = |event: &RendererDocumentLifecycleEvent| {
+            event.frame == binding.renderer_frame && event.document == binding.renderer_document
+        };
+        let start = commit
+            .early_lifecycle_events
+            .iter()
+            .chain(events.iter())
+            .copied()
+            .find(|event| {
+                matches_document(event)
+                    && matches!(
+                        event.kind,
+                        RendererDocumentLifecycleEventKind::Started { .. }
+                    )
+            });
+        let Some(start) = start else { return };
+        let mut prefix = std::mem::take(&mut commit.early_lifecycle_events);
+        prefix.retain(matches_document);
+        prefix.append(events);
+        *events = prefix;
+        self.start_reserved_document_lifecycle(binding, start);
+    }
+
     pub(crate) fn ingest_renderer_document_lifecycle_events(
         &mut self,
         mut events: Vec<RendererDocumentLifecycleEvent>,
     ) -> Vec<RendererDocumentLifecycleEvent> {
+        self.bind_prepared_journal_lifecycle(&mut events);
         let binding_is_current = self.renderer_document_lifecycle_binding().is_some();
         let handoff_pending = self.prepared_document_navigation_handoff().is_some();
         if let Some(commit) = self
@@ -1803,6 +1839,14 @@ impl TargetPageSlot {
         accepted
     }
 
+    pub(crate) fn adopted_renderer_document_lifecycle_binding(
+        &self,
+    ) -> Option<&CommittedRendererDocumentBinding> {
+        self.renderer_document_lifecycle.at_adoption?;
+        self.renderer_document_lifecycle_binding()
+            .filter(|binding| Some(binding.page_attachment_id) == self.page_attachment_id())
+    }
+
     pub(crate) fn renderer_document_lifecycle_binding(
         &self,
     ) -> Option<&CommittedRendererDocumentBinding> {
@@ -1814,6 +1858,9 @@ impl TargetPageSlot {
                     && binding.navigation.as_ref().is_none_or(|navigation| {
                         self.committed_document_navigation.as_ref() == Some(navigation)
                     }))
+                    || self
+                        .prepared_document_output_binding()
+                        .is_some_and(|(_, prepared)| prepared.shares_document_owner_with(binding))
                     || (binding.navigation.is_none()
                         && self.initial_document_build_attachment(binding.renderer_frame)
                             == Some(binding.page_attachment_id))
@@ -1963,13 +2010,8 @@ impl TargetPageSlot {
 
     pub(crate) fn arm_root_post_load_observation(&mut self, loader_id: &str) -> bool {
         let Some(binding) = self
-            .renderer_document_lifecycle
-            .binding
-            .as_ref()
-            .filter(|binding| {
-                binding.loader_id == loader_id
-                    && Some(binding.page_attachment_id) == self.page_attachment_id()
-            })
+            .renderer_document_lifecycle_binding()
+            .filter(|binding| binding.loader_id == loader_id)
             .cloned()
         else {
             return false;

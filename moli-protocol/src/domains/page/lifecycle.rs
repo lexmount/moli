@@ -375,6 +375,11 @@ pub(crate) fn emit_bound_renderer_document_lifecycle_background_events(
                         );
                     }
                 }
+                if binding.navigation.is_some()
+                    && binding.document_open_replacement_epoch != Some(event.epoch)
+                {
+                    out.extend(conn.finish_root_load_observations(owner, &binding.loader_id));
+                }
             }
             RendererDocumentLifecycleEventKind::Started {
                 reason:

@@ -1,18 +1,15 @@
 use std::fmt;
 
 use crate::conn::BackgroundProtocolEvent;
-use moli_core::{RendererOutputCursor, RendererOutputFence, RendererOutputTransportMessage};
+use moli_core::{RendererOutputCursor, RendererOutputFence};
 
-use crate::{
-    automation::AutomationContext,
-    conn::{
-        BidiChannelOwnerAction, CdpConnection, DeferredMainDocumentLoadCompletionOutputAction,
-        DeferredMainDocumentLoadCompletionOutputInterest, PopupTargetNavigationOwnerAction,
-        TopLevelNavigationOwnerAction,
-    },
+use crate::conn::{
+    BidiChannelOwnerAction, CdpConnection, PopupTargetNavigationOwnerAction,
+    TopLevelNavigationOwnerAction,
 };
 
-use super::{main_document::MainDocumentPostLoadAction, output_work::ProtocolOutputWork};
+#[cfg(feature = "test-support")]
+use super::output_work::ProtocolOutputWork;
 
 /// Monotonic sequence assigned when protocol-owned scheduler work becomes
 /// durable.
@@ -43,7 +40,6 @@ impl ProtocolWorkPublishSequence {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProtocolSchedulerWorkKind {
     ProtocolObservation,
-    MainDocumentLoadOwnerAction,
     BidiChannelOwnerAction,
     TopLevelNavigationOwnerAction,
     NavigationRequestContinuationOwnerAction,
@@ -101,8 +97,8 @@ pub struct RendererFencedProtocolOutput {
 
 enum ProtocolSchedulerWorkPayload {
     RendererFencedOutput(RendererFencedProtocolOutput),
+    #[cfg(feature = "test-support")]
     ProtocolObservation(ProtocolOutputWork),
-    MainDocumentLoadOwnerAction(Box<MainDocumentPostLoadAction>),
     BidiChannelOwnerAction(BidiChannelOwnerAction),
     TopLevelNavigationOwnerAction(TopLevelNavigationOwnerAction),
     NavigationRequestContinuation(
@@ -129,21 +125,9 @@ impl fmt::Debug for ProtocolSchedulerWork {
                 debug.field("target_id", &work.target_id());
             }
 
+            #[cfg(feature = "test-support")]
             ProtocolSchedulerWorkPayload::ProtocolObservation(output) => {
                 debug.field("payload", output);
-            }
-            ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(completion) => {
-                debug
-                    .field("observation_id", &completion.observation_id())
-                    .field("session_id", &completion.session_id())
-                    .field(
-                        "renderer_page",
-                        &completion.renderer_page_residence_identity(),
-                    )
-                    .field(
-                        "renderer_document",
-                        &completion.renderer_document_identity(),
-                    );
             }
             ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(action) => {
                 debug
@@ -254,6 +238,7 @@ impl ProtocolSchedulerWork {
         }
     }
 
+    #[cfg(feature = "test-support")]
     pub(crate) fn protocol_observation(
         publish_sequence: ProtocolWorkPublishSequence,
         output: ProtocolOutputWork,
@@ -264,21 +249,6 @@ impl ProtocolSchedulerWork {
             delivery_predecessor: None,
             execution: ProtocolWorkExecution::ClientTurn,
             payload: ProtocolSchedulerWorkPayload::ProtocolObservation(output),
-        }
-    }
-
-    pub(crate) fn main_document_load_owner_action(
-        publish_sequence: ProtocolWorkPublishSequence,
-        completion: MainDocumentPostLoadAction,
-    ) -> Self {
-        Self {
-            publish_sequence,
-            renderer_output_source: None,
-            delivery_predecessor: None,
-            execution: ProtocolWorkExecution::ClientTurn,
-            payload: ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(Box::new(
-                completion,
-            )),
         }
     }
 
@@ -390,12 +360,12 @@ impl ProtocolSchedulerWork {
 
     pub fn kind(&self) -> ProtocolSchedulerWorkKind {
         match &self.payload {
-            ProtocolSchedulerWorkPayload::RendererFencedOutput(_)
-            | ProtocolSchedulerWorkPayload::ProtocolObservation(_) => {
+            #[cfg(feature = "test-support")]
+            ProtocolSchedulerWorkPayload::ProtocolObservation(_) => {
                 ProtocolSchedulerWorkKind::ProtocolObservation
             }
-            ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(_) => {
-                ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction
+            ProtocolSchedulerWorkPayload::RendererFencedOutput(_) => {
+                ProtocolSchedulerWorkKind::ProtocolObservation
             }
             ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(_) => {
                 ProtocolSchedulerWorkKind::BidiChannelOwnerAction
@@ -428,6 +398,8 @@ impl ProtocolSchedulerWork {
     /// crosses the ordinary client-turn predecessor just like activation.
     pub fn is_command_followup(&self) -> bool {
         match &self.payload {
+            #[cfg(feature = "test-support")]
+            ProtocolSchedulerWorkPayload::ProtocolObservation(_) => false,
             ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(_)
             | ProtocolSchedulerWorkPayload::TopLevelNavigationOwnerAction(_)
             | ProtocolSchedulerWorkPayload::PageTargetTerminationOwnerAction(_) => true,
@@ -435,9 +407,7 @@ impl ProtocolSchedulerWork {
                 action.is_command_followup()
             }
             ProtocolSchedulerWorkPayload::RendererFencedOutput(_)
-            | ProtocolSchedulerWorkPayload::ProtocolObservation(_)
             | ProtocolSchedulerWorkPayload::NavigationRequestContinuation(..)
-            | ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(_)
             | ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(_) => false,
         }
     }
@@ -447,11 +417,9 @@ impl ProtocolSchedulerWork {
             ProtocolSchedulerWorkPayload::RendererFencedOutput(output) => {
                 output.target_id.as_deref()
             }
+            #[cfg(feature = "test-support")]
             ProtocolSchedulerWorkPayload::ProtocolObservation(output) => {
                 output.navigation_gate_target_id()
-            }
-            ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(completion) => {
-                Some(completion.target_id())
             }
             ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(work) => {
                 Some(work.target_id())
@@ -498,9 +466,11 @@ impl ProtocolSchedulerWork {
             | ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(_) => {
                 ProtocolNavigationDependency::Independent
             }
-            ProtocolSchedulerWorkPayload::ProtocolObservation(_)
-            | ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(_)
-            | ProtocolSchedulerWorkPayload::PopupTargetNavigationOwnerAction(_) => {
+            #[cfg(feature = "test-support")]
+            ProtocolSchedulerWorkPayload::ProtocolObservation(_) => {
+                ProtocolNavigationDependency::AfterLoad
+            }
+            ProtocolSchedulerWorkPayload::PopupTargetNavigationOwnerAction(_) => {
                 ProtocolNavigationDependency::AfterLoad
             }
         }
@@ -539,58 +509,12 @@ impl ProtocolSchedulerWork {
         Some(action.kind())
     }
 
+    #[cfg(feature = "test-support")]
     pub fn is_root_frame_stopped_loading(&self) -> bool {
         matches!(
             &self.payload,
             ProtocolSchedulerWorkPayload::ProtocolObservation(_)
         )
-    }
-
-    pub fn main_document_load_output_interest(
-        &self,
-    ) -> Option<DeferredMainDocumentLoadCompletionOutputInterest> {
-        let ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(completion) = &self.payload
-        else {
-            return None;
-        };
-        Some(
-            DeferredMainDocumentLoadCompletionOutputInterest::new(
-                completion.renderer_page_residence_identity(),
-                completion.renderer_document_identity(),
-            )
-            .with_owner(completion.owner_scope().clone()),
-        )
-    }
-
-    pub fn main_document_load_observation_id(
-        &self,
-    ) -> Option<crate::conn::DeferredMainDocumentLoadObservationId> {
-        let ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(completion) = &self.payload
-        else {
-            return None;
-        };
-        Some(completion.observation_id())
-    }
-
-    pub fn route_renderer_output_while_main_document_load_waits(
-        &self,
-        output: &RendererOutputTransportMessage,
-    ) -> Option<DeferredMainDocumentLoadCompletionOutputAction> {
-        self.main_document_load_output_interest()
-            .map(|interest| interest.route_output_while_waiting(output))
-    }
-
-    pub fn observes_main_document_load_for_devtools_context(
-        &self,
-        conn: &CdpConnection,
-        context: &AutomationContext,
-    ) -> bool {
-        let ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(completion) = &self.payload
-        else {
-            return false;
-        };
-        conn.command_owner_scope_for_devtools_context(context)
-            .is_some_and(|owner_scope| completion.owner_scope() == &owner_scope)
     }
 
     #[cfg(feature = "test-support")]
@@ -634,8 +558,8 @@ impl ProtocolSchedulerWork {
 
 pub(crate) enum ReadyProtocolSchedulerWork {
     RendererFencedOutput(RendererFencedProtocolOutput),
+    #[cfg(feature = "test-support")]
     ProtocolObservation(ProtocolOutputWork),
-    MainDocumentLoadOwnerAction(Box<super::main_document::MainDocumentPostLoadAction>),
     BidiChannelOwnerAction(BidiChannelOwnerAction),
     TopLevelNavigationOwnerAction(TopLevelNavigationOwnerAction),
     NavigationRequestContinuation(
@@ -656,11 +580,9 @@ impl ProtocolSchedulerWork {
             ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(work) => {
                 ReadyProtocolSchedulerWork::NavigationProtocolCompletion(work)
             }
+            #[cfg(feature = "test-support")]
             ProtocolSchedulerWorkPayload::ProtocolObservation(output) => {
                 ReadyProtocolSchedulerWork::ProtocolObservation(output)
-            }
-            ProtocolSchedulerWorkPayload::MainDocumentLoadOwnerAction(completion) => {
-                ReadyProtocolSchedulerWork::MainDocumentLoadOwnerAction(completion)
             }
             ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(action) => {
                 ReadyProtocolSchedulerWork::BidiChannelOwnerAction(action)
