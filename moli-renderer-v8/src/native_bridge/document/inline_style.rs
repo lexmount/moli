@@ -1,8 +1,8 @@
 use super::insert_text::rich_editing_host_for_selection;
 use crate::context_bootstrap::{
-    EditingFontFamilyState, EditingInlineStyle, EditingInlineStyleState,
-    editable_selection_font_family_state, editable_selection_inline_style_state,
-    set_editable_selection_font_family, toggle_editable_selection_inline_style,
+    EditingInlineProperty, EditingInlineStyle, EditingInlineStyleState, EditingInlineValueState,
+    editable_selection_inline_style_state, editable_selection_inline_value_state,
+    set_editable_selection_inline_value, toggle_editable_selection_inline_style,
 };
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
@@ -20,25 +20,27 @@ pub(super) fn inline_style_command_state(
     editable_selection_inline_style_state(runtime, document, host, style)
 }
 
-pub(super) fn font_family_command_state(
+pub(super) fn inline_value_command_state(
     runtime: &PageScriptHost,
     document: DomHandle,
-) -> Option<EditingFontFamilyState> {
+    property: EditingInlineProperty,
+) -> Option<EditingInlineValueState> {
     if !runtime.document_is_fully_active(document)
         || runtime.document_selected_text_control(document).is_some()
     {
         return None;
     }
-    editable_selection_font_family_state(
+    editable_selection_inline_value_state(
         runtime,
         document,
         rich_editing_host_for_selection(runtime, document),
+        property,
     )
 }
 
 pub(super) enum InlineStyleCommand<'a> {
     Toggle(EditingInlineStyle),
-    SetFamily(&'a str),
+    SetValue(EditingInlineProperty, &'a str),
 }
 
 pub(super) fn exec_command_inline_style(
@@ -68,16 +70,31 @@ pub(super) fn exec_command_inline_style(
                 None,
             )
         }
-        InlineStyleCommand::SetFamily(value) => (
-            set_editable_selection_font_family(scope, runtime_ptr, document, host, value),
-            TextEditInputType::FormatFontName,
-            Some(value),
-        ),
+        InlineStyleCommand::SetValue(property, value) => {
+            let input_type = match property {
+                EditingInlineProperty::FontFamily => TextEditInputType::FormatFontName,
+                EditingInlineProperty::Color => TextEditInputType::FormatFontColor,
+                EditingInlineProperty::BackgroundColor => TextEditInputType::FormatBackColor,
+            };
+            let Some((changed, data)) = set_editable_selection_inline_value(
+                scope,
+                runtime_ptr,
+                document,
+                host,
+                property,
+                value,
+            ) else {
+                return false;
+            };
+            (Some(changed), input_type, Some(data))
+        }
     };
     let Some(changed) = changed else {
         return false;
     };
-    if changed && let Some(event) = construct_input_event(scope, "input", input_type, data) {
+    if changed
+        && let Some(event) = construct_input_event(scope, "input", input_type, data.as_deref())
+    {
         let _ = dispatch_public_event(scope, runtime_ptr, host, event);
     }
     true
