@@ -1658,13 +1658,28 @@ fn stop_propagation_at_target_capture_skips_target_bubble_listeners() {
               handlerTarget.addEventListener("y", () => handlerCalls.push("bubble"));
               handlerTarget.dispatchEvent(new Event("y", { bubbles: true }));
 
-              return `${nativeCalls.join(",")}|${handlerCalls.join(",")}`;
+              const simpleTarget = new EventTarget();
+              const simpleCalls = [];
+              simpleTarget.addEventListener("x", () => simpleCalls.push("bubble"));
+              simpleTarget.addEventListener("x", event => {
+                simpleCalls.push(`capture:${event.eventPhase}`);
+                event.stopPropagation();
+              }, true);
+              simpleTarget.addEventListener("x", event => {
+                simpleCalls.push(`capture2:${event.eventPhase}`);
+              }, true);
+              simpleTarget.dispatchEvent(new Event("x"));
+
+              return [nativeCalls, handlerCalls, simpleCalls].map(calls => calls.join(",")).join("|");
             })()
             "#,
         )
         .expect("target stopPropagation dispatch probe should evaluate");
 
-    assert_eq!(result, "capture:2,capture2:2|handler,capture");
+    assert_eq!(
+        result,
+        "capture:2,capture2:2|handler,capture|capture:2,capture2:2"
+    );
 }
 
 #[test]
