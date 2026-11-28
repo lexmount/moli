@@ -2154,10 +2154,15 @@ impl CdpScheduler {
         predecessor: &moli_core::RendererOutputFence,
     ) -> ProtocolOutputSequence {
         let cursor = predecessor.cursor();
-        let snapshot = self
-            .queues
-            .take_renderer_output_predecessor_snapshot(cursor);
-        self.complete_protocol_residence_snapshot(snapshot)
+        self.queues.close_future_load_predecessor_window();
+        let mut output = ProtocolOutputSequence::empty();
+        while let Some(head) = self.queues.renderer_stream_head(cursor.stream())
+            && head.sequence() <= cursor.sequence()
+            && let Some(delivery) = self.try_deliver_renderer_output(head)
+        {
+            output.append(delivery);
+        }
+        output
     }
 
     async fn advance_renderer_projection(
@@ -2485,11 +2490,12 @@ impl CdpScheduler {
             &load_predecessors,
             future_load_predecessor,
         );
-        if let Some(output) = self.queues.take_unconstrained_renderer_output(source) {
-            immediate.append(output);
+        let mut output = self
+            .route_background_events_around_inflight_navigation(immediate.into_background_events());
+        if let Some(delivery) = self.try_deliver_renderer_output(source) {
+            output.append(delivery);
         }
-        Ok(self
-            .route_background_events_around_inflight_navigation(immediate.into_background_events()))
+        Ok(output)
     }
 
     fn take_protocol_work_tasks(&mut self) -> Vec<command_task::CommandWaitTask> {
@@ -2955,7 +2961,7 @@ impl CdpScheduler {
             );
         }
         let trace_started = moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
-        let outcome = self
+        let scheduler_events = self
             .state
             .with_state(|state| state.admit_renderer_output(publication))
             .expect("live protocol actor state");
@@ -2971,92 +2977,21 @@ impl CdpScheduler {
                 future_load_predecessor,
             );
         }
-        let (
-            mut events,
-            mut post_renderer_output_events,
-            renderer_output_boundary,
-            mut post_response_events,
-            scheduler_events,
-        ) = outcome.into_command_turn_parts();
-        assert!(
-            renderer_output_boundary.is_none(),
-            "renderer output ingress cannot recursively insert another renderer cursor"
-        );
-        events.append(&mut post_renderer_output_events);
-        events.append(&mut post_response_events);
-        let output = ProtocolOutputSequence::from_background_events(events);
-        // The concrete event batch is admitted before work published by the
-        // same ingress turn. That preserves the "project frozen output, then
-        // run owner continuation" boundary without rescanning its source. A
-        // load-ordered event batch and its produced work inherit the exact
-        // predecessor; already-observed Network facts are split below because
-        // they are prerequisites of browser load visibility, not Page effects
-        // produced after that boundary.
-        let requires_output_residence =
-            !load_predecessors.is_empty() || future_load_predecessor.is_some();
-        let (immediate_output, resident_output) = if requires_output_residence {
-            // A timer publication can contain both Page-side effects that must
-            // remain after the exact load boundary and Network-domain facts
-            // that Chromium has already exposed. Keep the load predecessor on
-            // the former without delaying the latter behind Page.loadEventFired.
-            output.split_network_observations()
-        } else {
-            (ProtocolOutputSequence::empty(), output)
-        };
-        if !resident_output.is_empty() && requires_output_residence {
-            self.queues.enqueue_renderer_output_publication(
-                renderer_output_cursor.expect(
-                    "only a concrete renderer publication can produce resident protocol output",
-                ),
-                resident_output,
-                load_predecessors.clone(),
-                future_load_predecessor,
-            );
-            self.apply_scheduler_events_with_load_predecessors(
-                scheduler_events,
-                &load_predecessors,
-                future_load_predecessor,
-            );
-            let mut immediate_output = immediate_output;
-            if let Some(output) = self.queues.take_unconstrained_renderer_output(
-                renderer_output_cursor.expect("the concrete publication retains its cursor"),
-            ) {
-                immediate_output.append(output);
-            }
-            if let Some(started) = trace_started {
-                tracing::info!(
-                    target: "moli_cdp_runtime",
-                    stage = "renderer_output_ingress_deferred",
-                    renderer_output_cursor = ?renderer_output_cursor,
-                    protocol_residence_len = self.queues.protocol_residence_len(),
-                    elapsed_us = %started.elapsed().as_micros(),
-                );
-            }
-            return self.route_background_events_around_inflight_navigation(
-                immediate_output.into_background_events(),
-            );
-        }
-
         self.apply_scheduler_events_with_load_predecessors(
             scheduler_events,
             &load_predecessors,
             future_load_predecessor,
         );
-        let mut output = immediate_output;
-        output.append(resident_output);
-        let output = self
-            .route_background_events_around_inflight_navigation(output.into_background_events());
         if let Some(started) = trace_started {
             tracing::info!(
                 target: "moli_cdp_runtime",
                 stage = "renderer_output_ingress_done",
-                renderer_output_cursor = ?renderer_output_cursor,
-                messages = output.len(),
+                ?renderer_output_cursor,
                 protocol_residence_len = self.queues.protocol_residence_len(),
                 elapsed_us = %started.elapsed().as_micros(),
             );
         }
-        output
+        ProtocolOutputSequence::empty()
     }
 
     pub(crate) fn ingest_renderer_publication_now(
@@ -3139,6 +3074,26 @@ impl CdpScheduler {
             return;
         };
         self.queues.close_load_binding_window_at(index);
+    }
+
+    fn try_deliver_renderer_output(
+        &mut self,
+        cursor: moli_core::RendererOutputCursor,
+    ) -> Option<ProtocolOutputSequence> {
+        let index = self.queues.renderer_output_index(cursor)?;
+        let residence = &self.queues.protocol_residences[index];
+        if !self
+            .state
+            .with_state(|state| {
+                self.queues
+                    .residence_is_ready_to_complete(residence, &state)
+            })
+            .expect("live protocol actor state")
+        {
+            return None;
+        }
+        let residence = self.queues.take_protocol_residence_at(index)?;
+        Some(self.complete_protocol_residence(residence))
     }
 
     pub(crate) fn complete_next_protocol_residence(&mut self) -> ProtocolOutputSequence {

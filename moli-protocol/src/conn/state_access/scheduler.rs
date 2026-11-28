@@ -484,7 +484,10 @@ impl ProtocolWorkflowState<'_> {
             .admit_background_navigation_completion(completion)
     }
 
-    pub fn admit_renderer_output(self, message: RendererOutputTransportMessage) -> CdpTurnOutcome {
+    pub fn admit_renderer_output(
+        self,
+        message: RendererOutputTransportMessage,
+    ) -> Vec<crate::conn::CdpSchedulerEvent> {
         self.connection.admit_renderer_output(message)
     }
 

@@ -1497,12 +1497,7 @@ fn pending_renderer_projection_keeps_its_load_window_while_peer_work_advances() 
         cursor,
         ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
     ));
-    assert!(
-        scheduler
-            .queues
-            .take_unconstrained_renderer_output(cursor)
-            .is_none()
-    );
+    assert!(scheduler.try_deliver_renderer_output(cursor).is_none());
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CloseLoadBindingWindow
@@ -1550,12 +1545,7 @@ fn renderer_owner_work_waits_for_its_original_projection_and_exact_load() {
             .queues
             .complete_renderer_output_projection(cursor, ProtocolOutputSequence::empty())
     );
-    assert!(
-        scheduler
-            .queues
-            .take_unconstrained_renderer_output(cursor)
-            .is_some()
-    );
+    assert!(scheduler.try_deliver_renderer_output(cursor).is_some());
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
@@ -1594,10 +1584,7 @@ fn complete_creation_delivery_blocks_child_across_specialized_drains() {
         ])
     ));
     assert!(
-        scheduler
-            .queues
-            .take_unconstrained_renderer_output(child)
-            .is_none(),
+        scheduler.try_deliver_renderer_output(child).is_none(),
         "projection is not delivery"
     );
     let snapshot = std::mem::take(&mut scheduler.queues.protocol_residences);
@@ -1613,12 +1600,7 @@ fn complete_creation_delivery_blocks_child_across_specialized_drains() {
     scheduler.queues.satisfy_load_predecessor(load);
     let parent_work = scheduler.queues.protocol_residences.pop_front().unwrap();
     let mut output = scheduler.complete_protocol_residence(parent_work);
-    output.append(
-        scheduler
-            .queues
-            .take_unconstrained_renderer_output(child)
-            .unwrap(),
-    );
+    output.append(scheduler.try_deliver_renderer_output(child).unwrap());
     assert_eq!(
         output.into_messages(),
         [
@@ -1647,45 +1629,53 @@ fn fenced_creation_stays_in_the_complete_source_publication() {
         RendererOutputStreamIdentity::new_shared_worker_for_protocol_test(83),
         1,
     );
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_pending_renderer_output_projection(creation, Vec::new(), None);
-    queues.complete_renderer_output_projection(creation, ProtocolOutputSequence::empty());
-    queues.enqueue_protocol_work(protocol_work_from_renderer_output(
-        renderer_fenced_output_work(
-            1,
-            vec![BackgroundProtocolEvent::inspector_message(
-                json!({"method":"Target.targetCreated"}),
-                None,
-            )],
-            vec![RendererOutputFence::new_for_test(native)],
-        ),
-        creation,
-    ));
+    let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(creation, Vec::new(), None);
+    scheduler
+        .queues
+        .complete_renderer_output_projection(creation, ProtocolOutputSequence::empty());
+    scheduler
+        .queues
+        .enqueue_protocol_work(protocol_work_from_renderer_output(
+            renderer_fenced_output_work(
+                1,
+                vec![BackgroundProtocolEvent::inspector_message(
+                    json!({"method":"Target.targetCreated"}),
+                    None,
+                )],
+                vec![RendererOutputFence::new_for_test(native)],
+            ),
+            creation,
+        ));
     assert_eq!(
-        queues.protocol_residence_len(),
+        scheduler.queues.protocol_residence_len(),
         1,
         "the original cursor owns all creation output"
     );
     assert!(
-        queues
-            .take_unconstrained_renderer_output(creation)
-            .is_none(),
+        scheduler.try_deliver_renderer_output(creation).is_none(),
         "an empty original cannot escape its fenced output"
     );
-    queues.enqueue_pending_renderer_output_projection(child, Vec::new(), None);
-    queues.bind_renderer_delivery_predecessor(child, Some(creation));
-    queues.complete_renderer_output_projection(
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(child, Vec::new(), None);
+    scheduler
+        .queues
+        .bind_renderer_delivery_predecessor(child, Some(creation));
+    scheduler.queues.complete_renderer_output_projection(
         child,
         ProtocolOutputSequence::from_messages(vec![
             json!({"method":"Page.javascriptDialogOpening"}),
         ]),
     );
-    assert!(queues.take_unconstrained_renderer_output(child).is_none());
+    assert!(scheduler.try_deliver_renderer_output(child).is_none());
     let state = moli_protocol::ProtocolStateOwner::new(CdpConnection::new());
     assert!(
         !state
-            .with_state(|state| queues.residence_is_ready_to_complete(
-                queues.protocol_residences.front().unwrap(),
+            .with_state(|state| scheduler.queues.residence_is_ready_to_complete(
+                scheduler.queues.protocol_residences.front().unwrap(),
                 &state
             ))
             .unwrap(),
@@ -1800,19 +1790,9 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                     );
                     scheduler.queues.satisfy_load_predecessor(load);
                     let commit = if snapshot {
-                        let native_output = scheduler
-                            .queues
-                            .take_renderer_output_predecessor_snapshot(native);
-                        assert_eq!(native_output.len(), 1);
-                        assert_eq!(
-                            scheduler.next_protocol_scheduler_step(),
-                            ProtocolSchedulerStep::Wait
-                        );
-                        assert!(
-                            scheduler.complete_next_protocol_residence().is_empty(),
-                            "snapshot checkout is not Native delivery"
-                        );
-                        scheduler.complete_protocol_residence_snapshot(native_output)
+                        scheduler.complete_renderer_output_predecessor_before_runtime_response(
+                            &RendererOutputFence::new_for_test(native),
+                        )
                     } else {
                         scheduler.complete_next_protocol_residence()
                     };
@@ -1893,9 +1873,12 @@ fn command_output_keeps_its_response_while_admitting_shared_publications() {
 fn renderer_output_handoff_keeps_before_and_after_response_order() {
     let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
     let cursor = publication_cursor(&publication);
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_pending_renderer_output_projection(cursor, Vec::new(), None);
-    queues
+    let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(cursor, Vec::new(), None);
+    scheduler
+        .queues
         .append_renderer_output_projection(
             cursor,
             ProtocolOutputSequence::from_messages(vec![
@@ -1903,14 +1886,14 @@ fn renderer_output_handoff_keeps_before_and_after_response_order() {
             ]),
         )
         .unwrap();
-    assert!(queues.take_unconstrained_renderer_output(cursor).is_none());
-    assert!(queues.complete_renderer_output_projection(
+    assert!(scheduler.try_deliver_renderer_output(cursor).is_none());
+    assert!(scheduler.queues.complete_renderer_output_projection(
         cursor,
         ProtocolOutputSequence::from_messages(vec![json!({"method": "Debugger.paused"})])
     ));
     assert_eq!(
-        queues
-            .take_unconstrained_renderer_output(cursor)
+        scheduler
+            .try_deliver_renderer_output(cursor)
             .unwrap()
             .into_messages(),
         vec![
@@ -1918,7 +1901,7 @@ fn renderer_output_handoff_keeps_before_and_after_response_order() {
             json!({"method": "Tracing.tracingComplete"})
         ]
     );
-    assert_eq!(queues.protocol_residence_len(), 0);
+    assert_eq!(scheduler.queues.protocol_residence_len(), 0);
 }
 
 #[test]
@@ -2229,15 +2212,41 @@ async fn runtime_response_cannot_release_renderer_output_with_an_exact_load_pred
         None,
     );
 
-    let output = scheduler.complete_renderer_output_predecessor_before_runtime_response(
-        &RendererOutputFence::new_for_test(cursor),
+    let later = RendererOutputCursor::new_for_test(cursor.stream(), cursor.sequence() + 1);
+    scheduler.queues.enqueue_renderer_output_publication(
+        later,
+        ProtocolOutputSequence::from_messages(vec![json!({"id": 7, "result": {}})]),
+        Vec::new(),
+        None,
     );
-
-    assert!(output.is_empty());
+    let boundary = RendererOutputFence::new_for_test(later);
+    assert!(
+        scheduler
+            .complete_renderer_output_predecessor_before_runtime_response(&boundary)
+            .is_empty()
+    );
+    assert_eq!(scheduler.queues.protocol_residence_len(), 2);
+    let peer = publication_cursor(&unconstrained_renderer_publication(
+        PageId::new_for_testing(2),
+    ));
+    scheduler.queues.enqueue_renderer_output_publication(
+        peer,
+        ProtocolOutputSequence::from_messages(vec![json!({"id": 8})]),
+        Vec::new(),
+        None,
+    );
     assert_eq!(
-        scheduler.queues.protocol_residence_len(),
-        1,
-        "the exact load observation remains the only release authority"
+        scheduler.complete_next_protocol_residence().into_messages(),
+        [json!({"id":8})]
+    );
+    scheduler.queues.satisfy_load_predecessor(load);
+    let output = scheduler.complete_renderer_output_predecessor_before_runtime_response(&boundary);
+    assert_eq!(
+        output.into_messages(),
+        [
+            json!({"method":"Runtime.consoleAPICalled"}),
+            json!({"id":7,"result":{}})
+        ]
     );
 }
 
@@ -3633,4 +3642,113 @@ async fn attachment_churn_needs_no_browser_readiness_waiter_and_reclaims_native_
             }
         })
         .await;
+}
+
+#[test]
+fn later_same_stream_publication_waits_for_earlier_resident_output() {
+    let page_id = PageId::new_for_testing(9);
+    let earlier_pub = post_load_renderer_publication(page_id, 1);
+    let earlier = publication_cursor(&earlier_pub);
+    let later = RendererOutputCursor::new_for_test(earlier.stream(), earlier.sequence() + 1);
+    let candidate = future_load_candidate(&earlier_pub);
+    let (mut scheduler, _tasks) = CdpScheduler::new(CdpConnection::new());
+
+    // Case 1: an earlier post-load timer publication is held behind its
+    // provisional load-binding window while a later unconstrained response on
+    // the exact same stream finishes projection.
+    scheduler.queues.enqueue_pending_renderer_output_projection(
+        earlier,
+        Vec::new(),
+        Some(candidate),
+    );
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(later, Vec::new(), None);
+    assert!(scheduler.queues.complete_renderer_output_projection(
+        earlier,
+        ProtocolOutputSequence::from_messages(vec![json!({
+            "method": "Runtime.consoleAPICalled",
+            "params": {"marker": "timer-console"},
+        })]),
+    ));
+    assert!(scheduler.queues.complete_renderer_output_projection(
+        later,
+        ProtocolOutputSequence::from_messages(vec![json!({
+            "id": 7,
+            "result": {"result": {"type": "string", "value": "done"}},
+        })]),
+    ));
+
+    assert!(
+        scheduler.try_deliver_renderer_output(later).is_none(),
+        "a later publication on the same stream must not overtake an undelivered earlier batch"
+    );
+    assert_eq!(
+        scheduler.next_protocol_scheduler_step(),
+        ProtocolSchedulerStep::CloseLoadBindingWindow
+    );
+    scheduler.close_protocol_residence_load_binding_window();
+    assert_eq!(
+        scheduler.next_protocol_scheduler_step(),
+        ProtocolSchedulerStep::CompleteReadyResidence
+    );
+    let mut delivered = scheduler.complete_next_protocol_residence();
+    assert_eq!(
+        scheduler.next_protocol_scheduler_step(),
+        ProtocolSchedulerStep::CompleteReadyResidence
+    );
+    delivered.append(scheduler.complete_next_protocol_residence());
+    assert_eq!(
+        delivered.into_messages(),
+        vec![
+            json!({
+                "method": "Runtime.consoleAPICalled",
+                "params": {"marker": "timer-console"},
+            }),
+            json!({
+                "id": 7,
+                "result": {"result": {"type": "string", "value": "done"}},
+            }),
+        ],
+    );
+    assert_eq!(scheduler.queues.protocol_residence_len(), 0);
+
+    // Case 2: while an earlier same-stream publication is still projecting,
+    // a later projected batch on the same stream cannot jump ahead either.
+    let third = RendererOutputCursor::new_for_test(earlier.stream(), earlier.sequence() + 2);
+    let fourth = RendererOutputCursor::new_for_test(earlier.stream(), earlier.sequence() + 3);
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(third, Vec::new(), None);
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(fourth, Vec::new(), None);
+    assert!(scheduler.queues.complete_renderer_output_projection(
+        fourth,
+        ProtocolOutputSequence::from_messages(vec![json!({"id": 8, "result": {}})]),
+    ));
+    assert!(
+        scheduler.try_deliver_renderer_output(fourth).is_none(),
+        "a later same-stream batch cannot release while an earlier projection is still pending"
+    );
+    assert_eq!(scheduler.next_ungated_protocol_residence_index(), None);
+    assert!(scheduler.queues.complete_renderer_output_projection(
+        third,
+        ProtocolOutputSequence::from_messages(vec![json!({"method": "Runtime.consoleAPICalled"})]),
+    ));
+    let mut second_round = scheduler
+        .try_deliver_renderer_output(third)
+        .expect("earlier batch releases once its own projection finishes");
+    second_round.append(
+        scheduler
+            .try_deliver_renderer_output(fourth)
+            .expect("later batch releases once the earlier same-stream batch is delivered"),
+    );
+    assert_eq!(
+        second_round.into_messages(),
+        vec![
+            json!({"method": "Runtime.consoleAPICalled"}),
+            json!({"id": 8, "result": {}}),
+        ],
+    );
 }

@@ -878,8 +878,8 @@ mod tests {
                 ))
             })
             .unwrap();
-        let (mut projected_events, scheduler_events) = output.into_protocol_event_parts();
-        let mut queue = std::collections::VecDeque::from(scheduler_events);
+        let mut projected_events = Vec::new();
+        let mut queue = std::collections::VecDeque::from(output);
         while let Some(event) = queue.pop_front() {
             let crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending } = event else {
                 panic!("the original FIFO only admits its concrete renderer projection");

@@ -82,14 +82,9 @@ fn admit(
 ) -> Vec<PendingProtocolSchedulerWork> {
     handle
         .with_state(|state| {
-            let outcome = state
+            let events = state
                 .connection
                 .admit_renderer_output(publication(stream, sequence, events));
-            let (output, events) = outcome.into_protocol_event_parts();
-            assert!(
-                output.is_empty(),
-                "admission cannot publish a projected prefix"
-            );
             take_work(events)
         })
         .unwrap()
@@ -306,9 +301,7 @@ async fn natural_worker_inspector_observation_after_session_retirement_settles_w
     let pending = handle
         .with_state(|state| {
             let outcome = state.connection.admit_renderer_output(publication);
-            take_work(outcome.into_protocol_event_parts().1)
-                .pop()
-                .unwrap()
+            take_work(outcome).pop().unwrap()
         })
         .unwrap();
     let completed = pending.wait().await;
