@@ -44,9 +44,8 @@ impl Default for ImageDecodeCoordinator {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ImageDecodeQueueError {
-    JobLimit,
+    MissingRunner,
     EncodedByteLimit,
-    EncodedSource,
 }
 
 pub(super) struct ReadyDecodedImage {
@@ -97,6 +96,13 @@ impl ImageDecodeCompletion {
 }
 
 impl ImageDecodeCoordinator {
+    pub(super) fn close(&self) {
+        let mut completions = self.inner.completions.lock();
+        self.inner.budget.close_jobs();
+        self.inner.concurrency.close();
+        completions.clear();
+    }
+
     #[cfg(test)]
     pub(super) fn budget_for_test(&self) -> SharedDecodeBudget {
         self.inner.budget.clone()
@@ -130,6 +136,9 @@ impl ImageDecodeCoordinator {
         let coordinator = self.clone();
         let task_id = RendererPageImageLoadEventTaskId::new(identity.element, identity.sequence);
         self.submit_job(runner, descriptor, encoded, move |result, job_permit| {
+            let Some(job_permit) = job_permit else {
+                return;
+            };
             let completion = ImageDecodeCompletion {
                 identity,
                 target,
@@ -137,15 +146,17 @@ impl ImageDecodeCoordinator {
                 _job_permit: job_permit,
             };
             let kind = completion.kind();
-            let previous = coordinator
-                .inner
-                .completions
-                .lock()
-                .insert(task_id, completion);
-            debug_assert!(
-                previous.is_none(),
-                "one image sequence queued two decode completions"
-            );
+            {
+                let mut completions = coordinator.inner.completions.lock();
+                if coordinator.inner.concurrency.is_closed() {
+                    return;
+                }
+                let previous = completions.insert(task_id, completion);
+                debug_assert!(
+                    previous.is_none(),
+                    "one image sequence queued two decode completions"
+                );
+            }
             if sender.send(target, task_id, kind).is_err() {
                 coordinator.inner.completions.lock().remove(&task_id);
             }
@@ -204,30 +215,29 @@ impl ImageDecodeCoordinator {
         runner: RendererResourceTaskRunner,
         descriptor: ImageResponseDescriptor,
         encoded: ParkableImage,
-        complete: impl FnOnce(ImageDecodeResult, DecodeJobPermit) + Send + 'static,
+        complete: impl FnOnce(ImageDecodeResult, Option<DecodeJobPermit>) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
-        let encoded_len = encoded.len();
-        let job_permit = self
+        let encoded_permit = self
             .inner
             .budget
-            .admit_job(encoded_len)
-            .map_err(|error| match error {
-                DecodeBudgetError::JobLimit => ImageDecodeQueueError::JobLimit,
-                DecodeBudgetError::EncodedByteLimit | DecodeBudgetError::DecodedByteLimit => {
-                    ImageDecodeQueueError::EncodedByteLimit
-                }
-            })?;
-        let snapshot = encoded
-            .snapshot()
-            .map_err(|_| ImageDecodeQueueError::EncodedSource)?;
+            .reserve_encoded_bytes(encoded.len())
+            .map_err(|_| ImageDecodeQueueError::EncodedByteLimit)?;
         let coordinator = self.clone();
         runner.spawn(async move {
+            let owner_retired = || ImageDecodeResult::Failed("image decode owner retired".into());
+            let Some(mut job_permit) = encoded_permit.wait_for_slot().await else {
+                complete(owner_retired(), None);
+                return;
+            };
             let Ok(_concurrency) = coordinator.inner.concurrency.clone().acquire_owned().await
             else {
+                drop(job_permit);
+                complete(owner_retired(), None);
                 return;
             };
             let budget = coordinator.inner.budget.clone();
             let decoded = tokio::task::spawn_blocking(move || {
+                let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
                 decode_image(
                     &budget,
                     descriptor.decode_metadata,
@@ -236,7 +246,6 @@ impl ImageDecodeCoordinator {
                 )
             })
             .await;
-            let mut job_permit = job_permit;
             job_permit.release_encoded_bytes();
             let result = match decoded {
                 Ok(Ok(ready)) => ImageDecodeResult::Ready(ready),
@@ -245,7 +254,7 @@ impl ImageDecodeCoordinator {
                     ImageDecodeResult::Failed(format!("image decode worker failed: {error}"))
                 }
             };
-            complete(result, job_permit);
+            complete(result, Some(job_permit));
         });
         Ok(())
     }
@@ -331,6 +340,65 @@ mod tests {
     use moli_parkable_image::{ParkableImageManager, ParkableImagePolicy};
 
     use super::*;
+
+    #[tokio::test]
+    async fn image_decodes_wait_for_capacity_and_release_waiters_on_teardown() {
+        let store = super::super::state::ImageResourceStore::default();
+        let coordinator = &store.decode;
+        let budget = coordinator.budget_for_test();
+        let runner = RendererResourceTaskRunner::from_current_tokio().unwrap();
+        let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let bytes = moli_image::encode_png(&pixels).unwrap().bytes;
+        let metadata = ImageDecodeMetadata::Raster(moli_image::probe_raster_image(&bytes).unwrap());
+        let manager = ParkableImageManager::new(None, ParkableImagePolicy::default());
+        let image = manager.from_frozen_bytes(bytes);
+        let mut occupied = (0..MAX_QUEUED_DECODE_JOBS)
+            .map(|_| budget.admit_job(0).unwrap())
+            .collect::<Vec<_>>();
+
+        let (send_result, mut result) = tokio::sync::oneshot::channel();
+        coordinator
+            .submit_job(
+                runner.clone(),
+                metadata,
+                image.clone(),
+                move |decoded, slot| {
+                    drop(slot);
+                    let _ = send_result.send(decoded);
+                },
+            )
+            .expect("the response can wait for a decode slot");
+        assert!(matches!(
+            result.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(budget.counters(), (MAX_QUEUED_DECODE_JOBS, image.len(), 0));
+
+        drop(occupied.pop().unwrap());
+        let decoded = tokio::time::timeout(Duration::from_secs(5), result)
+            .await
+            .expect("the waiting decode should take the released slot")
+            .unwrap();
+        assert!(matches!(decoded, ImageDecodeResult::Ready(_)));
+        drop(decoded);
+        occupied.push(budget.admit_job(0).unwrap());
+
+        let (send_result, result) = tokio::sync::oneshot::channel();
+        coordinator
+            .submit_preload(runner, metadata, image, move |decoded| {
+                let _ = send_result.send(decoded);
+            })
+            .unwrap();
+        drop(store);
+        let cancelled = tokio::time::timeout(Duration::from_secs(5), result)
+            .await
+            .expect("teardown should settle the waiting preload")
+            .unwrap();
+        assert!(matches!(cancelled, ImageDecodeResult::Failed(_)));
+        assert_eq!(budget.counters(), (MAX_QUEUED_DECODE_JOBS, 0, 0));
+        drop(occupied);
+        assert_eq!(budget.counters(), (0, 0, 0));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn decode_releases_its_snapshot_for_manager_parking() {
