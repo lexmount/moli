@@ -219,12 +219,13 @@ fn wrap_block_style(
                     run.first().copied(),
                 )
                 .then_some(())?;
-            PageScriptHost::preserve_ranges_in_editing_wrapper(
+            PageScriptHost::preserve_ranges_when_moving_editing_children(
                 scope,
                 runtime_ptr,
                 parent,
                 wrapper,
                 &run,
+                false,
                 |scope| move_editing_nodes(scope, runtime_ptr, run.iter().copied(), wrapper, None),
             )?;
         }

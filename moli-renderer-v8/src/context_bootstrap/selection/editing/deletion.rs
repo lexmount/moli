@@ -6,6 +6,7 @@ use super::line_break::{
     collapses_white_space, create_break, enclosing_sibling_blocks, is_inline_container,
     merge_sibling_blocks, table, white_space,
 };
+use super::list::{EditingListKind, matching_following_list, merge_adjacent_lists};
 use super::{
     RangeBoundarySide, adjacent_child, boundary_of_node, collapse_editing_selection,
     editing_boundary_length, is_inline_formatting, is_text, lone_editor_break_with,
@@ -170,6 +171,12 @@ pub(crate) fn delete_editable_selection(
     } else {
         None
     };
+    // Deleting a BR after a list can remove the separator directly,
+    // without joining the list container to the enclosing block.
+    let removed_list_separator = EditingListKind::at(dom, from.container).is_some()
+        && from.offset as usize == dom.child_handles(from.container).count()
+        && boundary_of_node(dom, from.container, true)
+            .is_some_and(|edge| edge.container == to.container && edge.offset < to.offset);
     let removed_line_content = siblings.is_some()
         || (editing_block(runtime, host, from.container)
             == editing_block(runtime, host, to.container)
@@ -241,6 +248,18 @@ pub(crate) fn delete_editable_selection(
         );
     }
 
+    let caret_range = if siblings.is_some() || other_blocks.is_some() || removed_list_separator {
+        merge_lists_after_deletion(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            caret_range,
+            &is_editable,
+        )
+    } else {
+        caret_range
+    };
     let caret = range::native_range_boundary_handles(scope, caret_range)?.start;
     let caret = Boundary {
         container: caret.container,
@@ -259,6 +278,58 @@ pub(crate) fn delete_editable_selection(
         }
     }
     Some(true)
+}
+
+fn merge_lists_after_deletion<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    caret_range: v8::Local<'s, v8::Object>,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> v8::Local<'s, v8::Object> {
+    let Some(bounds) = range::native_range_boundary_handles(scope, caret_range) else {
+        return caret_range;
+    };
+    let caret = Boundary {
+        container: bounds.start.container,
+        offset: bounds.start.offset,
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let can_join = |runtime: &PageScriptHost, node| {
+        is_editable(runtime, node) && inert_ancestor(runtime.dom_host(), node).is_none()
+    };
+    if !can_join(runtime, caret.container) {
+        return caret_range;
+    }
+    let gap = adjacent_child(dom, caret, false)
+        .zip(adjacent_child(dom, caret, true))
+        .filter(|&(left, right)| matching_following_list(runtime, left, &can_join) == Some(right))
+        .map(|(left, _)| left);
+    // Start at the affected boundary and include any enclosing lists.
+    let lists = gap
+        .into_iter()
+        .chain(
+            std::iter::successors(Some(caret.container), |&node| dom.parent_node(node))
+                .take_while(|&node| node != host && can_join(runtime, node))
+                .filter(|&node| matching_following_list(runtime, node, &can_join).is_some()),
+        )
+        .collect::<Vec<_>>();
+    if lists.is_empty() {
+        return caret_range;
+    }
+    let retained_list = gap.or_else(|| {
+        (lists.contains(&caret.container)
+            && caret.offset as usize == dom.child_handles(caret.container).count())
+        .then_some(caret.container)
+    });
+    let caret_range = retained_list
+        .and_then(|left| block_edge_boundary(runtime, left, false, &can_join))
+        .and_then(|point| new_editing_range(scope, document, point, point))
+        .unwrap_or(caret_range);
+    let _ = merge_adjacent_lists(scope, runtime_ptr, &lists, &can_join);
+    caret_range
 }
 
 fn adjacent_deletion(

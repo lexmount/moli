@@ -723,6 +723,56 @@ fn exec_command_delete_keeps_live_ranges_and_styles_when_merging_blocks() {
 }
 
 #[test]
+fn exec_command_delete_joins_adjacent_lists_and_preserves_their_ranges() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-delete-list-join.test/");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const host = document.createElement("div");
+  host.contentEditable = "true";
+  document.body.append(host);
+  host.focus();
+  const selection = getSelection();
+  host.innerHTML = '<ol id="retained"><li>one</li></ol><p><br></p><ol id="removed"><li><b>two</b></li></ol>';
+  const [left, gap, right] = host.children;
+  const firstText = left.firstChild.firstChild;
+  const item = right.firstChild;
+  const text = item.firstChild.firstChild;
+  const inside = document.createRange();
+  inside.setStart(text, 1);
+  inside.setEnd(text, 3);
+  const items = document.createRange();
+  items.selectNodeContents(right);
+  selection.collapse(gap, 0);
+  const merged = document.execCommand("delete") &&
+    host.children.length === 1 && host.firstChild === left && left.id === "retained" &&
+    left.lastChild === item && !right.isConnected &&
+    inside.startContainer === text && inside.startOffset === 1 && inside.toString() === "wo" &&
+    items.startContainer === left && items.startOffset === 1 &&
+    items.endContainer === left && items.endOffset === 2 && items.toString() === "two" &&
+    selection.isCollapsed && selection.anchorNode === firstText && selection.anchorOffset === 3;
+
+  host.innerHTML = '<ol><li>one</li></ol><ol id="separate"><li>two</li></ol>';
+  const separate = host.lastChild;
+  selection.collapse(host.firstChild.firstChild.firstChild, 2);
+  const local = document.execCommand("delete") &&
+    host.children.length === 2 && host.lastChild === separate && host.firstChild.textContent === "oe";
+
+  host.innerHTML = '<ol><li>one</li></ol><p><br></p><ol contenteditable="false"><li>keep</li></ol>';
+  const uneditable = host.lastChild;
+  selection.collapse(host.children[1], 0);
+  const protected = document.execCommand("delete") &&
+    host.children.length === 2 && host.lastChild === uneditable && uneditable.textContent === "keep";
+  return merged && local && protected;
+})()
+"##,
+        )
+        .expect("deletion should join matching lists and retain live range positions");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
     let mut vm = new_storage_html_test_vm("https://exec-command-backspace-block-boundary.test/");
     let result = vm
