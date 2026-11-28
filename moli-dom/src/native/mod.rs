@@ -21,6 +21,7 @@ mod svg_user_transform;
 #[cfg(test)]
 use std::sync::Arc;
 
+pub use attributes::parse_html_legacy_font_size;
 use document::DocumentKind;
 pub use document::{
     Document, DocumentBaseUrlPolicyCheck, DocumentFragment, DocumentMetaReferrerPolicySource,
