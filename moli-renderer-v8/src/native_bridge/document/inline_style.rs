@@ -73,6 +73,7 @@ pub(super) fn exec_command_inline_style(
         InlineStyleCommand::SetValue(property, value) => {
             let input_type = match property {
                 EditingInlineProperty::FontFamily => TextEditInputType::FormatFontName,
+                EditingInlineProperty::FontSize => TextEditInputType::None,
                 EditingInlineProperty::Color => TextEditInputType::FormatFontColor,
                 EditingInlineProperty::BackgroundColor => TextEditInputType::FormatBackColor,
             };
@@ -86,7 +87,8 @@ pub(super) fn exec_command_inline_style(
             ) else {
                 return false;
             };
-            (Some(changed), input_type, Some(data))
+            let data = input_type.data(&data).is_some().then_some(data);
+            (Some(changed), input_type, data)
         }
     };
     let Some(changed) = changed else {

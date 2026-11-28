@@ -350,7 +350,7 @@ pub(super) fn new_style_device_with_viewport(
     let screen_width = viewport.screen_width.unwrap_or(f64::from(width)) as f32;
     let screen_height = viewport.screen_height.unwrap_or(f64::from(height)) as f32;
     let scale = environment.preferred_text_scale();
-    let medium_font_size = (initial_font_size_px() as f32 * scale).round();
+    let medium_font_size = environment.medium_font_size_px();
     let mut font = Font::initial_values();
     let mut font_size = font.clone_font_size();
     font_size.computed_size.0 = Length::new(medium_font_size);
