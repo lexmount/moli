@@ -1,6 +1,84 @@
 use super::*;
 
+struct DispatchCompletion {
+    page_turn_token: Option<RendererPageToken>,
+    parser_continuation_admitted: bool,
+    activity_token: Option<RendererPageToken>,
+}
+
+impl DispatchCompletion {
+    fn classify(
+        page_turn_token: Option<RendererPageToken>,
+        command_token: Option<RendererPageToken>,
+        outcome: &RenderRuntimeDispatchOutcome,
+    ) -> Self {
+        let activity_token = match outcome {
+            RenderRuntimeDispatchOutcome::Reply(reply) => match reply.as_ref() {
+                Ok(RendererOwnerReply::PageReplacementCommitted(replacement)) => {
+                    Some(replacement.token)
+                }
+                _ => command_token,
+            },
+            RenderRuntimeDispatchOutcome::PageReplacementCommittedAndContinueNavigation {
+                replacement,
+                ..
+            } => Some(replacement.token),
+            RenderRuntimeDispatchOutcome::PageTurnComplete { .. } => {
+                page_turn_token.or(command_token)
+            }
+            RenderRuntimeDispatchOutcome::BackgroundComplete(_) => command_token,
+            _ => None,
+        };
+        let parser_continuation_admitted = matches!(
+            outcome,
+            RenderRuntimeDispatchOutcome::PageTurnComplete {
+                parser_continuation_admitted: true,
+                ..
+            }
+        );
+        Self {
+            page_turn_token,
+            parser_continuation_admitted,
+            activity_token,
+        }
+    }
+}
+
 impl RendererOwnerHandle {
+    fn finish_dispatch_boundary(
+        &self,
+        completion: DispatchCompletion,
+        parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
+        pending_turns: &mut RenderRuntimePendingTurnQueue,
+    ) {
+        if let Some(token) = completion.page_turn_token {
+            if completion.parser_continuation_admitted {
+                self.promote_admitted_phase_one_parser_continuation(
+                    token,
+                    parked_turns,
+                    pending_turns,
+                );
+            }
+            // Capture the exact creation milestone before ordinary waiters
+            // can observe a later lifecycle turn.
+            self.enqueue_parked_page_creation_observers_after_page_turn(
+                token,
+                parked_turns,
+                pending_turns,
+            );
+        }
+        if let Some(token) = completion.activity_token
+            && token.local_host_id() == self.state.owner_local_host_id
+            && self
+                .state
+                .page_table
+                .active_vm_creation_id(token.page_id())
+                .is_some()
+        {
+            self.enqueue_parked_page_activity_turns(token, parked_turns, pending_turns);
+        }
+    }
+
     #[cfg(feature = "devtools")]
     pub(super) fn enqueue_inspector_main_receiver_wake(
         wake: RendererInspectorMainOwnerWake,
@@ -196,15 +274,15 @@ impl RendererOwnerHandle {
                         continue;
                     }
                     let completed_page_turn_token = pending_turn.page_owner_token();
+                    let completed_page_activity_token =
+                        pending_turn.turn.page_activity_wake_token();
                     let outcome = self
                         .run_pending_turn_on_owner_local_store(pending_turn.turn)
                         .await;
-                    let parser_continuation_admitted = matches!(
+                    let completion = DispatchCompletion::classify(
+                        completed_page_turn_token,
+                        completed_page_activity_token,
                         &outcome,
-                        RenderRuntimeDispatchOutcome::PageTurnComplete {
-                            parser_continuation_admitted: true,
-                            ..
-                        }
                     );
                     match outcome {
                         RenderRuntimeDispatchOutcome::Reply(result) => {
@@ -403,26 +481,11 @@ impl RendererOwnerHandle {
                             );
                         }
                     }
-                    if let Some(token) = completed_page_turn_token {
-                        if parser_continuation_admitted {
-                            self.promote_admitted_phase_one_parser_continuation(
-                                token,
-                                &mut parked_turns,
-                                &mut pending_turns,
-                            );
-                        }
-                        // A bounded Page turn may have published the exact
-                        // lifecycle milestone page creation is waiting for.
-                        // Re-admit only that one-shot observer at this owner
-                        // boundary, before a producer wake can advance the
-                        // Page through a follow-up turn. Other waits retain
-                        // their existing wake/deadline contracts.
-                        self.enqueue_parked_page_creation_observers_after_page_turn(
-                            token,
-                            &mut parked_turns,
-                            &mut pending_turns,
-                        );
-                    }
+                    self.finish_dispatch_boundary(
+                        completion,
+                        &mut parked_turns,
+                        &mut pending_turns,
+                    );
                     continue;
                 }
 
@@ -597,6 +660,7 @@ impl RendererOwnerHandle {
             )));
             return;
         }
+        let completion = DispatchCompletion::classify(None, None, &outcome);
         match outcome {
             RenderRuntimeDispatchOutcome::Reply(result) => {
                 let result = merge_command_admission_output_predecessor(
@@ -741,6 +805,7 @@ impl RendererOwnerHandle {
                 );
             }
         }
+        self.finish_dispatch_boundary(completion, parked_turns, pending_turns);
         if let Some(token) = removed_page_token {
             self.enqueue_all_parked_turns_for_page(token, parked_turns, pending_turns);
         }
@@ -1289,5 +1354,44 @@ impl RendererOwnerHandle {
                 .await
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_completion_rechecks_conditions_only_on_terminal_outcomes() {
+        let token = RendererPageToken::new_for_testing(PageId::new_for_testing(1));
+        let token_some = Some(token);
+
+        let spent = RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+        assert_eq!(
+            DispatchCompletion::classify(token_some, None, &spent).activity_token,
+            None
+        );
+        let command_error =
+            RenderRuntimeDispatchOutcome::from(Err(anyhow!("failed after changing the Page")));
+        assert_eq!(
+            DispatchCompletion::classify(None, token_some, &command_error).activity_token,
+            token_some
+        );
+
+        let task = RenderRuntimeDispatchOutcome::PageTurnComplete {
+            result: Ok(()),
+            parser_continuation_admitted: true,
+        };
+        let completion = DispatchCompletion::classify(token_some, None, &task);
+        assert_eq!(completion.activity_token, token_some);
+        assert!(completion.parser_continuation_admitted);
+
+        let continuation = RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
+            RenderRuntimeTurn::RunPageTurn { token },
+        ));
+        assert_eq!(
+            DispatchCompletion::classify(None, token_some, &continuation).activity_token,
+            None
+        );
     }
 }
