@@ -48,7 +48,12 @@ impl DocumentRuntime {
         &mut self,
         owner: DomHandle,
         state: LinkStyleState,
+        render_blocking: bool,
     ) {
+        self.unblock_rendering_on(owner);
+        if render_blocking {
+            self.block_rendering_on_stylesheet(owner);
+        }
         let load = Arc::clone(state.active_load());
         if let Some(replaced) = self
             .stylesheet_lifecycle
@@ -66,6 +71,7 @@ impl DocumentRuntime {
     }
 
     pub(super) fn invalidate_stylesheet_owner_operations(&mut self, owner: DomHandle) {
+        self.unblock_rendering_on(owner);
         if let Some(load) = self
             .stylesheet_lifecycle
             .owner_states

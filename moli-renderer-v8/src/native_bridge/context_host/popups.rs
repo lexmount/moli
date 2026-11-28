@@ -442,6 +442,7 @@ pub(super) struct LightweightPopupDocumentState {
 
 struct LightweightPopupDocumentRecord {
     owner: LightweightPopupDocumentOwner,
+    started_at: std::time::Instant,
     // A popup is an independent top-level Document, not an embedded member of
     // the opener's frozen tree. Replacement and close drop this exact snapshot.
     layout: RefCell<super::layout_snapshot::LatestLayoutTreeCache>,
@@ -670,6 +671,13 @@ impl PageScriptHost {
             LightweightPopupLifecycle::Open(open) => Some(&open.document),
             LightweightPopupLifecycle::Closed => None,
         }
+    }
+
+    pub(super) fn lightweight_popup_document_started_at(
+        &self,
+        popup_id: u64,
+    ) -> Option<std::time::Instant> {
+        Some(self.lightweight_popup_document_record(popup_id)?.started_at)
     }
 
     fn lightweight_popup_document_record_mut(
@@ -1199,6 +1207,7 @@ impl PageScriptHost {
                 lifecycle: LightweightPopupLifecycle::Open(Box::new(LightweightPopupOpenState {
                     document: LightweightPopupDocumentRecord {
                         owner: initial_document_owner,
+                        started_at: std::time::Instant::now(),
                         layout: RefCell::default(),
                         local_window_id: initial_local_window_id,
                         is_initial_empty_document: true,
@@ -2628,6 +2637,7 @@ impl PageScriptHost {
                 &mut open.document,
                 LightweightPopupDocumentRecord {
                     owner: commit.owner,
+                    started_at: std::time::Instant::now(),
                     layout: RefCell::default(),
                     local_window_id: current_local_window_id,
                     is_initial_empty_document: false,
@@ -3771,6 +3781,7 @@ impl PageScriptHost {
         popup_id: u64,
         document_handle: DomHandle,
     ) {
+        self.clear_document_render_blockers(document_handle);
         self.claimed_child_histories.remove(&document_handle);
         self.retire_autofocus_document(document_handle);
         if self

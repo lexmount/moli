@@ -357,6 +357,19 @@ impl PageScriptHost {
         }
     }
 
+    pub(super) fn defer_animation_frame_rendering_update(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        target: WindowDocumentTaskTarget,
+        owner: WindowExecutionContextOwner,
+    ) {
+        if let Some(provider) = self.animation_frames.provider_mut(owner) {
+            provider.wake_deadline = None;
+            self.animation_frames.last_render_opportunity = Some(Instant::now());
+            self.ensure_document_rendering_wake(scope, owner, target.dispatch_scope());
+        }
+    }
+
     pub(super) fn dispatch_authorized_animation_frame_callbacks(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

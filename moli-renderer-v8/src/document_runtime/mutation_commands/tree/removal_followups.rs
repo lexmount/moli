@@ -328,6 +328,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         root: DomHandle,
     ) {
+        self.remove_disconnected_render_blockers(root);
         let runtime = unsafe { &mut *host_ptr };
         runtime.mark_disconnected_shadow_roots_in_subtree(root);
         runtime.clear_pending_pointer_capture_targets_in_disconnected_subtree(root);

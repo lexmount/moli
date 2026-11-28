@@ -460,6 +460,12 @@ impl PageScriptHost {
             PendingRenderingUpdatePayload::AnimationFrameCallbacks(owner) => Some(owner),
             _ => None,
         };
+        if let Some(owner) = animation_owner
+            && self.rendering_update_is_blocked(target)
+        {
+            self.defer_animation_frame_rendering_update(scope, target, owner);
+            return Ok(Some((false, None)));
+        }
         // Snapshot the eligible Documents before author code. Reveal all of
         // them in frame-tree order before flushing autofocus or running any
         // other rendering phase. Revalidate each captured owner after every
@@ -684,6 +690,25 @@ impl PageScriptHost {
             OwnerDispatchScope::LightweightPopup(id) => self.lightweight_popup_document_handle(id),
         }?;
         self.document_is_fully_active(document).then_some(document)
+    }
+
+    pub(super) fn rendering_update_is_blocked(&self, target: WindowDocumentTaskTarget) -> bool {
+        let Some(document) = self.current_rendering_update_document(target) else {
+            return false;
+        };
+        let started_at = match target.dispatch_scope() {
+            OwnerDispatchScope::Top => Some(self.main_document_render_blocking_start()),
+            OwnerDispatchScope::Child(frame) => self
+                .child_browsing_contexts
+                .get(&frame)
+                .map(|entry| entry.performance_time_origin().started_at()),
+            OwnerDispatchScope::LightweightPopup(id) => {
+                self.lightweight_popup_document_started_at(id)
+            }
+        };
+        started_at.is_some_and(|started_at| {
+            self.document_has_active_render_blockers(document, started_at)
+        })
     }
 
     fn document_needs_reveal(&self, document: crate::document_runtime::DomHandle) -> bool {

@@ -406,7 +406,16 @@ impl PageScriptHost {
         {
             return;
         }
-        let deadline = if sample_all_intersections {
+        let deadline = if self.rendering_update_is_blocked(target) {
+            (sample_all_intersections
+                || crate::observer_runtime::next_realtime_intersection_deadline(self).is_some())
+            .then(|| {
+                pending.map_or_else(
+                    || frame.sampled_now() + Duration::from_millis(16),
+                    |pending| pending.deadline,
+                )
+            })
+        } else if sample_all_intersections {
             let tick = frame.next_frame_deadline();
             Some(pending.map_or(tick, |pending| tick.min(pending.deadline)))
         } else {
@@ -530,11 +539,17 @@ impl PageScriptHost {
             frame.clear_cadence();
             return Ok(false);
         }
-        let documents = self.realtime_animation_frame_documents();
+        if self.rendering_update_is_blocked(target) {
+            drop(frame);
+            self.refresh_realtime_rendering_opportunity();
+            return Ok(false);
+        }
+        let mut documents = self.realtime_animation_frame_documents();
         if documents.first() != Some(&target) {
             frame.clear_cadence();
             anyhow::bail!("rendering root changed before its batch");
         }
+        documents.retain(|&document| !self.rendering_update_is_blocked(document));
         #[cfg(feature = "molio")]
         if scheduled.sample_all_intersections
             && let Some(clock) = &mut frame.display_clock

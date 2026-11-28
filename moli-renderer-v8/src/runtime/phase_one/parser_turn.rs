@@ -601,10 +601,14 @@ pub(super) fn bind_parser_owned_script_handle(page_vm: &mut PageVm, script: &mut
     if script.host_script_handle.is_some() {
         return;
     }
-    let handle = page_vm
-        .vm_mut()
-        .document_runtime
-        .bind_parser_owned_script_handle_for_node(script.node_id);
+    let runtime = &mut page_vm.vm_mut().document_runtime;
+    if script.fetch_metadata.render_blocking && runtime.element_can_block_rendering(script.node_id)
+    {
+        let implicit = script.kind == crate::types::ScriptKind::Classic
+            && script.mode == crate::types::ScriptMode::Normal;
+        runtime.block_rendering_on(script.node_id, implicit);
+    }
+    let handle = runtime.bind_parser_owned_script_handle_for_node(script.node_id);
     page_vm
         .vm_mut()
         .document_runtime

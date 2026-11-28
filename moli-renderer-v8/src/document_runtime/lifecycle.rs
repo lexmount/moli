@@ -288,6 +288,7 @@ impl DocumentRuntime {
         // runtime callers that do not own a V8 mutation surface.
         self.dom_host.clear_document_contents();
         self.dom_host.set_active_element_handle(None);
+        self.clear_document_render_blockers(self.dom_host.document_handle());
         self.dom_host
             .set_html_quirks_mode_for_parser(html5ever::tree_builder::QuirksMode::NoQuirks);
         self.prepare_top_level_meta_refresh_for_document_open();
