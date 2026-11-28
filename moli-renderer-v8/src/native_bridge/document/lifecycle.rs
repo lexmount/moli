@@ -729,6 +729,8 @@ enum EditingCommand {
     SelectAll,
     StrikeThrough,
     StyleWithCss,
+    Subscript,
+    Superscript,
     Underline,
     Unlink,
     UseCss,
@@ -750,6 +752,8 @@ impl EditingCommand {
             Self::Bold => Some(EditingInlineStyle::Bold),
             Self::Italic => Some(EditingInlineStyle::Italic),
             Self::StrikeThrough => Some(EditingInlineStyle::StrikeThrough),
+            Self::Subscript => Some(EditingInlineStyle::Subscript),
+            Self::Superscript => Some(EditingInlineStyle::Superscript),
             Self::Underline => Some(EditingInlineStyle::Underline),
             _ => None,
         }
@@ -903,6 +907,8 @@ fn execute_document_editing_command<'s>(
         EditingCommand::Bold
         | EditingCommand::Italic
         | EditingCommand::StrikeThrough
+        | EditingCommand::Subscript
+        | EditingCommand::Superscript
         | EditingCommand::Underline => {
             let style = command.inline_style().expect("inline style command");
             let applied = exec_command_inline_style(
@@ -1107,6 +1113,8 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             | EditingCommand::Outdent
             | EditingCommand::RemoveFormat
             | EditingCommand::StrikeThrough
+            | EditingCommand::Subscript
+            | EditingCommand::Superscript
             | EditingCommand::Underline
             | EditingCommand::Unlink,
         ) => rich_editing_host_for_selection(runtime, document_handle).is_some(),
