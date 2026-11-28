@@ -16,6 +16,7 @@ use crate::{document_runtime::DomHandle, dom::native::DomHost};
 use super::{
     CssCustomPropertyRegistrationRecord, FullStyleWorldSnapshot,
     active_stylesheets::{notify_document_stylesheet_rule_changes, update_document_stylesheet_set},
+    shadow_property_registrations::refresh_shadow_property_registrations,
     shadow_scopes::{ShadowScopeStyles, reconcile_dirty_shadow_scopes, reconcile_shadow_scopes},
     source::store::StyloStylesheetSource,
     state::RetainedStyleSystem,
@@ -159,7 +160,7 @@ pub(super) fn build_retained_style_system(
     restore_layout_viewport(&mut stylist, &key);
     stylesheet_resources.update_font_metrics(&document_fonts);
 
-    RetainedStyleSystem {
+    let mut retained = RetainedStyleSystem {
         stylist_identity: NEXT_STYLIST_IDENTITY.fetch_add(1, Ordering::Relaxed),
         key,
         stylist,
@@ -172,8 +173,12 @@ pub(super) fn build_retained_style_system(
         stylesheet_resource_revision: 0,
         user_agent_cascade_data,
         shadow_cascade_data,
+        shadow_property_stylesheet: None,
         script_custom_property_registrations: inputs.script_custom_property_registrations.clone(),
-    }
+    };
+    drop(guard);
+    refresh_shadow_property_registrations(&mut retained, host, shared_lock);
+    retained
 }
 
 /// Updates the persistent document style world without replacing its Stylist.
@@ -214,6 +219,14 @@ pub(super) fn update_retained_style_system(
     invalidations.shadow_scope_fallbacks = shadow_reconciliation.scope_fallbacks;
     invalidations.removed_shadow_scopes = shadow_reconciliation.removed_roots;
 
+    if document_update.device_changed
+        || document_update.stylesheets_changed
+        || shadow_reconciliation.collections_changed
+        || retained.key.tree_scope_versions != key.tree_scope_versions
+    {
+        invalidations.document_scope_fallback |=
+            refresh_shadow_property_registrations(retained, host, shared_lock);
+    }
     invalidations.font_metrics_changed = refresh_retained_derived_state(
         retained,
         document_update.device_changed,
@@ -260,6 +273,14 @@ pub(super) fn update_retained_style_system_incrementally(
     invalidations.shadow_scope_fallbacks = shadow_reconciliation.scope_fallbacks;
     invalidations.removed_shadow_scopes = shadow_reconciliation.removed_roots;
 
+    if document_update.device_changed
+        || document_update.stylesheets_changed
+        || shadow_reconciliation.collections_changed
+        || update.connected_shadow_roots.is_some()
+    {
+        invalidations.document_scope_fallback |=
+            refresh_shadow_property_registrations(retained, host, shared_lock);
+    }
     invalidations.font_metrics_changed = refresh_retained_derived_state(
         retained,
         document_update.device_changed,

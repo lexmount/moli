@@ -10,6 +10,7 @@ use selectors::context::SelectorCaches;
 use style::{
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::Arc as ServoArc,
+    stylesheets::DocumentStyleSheet,
     stylist::{CascadeData, Stylist},
 };
 
@@ -40,6 +41,7 @@ pub(super) struct RetainedStyleSystem {
     pub(super) stylesheet_resource_revision: u64,
     pub(super) user_agent_cascade_data: ServoArc<CascadeData>,
     pub(super) shadow_cascade_data: Vec<(DomHandle, ServoArc<CascadeData>)>,
+    pub(super) shadow_property_stylesheet: Option<DocumentStyleSheet>,
     pub(super) script_custom_property_registrations: Vec<CssCustomPropertyRegistrationRecord>,
 }
 

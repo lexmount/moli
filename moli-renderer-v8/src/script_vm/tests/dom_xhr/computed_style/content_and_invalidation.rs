@@ -2085,6 +2085,63 @@ setTimeout(() => {
 }
 
 #[test]
+fn shadow_property_registrations_follow_active_stylesheets_and_document_order() {
+    let mut vm = new_storage_test_vm("https://shadow-property.test/");
+    let result = vm
+        .eval(
+            r#"
+(function() {
+  const root = document.documentElement || document.appendChild(document.createElement("html"));
+  const body = document.body || root.appendChild(document.createElement("body"));
+  const outside = body.appendChild(document.createElement("div"));
+  const host = body.appendChild(document.createElement("div"));
+  const shadow = host.attachShadow({mode: "open"});
+  const inside = shadow.appendChild(document.createElement("span"));
+  const rule = value => '@property --scope-length { syntax: "<length>"; inherits: false; initial-value: ' + value + '; }';
+  const active = () => [outside, inside].map(node => getComputedStyle(node).getPropertyValue("--scope-length")).join(",");
+  const samples = [active()];
+  const sheet = shadow.appendChild(document.createElement("style"));
+  sheet.textContent = "@layer low, high; @layer high {" + rule("7px") + "} @layer low {" + rule("5px") + "}";
+  samples.push(active());
+  sheet.media = "not all";
+  samples.push(active());
+  sheet.media = "";
+  samples.push(active());
+
+  const light = body.appendChild(document.createElement("style"));
+  light.textContent = rule("11px");
+  samples.push(active());
+  body.moveBefore(host, null);
+  samples.push(active());
+  body.moveBefore(host, light);
+  samples.push(active());
+  body.moveBefore(host, null);
+
+  const adopted = new CSSStyleSheet();
+  adopted.replaceSync(rule("9px"));
+  shadow.adoptedStyleSheets = [adopted];
+  samples.push(active());
+  sheet.remove();
+  samples.push(active());
+  shadow.adoptedStyleSheets = [];
+  samples.push(active());
+  shadow.adoptedStyleSheets = [adopted];
+  CSS.registerProperty({
+    name: "--scope-length", syntax: "<length>", inherits: false, initialValue: "20px"
+  });
+  samples.push(active());
+  return samples.join("|");
+})()
+"#,
+        )
+        .expect("shadow property registration probe should evaluate");
+    assert_eq!(
+        result,
+        ",|7px,7px|,|7px,7px|11px,11px|7px,7px|11px,11px|9px,9px|9px,9px|11px,11px|20px,20px"
+    );
+}
+
+#[test]
 fn computed_color_resolves_simple_custom_property_fallbacks() {
     let mut vm = new_storage_test_vm("https://style-color-custom-property.test/");
 
