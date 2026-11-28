@@ -40,6 +40,16 @@ pub(crate) fn with_initial_css_context<R>(compute: impl FnOnce(&Context<'_>) -> 
     })
 }
 
+/// Measurements supplied by a live document's font set for CSS lengths.
+pub trait UserFontMetrics: std::fmt::Debug + Send + Sync {
+    fn zero_advance(&self, font: &Font, px: f32, vertical: bool) -> Option<f32>;
+}
+
+pub struct DocumentFontSettings {
+    pub preferred_text_scale: f32,
+    pub user_fonts: Option<std::sync::Arc<dyn UserFontMetrics>>,
+}
+
 /// Build the initial font and its metrics from the same text scale. Standalone
 /// CSS and SVG use unscaled defaults and leave env(preferred-text-scale) unset.
 pub fn create_style_device(
@@ -49,9 +59,10 @@ pub fn create_style_device(
     screen: Size2D<f32, DevicePixel>,
     ratio: Scale<f32, CSSPixel, DevicePixel>,
     color_scheme: PrefersColorScheme,
-    preferred_text_scale: Option<f32>,
+    fonts: Option<DocumentFontSettings>,
 ) -> Device {
-    let metrics = BrowserFontMetrics::new(preferred_text_scale.unwrap_or(1.0));
+    let preferred_text_scale = fonts.as_ref().map(|settings| settings.preferred_text_scale);
+    let metrics = BrowserFontMetrics::new(fonts);
     let initial_style = metrics.initial_style();
     let mut device = Device::new(
         media_type,
@@ -88,12 +99,17 @@ pub fn medium_font_size_for_generic(generic: GenericFontFamily, text_scale: f32)
 struct BrowserFontMetrics {
     medium: Length,
     fixed: Length,
+    user_fonts: Option<std::sync::Arc<dyn UserFontMetrics>>,
 }
 
 impl BrowserFontMetrics {
     /// Scale each default independently before Stylo looks up keyword sizes.
-    fn new(text_scale: f32) -> Self {
+    fn new(fonts: Option<DocumentFontSettings>) -> Self {
+        let text_scale = fonts
+            .as_ref()
+            .map_or(1.0, |settings| settings.preferred_text_scale);
         Self {
+            user_fonts: fonts.and_then(|settings| settings.user_fonts),
             medium: medium_font_size_for_generic(GenericFontFamily::None, text_scale),
             fixed: medium_font_size_for_generic(GenericFontFamily::Monospace, text_scale),
         }
@@ -113,13 +129,20 @@ impl BrowserFontMetrics {
 impl FontMetricsProvider for BrowserFontMetrics {
     fn query_font_metrics(
         &self,
-        _vertical: bool,
+        vertical: bool,
         font: &Font,
         base_size: CSSPixelLength,
-        _flags: QueryFontMetricsFlags,
+        flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
         let mut metrics = FontMetrics::default();
-        if let Some(SingleFontFamily::FamilyName(name)) = font.font_family.families.iter().next()
+        if flags
+            .contains(QueryFontMetricsFlags::NEEDS_CH | QueryFontMetricsFlags::USE_USER_FONT_SET)
+            && let Some(user_fonts) = &self.user_fonts
+            && let Some(advance) = user_fonts.zero_advance(font, base_size.px(), vertical)
+        {
+            metrics.zero_advance_measure = Some(CSSPixelLength::new(advance));
+        } else if let Some(SingleFontFamily::FamilyName(name)) =
+            font.font_family.families.iter().next()
             && AsRef::<str>::as_ref(&name.name).eq_ignore_ascii_case("Ahem")
         {
             metrics.zero_advance_measure = Some(base_size);

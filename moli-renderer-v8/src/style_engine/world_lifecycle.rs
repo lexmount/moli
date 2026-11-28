@@ -159,6 +159,7 @@ pub(super) fn ensure_retained_style_system(
         inputs,
         &shared_lock,
         author_styles_disabled,
+        document_state.document_fonts.clone(),
     );
     if let Some(source_dirty_scope) = &source_dirty_scope {
         trace_retained_style_system_change(
@@ -249,6 +250,7 @@ fn apply_retained_stylesheet_invalidations(
         removed_shadow_scopes,
         viewport_size_changed,
         used_color_scheme_changed,
+        font_metrics_changed,
     } = invalidations;
     let mut targets = Vec::new();
     if let Some(invalidations) = document_invalidations {
@@ -288,6 +290,9 @@ fn apply_retained_stylesheet_invalidations(
     }
     if used_color_scheme_changed {
         invalidation_cleanup.invalidate_subtrees(host, [document]);
+    }
+    if font_metrics_changed {
+        invalidation_cleanup.invalidate_font_metrics(host);
     }
     invalidation_cleanup.retain_native_invalidation_targets(host, targets);
     if document_scope_fallback {

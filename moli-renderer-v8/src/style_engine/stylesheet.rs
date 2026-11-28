@@ -6,7 +6,8 @@ use std::{
 
 use euclid::{Scale, Size2D};
 use moli_css_parse::{
-    create_style_device, parse_stylesheet_without_import_loader as parse_stylesheet,
+    DocumentFontSettings, create_style_device,
+    parse_stylesheet_without_import_loader as parse_stylesheet,
 };
 use style::{
     context::QuirksMode,
@@ -205,7 +206,7 @@ pub(crate) fn native_font_face_projection_for_stylesheet(
 ) -> NativeStylesheetFontFaceProjection {
     let guard = stylesheet.shared_lock.read();
     let quirks_mode = stylesheet.contents.read_with(&guard).quirks_mode;
-    let stylist = new_stylist_with_viewport(viewport, environment, quirks_mode);
+    let stylist = new_stylist_with_viewport(viewport, environment, quirks_mode, None);
 
     let mut projection = NativeStylesheetFontFaceProjection::default();
     let contents = stylesheet.contents(&guard);
@@ -326,9 +327,10 @@ pub(super) fn new_stylist_with_viewport(
     viewport: StyleViewport,
     environment: StyloStyleEnvironment,
     quirks_mode: QuirksMode,
+    document_fonts: Option<StdArc<moli_layout::DocumentFontMetrics>>,
 ) -> Stylist {
     Stylist::new(
-        new_style_device_with_viewport(viewport, environment, quirks_mode),
+        new_style_device_with_viewport(viewport, environment, quirks_mode, document_fonts),
         quirks_mode,
     )
 }
@@ -341,6 +343,7 @@ pub(super) fn new_style_device_with_viewport(
     viewport: StyleViewport,
     environment: StyloStyleEnvironment,
     quirks_mode: QuirksMode,
+    document_fonts: Option<StdArc<moli_layout::DocumentFontMetrics>>,
 ) -> Device {
     let width = viewport.width.unwrap_or(f64::from(DEFAULT_VIEWPORT_WIDTH)) as f32;
     let height = viewport
@@ -356,7 +359,11 @@ pub(super) fn new_style_device_with_viewport(
         Size2D::<f32, DevicePixel>::new(screen_width * ratio, screen_height * ratio),
         Scale::<f32, CSSPixel, DevicePixel>::new(ratio),
         environment.stylo_prefers_color_scheme(),
-        Some(environment.preferred_text_scale()),
+        Some(DocumentFontSettings {
+            preferred_text_scale: environment.preferred_text_scale(),
+            user_fonts: document_fonts
+                .map(|fonts| fonts as StdArc<dyn moli_css_parse::UserFontMetrics>),
+        }),
     );
     device.set_media_feature_preferences(environment.stylo_media_feature_preferences());
     device.set_page_color_schemes(environment.stylo_page_color_schemes());

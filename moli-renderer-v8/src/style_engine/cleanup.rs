@@ -116,6 +116,13 @@ impl<'a> StyleInvalidationCleanup<'a> {
         self.record_style_paths(host, &roots).is_some()
     }
 
+    pub(super) fn invalidate_font_metrics(&self, host: &DomHost) {
+        self.pseudo_style_cache.clear();
+        if let Some(root) = host.document_element_handle_for_document(self.document) {
+            self.invalidate_subtrees(host, [root]);
+        }
+    }
+
     pub(super) fn invalidate_subtrees_and_shadow_cascade_data(
         &self,
         host: &DomHost,

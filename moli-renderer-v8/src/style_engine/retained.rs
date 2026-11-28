@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use style::{
     author_styles::AuthorStyles,
     invalidation::stylesheets::StylesheetInvalidationSet,
@@ -39,6 +42,7 @@ pub(super) struct RetainedStyleInvalidations {
     pub(super) removed_shadow_scopes: Vec<DomHandle>,
     pub(super) viewport_size_changed: bool,
     pub(super) used_color_scheme_changed: bool,
+    pub(super) font_metrics_changed: bool,
 }
 
 /// Compares an explicit full-world snapshot with the canonical retained
@@ -76,6 +80,7 @@ impl RetainedStyleInvalidations {
             removed_shadow_scopes: Vec::new(),
             viewport_size_changed: false,
             used_color_scheme_changed: false,
+            font_metrics_changed: false,
         }
     }
 }
@@ -86,9 +91,14 @@ pub(super) fn build_retained_style_system(
     inputs: &FullStyleWorldSnapshot,
     shared_lock: &SharedRwLock,
     author_styles_disabled: bool,
+    document_fonts: Arc<moli_layout::DocumentFontMetrics>,
 ) -> RetainedStyleSystem {
-    let mut stylist =
-        new_stylist_with_viewport(stylesheet_viewport(&key), key.environment, key.quirks_mode);
+    let mut stylist = new_stylist_with_viewport(
+        stylesheet_viewport(&key),
+        key.environment,
+        key.quirks_mode,
+        Some(Arc::clone(&document_fonts)),
+    );
     stylist.set_author_styles_enabled(if author_styles_disabled {
         AuthorStylesEnabled::No
     } else {
@@ -148,11 +158,13 @@ pub(super) fn build_retained_style_system(
         &shadow_scopes,
     );
     restore_layout_viewport(&mut stylist, &key);
+    stylesheet_resources.update_font_metrics(&document_fonts);
 
     RetainedStyleSystem {
         stylist_identity: NEXT_STYLIST_IDENTITY.fetch_add(1, Ordering::Relaxed),
         key,
         stylist,
+        document_fonts,
         document_stylesheets,
         shadow_cascade_data: shadow_cascade_map(&shadow_scopes),
         shadow_scopes,
@@ -203,7 +215,7 @@ pub(super) fn update_retained_style_system(
     invalidations.shadow_scope_fallbacks = shadow_reconciliation.scope_fallbacks;
     invalidations.removed_shadow_scopes = shadow_reconciliation.removed_roots;
 
-    refresh_retained_derived_state(
+    invalidations.font_metrics_changed = refresh_retained_derived_state(
         retained,
         document_update.device_changed,
         document_update.stylesheets_changed || shadow_reconciliation.collections_changed,
@@ -249,7 +261,7 @@ pub(super) fn update_retained_style_system_incrementally(
     invalidations.shadow_scope_fallbacks = shadow_reconciliation.scope_fallbacks;
     invalidations.removed_shadow_scopes = shadow_reconciliation.removed_roots;
 
-    refresh_retained_derived_state(
+    invalidations.font_metrics_changed = refresh_retained_derived_state(
         retained,
         document_update.device_changed,
         document_update.stylesheets_changed || shadow_reconciliation.collections_changed,
@@ -326,6 +338,7 @@ fn update_document_scope(
             stylesheet_viewport(key),
             key.environment,
             key.quirks_mode,
+            Some(Arc::clone(&retained.document_fonts)),
         );
         device.inherit_root_font_relative_state_from(retained.stylist.device());
         let guard = shared_lock.read();
@@ -420,7 +433,7 @@ fn refresh_retained_derived_state(
     retained: &mut RetainedStyleSystem,
     device_changed: bool,
     stylesheet_collections_changed: bool,
-) {
+) -> bool {
     if device_changed {
         retained.user_agent_cascade_data = ServoArc::new(
             retained
@@ -431,7 +444,7 @@ fn refresh_retained_derived_state(
         );
     }
     if !device_changed && !stylesheet_collections_changed {
-        return;
+        return false;
     }
     let stylesheet_resources = StylesheetResourceManifest::from_active_stylesheets(
         &retained.stylist,
@@ -439,10 +452,14 @@ fn refresh_retained_derived_state(
         &retained.shadow_scopes,
     );
     if retained.stylesheet_resources != stylesheet_resources {
+        let font_metrics_changed =
+            stylesheet_resources.update_font_metrics(&retained.document_fonts);
         retained.stylesheet_resources = stylesheet_resources;
         retained.stylesheet_resource_revision =
             retained.stylesheet_resource_revision.saturating_add(1);
+        return font_metrics_changed;
     }
+    false
 }
 
 fn register_script_custom_properties(stylist: &mut Stylist, inputs: &FullStyleWorldSnapshot) {

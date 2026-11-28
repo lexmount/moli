@@ -36,7 +36,9 @@ pub use cssom_property::parse_typed_property;
 pub use declaration::{
     CssDeclaration, parse_inspector_declarations, recover_stylesheet_eof_open_var_declaration_text,
 };
-pub use device::{create_style_device, medium_font_size_for_generic};
+pub use device::{
+    DocumentFontSettings, UserFontMetrics, create_style_device, medium_font_size_for_generic,
+};
 pub use font_face::{
     CssFontFamily, CssFontSource, FontLoadQuery, absolute_font_size_px, font_family_name_key,
     parse_font_face_sources, parse_font_load_query, parse_system_font_shorthand,
