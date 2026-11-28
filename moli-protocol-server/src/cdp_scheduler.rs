@@ -2010,11 +2010,13 @@ impl CdpScheduler {
         cursor: moli_core::RendererOutputCursor,
     ) -> ProtocolOutputSequence {
         let mut output = ProtocolOutputSequence::empty();
-        while let Some(head) = self.queues.renderer_stream_head(cursor.stream())
+        while let Some(head) = self
+            .state
+            .with_state(|state| self.queues.ready_stream_head(cursor.stream(), &state))
+            .expect("live protocol actor state")
             && head.sequence() <= cursor.sequence()
-            && let Some(delivery) = self.try_deliver_renderer_output(head)
         {
-            output.append(delivery);
+            output.append(self.complete_ready_turn(ReadyProtocolTurn::RendererOutput(head)));
         }
         output
     }
@@ -2044,7 +2046,7 @@ impl CdpScheduler {
                         renderer_output_transport_terminal_error(&receivers.renderer_publication_rx, boundary),
                     ));
                 };
-                Ok(self.ingest_renderer_publication_now(publication))
+                Ok(self.ingest_renderer_publication(publication))
             }
         }
     }
@@ -2202,7 +2204,7 @@ impl CdpScheduler {
                 Ok(self.route_background_event_around_inflight_navigation(event))
             }
             CdpSchedulerInterleavedInput::RendererPublication(publication) => {
-                Ok(self.ingest_renderer_publication_now(publication))
+                Ok(self.ingest_renderer_publication(publication))
             }
         }
     }
@@ -2250,9 +2252,8 @@ impl CdpScheduler {
         );
         events.extend(after_renderer);
         events.extend(after_response);
-        let output = ProtocolOutputSequence::from_background_events(events);
+        let resident = ProtocolOutputSequence::from_background_events(events);
         let mut immediate = ProtocolOutputSequence::empty();
-        let resident = output;
         if projection.is_some() {
             assert!(
                 self.queues
@@ -2737,21 +2738,6 @@ impl CdpScheduler {
         output
     }
 
-    pub(crate) fn ingest_renderer_publication_now(
-        &mut self,
-        publication: RendererOutputTransportMessage,
-    ) -> ProtocolOutputSequence {
-        self.ingest_renderer_publication(publication)
-    }
-
-    /// Admit the publication at its transport cursor.
-    pub(crate) fn ingest_renderer_publication_for_scheduler(
-        &mut self,
-        publication: RendererOutputTransportMessage,
-    ) -> ProtocolOutputSequence {
-        self.ingest_renderer_publication(publication)
-    }
-
     pub(crate) fn finish_command_dispatch_output_flush(
         &mut self,
         output_release_permit: Option<CommandOutputReleasePermit>,
@@ -2791,21 +2777,27 @@ impl CdpScheduler {
         }
     }
 
+    #[cfg(test)]
     fn try_deliver_renderer_output(
         &mut self,
         cursor: moli_core::RendererOutputCursor,
     ) -> Option<ProtocolOutputSequence> {
-        let publication = self.queues.renderer_output(cursor)?;
-        self.state
-            .with_state(|state| self.queues.renderer_output_is_ready(publication, &state))
-            .expect("live protocol actor state")
+        let head = self
+            .state
+            .with_state(|state| self.queues.ready_stream_head(cursor.stream(), &state))
+            .expect("live protocol actor state");
+        (head == Some(cursor))
             .then(|| self.complete_ready_turn(ReadyProtocolTurn::RendererOutput(cursor)))
     }
 
-    pub(crate) fn complete_next_protocol_residence(&mut self) -> ProtocolOutputSequence {
+    fn try_advance_ready_turn(&mut self) -> Option<ProtocolOutputSequence> {
         self.next_ready_turn()
             .map(|turn| self.complete_ready_turn(turn))
-            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn complete_next_protocol_residence(&mut self) -> ProtocolOutputSequence {
+        self.try_advance_ready_turn().unwrap_or_default()
     }
 
     pub(crate) fn project_protocol_local_command_outputs_now(

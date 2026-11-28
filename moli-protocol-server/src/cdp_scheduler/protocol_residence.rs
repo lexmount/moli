@@ -43,31 +43,36 @@ pub(super) struct RendererOutputPublicationWork {
 
 #[derive(Debug)]
 pub(super) struct SchedulerQueues {
-    renderer_outputs: VecDeque<RendererOutputPublicationWork>,
+    renderer_outputs:
+        HashMap<RendererOutputStreamIdentity, VecDeque<RendererOutputPublicationWork>>,
+    active_streams: VecDeque<RendererOutputStreamIdentity>,
     browser_output: VecDeque<ProtocolSchedulerWork>,
     owner_actions: VecDeque<ProtocolSchedulerWork>,
     next_protocol_work_publish_sequence: u64,
     pub(super) next_lane: usize,
-    undelivered_renderer_outputs:
-        HashMap<RendererOutputStreamIdentity, VecDeque<RendererOutputCursor>>,
 }
 
 impl Default for SchedulerQueues {
     fn default() -> Self {
         Self {
-            renderer_outputs: VecDeque::new(),
+            renderer_outputs: HashMap::new(),
+            active_streams: VecDeque::new(),
             browser_output: VecDeque::new(),
             owner_actions: VecDeque::new(),
             next_protocol_work_publish_sequence: 1,
             next_lane: 0,
-            undelivered_renderer_outputs: HashMap::new(),
         }
     }
 }
 
 impl SchedulerQueues {
     pub(super) fn protocol_residence_len(&self) -> usize {
-        self.renderer_outputs.len() + self.browser_output.len() + self.owner_actions.len()
+        self.renderer_outputs
+            .values()
+            .map(VecDeque::len)
+            .sum::<usize>()
+            + self.browser_output.len()
+            + self.owner_actions.len()
     }
 
     pub(super) fn work_queue(&self, queue: WorkQueue) -> &VecDeque<ProtocolSchedulerWork> {
@@ -106,33 +111,28 @@ impl SchedulerQueues {
         &mut self,
         cursor: RendererOutputCursor,
     ) {
-        if self.renderer_output(cursor).is_some() {
-            return;
+        let stream = cursor.stream();
+        let fifo = self.renderer_outputs.entry(stream).or_insert_with(|| {
+            self.active_streams.push_back(stream);
+            VecDeque::new()
+        });
+        let publication = RendererOutputPublicationWork {
+            renderer_output_cursor: cursor,
+            output: ProtocolOutputSequence::empty(),
+            projection_pending: true,
+            delivery_predecessor: None,
+            predecessors: Vec::new(),
+        };
+        // Ordered ingress normally appends. An exact cursor can already be
+        // reserved while ingress is filling an earlier transport gap.
+        if fifo
+            .back()
+            .is_none_or(|last| last.renderer_output_cursor.sequence() < cursor.sequence())
+        {
+            fifo.push_back(publication);
+        } else if let Err(index) = Self::stream_position(fifo, cursor) {
+            fifo.insert(index, publication);
         }
-        let fifo = self
-            .undelivered_renderer_outputs
-            .entry(cursor.stream())
-            .or_default();
-        let index = fifo.partition_point(|pending| pending.sequence() < cursor.sequence());
-        fifo.insert(index, cursor);
-        let position = self
-            .renderer_outputs
-            .iter()
-            .position(|work| {
-                work.renderer_output_cursor.stream() == cursor.stream()
-                    && work.renderer_output_cursor.sequence() > cursor.sequence()
-            })
-            .unwrap_or(self.renderer_outputs.len());
-        self.renderer_outputs.insert(
-            position,
-            RendererOutputPublicationWork {
-                renderer_output_cursor: cursor,
-                output: ProtocolOutputSequence::empty(),
-                projection_pending: true,
-                delivery_predecessor: None,
-                predecessors: Vec::new(),
-            },
-        );
     }
 
     pub(super) fn complete_renderer_output_projection(
@@ -168,62 +168,95 @@ impl SchedulerQueues {
         Ok(())
     }
 
+    fn stream_position(
+        fifo: &VecDeque<RendererOutputPublicationWork>,
+        cursor: RendererOutputCursor,
+    ) -> Result<usize, usize> {
+        fifo.binary_search_by_key(&cursor.sequence(), |publication| {
+            publication.renderer_output_cursor.sequence()
+        })
+    }
+
     pub(super) fn renderer_output(
         &self,
         cursor: RendererOutputCursor,
     ) -> Option<&RendererOutputPublicationWork> {
-        self.renderer_outputs
-            .iter()
-            .find(|work| work.renderer_output_cursor == cursor)
+        let fifo = self.renderer_outputs.get(&cursor.stream())?;
+        fifo.get(Self::stream_position(fifo, cursor).ok()?)
     }
 
     fn renderer_output_mut(
         &mut self,
         cursor: RendererOutputCursor,
     ) -> Option<&mut RendererOutputPublicationWork> {
-        self.renderer_outputs
-            .iter_mut()
-            .find(|work| work.renderer_output_cursor == cursor)
+        let fifo = self.renderer_outputs.get_mut(&cursor.stream())?;
+        let index = Self::stream_position(fifo, cursor).ok()?;
+        fifo.get_mut(index)
     }
 
     pub(super) fn next_renderer_output(
         &self,
         state: &moli_protocol::ProtocolWorkflowState<'_>,
     ) -> Option<RendererOutputCursor> {
-        self.renderer_outputs
+        self.active_streams
             .iter()
-            .find(|work| self.renderer_output_is_ready(work, state))
-            .map(|work| work.renderer_output_cursor)
+            .find_map(|stream| self.ready_stream_head(*stream, state))
+    }
+
+    pub(super) fn ready_stream_head(
+        &self,
+        stream: RendererOutputStreamIdentity,
+        state: &moli_protocol::ProtocolWorkflowState<'_>,
+    ) -> Option<RendererOutputCursor> {
+        let head = self.renderer_outputs.get(&stream)?.front()?;
+        (!head.projection_pending
+            && !self.delivery_predecessor_is_pending(head.delivery_predecessor)
+            && head
+                .predecessors
+                .iter()
+                .all(|fence| state.renderer_output_cursor_is_projected(fence.cursor())))
+        .then_some(head.renderer_output_cursor)
     }
 
     pub(super) fn take_renderer_output(
         &mut self,
         cursor: RendererOutputCursor,
     ) -> RendererOutputPublicationWork {
-        let index = self
+        let stream = cursor.stream();
+        let fifo = self
             .renderer_outputs
+            .get_mut(&stream)
+            .expect("selected stream is active");
+        let head = fifo
+            .pop_front()
+            .expect("selected stream owns a publication");
+        assert_eq!(
+            head.renderer_output_cursor, cursor,
+            "only the stream head can be delivered"
+        );
+        let index = self
+            .active_streams
             .iter()
-            .position(|work| work.renderer_output_cursor == cursor)
-            .expect("selected publication remains queued");
-        let work = self.renderer_outputs.remove(index).unwrap();
-        self.finish_renderer_output_delivery(cursor);
-        work
+            .position(|active| *active == stream)
+            .expect("selected stream is scheduled");
+        self.active_streams.remove(index);
+        if fifo.is_empty() {
+            self.renderer_outputs.remove(&stream);
+        } else {
+            self.active_streams.push_back(stream);
+        }
+        head
     }
 
+    #[cfg(test)]
     pub(super) fn renderer_stream_head(
         &self,
         stream: RendererOutputStreamIdentity,
     ) -> Option<RendererOutputCursor> {
-        self.undelivered_renderer_outputs
+        self.renderer_outputs
             .get(&stream)?
             .front()
-            .copied()
-    }
-
-    fn waits_for_renderer_delivery(&self, work: &RendererOutputPublicationWork) -> bool {
-        self.renderer_stream_head(work.renderer_output_cursor.stream())
-            != Some(work.renderer_output_cursor)
-            || self.delivery_predecessor_is_pending(work.delivery_predecessor)
+            .map(|work| work.renderer_output_cursor)
     }
 
     pub(super) fn bind_renderer_delivery_predecessor(
@@ -231,40 +264,20 @@ impl SchedulerQueues {
         cursor: RendererOutputCursor,
         predecessor: Option<RendererOutputCursor>,
     ) {
+        let Some(predecessor) = predecessor else {
+            return;
+        };
         let pending = self
             .renderer_output(cursor)
             .and_then(|work| work.delivery_predecessor)
             .filter(|earlier| self.delivery_predecessor_is_pending(Some(*earlier)));
         if let Some(work) = self.renderer_output_mut(cursor) {
-            work.delivery_predecessor = pending.or(predecessor);
-        }
-    }
-
-    pub(super) fn finish_renderer_output_delivery(&mut self, cursor: RendererOutputCursor) {
-        let pending = self
-            .undelivered_renderer_outputs
-            .get_mut(&cursor.stream())
-            .expect("delivered publication has a stream FIFO");
-        assert_eq!(
-            pending.pop_front(),
-            Some(cursor),
-            "only the stream head can be delivered"
-        );
-        if pending.is_empty() {
-            self.undelivered_renderer_outputs.remove(&cursor.stream());
+            work.delivery_predecessor = pending.or(Some(predecessor));
         }
     }
 
     fn delivery_predecessor_is_pending(&self, predecessor: Option<RendererOutputCursor>) -> bool {
-        predecessor.is_some_and(|cursor| {
-            self.undelivered_renderer_outputs
-                .get(&cursor.stream())
-                .is_some_and(|pending| {
-                    pending
-                        .binary_search_by_key(&cursor.sequence(), |cursor| cursor.sequence())
-                        .is_ok()
-                })
-        })
+        predecessor.is_some_and(|cursor| self.renderer_output(cursor).is_some())
     }
 
     pub(super) fn work_source_is_pending(&self, work: &ProtocolSchedulerWork) -> bool {
@@ -273,19 +286,6 @@ impl SchedulerQueues {
                 .renderer_output_source()
                 .and_then(|cursor| self.renderer_output(cursor))
                 .is_some_and(|source| source.projection_pending)
-    }
-
-    pub(super) fn renderer_output_is_ready(
-        &self,
-        work: &RendererOutputPublicationWork,
-        state: &moli_protocol::ProtocolWorkflowState<'_>,
-    ) -> bool {
-        !work.projection_pending
-            && !self.waits_for_renderer_delivery(work)
-            && work
-                .predecessors
-                .iter()
-                .all(|fence| state.renderer_output_cursor_is_projected(fence.cursor()))
     }
 
     pub(super) fn admit_protocol_work_publish_sequence(

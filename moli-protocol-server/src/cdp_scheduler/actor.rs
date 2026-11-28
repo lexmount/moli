@@ -2592,7 +2592,7 @@ mod tests {
                 let (permit, context) = state.with_state(|state| state.begin_command_response_flush_permit()).unwrap();
                 let flushed = moli_protocol::test_support::command_response_flush_observer(&context);
                 for stream in streams {
-                    assert!(scheduler.ingest_renderer_publication_now(RendererOutputStreamControl::Opened { stream }.into()).is_empty());
+                    assert!(scheduler.ingest_renderer_publication(RendererOutputStreamControl::Opened { stream }.into()).is_empty());
                 }
                 let first = RendererOutputCursor::new_for_test(streams[0], 3);
                 let second = RendererOutputCursor::new_for_test(streams[1], 1);
