@@ -706,6 +706,7 @@ enum EditingCommand {
     Delete,
     ForwardDelete,
     FontName,
+    FontSize,
     ForeColor,
     FormatBlock,
     HiliteColor,
@@ -737,6 +738,7 @@ impl EditingCommand {
     fn inline_property(self) -> Option<EditingInlineProperty> {
         match self {
             Self::FontName => Some(EditingInlineProperty::FontFamily),
+            Self::FontSize => Some(EditingInlineProperty::FontSize),
             Self::ForeColor => Some(EditingInlineProperty::Color),
             Self::BackColor | Self::HiliteColor => Some(EditingInlineProperty::BackgroundColor),
             _ => None,
@@ -912,6 +914,7 @@ fn execute_document_editing_command<'s>(
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::FontName
+        | EditingCommand::FontSize
         | EditingCommand::ForeColor
         | EditingCommand::BackColor
         | EditingCommand::HiliteColor => {
@@ -1088,6 +1091,7 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             EditingCommand::BackColor
             | EditingCommand::Bold
             | EditingCommand::FontName
+            | EditingCommand::FontSize
             | EditingCommand::ForeColor
             | EditingCommand::HiliteColor
             | EditingCommand::Italic
