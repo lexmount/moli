@@ -333,6 +333,91 @@ fn computed_style_resolves_pseudo_element_argument() {
 }
 
 #[test]
+fn computed_style_refreshes_details_content_when_attributes_change() {
+    let mut vm = new_storage_test_vm("https://details-content-style.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  const style = document.createElement('style');
+  style.textContent = `
+    details { font-size: 20px; }
+    details::details-content { font-size: attr(data-size type(<percentage>)); }
+    details[open]::details-content { display: grid; }`;
+  (document.head || root).appendChild(style);
+  const details = document.createElement('details');
+  details.setAttribute('data-size', '150%');
+  const div = document.createElement('div');
+  const foreignDetails = document.createElementNS('urn:test', 'details');
+  body.append(details, div, foreignDetails);
+
+  const content = getComputedStyle(details, '::Details-Content');
+  const read = () => [content.display, content.getPropertyValue('content-visibility'), content.fontSize];
+  const closed = read();
+  details.setAttribute('data-size', '250%');
+  const resized = read();
+  details.open = true;
+  const opened = read();
+  details.open = false;
+  return [closed, resized, opened, read(),
+    getComputedStyle(div, '::details-content').length,
+    getComputedStyle(foreignDetails, '::details-content').length,
+    getComputedStyle(details, ':details-content').length
+  ].flat().join('|');
+})()
+"#,
+        )
+        .expect("computed details content style should evaluate");
+
+    assert_eq!(
+        result,
+        "block|hidden|30px|block|hidden|50px|grid|visible|50px|block|hidden|50px|0|0|0"
+    );
+}
+
+#[test]
+fn computed_style_resolves_first_line_and_refreshes_held_declaration() {
+    let mut vm = new_storage_test_vm("https://first-line-style.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  const style = document.createElement('style');
+  style.textContent = `
+    p { font-size: 20px; }
+    p::first-line {
+      --line-color: rgb(0, 128, 0);
+      color: var(--line-color);
+      font-size: attr(data-size type(<percentage>));
+    }`;
+  (document.head || root).appendChild(style);
+  const paragraph = document.createElement('p');
+  paragraph.textContent = 'First line of text';
+  paragraph.setAttribute('data-size', '150%');
+  body.appendChild(paragraph);
+
+  const firstLine = getComputedStyle(paragraph, ':first-line');
+  const before = firstLine.fontSize;
+  paragraph.setAttribute('data-size', '250%');
+  return [before, firstLine.fontSize, firstLine.color,
+    getComputedStyle(paragraph, '::first-line').fontSize,
+    getComputedStyle(paragraph).fontSize
+  ].join('|');
+})()
+"#,
+        )
+        .expect("first-line computed style should evaluate");
+
+    assert_eq!(result, "30px|50px|rgb(0, 128, 0)|50px|20px");
+}
+
+#[test]
 fn computed_style_resolves_highlight_font_relative_text_decoration_properties() {
     let mut vm = new_storage_test_vm("https://highlight-font-relative-computed.test/");
 

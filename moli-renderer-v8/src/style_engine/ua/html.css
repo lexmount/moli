@@ -189,6 +189,14 @@ details[open] > summary:first-of-type {
   list-style-type: disclosure-open;
 }
 
+details::details-content {
+  display: block;
+}
+
+details:not([open])::details-content {
+  content-visibility: hidden;
+}
+
 ul, menu, dir {
   list-style-type: disc;
   margin-block-start: 1em;

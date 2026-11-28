@@ -753,7 +753,8 @@ fn parse_get_computed_style_pseudo_component(value: &str, allow_modern: bool) ->
             if matches!(
                 name.as_str(),
                 "before" | "after" | "first-line" | "first-letter"
-            ) || (allow_modern && is_known_terminal_pseudo_element_name(&name))
+            ) || (allow_modern
+                && (name == "details-content" || is_known_terminal_pseudo_element_name(&name)))
             {
                 name
             } else {
