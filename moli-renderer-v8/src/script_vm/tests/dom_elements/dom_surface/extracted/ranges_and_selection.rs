@@ -634,6 +634,47 @@ fn exec_command_delete_includes_hidden_nodes_between_caret_and_content() {
 }
 
 #[test]
+fn exec_command_delete_joins_nested_editable_blocks() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-delete-nested-blocks.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement("div");
+  host.contentEditable = "true";
+  document.body.append(host);
+  host.focus();
+  const selection = getSelection();
+  const atJoin = text => selection.isCollapsed &&
+    selection.anchorNode === text && selection.anchorOffset === 3;
+
+  host.innerHTML = "foo<br><ol><li><b>bar</b></li><li>baz</li></ol>";
+  const prefix = host.firstChild;
+  const moved = host.querySelector("b");
+  selection.collapse(prefix, 3);
+  const forward = document.execCommand("forwardDelete") && atJoin(prefix) &&
+    host.querySelector("b") === moved;
+  const list = host.innerHTML;
+
+  const ranges = ["delete", "forwardDelete"].map(command => {
+    host.innerHTML = "<p>fooBAR</p><blockquote><p>BAZqux</p><p>tail</p></blockquote>";
+    const [left, right] = [...host.querySelectorAll("p")].map(p => p.firstChild);
+    selection.setBaseAndExtent(left, 3, right, 3);
+    const joined = document.execCommand(command) && atJoin(left);
+    return [joined, host.innerHTML];
+  });
+  return JSON.stringify([forward, list, ...ranges]);
+})()
+"#,
+        )
+        .expect("deletion should join the adjacent editable blocks");
+    assert_eq!(
+        result,
+        r#"[true,"foo<b>bar</b><ol><li>baz</li></ol>",[true,"<p>fooqux</p><blockquote><p>tail</p></blockquote>"],[true,"<p>fooqux</p><blockquote><p>tail</p></blockquote>"]]"#
+    );
+}
+
+#[test]
 fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     let mut vm = new_storage_test_vm("https://exec-command-delete-inert-selection.test/");
 
