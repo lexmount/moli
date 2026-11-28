@@ -642,6 +642,7 @@ impl PreparedPopupNavigation {
             PopupTargetNavigationKind::NamedTargetReuse { .. }
             | PopupTargetNavigationKind::WindowReference(_) => {}
         }
+        let staged = url.is_none();
         let (url, document_response, initial_document_environment, navigation_initiator) = match url
         {
             Some(url) => (
@@ -651,7 +652,10 @@ impl PreparedPopupNavigation {
                 navigation_initiator,
             ),
             None => {
-                let pending = conn.take_pending_initial_navigation_for_owner(&owner_scope)?;
+                let pending = conn
+                    .target_owner_state_for_owner(&owner_scope)?
+                    .pending_initial_navigation
+                    .clone()?;
                 let (response, environment, initiator) = pending
                     .auxiliary
                     .map(|auxiliary| {
@@ -696,9 +700,9 @@ impl PreparedPopupNavigation {
                 .map(|host| (owner_scope.clone(), host))
         })
         .flatten();
-        let navigation = crate::domains::page::prepare_renderer_navigation_request(
+        let mut navigation = crate::domains::page::prepare_renderer_navigation_request(
             conn,
-            owner_scope,
+            owner_scope.clone(),
             &url,
             "GET",
             None,
@@ -710,6 +714,10 @@ impl PreparedPopupNavigation {
             initial_document_environment,
             navigation_initiator,
         );
+        if staged {
+            navigation
+                .extend_prefix_events(conn.clear_staged_initial_navigation_for_owner(&owner_scope));
+        }
         Some(Self {
             navigation,
             completion,

@@ -2759,13 +2759,23 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     let replaces_prepared_document = conn
         .runtime_session_owner_slot_for_owner(owner)
         .is_some_and(|slot| slot.has_prepared_document_output());
-    let document_navigation_token = conn.start_document_navigation_request(&navigation_state);
+    let (document_navigation_token, target_info) = conn
+        .with_initial_navigation_url_change(owner, |conn| {
+            conn.start_document_navigation_request(&navigation_state)
+        });
     let Some(document_navigation_token) = document_navigation_token else {
         return NavigateCommandStart::CompletePlan(CommandOutputPlan::error(
             -31998,
             "TargetNotLoaded",
         ));
     };
+    if let Some(sender) = conn.background_event_sender() {
+        for event in target_info {
+            let _ = sender.send(event);
+        }
+    } else {
+        out.extend(target_info);
+    }
     if replaces_prepared_document {
         for retirement in
             crate::domains::target::prepare_failed_dedicated_worker_retirements_for_owner(
@@ -3002,7 +3012,11 @@ pub(super) fn start_initial_document_navigation_for_session_owner(
     owner: &CommandOwnerScope,
     result_payload: Value,
 ) -> Result<NavigateCommandStart, CommandOutputPlan> {
-    let Some(pending) = conn.take_pending_initial_navigation_for_owner(owner) else {
+    // Keep the staged URL in discovery until the pending request takes over.
+    let Some(pending) = conn
+        .target_owner_state_for_owner(owner)
+        .and_then(|state| state.pending_initial_navigation.clone())
+    else {
         if conn.browser_context.is_none() {
             return Err(CommandOutputPlan::error(-31998, "BrowserContextNotLoaded"));
         }
@@ -3025,26 +3039,28 @@ pub(super) fn start_initial_document_navigation_for_session_owner(
                 None,
             ),
         };
-    Ok(
-        start_navigate_to_url_command_with_background_policy_and_request(
-            conn,
-            command_id,
-            owner,
-            &pending.url,
-            None,
-            NavigationResultProjection::Cdp(result_payload),
-            "GET",
-            None,
-            Vec::new(),
-            true,
-            load_policy,
-            initiator,
-            None,
-            response,
-            environment,
-            navigation_initiator,
-        ),
-    )
+    let mut start = start_navigate_to_url_command_with_background_policy_and_request(
+        conn,
+        command_id,
+        owner,
+        &pending.url,
+        None,
+        NavigationResultProjection::Cdp(result_payload),
+        "GET",
+        None,
+        Vec::new(),
+        true,
+        load_policy,
+        initiator,
+        None,
+        response,
+        environment,
+        navigation_initiator,
+    );
+    if let NavigateCommandStart::CompletePlan(plan) = &mut start {
+        plan.extend_background_events(conn.clear_staged_initial_navigation_for_owner(owner));
+    }
+    Ok(start)
 }
 
 pub(super) fn complete_pending_same_document_navigate_command(
@@ -3139,14 +3155,18 @@ pub(crate) fn emit_same_document_navigation_background_events(
     for navigation in navigations {
         let session_id = owner.session_id();
         let source_document = navigation.source_document();
-        if !conn.target_page_output_residence_is_current(navigation.owner()) {
+        if !conn.accepts_same_document_navigation_for_owner(
+            owner,
+            navigation.owner(),
+            source_document,
+        ) {
             tracing::debug!(
                 session_id,
                 ?source_document,
                 browser_context_id = navigation.owner().browser_context_id(),
                 target_id = navigation.owner().target_id(),
                 page_attachment_id = navigation.owner().page_attachment_id().get(),
-                "dropping same-document navigation produced by a stale Page residence"
+                "dropping same-document navigation produced by a stale Document"
             );
             continue;
         }
@@ -3154,18 +3174,6 @@ pub(crate) fn emit_same_document_navigation_background_events(
         let Ok(url) = Url::parse(&navigation.url) else {
             continue;
         };
-        let source_is_prepared = conn
-            .runtime_session_owner_slot_for_owner(owner)
-            .is_some_and(|slot| slot.prepared_document_output_is_from(source_document));
-        if conn.has_pending_document_navigation_for_owner(owner) && !source_is_prepared {
-            tracing::debug!(
-                session_id,
-                url = url.as_str(),
-                navigation_type = navigation.navigation_type.as_str(),
-                "dropping renderer same-document navigation while cross-document navigation is pending"
-            );
-            continue;
-        }
         crate::domains::target::emit_target_info_changed_for_owner_background_event(
             conn, out, owner,
         );

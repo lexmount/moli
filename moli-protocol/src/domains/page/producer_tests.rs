@@ -3106,7 +3106,7 @@ async fn document_open_replacement_keeps_same_document_navigation_handoff() {
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
 
     let source_document = renderer_document_identity_for_test(1, 1);
-    let replacement_document = renderer_document_identity_for_test(2, 2);
+    let replacement_document = renderer_document_identity_for_test(1, 2);
     ctx.with_fixture(|conn| {
         bind_renderer_document_for_test(
             conn,

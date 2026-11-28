@@ -160,6 +160,10 @@ impl RendererNavigationSource {
 }
 
 impl PreparedRendererNavigation {
+    pub(crate) fn extend_prefix_events(&mut self, events: crate::conn::TargetEventPlan) {
+        self.prefix.extend_background_events(events);
+    }
+
     pub(crate) fn prepare_owner_action(
         conn: &mut CdpConnection,
         action: crate::conn::TopLevelNavigationOwnerAction,
@@ -459,7 +463,7 @@ impl PreparedRendererNavigationResult {
         navigation: network::MaterializedNavigationLoadOutcome,
         context: &mut CommandWorkflowContext,
         output_mode: super::NavigationCommandOutput,
-        prefix: Vec<crate::conn::BackgroundProtocolEvent>,
+        mut prefix: Vec<crate::conn::BackgroundProtocolEvent>,
     ) -> Self {
         if !conn.accepts_pending_document_navigation_for_owner(&state.owner, &token) {
             return Self::superseded(conn, token, state, context, output_mode, prefix);
@@ -480,6 +484,7 @@ impl PreparedRendererNavigationResult {
                 Self::Failure(pending)
             }
             network::MaterializedNavigationLoadOutcome::Download(download) => {
+                prefix.extend(conn.resolve_navigation_as_download(&state.owner, &token));
                 if let Some(invocation) = state.web_mcp_invocation.as_ref() {
                     context.context_mut().protocol_events_mut().extend(
                         crate::domains::web_mcp::navigation_failed(

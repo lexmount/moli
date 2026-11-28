@@ -1,6 +1,395 @@
 use super::*;
 
 #[tokio::test]
+async fn websocket_cdp_fragment_navigation_preserves_a_pending_document_request() {
+    let requested = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let fixture = Router::new()
+        .route(
+            "/current",
+            get(|| async { axum::response::Html("<title>Current</title>") }),
+        )
+        .route(
+            "/next",
+            get({
+                let requested = requested.clone();
+                let release = release.clone();
+                move || {
+                    let requested = requested.clone();
+                    let release = release.clone();
+                    async move {
+                        requested.notify_one();
+                        release.notified().await;
+                        axum::response::Html("<title>Next</title>")
+                    }
+                }
+            }),
+        );
+    let (fixture_addr, _fixture_server) =
+        spawn_dedicated_fixture_server(fixture, "pending-fragment");
+    let current = format!("http://{fixture_addr}/current");
+    let fragment = format!("{current}#section");
+    let next = format!("http://{fixture_addr}/next");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut socket, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let session = cdp_create_default_session_and_navigate(&mut socket, &current).await;
+    send_cdp_command(&mut socket, 6, "Network.enable", Some(&session), json!({})).await;
+    send_cdp_command_without_wait(
+        &mut socket,
+        7,
+        "Page.navigate",
+        Some(&session),
+        json!({"url": next}),
+    )
+    .await;
+    timeout(Duration::from_secs(10), requested.notified())
+        .await
+        .expect("the next document is waiting for response headers");
+
+    let mut observed = send_cdp_command(
+        &mut socket,
+        8,
+        "Page.navigate",
+        Some(&session),
+        json!({"url": fragment}),
+    )
+    .await;
+    let result = &observed.last().unwrap()["result"];
+    assert!(result["frameId"].is_string(), "{observed:?}");
+    assert!(result.get("loaderId").is_none(), "{observed:?}");
+    assert!(result.get("errorText").is_none(), "{observed:?}");
+    let frame_id = result["frameId"].clone();
+    let history = send_cdp_command(
+        &mut socket,
+        9,
+        "Page.getNavigationHistory",
+        Some(&session),
+        json!({}),
+    )
+    .await;
+    let result = &history.last().unwrap()["result"];
+    let entries = result["entries"].as_array().unwrap();
+    let index = result["currentIndex"].as_u64().unwrap() as usize;
+    assert_eq!(entries[index - 1]["url"], current, "{history:?}");
+    assert_eq!(entries[index]["url"], fragment, "{history:?}");
+    observed.extend(history);
+    let target = send_cdp_command(
+        &mut socket,
+        10,
+        "Target.getTargetInfo",
+        None,
+        json!({"targetId": frame_id}),
+    )
+    .await;
+    assert_eq!(
+        target.last().unwrap()["result"]["targetInfo"]["url"],
+        fragment
+    );
+    observed.extend(target);
+    assert!(
+        !observed.iter().any(|message| message["id"] == 7),
+        "{observed:?}"
+    );
+    let within_document = |message: &serde_json::Value| {
+        message["method"] == "Page.navigatedWithinDocument" && message["sessionId"] == session
+    };
+    let event = observed
+        .iter()
+        .find(|message| within_document(message))
+        .unwrap_or_else(|| {
+            panic!("the fragment event must arrive while the request is pending: {observed:?}")
+        });
+    assert_eq!(
+        event["params"],
+        json!({"frameId": frame_id, "url": fragment, "navigationType": "fragment"})
+    );
+
+    release.notify_one();
+    let mut committed = false;
+    let mut replied = false;
+    observed.extend(
+        recv_until_match(&mut socket, |message| {
+            committed |= message["method"] == "Page.frameNavigated"
+                && message["sessionId"] == session
+                && message["params"]["frame"]["url"] == next;
+            replied |= message["id"] == 7;
+            committed && replied
+        })
+        .await,
+    );
+    let next_result = &observed.iter().find(|message| message["id"] == 7).unwrap()["result"];
+    assert!(next_result["loaderId"].is_string(), "{observed:?}");
+    assert!(next_result.get("errorText").is_none(), "{observed:?}");
+    let requests = observed
+        .iter()
+        .filter(|message| {
+            message["method"] == "Network.requestWillBeSent"
+                && message["sessionId"] == session
+                && message["params"]["request"]["url"] == next
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(requests.len(), 1, "{observed:?}");
+    assert_eq!(requests[0]["params"]["loaderId"], next_result["loaderId"]);
+    assert_eq!(
+        observed
+            .iter()
+            .filter(|message| within_document(message))
+            .count(),
+        1,
+        "{observed:?}"
+    );
+    let _ = socket.close(None).await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_discovery_tracks_pending_initial_navigation_until_stop() {
+    let first_requested = Arc::new(tokio::sync::Notify::new());
+    let second_requested = Arc::new(tokio::sync::Notify::new());
+    let mut fixture = Router::new();
+    for (path, requested) in [
+        ("/first", first_requested.clone()),
+        ("/second", second_requested.clone()),
+    ] {
+        fixture = fixture.route(
+            path,
+            get(move || {
+                let requested = requested.clone();
+                async move {
+                    requested.notify_one();
+                    std::future::pending::<axum::response::Html<&'static str>>().await
+                }
+            }),
+        );
+    }
+    let (fixture_addr, _fixture_server) =
+        spawn_dedicated_fixture_server(fixture, "pending-preview");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut socket, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let context = cdp_create_browser_context(&mut socket, 1).await;
+    let session = cdp_create_attached_target(&mut socket, 2, &context).await;
+    send_cdp_command(
+        &mut socket,
+        4,
+        "Target.setDiscoverTargets",
+        None,
+        json!({"discover": true}),
+    )
+    .await;
+    let target_info_changed = |message: &&serde_json::Value| {
+        message["method"] == "Target.targetInfoChanged"
+            && message["params"]["targetInfo"]["targetId"] == session.target_id
+    };
+    for (id, path, requested) in [
+        (10, "/first", first_requested),
+        (12, "/second", second_requested),
+    ] {
+        let url = format!("http://{fixture_addr}{path}");
+        send_cdp_command_without_wait(
+            &mut socket,
+            id,
+            "Page.navigate",
+            Some(&session.session_id),
+            json!({"url": url}),
+        )
+        .await;
+        timeout(Duration::from_secs(10), requested.notified())
+            .await
+            .expect("navigation is waiting for response headers");
+        let snapshot = send_cdp_command(
+            &mut socket,
+            id + 1,
+            "Target.getTargetInfo",
+            None,
+            json!({"targetId": session.target_id}),
+        )
+        .await;
+        let target_info = &snapshot.last().unwrap()["result"]["targetInfo"];
+        assert_eq!(target_info["url"], url, "{snapshot:?}");
+        let changes = snapshot
+            .iter()
+            .filter(target_info_changed)
+            .collect::<Vec<_>>();
+        assert_eq!(changes.len(), 1, "{snapshot:?}");
+        assert_eq!(&changes[0]["params"]["targetInfo"], target_info);
+    }
+    let mut stopped = send_cdp_command(
+        &mut socket,
+        14,
+        "Page.stopLoading",
+        Some(&session.session_id),
+        json!({}),
+    )
+    .await;
+    assert!(
+        stopped.last().unwrap().get("result").is_some(),
+        "{stopped:?}"
+    );
+    stopped.extend(
+        send_cdp_command(
+            &mut socket,
+            15,
+            "Target.getTargetInfo",
+            None,
+            json!({"targetId": session.target_id}),
+        )
+        .await,
+    );
+    let target_info = &stopped.last().unwrap()["result"]["targetInfo"];
+    assert_eq!(target_info["url"], "about:blank", "{stopped:?}");
+    let changes = stopped
+        .iter()
+        .filter(target_info_changed)
+        .collect::<Vec<_>>();
+    assert_eq!(changes.len(), 1, "{stopped:?}");
+    assert_eq!(&changes[0]["params"]["targetInfo"], target_info);
+    let _ = socket.close(None).await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_discovery_restores_initial_url_for_download_navigation() {
+    let requested = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let fixture = Router::new().route(
+        "/download",
+        get({
+            let requested = requested.clone();
+            let release = release.clone();
+            move || {
+                let requested = requested.clone();
+                let release = release.clone();
+                async move {
+                    requested.notify_one();
+                    release.notified().await;
+                    (
+                        [
+                            (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
+                            (
+                                axum::http::header::CONTENT_DISPOSITION,
+                                "attachment; filename=test.bin",
+                            ),
+                        ],
+                        "download",
+                    )
+                }
+            }
+        }),
+    );
+    let (fixture_addr, _fixture_server) =
+        spawn_dedicated_fixture_server(fixture, "download-preview");
+    let download = format!("http://{fixture_addr}/download");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut socket, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let context = cdp_create_browser_context(&mut socket, 1).await;
+    let session = cdp_create_attached_target(&mut socket, 2, &context).await;
+    let download_dir = TempDir::new("download-preview");
+    for (id, method, session_id, params) in [
+        (
+            4,
+            "Target.setDiscoverTargets",
+            None,
+            json!({"discover": true}),
+        ),
+        (
+            5,
+            "Page.enable",
+            Some(session.session_id.as_str()),
+            json!({}),
+        ),
+        (
+            9,
+            "Browser.setDownloadBehavior",
+            None,
+            json!({"browserContextId": context, "behavior": "allow", "eventsEnabled": true,
+                   "downloadPath": download_dir.path}),
+        ),
+    ] {
+        let messages = send_cdp_command(&mut socket, id, method, session_id, params).await;
+        assert!(
+            messages.last().unwrap().get("result").is_some(),
+            "{messages:?}"
+        );
+    }
+    send_cdp_command_without_wait(
+        &mut socket,
+        6,
+        "Page.navigate",
+        Some(&session.session_id),
+        json!({"url": download}),
+    )
+    .await;
+    timeout(Duration::from_secs(10), requested.notified())
+        .await
+        .expect("attachment response is pending");
+    let target_info = send_cdp_command(
+        &mut socket,
+        7,
+        "Target.getTargetInfo",
+        None,
+        json!({"targetId": session.target_id}),
+    )
+    .await;
+    assert_eq!(
+        target_info.last().unwrap()["result"]["targetInfo"]["url"],
+        download
+    );
+    let mut observed = target_info;
+    release.notify_one();
+    let response = recv_until_match(&mut socket, |message| message["id"] == 6).await;
+    let result = &response.last().unwrap()["result"];
+    assert_eq!(result["isDownload"], true, "{response:?}");
+    assert!(result.get("loaderId").is_none(), "{response:?}");
+    observed.extend(response);
+    observed.extend(
+        send_cdp_command(
+            &mut socket,
+            8,
+            "Target.getTargetInfo",
+            None,
+            json!({"targetId": session.target_id}),
+        )
+        .await,
+    );
+    let target_info = &observed.last().unwrap()["result"]["targetInfo"];
+    assert_eq!(target_info["url"], "about:blank", "{observed:?}");
+    let changes = observed
+        .iter()
+        .filter(|message| {
+            message["method"] == "Target.targetInfoChanged"
+                && message["params"]["targetInfo"]["targetId"] == session.target_id
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(changes.len(), 2, "{observed:?}");
+    assert_eq!(changes[0]["params"]["targetInfo"]["url"], download);
+    assert_eq!(&changes[1]["params"]["targetInfo"], target_info);
+    let completed = |message: &serde_json::Value| {
+        message["method"] == "Browser.downloadProgress" && message["params"]["state"] == "completed"
+    };
+    if !observed.iter().any(completed) {
+        observed.extend(recv_until_match(&mut socket, completed).await);
+    }
+    assert_eq!(
+        std::fs::read(download_dir.path.join("test.bin")).unwrap(),
+        b"download"
+    );
+    assert!(
+        !observed.iter().any(|message| {
+            message["method"] == "Page.frameNavigated" && message["sessionId"] == session.session_id
+        }),
+        "{observed:?}"
+    );
+    let _ = socket.close(None).await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test]
 async fn websocket_cdp_evaluate_after_cross_document_history_back() {
     let fixture = Router::new()
         .route(

@@ -14,12 +14,9 @@ pub(super) struct PagePreparedAuxiliaryWindowNavigation {
     pub(super) document_response: Option<moli_core::page::RendererAuxiliaryDocumentResponse>,
 }
 
-/// A same-Document protocol handoff bound to the exact target-local Page
-/// residence from which it was captured.
-///
-/// `source_document` inside `navigation` is causal metadata. The Page
-/// residence is the apply authority because `document.open()` replaces the
-/// Document without undoing an already-applied history mutation.
+/// A committed same-Document navigation from an exact Page residence and
+/// native Document. A `document.open()` lifecycle restart keeps that
+/// Document's token and its committed navigation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PagePreparedSameDocumentNavigation {
     owner: TargetPageResidenceIdentity,

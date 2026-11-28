@@ -472,14 +472,17 @@ impl CompletedNavigationProtocolCompletion {
         }
         output.extend_background_events_after_messages(self.finish_events);
         if current {
-            conn.abandon_unbound_prepared_document_navigation_for_owner(
-                &self.state.owner,
-                &self.token,
-            );
-            conn.clear_pending_document_navigation_for_owner_if_loader_matches(
-                &self.state.owner,
-                &self.state.loader_id,
-            );
+            let ((), events) = conn.with_initial_navigation_url_change(&self.state.owner, |conn| {
+                conn.abandon_unbound_prepared_document_navigation_for_owner(
+                    &self.state.owner,
+                    &self.token,
+                );
+                conn.clear_pending_document_navigation_for_owner_if_loader_matches(
+                    &self.state.owner,
+                    &self.state.loader_id,
+                );
+            });
+            output.extend_background_events_after_messages(events.into_background_events());
         }
         self.output_mode.project(&self.state, output.into_plan())
     }

@@ -1467,10 +1467,11 @@ pub(crate) fn execute_immediate_devtools_page_command_with_protocol_events(
     Result<AutomationResult, DevToolsError>,
     Vec<crate::conn::BackgroundProtocolEvent>,
 ) {
+    let mut events = Vec::new();
     let result = match command {
         AutomationCommand::StopLoading(command) => {
             page_command_owner(conn, &command.context).map(|owner| {
-                termination::stop_loading(conn, &owner);
+                events.extend(termination::stop_loading(conn, &owner));
                 AutomationResult::Empty
             })
         }
@@ -1491,7 +1492,7 @@ pub(crate) fn execute_immediate_devtools_page_command_with_protocol_events(
         }
         _ => unreachable!("the immediate automation dispatcher selects Page commands"),
     };
-    (result, Vec::new())
+    (result, events)
 }
 
 fn page_route_for_context_id(

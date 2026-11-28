@@ -60,7 +60,6 @@ pub(crate) fn prepare_failed_navigation_cleanup(
 ) -> PreparedNavigationFailureCleanup {
     let owner = state.owner.clone();
     let loader = state.loader_id.clone();
-    let mut page = None;
     let current = conn.accepts_pending_document_navigation_for_owner(&owner, &token);
     if !current {
         return PreparedNavigationFailureCleanup::superseded(conn, output, token, state);
@@ -79,25 +78,31 @@ pub(crate) fn prepare_failed_navigation_cleanup(
         response_mode,
         progress_gate,
     } = failure;
-    if document_policy.invalidates_committed_document() {
-        let expected = conn
-            .target_page_residence_identity_for_owner(&owner)
-            .zip(conn.renderer_page_residence_identity_for_owner(&owner))
-            .map(
-                |(target_page, renderer_page)| StablePageNavigationCommitTarget {
-                    target_page,
-                    renderer_page,
-                },
-            );
-        page = conn.take_loaded_page_after_failed_navigation_for_owner(
-            &owner,
-            &token,
-            expected.as_ref(),
-        );
-    }
+    let (cleanup, events) = conn.with_initial_navigation_url_change(&owner, |conn| {
+        let page = if document_policy.invalidates_committed_document() {
+            let expected = conn
+                .target_page_residence_identity_for_owner(&owner)
+                .zip(conn.renderer_page_residence_identity_for_owner(&owner))
+                .map(
+                    |(target_page, renderer_page)| StablePageNavigationCommitTarget {
+                        target_page,
+                        renderer_page,
+                    },
+                );
+            conn.take_loaded_page_after_failed_navigation_for_owner(
+                &owner,
+                &token,
+                expected.as_ref(),
+            )
+        } else {
+            None
+        };
+        let renderer = conn.prepare_renderer_navigation_finish(&owner, &token);
+        conn.clear_pending_document_navigation_for_owner_if_loader_matches(&owner, &loader);
+        PreparedNavigationFailureCleanup { page, renderer }
+    });
     activity::MainDocumentFailedNavigationActivity::new(state, progress_gate, response_mode)
         .emit_navigation_error_into_buffer(output, &error_text);
-    let renderer = conn.prepare_renderer_navigation_finish(&owner, &token);
-    conn.clear_pending_document_navigation_for_owner_if_loader_matches(&owner, &loader);
-    PreparedNavigationFailureCleanup { page, renderer }
+    output.extend_background_events_after_messages(events.into_background_events());
+    cleanup
 }

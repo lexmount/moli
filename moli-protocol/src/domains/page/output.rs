@@ -148,12 +148,15 @@ impl PagePreparedOutputs {
     }
 
     pub(crate) fn from_renderer_same_document_navigation(
+        conn: &mut CdpConnection,
+        owner: &CommandOwnerScope,
         page_source: Option<crate::conn::TargetPageResidenceIdentity>,
         navigation: RendererDocumentSourcedSameDocumentNavigation,
     ) -> Self {
         let Some(page_owner) = page_source else {
             return Self::default();
         };
+        conn.update_prepared_document_url_for_owner(owner, &page_owner, &navigation);
         Self {
             same_document_navigations: vec![PagePreparedSameDocumentNavigation::new(
                 page_owner, navigation,
