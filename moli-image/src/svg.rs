@@ -526,15 +526,18 @@ fn parse_svg_image(
     explicit_viewport: bool,
     fonts: &SvgFonts,
 ) -> Result<SvgImage, SvgDecodeError> {
-    let default_size = usvg::Size::from_wh(metadata.concrete_width, metadata.concrete_height)
+    let width = metadata.concrete_width;
+    let height = metadata.concrete_height;
+    let empty_viewport = width == 0.0
+        || height == 0.0
+        || metadata.intrinsic_width == Some(0.0)
+        || metadata.intrinsic_height == Some(0.0);
+    // usvg requires positive tree dimensions even for an empty paint tree.
+    let positive_axis = |dimension| if dimension == 0.0 { 1.0 } else { dimension };
+    let default_size = usvg::Size::from_wh(positive_axis(width), positive_axis(height))
         .ok_or(SvgDecodeError::InvalidConcreteSize)?;
-    let options = fonts.options(default_size);
-    let viewport_source = if explicit_viewport {
-        Some(svg_with_viewport(
-            &encoded,
-            metadata.concrete_width,
-            metadata.concrete_height,
-        )?)
+    let viewport_source = if explicit_viewport && !empty_viewport {
+        Some(svg_with_viewport(&encoded, width, height)?)
     } else {
         None
     };
@@ -543,13 +546,44 @@ fn parse_svg_image(
         None => &encoded,
     };
     let (xml, depth) = parse_svg_xml(source)?;
-    let tree = convert_svg_tree(&xml, &options, depth)?;
+    let tree = convert_svg_image_tree(&xml, fonts.options(default_size), depth, empty_viewport)?;
     Ok(SvgImage {
         tree,
         encoded,
         metadata,
         fonts: SvgFonts::clone(fonts),
     })
+}
+
+fn convert_svg_image_tree(
+    xml: &Document<'_>,
+    mut options: usvg::Options<'_>,
+    depth: usize,
+    empty_viewport: bool,
+) -> Result<usvg::Tree, SvgDecodeError> {
+    if !empty_viewport {
+        match convert_svg_tree(xml, &options, depth) {
+            Err(SvgDecodeError::Parse(usvg::Error::InvalidSize)) => {}
+            result => return result,
+        }
+    }
+
+    // The image sizing algorithm already resolved a usable viewport when
+    // an invalid root width or height was ignored. Apply it after the XML
+    // cascade to preserve selectors that match the original attributes.
+    let size = options.default_size;
+    let mut styles = vec![
+        SvgStyleProperty::new("width", &size.width().to_string()),
+        SvgStyleProperty::new("height", &size.height().to_string()),
+    ];
+    if empty_viewport {
+        styles.push(SvgStyleProperty::new("display", "none"));
+    }
+    options.element_styles = Some(Arc::new(HashMap::from([(
+        xml.root_element().id(),
+        styles.into(),
+    )])));
+    convert_svg_tree(xml, &options, depth)
 }
 
 /// usvg resolves a standalone root from its XML width/height attributes and
@@ -790,6 +824,43 @@ fn rounded_dimension(value: f32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svg_images_with_zero_and_negative_root_lengths_still_decode() {
+        let decode = |dimensions: &str| {
+            let source = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" {dimensions}>
+                    <rect id="shape" width="10" height="10"/>
+                </svg>"#
+            );
+            decode_svg_image(source.as_bytes()).unwrap()
+        };
+        let zero_width = decode(r#"width="0""#);
+        assert_eq!(zero_width.metadata().concrete_dimensions(), Some((0, 150)));
+        assert!(zero_width.tree().root().children().is_empty());
+        assert!(
+            zero_width
+                .with_viewport(10.0, 20.0)
+                .unwrap()
+                .tree()
+                .root()
+                .children()
+                .is_empty()
+        );
+
+        for width in ["-4", "-400%"] {
+            let image = decode(&format!(
+                r#"width="{width}" height="20" viewBox="0 0 20 10""#
+            ));
+            assert_eq!(image.metadata().concrete_dimensions(), Some((40, 20)));
+            assert!(image.tree().node_by_id("shape").is_some());
+        }
+
+        assert!(matches!(
+            decode_svg_image(br#"<svg xmlns="http://www.w3.org/2000/svg" width="0"><g>"#),
+            Err(SvgDecodeError::MalformedXml(_))
+        ));
+    }
 
     #[test]
     fn svg_element_depth_is_bounded_before_scene_construction() {
