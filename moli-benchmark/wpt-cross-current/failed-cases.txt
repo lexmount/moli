@@ -1302,7 +1302,6 @@ css/css-mixins/mixin-shadow-dom.html
 css/css-nesting/cssom.html
 css/css-parser-api/idlharness.html
 css/css-properties-values-api/at-property-animation.html
-css/css-properties-values-api/at-property-shadow.html
 css/css-properties-values-api/at-property-typedom.html
 css/css-properties-values-api/at-property-viewport-units-dynamic.html
 css/css-properties-values-api/font-size-animation.html
