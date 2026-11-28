@@ -2,6 +2,7 @@ use super::*;
 use crate::custom_elements::is_form_associated_custom_element_handle;
 use crate::native_bridge::bridge::wrapped_handle_value_for_receiver;
 use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
+use crate::util::v8_string_from_utf16_units;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 use std::ops::ControlFlow;
 
