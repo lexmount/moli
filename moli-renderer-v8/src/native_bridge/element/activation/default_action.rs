@@ -406,6 +406,7 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
             scope,
             runtime_ptr,
             document,
+            Some(handle),
             replacement_text,
             |runtime, point| {
                 crate::native_bridge::document::node_has_rich_editing_host(

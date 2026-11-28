@@ -115,7 +115,15 @@ fn insert_html_into_editing_host(
                 is_editable,
             )?;
         } else {
-            replace_editable_selection_text(scope, runtime_ptr, document, &text, is_editable)?;
+            // Preserve the spacing already serialized from the fragment.
+            replace_editable_selection_text(
+                scope,
+                runtime_ptr,
+                document,
+                None,
+                &text,
+                is_editable,
+            )?;
         }
     } else {
         let fragment =
