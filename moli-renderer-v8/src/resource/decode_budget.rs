@@ -1,19 +1,24 @@
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(crate) const MAX_QUEUED_DECODE_JOBS: usize = 64;
 pub(crate) const MAX_QUEUED_ENCODED_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) const MAX_RETAINED_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct SharedDecodeBudget {
-    state: Arc<Mutex<DecodeBudgetState>>,
+    inner: Arc<DecodeBudgetInner>,
+}
+
+struct DecodeBudgetInner {
+    slots: Arc<Semaphore>,
+    bytes: Mutex<DecodeByteBudget>,
 }
 
 #[derive(Default)]
-struct DecodeBudgetState {
-    jobs: usize,
+struct DecodeByteBudget {
     encoded_bytes: usize,
     decoded_bytes: usize,
     // Layout snapshots and canvas reads can outlive the last request. Keep
@@ -21,7 +26,7 @@ struct DecodeBudgetState {
     projected: Vec<(Weak<dyn Send + Sync>, usize)>,
 }
 
-impl DecodeBudgetState {
+impl DecodeByteBudget {
     fn release_dead_projections(&mut self) {
         self.projected.retain(|(payload, bytes)| {
             if payload.strong_count() == 0 {
@@ -31,6 +36,17 @@ impl DecodeBudgetState {
                 true
             }
         });
+    }
+}
+
+impl Default for SharedDecodeBudget {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(DecodeBudgetInner {
+                slots: Arc::new(Semaphore::new(MAX_QUEUED_DECODE_JOBS)),
+                bytes: Mutex::new(DecodeByteBudget::default()),
+            }),
+        }
     }
 }
 
@@ -46,22 +62,16 @@ impl SharedDecodeBudget {
         &self,
         encoded_bytes: usize,
     ) -> Result<DecodeJobPermit, DecodeBudgetError> {
-        let mut state = self.state.lock();
-        if state.jobs >= MAX_QUEUED_DECODE_JOBS {
-            return Err(DecodeBudgetError::JobLimit);
-        }
-        let next_encoded = state
-            .encoded_bytes
-            .checked_add(encoded_bytes)
-            .ok_or(DecodeBudgetError::EncodedByteLimit)?;
-        if next_encoded > MAX_QUEUED_ENCODED_BYTES {
-            return Err(DecodeBudgetError::EncodedByteLimit);
-        }
-        state.jobs += 1;
-        state.encoded_bytes = next_encoded;
+        let slot = self
+            .inner
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| DecodeBudgetError::JobLimit)?;
+        let encoded = self.reserve_encoded_bytes(encoded_bytes)?;
         Ok(DecodeJobPermit {
-            budget: self.clone(),
-            encoded_bytes,
+            encoded: Some(encoded),
+            _slot: slot,
         })
     }
 
@@ -69,7 +79,7 @@ impl SharedDecodeBudget {
         &self,
         encoded_bytes: usize,
     ) -> Result<EncodedBytesPermit, DecodeBudgetError> {
-        let mut state = self.state.lock();
+        let mut state = self.inner.bytes.lock();
         let next_encoded = state
             .encoded_bytes
             .checked_add(encoded_bytes)
@@ -84,11 +94,23 @@ impl SharedDecodeBudget {
         })
     }
 
+    pub(crate) async fn wait_for_slot(&self) -> Option<DecodeJobPermit> {
+        let slot = self.inner.slots.clone().acquire_owned().await.ok()?;
+        Some(DecodeJobPermit {
+            encoded: None,
+            _slot: slot,
+        })
+    }
+
+    pub(crate) fn close_jobs(&self) {
+        self.inner.slots.close();
+    }
+
     pub(crate) fn reserve_decoded(
         &self,
         decoded_bytes: usize,
     ) -> Result<DecodedBytesPermit, DecodeBudgetError> {
-        let mut state = self.state.lock();
+        let mut state = self.inner.bytes.lock();
         if decoded_bytes > MAX_RETAINED_DECODED_BYTES - state.decoded_bytes {
             state.release_dead_projections();
         }
@@ -108,9 +130,13 @@ impl SharedDecodeBudget {
 
     #[cfg(test)]
     pub(crate) fn counters(&self) -> (usize, usize, usize) {
-        let mut state = self.state.lock();
+        let mut state = self.inner.bytes.lock();
         state.release_dead_projections();
-        (state.jobs, state.encoded_bytes, state.decoded_bytes)
+        (
+            MAX_QUEUED_DECODE_JOBS - self.inner.slots.available_permits(),
+            state.encoded_bytes,
+            state.decoded_bytes,
+        )
     }
 }
 
@@ -121,31 +147,19 @@ pub(crate) struct EncodedBytesPermit {
 
 impl Drop for EncodedBytesPermit {
     fn drop(&mut self) {
-        self.budget.state.lock().encoded_bytes -= self.encoded_bytes;
+        let mut state = self.budget.inner.bytes.lock();
+        state.encoded_bytes = state.encoded_bytes.saturating_sub(self.encoded_bytes);
     }
 }
 
 pub(crate) struct DecodeJobPermit {
-    budget: SharedDecodeBudget,
-    encoded_bytes: usize,
+    encoded: Option<EncodedBytesPermit>,
+    _slot: OwnedSemaphorePermit,
 }
 
 impl DecodeJobPermit {
     pub(crate) fn release_encoded_bytes(&mut self) {
-        if self.encoded_bytes == 0 {
-            return;
-        }
-        let mut state = self.budget.state.lock();
-        state.encoded_bytes = state.encoded_bytes.saturating_sub(self.encoded_bytes);
-        self.encoded_bytes = 0;
-    }
-}
-
-impl Drop for DecodeJobPermit {
-    fn drop(&mut self) {
-        let mut state = self.budget.state.lock();
-        state.jobs = state.jobs.saturating_sub(1);
-        state.encoded_bytes = state.encoded_bytes.saturating_sub(self.encoded_bytes);
+        self.encoded = None;
     }
 }
 
@@ -158,7 +172,7 @@ impl DecodedBytesPermit {
     pub(super) fn retire_with<T: Send + Sync + 'static>(&mut self, payload: &Arc<T>) {
         if Arc::strong_count(payload) > 1 {
             let weak = Arc::downgrade(payload);
-            let mut state = self.budget.state.lock();
+            let mut state = self.budget.inner.bytes.lock();
             if state.projected.len() == state.projected.capacity() {
                 state.release_dead_projections();
             }
@@ -169,7 +183,7 @@ impl DecodedBytesPermit {
     }
 
     pub(crate) fn belongs_to(&self, budget: &SharedDecodeBudget) -> bool {
-        Arc::ptr_eq(&self.budget.state, &budget.state)
+        Arc::ptr_eq(&self.budget.inner, &budget.inner)
     }
 
     pub(crate) fn grow_to(&mut self, bytes: usize) -> Result<(), DecodeBudgetError> {
@@ -180,7 +194,7 @@ impl DecodedBytesPermit {
     }
 
     pub(crate) fn resize(&mut self, bytes: usize) -> Result<(), DecodeBudgetError> {
-        let mut state = self.budget.state.lock();
+        let mut state = self.budget.inner.bytes.lock();
         if bytes.saturating_sub(self.decoded_bytes)
             > MAX_RETAINED_DECODED_BYTES - state.decoded_bytes
         {
@@ -202,7 +216,7 @@ impl DecodedBytesPermit {
 
 impl Drop for DecodedBytesPermit {
     fn drop(&mut self) {
-        let mut state = self.budget.state.lock();
+        let mut state = self.budget.inner.bytes.lock();
         state.decoded_bytes = state.decoded_bytes.saturating_sub(self.decoded_bytes);
     }
 }

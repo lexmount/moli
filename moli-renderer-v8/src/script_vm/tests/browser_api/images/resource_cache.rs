@@ -213,6 +213,11 @@ async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_su
         assert_eq!(pending.len(), 1);
         run_next_image_event_task(&mut vm, &loader, "stale B budget request").await;
         assert_eq!(
+            vm.eval("new URL(image.currentSrc).pathname").unwrap(),
+            "/a.png",
+            "the displayed request remains current across pending replacements"
+        );
+        assert_eq!(
             vm.eval("[events.join(),image.complete,image.naturalWidth].join('|')")
                 .unwrap(),
             "load|false|0"

@@ -437,7 +437,7 @@ impl super::PageScriptHost {
         let submission = self
             .document_resource_loader_for_owner(identity.document_owner)
             .map(|loader| loader.task_runner())
-            .ok_or(decode::ImageDecodeQueueError::MissingTaskRunner)
+            .ok_or(decode::ImageDecodeQueueError::MissingRunner)
             .and_then(|runner| {
                 self.image_resources.decode.submit_css(
                     runner,
@@ -707,7 +707,7 @@ impl super::PageScriptHost {
             let encoded_len = encoded.payload.len();
             let submission = loader
                 .map(|loader| loader.task_runner())
-                .ok_or(decode::ImageDecodeQueueError::MissingTaskRunner)
+                .ok_or(decode::ImageDecodeQueueError::MissingRunner)
                 .and_then(|runner| {
                     self.image_resources.decode.submit(
                         runner,
