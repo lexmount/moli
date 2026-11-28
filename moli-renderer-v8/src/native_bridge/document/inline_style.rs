@@ -63,6 +63,8 @@ pub(super) fn exec_command_inline_style(
                 EditingInlineStyle::Italic => TextEditInputType::FormatItalic,
                 EditingInlineStyle::Underline => TextEditInputType::FormatUnderline,
                 EditingInlineStyle::StrikeThrough => TextEditInputType::FormatStrikeThrough,
+                EditingInlineStyle::Subscript => TextEditInputType::FormatSubscript,
+                EditingInlineStyle::Superscript => TextEditInputType::FormatSuperscript,
             };
             (
                 toggle_editable_selection_inline_style(scope, runtime_ptr, document, host, style),

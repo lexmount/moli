@@ -1121,6 +1121,75 @@ fn exec_command_font_size_formats_selection_and_typing() {
 }
 
 #[test]
+fn exec_command_scripts_switch_positions_and_preserve_unselected_formatting() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-script-position.test/",
+        r#"<!doctype html><div contenteditable><sub>abc</sub><span style="vertical-align:top;color:red">de</span>f</div>
+           <div contenteditable="plaintext-only">plain</div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [editor, plain] = document.querySelectorAll("div");
+  const selection = getSelection();
+  const sub = "subscript";
+  const sup = "superscript";
+  const state = name => document.queryCommandState(name);
+  const mixed = name => document.queryCommandIndeterm(name);
+  const events = [];
+  editor.addEventListener("input", event => events.push([event.inputType, event.data, event.isTrusted]));
+
+  selection.setBaseAndExtent(editor.children[1].firstChild, 1, editor.firstChild.firstChild, 1);
+  const range = selection.getRangeAt(0);
+  const before = document.queryCommandSupported(sub) && document.queryCommandEnabled(sup) &&
+    !state(sub) && mixed(sub) && !state(sup) && !mixed(sup);
+  document.execCommand("styleWithCSS", false, "true");
+  const switched = document.execCommand(sup) && state(sup) && !mixed(sup) && !state(sub) &&
+    editor.querySelector("sup")?.textContent === "bcd" && selection.toString() === "bcd" &&
+    selection.direction === "backward" && selection.getRangeAt(0) === range;
+  const preserved = editor.querySelector("sub")?.textContent === "a" &&
+    editor.querySelector("sup span")?.style.color === "red" &&
+    editor.querySelector("sup span")?.style.verticalAlign === "" &&
+    editor.querySelector("sup + span")?.style.verticalAlign === "top";
+  const removed = document.execCommand(sup) && !state(sup) && !editor.querySelector("sup") &&
+    selection.toString() === "bcd";
+  const dispatched = JSON.stringify(events) ===
+    '[["formatSuperscript",null,true],["formatSuperscript",null,true]]';
+
+  editor.innerHTML = "<sup><sub>ghi</sub></sup>";
+  const nestedText = editor.querySelector("sub").firstChild;
+  selection.setBaseAndExtent(nestedText, 1, nestedText, 2);
+  const nested = mixed(sub) && mixed(sup) && !state(sub) && !state(sup);
+  const normalized = document.execCommand(sub) && !mixed(sub) && state(sub) &&
+    editor.innerHTML === "<sub>ghi</sub>" && selection.toString() === "h";
+
+  editor.innerHTML = "<sup>ab</sup>";
+  selection.collapse(editor.firstChild.firstChild, 1);
+  const eventCount = events.length;
+  const pending = document.execCommand(sub) && state(sub) && !state(sup) &&
+    editor.innerHTML === "<sup>ab</sup>" && events.length === eventCount;
+  const typed = document.execCommand("insertText", false, "x") && state(sub) &&
+    editor.innerHTML === "<sup>a</sup><sub>x</sub><sup>b</sup>";
+  const reset = document.execCommand(sub) && !state(sub) &&
+    document.execCommand("insertText", false, "y") && editor.textContent === "axyb" &&
+    !selection.anchorNode.parentElement.closest("sub, sup");
+
+  selection.selectAllChildren(plain);
+  const plaintext = !document.queryCommandEnabled(sub) && !document.execCommand(sup);
+  return JSON.stringify({before, switched, preserved, removed, dispatched, nested, normalized,
+    pending, typed, reset, plaintext});
+})()
+"#,
+        )
+        .expect("script position editing probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"before":true,"switched":true,"preserved":true,"removed":true,"dispatched":true,"nested":true,"normalized":true,"pending":true,"typed":true,"reset":true,"plaintext":true}"#
+    );
+}
+
+#[test]
 fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-text-decoration.test/",
