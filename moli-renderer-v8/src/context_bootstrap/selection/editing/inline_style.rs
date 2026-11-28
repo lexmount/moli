@@ -23,12 +23,12 @@ use crate::native_bridge::element::{
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
 use crate::style_engine::ComputedDisplayKind;
 use crate::util::node_wrapper_from_handle;
-use style::properties::{LonghandId, PropertyDeclaration, PropertyDeclarationId};
-use style::values::computed::font::FontStyle;
-use style::values::computed::text::TextDecorationLine;
+use style::color::{ColorFlags, ColorSpace};
+use style::properties::{ComputedValues, LonghandId, PropertyDeclaration, PropertyDeclarationId};
+use style::servo_arc::Arc as ServoArc;
+use style::values::computed::{Image, font::FontStyle, text::TextDecorationLine};
 use style_traits::ToCss;
 
-const FONT_FAMILY: &str = "font-family";
 const TEXT_DECORATION: &str = "text-decoration";
 const TEXT_DECORATION_LINE: &str = "text-decoration-line";
 const DECORATION_APPEARANCE: [&str; 3] = [
@@ -200,36 +200,167 @@ impl DeclaredDecoration {
     }
 }
 
-#[derive(Clone)]
-struct EditingFontFamily {
-    css_value: Arc<str>,
-    needs_css: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditingInlineProperty {
+    FontFamily,
+    Color,
+    BackgroundColor,
 }
 
-impl EditingFontFamily {
-    fn parse(value: &str) -> Option<Self> {
-        let property =
-            moli_css_parse::parse_cssom_property_without_document(FONT_FAMILY, value, false)?;
-        let css_value = property.value()?;
+impl EditingInlineProperty {
+    const ALL: [Self; 3] = [Self::FontFamily, Self::Color, Self::BackgroundColor];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::FontFamily => "font-family",
+            Self::Color => "color",
+            Self::BackgroundColor => "background-color",
+        }
+    }
+
+    fn font_attribute(self) -> Option<&'static str> {
+        match self {
+            Self::FontFamily => Some("face"),
+            Self::Color => Some("color"),
+            Self::BackgroundColor => None,
+        }
+    }
+
+    fn parse(self, input: &str) -> Option<EditingPropertyValue> {
+        let parse = |input: &str| {
+            moli_css_parse::parse_cssom_property_without_document(self.name(), input, false)
+        };
+        let property = parse(input).or_else(|| {
+            let bare = input.trim_ascii();
+            if self == Self::FontFamily
+                || !matches!(bare.len(), 3 | 6)
+                || !bare.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            parse(&format!("#{bare}"))
+        })?;
+        let mut css_value = property.value()?;
         if css_value.is_empty() {
             return None;
         }
-        let needs_css = property.has_unresolved_value()
-            || matches!(
-                css_value.as_str(),
-                "inherit" | "initial" | "unset" | "revert" | "revert-layer"
-            );
-        Some(Self {
+        let (attribute_value, compare_specified, clears_background) = if self == Self::FontFamily {
+            let compare_specified = property.has_unresolved_value()
+                || matches!(
+                    css_value.as_str(),
+                    "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+                );
+            (
+                (!compare_specified).then(|| Arc::<str>::from(css_value.as_str())),
+                compare_specified,
+                false,
+            )
+        } else if let Some(color) = moli_css_parse::parse_absolute_css_color(&css_value) {
+            let attribute_value = if self == Self::Color
+                && color.color_space == ColorSpace::Srgb
+                && color.flags.contains(ColorFlags::IS_LEGACY_SRGB)
+                && color.alpha() == Some(1.0)
+            {
+                moli_css_parse::parse_css_color_to_opaque_srgb_hex(&css_value).map(Arc::from)
+            } else {
+                None
+            };
+            css_value = color.to_css_string();
+            (
+                attribute_value,
+                false,
+                self == Self::BackgroundColor && color.alpha() == Some(0.0),
+            )
+        } else {
+            (None, true, false)
+        };
+        Some(EditingPropertyValue {
             css_value: Arc::from(css_value),
-            needs_css,
+            attribute_value,
+            compare_specified,
+            clears_background,
         })
     }
+
+    fn equivalent(self, earlier: &str, later: &str) -> bool {
+        if self == Self::FontFamily {
+            earlier.eq_ignore_ascii_case(later)
+        } else {
+            earlier == later
+        }
+    }
+
+    fn effective_value(
+        self,
+        observation: &mut StyleObservation<'_>,
+        node: DomHandle,
+    ) -> Option<String> {
+        let runtime = observation.runtime();
+        let dom = runtime.dom_host();
+        let element = if is_text(runtime, node) {
+            dom.parent_node(node)?
+        } else {
+            node
+        };
+        let style = observation.read(element).computed_values()?;
+        match self {
+            Self::FontFamily => Some(style.clone_font_family().to_css_string()),
+            Self::Color => Some(style.clone_color().to_css_string()),
+            Self::BackgroundColor => effective_background_color(observation, element, style, false),
+        }
+    }
+}
+
+fn effective_background_color(
+    observation: &mut StyleObservation<'_>,
+    mut element: DomHandle,
+    mut style: ServoArc<ComputedValues>,
+    color_only: bool,
+) -> Option<String> {
+    let dom = observation.runtime().dom_host();
+    loop {
+        // A background image can cover the color that the editing command sees.
+        if color_only && has_background_image(&style) {
+            return None;
+        }
+        let color = style
+            .clone_background_color()
+            .resolve_to_absolute(&style.clone_color());
+        if color.alpha() != Some(0.0) {
+            return Some(color.to_css_string());
+        }
+        let Some(parent) = dom
+            .parent_node(element)
+            .filter(|&parent| dom.node(parent).and_then(Node::as_element).is_some())
+        else {
+            return Some(color.to_css_string());
+        };
+        element = parent;
+        style = observation.read(element).computed_values()?;
+    }
+}
+
+fn has_background_image(style: &ComputedValues) -> bool {
+    style
+        .get_background()
+        .background_image
+        .0
+        .iter()
+        .any(|image| !matches!(image, Image::None))
+}
+
+#[derive(Clone)]
+struct EditingPropertyValue {
+    css_value: Arc<str>,
+    attribute_value: Option<Arc<str>>,
+    compare_specified: bool,
+    clears_background: bool,
 }
 
 #[derive(Clone, Copy)]
 enum InlineStyleChange<'a> {
     Toggle(EditingInlineStyle, bool),
-    Family(&'a EditingFontFamily),
+    Value(EditingInlineProperty, &'a EditingPropertyValue),
 }
 
 impl<'a> InlineStyleChange<'a> {
@@ -243,15 +374,25 @@ impl<'a> InlineStyleChange<'a> {
     fn property(self) -> &'static str {
         match self {
             Self::Toggle(font, _) => font.property(),
-            Self::Family(_) => FONT_FAMILY,
+            Self::Value(property, _) => property.name(),
         }
     }
 
     fn css_value(self) -> &'a str {
         match self {
             Self::Toggle(font, enabled) => font.value(enabled),
-            Self::Family(family) => &family.css_value,
+            Self::Value(_, value) => &value.css_value,
         }
+    }
+
+    fn font_attribute(self) -> Option<(&'static str, &'a str)> {
+        let Self::Value(property, value) = self else {
+            return None;
+        };
+        Some((
+            property.font_attribute()?,
+            value.attribute_value.as_deref()?,
+        ))
     }
 
     fn legacy_tag(self, css: bool) -> Option<&'static str> {
@@ -260,9 +401,21 @@ impl<'a> InlineStyleChange<'a> {
         }
         match self {
             Self::Toggle(font, true) => Some(font.tag()),
-            Self::Family(family) if !family.needs_css => Some("font"),
+            Self::Value(_, _) if self.font_attribute().is_some() => Some("font"),
             _ => None,
         }
+    }
+
+    fn clears_background(self) -> bool {
+        matches!(self, Self::Value(EditingInlineProperty::BackgroundColor, value) if value.clears_background)
+    }
+
+    fn paints_background(self) -> bool {
+        matches!(self, Self::Value(EditingInlineProperty::BackgroundColor, value) if !value.clears_background)
+    }
+
+    fn needs_source_edit(self) -> bool {
+        self.removed_decoration().is_some() || self.clears_background()
     }
 
     fn declaration(self) -> String {
@@ -272,19 +425,23 @@ impl<'a> InlineStyleChange<'a> {
     fn matches(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
         match self {
             Self::Toggle(font, enabled) => font.is_active(observation, node) == enabled,
-            Self::Family(family) => {
-                if family.needs_css {
-                    // A CSS-wide value or var() has no fixed computed family.
+            Self::Value(property, value) => {
+                if value.compare_specified {
+                    // CSS-wide and context-dependent values cannot be compared
+                    // with one fixed computed value.
                     let runtime = observation.runtime();
                     return std::iter::successors(Some(node), |&node| {
                         runtime.dom_host().parent_node(node)
                     })
                     .find(|&node| self.specified(runtime, node))
-                    .and_then(|node| raw_inline_style_property_value(runtime, node, FONT_FAMILY))
-                    .is_some_and(|value| value == *family.css_value);
+                    .and_then(|node| {
+                        raw_inline_style_property_value(runtime, node, property.name())
+                    })
+                    .is_some_and(|specified| specified == *value.css_value);
                 }
-                effective_font_family(observation, node)
-                    .is_some_and(|value| value.eq_ignore_ascii_case(&family.css_value))
+                property
+                    .effective_value(observation, node)
+                    .is_some_and(|effective| property.equivalent(&effective, &value.css_value))
             }
         }
     }
@@ -304,11 +461,21 @@ impl<'a> InlineStyleChange<'a> {
                         });
             }
             Self::Toggle(font, _) => font.is_semantic(element),
-            Self::Family(_) => element.as_element().is_some_and(|element| {
-                element.is_html_element("font") && element.has_attribute("face")
+            Self::Value(property, _) => property.font_attribute().is_some_and(|name| {
+                element.is_html_element_named("font")
+                    && runtime
+                        .dom_host()
+                        .get_attribute_ns(node, None, name)
+                        .is_some()
             }),
         };
-        presentation || raw_inline_style_property_value(runtime, node, self.property()).is_some()
+        presentation
+            || (raw_inline_style_property_value(runtime, node, self.property()).is_some()
+                && (!matches!(self, Self::Value(EditingInlineProperty::BackgroundColor, _))
+                    || StyleObservation::new(runtime)
+                        .read(node)
+                        .rendered_style_facts()
+                        .is_some_and(|style| style.display == ComputedDisplayKind::Inline)))
     }
 
     fn preserves_other_wrapper(self, node: &Node) -> bool {
@@ -324,41 +491,22 @@ impl<'a> InlineStyleChange<'a> {
     }
 
     fn can_inherit_through(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
-        if !matches!(self, Self::Family(_)) {
+        let Self::Value(property, _) = self else {
             return true;
-        }
+        };
         let dom = observation.runtime().dom_host();
         let Some(parent) = dom.parent_node(node) else {
             return false;
         };
-        effective_font_family(observation, node) == effective_font_family(observation, parent)
+        property.effective_value(observation, node) == property.effective_value(observation, parent)
     }
-}
-
-fn effective_font_family(
-    observation: &mut StyleObservation<'_>,
-    node: DomHandle,
-) -> Option<String> {
-    let runtime = observation.runtime();
-    let element = if is_text(runtime, node) {
-        runtime.dom_host().parent_node(node)?
-    } else {
-        node
-    };
-    Some(
-        observation
-            .read(element)
-            .computed_values()?
-            .clone_font_family()
-            .to_css_string(),
-    )
 }
 
 #[derive(Clone)]
 pub(crate) struct EditingInlineStyleOverrides {
     pub(crate) host: DomHandle,
     toggles: [Option<bool>; EditingInlineStyle::ALL.len()],
-    family: Option<EditingFontFamily>,
+    values: [Option<EditingPropertyValue>; EditingInlineProperty::ALL.len()],
 }
 
 impl EditingInlineStyleOverrides {
@@ -371,19 +519,44 @@ impl EditingInlineStyleOverrides {
             InlineStyleChange::Toggle(style, enabled) => {
                 self.toggles[style as usize] = Some(enabled)
             }
-            InlineStyleChange::Family(family) => self.family = Some(family.clone()),
+            InlineStyleChange::Value(property, value) => {
+                self.values[property as usize] = Some(value.clone())
+            }
         }
     }
 
     fn changes(&self) -> impl DoubleEndedIterator<Item = InlineStyleChange<'_>> + '_ {
-        self.family
-            .as_ref()
-            .map(InlineStyleChange::Family)
+        EditingInlineProperty::ALL
             .into_iter()
+            .filter_map(|property| {
+                self.values[property as usize]
+                    .as_ref()
+                    .map(|value| InlineStyleChange::Value(property, value))
+            })
             .chain(EditingInlineStyle::ALL.into_iter().filter_map(|style| {
                 self.get(style)
                     .map(|value| InlineStyleChange::Toggle(style, value))
             }))
+    }
+
+    fn retain_changes_for_node(&mut self, runtime: &PageScriptHost, node: DomHandle) {
+        let mut observation = StyleObservation::new(runtime);
+        for style in EditingInlineStyle::ALL {
+            if self
+                .get(style)
+                .is_some_and(|enabled| enabled == style.is_active(&mut observation, node))
+            {
+                self.toggles[style as usize] = None;
+            }
+        }
+        for property in EditingInlineProperty::ALL {
+            let value = &mut self.values[property as usize];
+            if value.as_ref().is_some_and(|value| {
+                InlineStyleChange::Value(property, value).matches(&mut observation, node)
+            }) {
+                *value = None;
+            }
+        }
     }
 }
 
@@ -405,7 +578,7 @@ pub(crate) struct EditingInlineStyleState {
     pub(crate) indeterminate: bool,
 }
 
-pub(crate) struct EditingFontFamilyState {
+pub(crate) struct EditingInlineValueState {
     pub(crate) value: String,
     pub(crate) indeterminate: bool,
 }
@@ -444,33 +617,46 @@ pub(crate) fn toggle_editable_selection_inline_style(
     )
 }
 
-pub(crate) fn set_editable_selection_font_family(
+pub(crate) fn set_editable_selection_inline_value(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     host: DomHandle,
-    value: &str,
-) -> Option<bool> {
+    property: EditingInlineProperty,
+    input: &str,
+) -> Option<(bool, String)> {
     let runtime = unsafe { &*runtime_ptr };
     let bounds = ordered_selection(runtime, document)?;
-    let Some(family) = EditingFontFamily::parse(value) else {
-        return Some(false);
+    let Some(value) = property.parse(input) else {
+        return Some((false, String::new()));
     };
-    InlineStyleSelection::new(runtime, document, host, bounds)?.apply(
+    if property != EditingInlineProperty::FontFamily
+        && value.css_value.eq_ignore_ascii_case("currentcolor")
+    {
+        return None;
+    }
+    let changed = InlineStyleSelection::new(runtime, document, host, bounds)?.apply(
         scope,
         runtime_ptr,
         document,
         host,
         bounds,
-        InlineStyleChange::Family(&family),
-    )
+        InlineStyleChange::Value(property, &value),
+    )?;
+    let event_data = if property == EditingInlineProperty::FontFamily {
+        input.to_owned()
+    } else {
+        value.css_value.to_string()
+    };
+    Some((changed, event_data))
 }
 
-pub(crate) fn editable_selection_font_family_state(
+pub(crate) fn editable_selection_inline_value_state(
     runtime: &PageScriptHost,
     document: DomHandle,
     host: Option<DomHandle>,
-) -> Option<EditingFontFamilyState> {
+    property: EditingInlineProperty,
+) -> Option<EditingInlineValueState> {
     let bounds = ordered_selection(runtime, document)?;
     let mut observation = StyleObservation::new(runtime);
     let selection = if let Some(host) = host {
@@ -478,13 +664,13 @@ pub(crate) fn editable_selection_font_family_state(
     } else {
         InlineStyleSelection::default()
     };
-    let mut families = selection
+    let mut values = selection
         .leaves
         .iter()
-        .filter_map(|&node| effective_font_family(&mut observation, node));
-    if let Some(value) = families.next() {
-        let indeterminate = families.any(|family| !family.eq_ignore_ascii_case(&value));
-        return Some(EditingFontFamilyState {
+        .filter_map(|&node| property.effective_value(&mut observation, node));
+    if let Some(value) = values.next() {
+        let indeterminate = values.any(|other| !property.equivalent(&other, &value));
+        return Some(EditingInlineValueState {
             value,
             indeterminate,
         });
@@ -492,10 +678,14 @@ pub(crate) fn editable_selection_font_family_state(
     let value = runtime
         .document_editing_style_overrides(document)
         .filter(|overrides| Some(overrides.host) == host)
-        .and_then(|overrides| overrides.family.map(|family| family.css_value.to_string()))
-        .or_else(|| effective_font_family(&mut observation, bounds[0].container))
+        .and_then(|overrides| {
+            overrides.values[property as usize]
+                .as_ref()
+                .map(|value| value.css_value.to_string())
+        })
+        .or_else(|| property.effective_value(&mut observation, bounds[0].container))
         .unwrap_or_default();
-    Some(EditingFontFamilyState {
+    Some(EditingInlineValueState {
         value,
         indeterminate: false,
     })
@@ -525,13 +715,13 @@ impl InlineStyleSelection {
                 .unwrap_or(EditingInlineStyleOverrides {
                     host,
                     toggles: [None; EditingInlineStyle::ALL.len()],
-                    family: None,
+                    values: std::array::from_fn(|_| None),
                 });
             overrides.set(change);
             unsafe { &mut *runtime_ptr }.set_document_editing_style_overrides(document, overrides);
             return Some(false);
         }
-        if matches!(change, InlineStyleChange::Family(_)) {
+        if matches!(change, InlineStyleChange::Value(_, _)) {
             let mut observation = StyleObservation::new(runtime);
             if self
                 .leaves
@@ -698,10 +888,18 @@ impl InlineStyleEdit<'_, '_, '_> {
                 changed |= self.clear_conflicting_style(node)?;
             }
         }
+        if self.change.clears_background() {
+            return Some(changed);
+        }
         let selection = self.selection()?;
         let targets = self.wrapping_targets(&selection);
+        let single_target = targets.len() == 1;
         for target in targets {
-            self.wrap(target, self.change, self.css, None)?;
+            if single_target && self.can_paint_existing_wrapper(target) {
+                self.write_property(target, self.change.css_value())?;
+            } else {
+                self.wrap(target, self.change, self.css, None)?;
+            }
             changed = true;
         }
         // An inline wrapper cannot override a descendant's own CSS rule.
@@ -744,9 +942,7 @@ impl InlineStyleEdit<'_, '_, '_> {
             point =
                 split_bookmarked_text(self.scope, self.runtime_ptr, point, end, self.bookmarks)?;
         }
-        // Decorations must be removed at their source. Keeping the ancestor
-        // intact lets us reapply the line to unselected children, including
-        // when the source of the decoration is a block.
+        // Removing a line pushes it out of the selection in one operation.
         if self.change.removed_decoration().is_some() {
             return Some(split_text);
         }
@@ -762,8 +958,11 @@ impl InlineStyleEdit<'_, '_, '_> {
                 })
                 .filter(|&node| {
                     self.change.specified(self.runtime(), node)
-                        && !self.matches(node)
                         && boundary_at_ancestor_edge(self.dom(), point, node).is_none()
+                        && !self.matches(node)
+                        && (!self.change.paints_background()
+                            || (self.parent_supplies_background(node)
+                                && self.subtree_is_editable(node)))
                 })
                 .last();
         let Some(ancestor) = ancestor else {
@@ -920,34 +1119,74 @@ impl InlineStyleEdit<'_, '_, '_> {
 
     fn clear_conflicting_style(&mut self, node: DomHandle) -> Option<bool> {
         let element = self.dom().node(node)?.as_element()?;
-        let family_command = matches!(self.change, InlineStyleChange::Family(_));
+        let has_property =
+            raw_inline_style_property_value(self.runtime(), node, self.change.property()).is_some();
+        if !self.css
+            && element.is_html_element("font")
+            && let Some(("color", value)) = self.change.font_attribute()
+            && self.subtree_is_editable(node)
+        {
+            let replace_attribute =
+                self.dom().get_attribute_ns(node, None, "color").as_deref() != Some(value);
+            if has_property {
+                self.write_property(node, "")?;
+            }
+            if replace_attribute {
+                unsafe { &mut *self.runtime_ptr }
+                    .set_attribute_ns_appending_to_current_reaction_queue(
+                        self.scope,
+                        self.runtime_ptr,
+                        node,
+                        None,
+                        None,
+                        "color",
+                        "color",
+                        value,
+                    )
+                    .then_some(())?;
+            }
+            return Some(has_property || replace_attribute);
+        }
+        let value_command = matches!(self.change, InlineStyleChange::Value(_, _));
         if !self.change.specified(self.runtime(), node)
-            || (!family_command && self.matches(node))
+            || (!value_command && self.matches(node))
             || !self.subtree_is_editable(node)
         {
             return Some(false);
         }
         let remove_tag = matches!(self.change, InlineStyleChange::Toggle(font, false) if font.is_semantic(self.dom().node(node)?))
             && !element.has_attribute("is");
-        let remove_face =
-            family_command && element.is_html_element("font") && element.has_attribute("face");
-        let has_property =
-            raw_inline_style_property_value(self.runtime(), node, self.change.property()).is_some();
+        if has_property && self.change.paints_background() {
+            if self.matches(node) {
+                return Some(false);
+            }
+            if !self.parent_supplies_background(node) {
+                self.write_property(node, self.change.css_value())?;
+                return Some(true);
+            }
+        }
+        let remove_font_attribute = match self.change {
+            InlineStyleChange::Value(property, _) if element.is_html_element("font") => property
+                .font_attribute()
+                .filter(|name| self.dom().get_attribute_ns(node, None, name).is_some()),
+            _ => None,
+        };
         if has_property {
             self.write_property(node, "")?;
         }
-        if remove_face {
+        if let Some(name) = remove_font_attribute {
             unsafe { &mut *self.runtime_ptr }
                 .remove_attribute_ns_appending_to_current_reaction_queue(
                     self.scope,
                     self.runtime_ptr,
                     node,
                     None,
-                    "face",
+                    name,
                 );
         }
         let element = self.dom().node(node)?.as_element()?;
-        let empty_style_wrapper = (has_property && element.is_html_element("span") || remove_face)
+        let empty_style_wrapper = (has_property && element.is_html_element("span")
+            || remove_font_attribute.is_some())
             && element.attributes().is_empty()
             && is_inline_node(self.runtime(), node);
         if (remove_tag && element.attributes().is_empty()) || empty_style_wrapper {
@@ -955,7 +1194,49 @@ impl InlineStyleEdit<'_, '_, '_> {
         } else if remove_tag {
             self.replace_with_span(node)?;
         }
-        Some(has_property || remove_tag || remove_face)
+        Some(has_property || remove_tag || remove_font_attribute.is_some())
+    }
+
+    fn parent_supplies_background(&self, node: DomHandle) -> bool {
+        let InlineStyleChange::Value(EditingInlineProperty::BackgroundColor, value) = self.change
+        else {
+            return false;
+        };
+        if value.compare_specified {
+            return false;
+        }
+        let Some(parent) = self.dom().parent_node(node) else {
+            return false;
+        };
+        let mut observation = StyleObservation::new(self.runtime());
+        if observation
+            .read(node)
+            .computed_values()
+            .is_none_or(|style| has_background_image(&style))
+        {
+            return false;
+        }
+        observation
+            .read(parent)
+            .computed_values()
+            .and_then(|style| effective_background_color(&mut observation, parent, style, true))
+            .is_some_and(|color| color == *value.css_value)
+    }
+
+    fn can_paint_existing_wrapper(&self, node: DomHandle) -> bool {
+        self.change.paints_background()
+            && self
+                .dom()
+                .node(node)
+                .and_then(Node::as_element)
+                .is_some_and(|element| {
+                    element.is_html_element("font")
+                        || element.is_html_element("span") && element.has_attribute("style")
+                })
+            && StyleObservation::new(self.runtime())
+                .read(node)
+                .rendered_style_facts()
+                .is_some_and(|style| style.display == ComputedDisplayKind::Inline)
     }
 
     fn replace_with_span(&mut self, node: DomHandle) -> Option<DomHandle> {
@@ -1098,12 +1379,12 @@ impl InlineStyleEdit<'_, '_, '_> {
                         .node(node)
                         .is_some_and(|node| font.is_semantic(node))
             }
-            (Some("font"), InlineStyleChange::Family(family)) => {
+            (Some("font"), InlineStyleChange::Value(_, _)) => {
                 element.is_html_element("font")
                     && element.attributes().len() == 1
-                    && element
-                        .attribute("face")
-                        .is_some_and(|value| value == &*family.css_value)
+                    && change.font_attribute().is_some_and(|(name, value)| {
+                        self.dom().get_attribute_ns(node, None, name).as_deref() == Some(value)
+                    })
             }
             _ => {
                 element.is_html_element("span")
@@ -1259,10 +1540,10 @@ fn create_inline_style_wrapper(
 ) -> DomHandle {
     if let Some(tag) = change.legacy_tag(css || declaration.is_some()) {
         let wrapper = create_editing_element(runtime, document, tag);
-        if let InlineStyleChange::Family(family) = change {
+        if let Some((name, value)) = change.font_attribute() {
             runtime
                 .dom_host_mut()
-                .set_attribute_ns(wrapper, None, None, "face", &family.css_value);
+                .set_attribute_ns(wrapper, None, None, name, value);
         }
         return wrapper;
     }
@@ -1287,20 +1568,7 @@ pub(super) fn typing_style_changes(
     let overrides = runtime.document_editing_style_overrides(document)?;
     let mut overrides = editing_styles_at_caret(runtime, document, overrides.host)?;
     let (container, _) = fragment_insertion_point(runtime, point.container, point.offset);
-    let mut observation = StyleObservation::new(runtime);
-    for style in EditingInlineStyle::ALL {
-        if overrides
-            .get(style)
-            .is_some_and(|enabled| enabled == style.is_active(&mut observation, container))
-        {
-            overrides.toggles[style as usize] = None;
-        }
-    }
-    if overrides.family.as_ref().is_some_and(|family| {
-        InlineStyleChange::Family(family).matches(&mut observation, container)
-    }) {
-        overrides.family = None;
-    }
+    overrides.retain_changes_for_node(runtime, container);
     let has_changes = overrides.changes().next().is_some();
     has_changes.then_some(overrides)
 }
@@ -1316,13 +1584,60 @@ pub(super) fn insert_text_with_editing_styles<'s>(
 ) -> Option<DomHandle> {
     let runtime = unsafe { &mut *runtime_ptr };
     let (container, offset) = fragment_insertion_point(runtime, point.container, point.offset);
-    let css = css_styling_enabled(runtime, document);
     let text = runtime.create_text_node_for_document(document, data);
+    let root = wrap_typing_text(scope, runtime_ptr, document, text, &styles)?;
+    let insertion_node = node_wrapper_from_handle(scope, container)?;
+    let root = node_wrapper_from_handle(scope, root)?;
+    range_insert_node_at_boundary(scope, range, insertion_node, offset, root)?;
+    apply_typing_style_removals(scope, runtime_ptr, document, text, &styles)?;
+    Some(text)
+}
+
+pub(super) fn format_inserted_text(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    text: DomHandle,
+    mut styles: EditingInlineStyleOverrides,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let parent = runtime.dom_host().parent_node(text)?;
+    let next = runtime.dom_host().next_sibling(text);
+    // The new parent can supply formatting by itself, as links normally do
+    // for color and underline.
+    styles.retain_changes_for_node(runtime, parent);
+    if styles.changes().next().is_none() {
+        return Some(());
+    }
+    let root = wrap_typing_text(scope, runtime_ptr, document, text, &styles)?;
+    if text != root {
+        unsafe { &mut *runtime_ptr }
+            .insert_before_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                parent,
+                root,
+                next,
+            )
+            .then_some(())?;
+    }
+    apply_typing_style_removals(scope, runtime_ptr, document, text, &styles)
+}
+
+fn wrap_typing_text(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    text: DomHandle,
+    styles: &EditingInlineStyleOverrides,
+) -> Option<DomHandle> {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let css = css_styling_enabled(runtime, document);
     let mut root = text;
     for change in styles
         .changes()
         .rev()
-        .filter(|change| change.removed_decoration().is_none())
+        .filter(|change| !change.needs_source_edit())
     {
         let wrapper = create_inline_style_wrapper(runtime, document, change, css, None);
         runtime
@@ -1336,15 +1651,20 @@ pub(super) fn insert_text_with_editing_styles<'s>(
             .then_some(())?;
         root = wrapper;
     }
-    let insertion_node = node_wrapper_from_handle(scope, container)?;
-    let root = node_wrapper_from_handle(scope, root)?;
-    range_insert_node_at_boundary(scope, range, insertion_node, offset, root)?;
-    // A nested declaration cannot cancel a propagated line. Edit the inserted
-    // text's range so the decoration remains on either side of the new text.
-    for change in styles
-        .changes()
-        .filter(|change| change.removed_decoration().is_some())
-    {
+    Some(root)
+}
+
+fn apply_typing_style_removals(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    text: DomHandle,
+    styles: &EditingInlineStyleOverrides,
+) -> Option<()> {
+    let css = css_styling_enabled(unsafe { &*runtime_ptr }, document);
+    // A nested declaration cannot clear an ancestor's line or highlight.
+    // Edit the inserted range to leave the formatting on either side.
+    for change in styles.changes().filter(|change| change.needs_source_edit()) {
         let runtime = unsafe { &*runtime_ptr };
         if !node_has_rich_editing_host(runtime, document, styles.host, text) {
             break;
@@ -1382,5 +1702,5 @@ pub(super) fn insert_text_with_editing_styles<'s>(
             .apply()
         })?;
     }
-    Some(text)
+    Some(())
 }

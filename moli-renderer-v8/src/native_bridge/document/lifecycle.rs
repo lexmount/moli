@@ -9,8 +9,8 @@ use super::format_block::{
 };
 use super::indentation::exec_command_indent;
 use super::inline_style::{
-    InlineStyleCommand, exec_command_inline_style, font_family_command_state,
-    inline_style_command_state,
+    InlineStyleCommand, exec_command_inline_style, inline_style_command_state,
+    inline_value_command_state,
 };
 use super::insert_break::{exec_command_insert_break, exec_command_insert_horizontal_rule};
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
@@ -27,7 +27,9 @@ use crate::native_bridge::element::{
     run_document_copy_command,
 };
 use crate::{
-    context_bootstrap::{EditingAlignment, EditingInlineStyle, EditingListKind},
+    context_bootstrap::{
+        EditingAlignment, EditingInlineProperty, EditingInlineStyle, EditingListKind,
+    },
     custom_elements,
     document_runtime::{DomHandle, EventTargetHandle},
     dom::native::{DocumentReadyState, DomStringValue, Node, ParagraphSeparator},
@@ -696,6 +698,7 @@ fn normalized_editing_command<'s>(
 #[derive(Clone, Copy, strum::EnumString, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
 enum EditingCommand {
+    BackColor,
     Bold,
     Copy,
     CreateLink,
@@ -703,7 +706,9 @@ enum EditingCommand {
     Delete,
     ForwardDelete,
     FontName,
+    ForeColor,
     FormatBlock,
+    HiliteColor,
     Indent,
     InsertHorizontalRule,
     InsertHtml,
@@ -729,6 +734,15 @@ enum EditingCommand {
 }
 
 impl EditingCommand {
+    fn inline_property(self) -> Option<EditingInlineProperty> {
+        match self {
+            Self::FontName => Some(EditingInlineProperty::FontFamily),
+            Self::ForeColor => Some(EditingInlineProperty::Color),
+            Self::BackColor | Self::HiliteColor => Some(EditingInlineProperty::BackgroundColor),
+            _ => None,
+        }
+    }
+
     fn inline_style(self) -> Option<EditingInlineStyle> {
         match self {
             Self::Bold => Some(EditingInlineStyle::Bold),
@@ -897,7 +911,11 @@ fn execute_document_editing_command<'s>(
             );
             rv.set(v8::Boolean::new(scope, applied).into());
         }
-        EditingCommand::FontName => {
+        EditingCommand::FontName
+        | EditingCommand::ForeColor
+        | EditingCommand::BackColor
+        | EditingCommand::HiliteColor => {
+            let property = command.inline_property().expect("inline value command");
             let Some(value) = editing_command_value(scope, args) else {
                 return;
             };
@@ -905,7 +923,7 @@ fn execute_document_editing_command<'s>(
                 scope,
                 runtime_ptr,
                 document_handle,
-                InlineStyleCommand::SetFamily(&value),
+                InlineStyleCommand::SetValue(property, &value),
             );
             rv.set(v8::Boolean::new(scope, applied).into());
         }
@@ -1067,8 +1085,11 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             format_block_command_host(runtime, document_handle).is_some()
         }
         Ok(
-            EditingCommand::Bold
+            EditingCommand::BackColor
+            | EditingCommand::Bold
             | EditingCommand::FontName
+            | EditingCommand::ForeColor
+            | EditingCommand::HiliteColor
             | EditingCommand::Italic
             | EditingCommand::Indent
             | EditingCommand::InsertHorizontalRule
@@ -1119,8 +1140,10 @@ pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s
     let indeterminate = match command.parse::<EditingCommand>() {
         Ok(EditingCommand::FormatBlock) => format_block_command_state(runtime, document_handle)
             .is_some_and(|state| state.indeterminate),
-        Ok(EditingCommand::FontName) => font_family_command_state(runtime, document_handle)
-            .is_some_and(|state| state.indeterminate),
+        Ok(command) if let Some(property) = command.inline_property() => {
+            inline_value_command_state(runtime, document_handle, property)
+                .is_some_and(|state| state.indeterminate)
+        }
         Ok(command) if let Some(style) = command.inline_style() => {
             inline_style_command_state(runtime, document_handle, style)
                 .is_some_and(|state| state.indeterminate)
@@ -1194,8 +1217,8 @@ pub(in crate::native_bridge) fn node_document_query_command_value_callback<'s>(
     };
     let runtime = unsafe { &*runtime_ptr };
     let value = match command.parse::<EditingCommand>() {
-        Ok(EditingCommand::FontName) => {
-            let value = font_family_command_state(runtime, document)
+        Ok(command) if let Some(property) = command.inline_property() => {
+            let value = inline_value_command_state(runtime, document, property)
                 .map_or_else(String::new, |state| state.value);
             if let Some(value) = v8_string(scope, &value) {
                 rv.set(value.into());
