@@ -361,6 +361,11 @@ impl ParserClassicDocumentScriptExecutionHooks
                 },
             ));
         }
+        owner
+            .page_vm
+            .vm_mut()
+            .document_runtime
+            .unblock_rendering_on(failure.script.node_id);
         owner.record_network_result(&failure.script, failure.source_network_result.as_ref());
         owner
             .page_vm

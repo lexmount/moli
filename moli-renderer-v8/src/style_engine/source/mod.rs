@@ -444,6 +444,22 @@ impl MoliStyleEngine {
     ) {
         for change in changes {
             let owner = change.owner();
+            if change.preserves_owner_state() {
+                // The stylesheet still participates in cascade order, including
+                // when its tree scope changes. Keep the source and CSSOM edits.
+                for scope in change.tree_scopes().iter() {
+                    if host.is_shadow_root(scope) {
+                        self.invalidate_shadow_root_stylesheet_set_for_owner_with_host(
+                            host,
+                            scope,
+                            std::iter::empty(),
+                        );
+                    } else {
+                        self.mark_document_stylesheet_set_dirty(scope);
+                    }
+                }
+                continue;
+            }
             if host.is_inline_style_sheet_owner(owner) {
                 self.apply_style_element_change_with_host(host, change);
                 continue;

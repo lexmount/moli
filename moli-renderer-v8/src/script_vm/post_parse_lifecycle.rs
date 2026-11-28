@@ -1323,6 +1323,9 @@ impl ScriptVm {
             ._context_host
             .borrow_mut()
             .release_main_document_script_load_delay(lease);
+        if release.settled() {
+            self.document_runtime.unblock_rendering_on(script.node_id);
+        }
         debug!(
             ?owner,
             ?kind,

@@ -1,5 +1,5 @@
 use super::{DomHandle, DomMutationEffects};
-use crate::native::host::StylesheetCandidateChanges;
+use crate::native::host::{DomHost, StylesheetCandidateChanges};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DomStylesheetOwnerTransitions {
@@ -35,6 +35,7 @@ pub struct DomStylesheetOwnerChange {
     pub(super) owner: DomHandle,
     pub(super) kind: DomStylesheetOwnerChangeKind,
     pub(super) tree_scopes: DomStylesheetOwnerTreeScopes,
+    preserves_owner_state: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -62,31 +63,44 @@ pub enum DomStylesheetOwnerChangeKind {
 }
 
 impl DomStylesheetOwnerChange {
-    pub(in crate::native::host) fn registered(owner: DomHandle, tree_scope: DomHandle) -> Self {
+    fn new(
+        owner: DomHandle,
+        kind: DomStylesheetOwnerChangeKind,
+        tree_scopes: DomStylesheetOwnerTreeScopes,
+    ) -> Self {
         Self {
             owner,
-            kind: DomStylesheetOwnerChangeKind::Registered,
-            tree_scopes: DomStylesheetOwnerTreeScopes::from_parts(None, None, Some(tree_scope)),
+            kind,
+            tree_scopes,
+            preserves_owner_state: false,
         }
     }
 
-    pub(in crate::native::host) fn unregistered(owner: DomHandle, tree_scope: DomHandle) -> Self {
-        Self {
+    pub(in crate::native::host) fn registered(owner: DomHandle, tree_scope: DomHandle) -> Self {
+        Self::new(
             owner,
-            kind: DomStylesheetOwnerChangeKind::Unregistered,
-            tree_scopes: DomStylesheetOwnerTreeScopes::from_parts(Some(tree_scope), None, None),
-        }
+            DomStylesheetOwnerChangeKind::Registered,
+            DomStylesheetOwnerTreeScopes::from_parts(None, None, Some(tree_scope)),
+        )
+    }
+
+    pub(in crate::native::host) fn unregistered(owner: DomHandle, tree_scope: DomHandle) -> Self {
+        Self::new(
+            owner,
+            DomStylesheetOwnerChangeKind::Unregistered,
+            DomStylesheetOwnerTreeScopes::from_parts(Some(tree_scope), None, None),
+        )
     }
 
     pub(in crate::native::host) fn owner_document_changed(
         owner: DomHandle,
         current_tree_scope: Option<DomHandle>,
     ) -> Self {
-        Self {
+        Self::new(
             owner,
-            kind: DomStylesheetOwnerChangeKind::OwnerDocumentChanged,
-            tree_scopes: DomStylesheetOwnerTreeScopes::current(current_tree_scope),
-        }
+            DomStylesheetOwnerChangeKind::OwnerDocumentChanged,
+            DomStylesheetOwnerTreeScopes::current(current_tree_scope),
+        )
     }
 
     pub(in crate::native::host) fn tree_connection_changed(
@@ -94,11 +108,11 @@ impl DomStylesheetOwnerChange {
         connected: bool,
         current_tree_scope: Option<DomHandle>,
     ) -> Self {
-        Self {
+        Self::new(
             owner,
-            kind: DomStylesheetOwnerChangeKind::TreeConnectionChanged { connected },
-            tree_scopes: DomStylesheetOwnerTreeScopes::current(current_tree_scope),
-        }
+            DomStylesheetOwnerChangeKind::TreeConnectionChanged { connected },
+            DomStylesheetOwnerTreeScopes::current(current_tree_scope),
+        )
     }
 
     pub fn owner(&self) -> DomHandle {
@@ -111,6 +125,10 @@ impl DomStylesheetOwnerChange {
 
     pub fn tree_scopes(&self) -> DomStylesheetOwnerTreeScopes {
         self.tree_scopes
+    }
+
+    pub fn preserves_owner_state(&self) -> bool {
+        self.preserves_owner_state
     }
 }
 
@@ -145,6 +163,20 @@ impl DomStylesheetOwnerTreeScopes {
 }
 
 impl DomMutationEffects {
+    pub fn preserve_stylesheet_owner_state_on_move(&mut self, host: &DomHost) {
+        for change in &mut self.stylesheet_owners.changes {
+            if matches!(
+                change.kind,
+                DomStylesheetOwnerChangeKind::Registered
+                    | DomStylesheetOwnerChangeKind::Unregistered
+                    | DomStylesheetOwnerChangeKind::TreeConnectionChanged { .. }
+            ) && host.is_connected(change.owner)
+            {
+                change.preserves_owner_state = true;
+            }
+        }
+    }
+
     pub(in crate::native::host::mutation) fn extend_stylesheet_candidate_changes(
         &mut self,
         changes: StylesheetCandidateChanges,
@@ -170,14 +202,14 @@ impl DomMutationEffects {
         local_name: &str,
         current_tree_scope: Option<DomHandle>,
     ) {
-        self.mark_stylesheet_owner_change(DomStylesheetOwnerChange {
+        self.mark_stylesheet_owner_change(DomStylesheetOwnerChange::new(
             owner,
-            kind: DomStylesheetOwnerChangeKind::Attribute {
+            DomStylesheetOwnerChangeKind::Attribute {
                 namespace: namespace.map(str::to_owned),
                 local_name: local_name.to_owned(),
             },
-            tree_scopes: DomStylesheetOwnerTreeScopes::current(current_tree_scope),
-        });
+            DomStylesheetOwnerTreeScopes::current(current_tree_scope),
+        ));
     }
 
     pub(in crate::native::host::mutation) fn mark_stylesheet_owner_contents_change(
@@ -185,11 +217,11 @@ impl DomMutationEffects {
         owner: DomHandle,
         current_tree_scope: Option<DomHandle>,
     ) {
-        self.mark_stylesheet_owner_change(DomStylesheetOwnerChange {
+        self.mark_stylesheet_owner_change(DomStylesheetOwnerChange::new(
             owner,
-            kind: DomStylesheetOwnerChangeKind::Contents,
-            tree_scopes: DomStylesheetOwnerTreeScopes::current(current_tree_scope),
-        });
+            DomStylesheetOwnerChangeKind::Contents,
+            DomStylesheetOwnerTreeScopes::current(current_tree_scope),
+        ));
     }
 
     pub(in crate::native::host::mutation) fn mark_stylesheet_owner_parsing_finished(
@@ -197,11 +229,11 @@ impl DomMutationEffects {
         owner: DomHandle,
         current_tree_scope: Option<DomHandle>,
     ) {
-        self.mark_stylesheet_owner_change(DomStylesheetOwnerChange {
+        self.mark_stylesheet_owner_change(DomStylesheetOwnerChange::new(
             owner,
-            kind: DomStylesheetOwnerChangeKind::ParsingFinished,
-            tree_scopes: DomStylesheetOwnerTreeScopes::current(current_tree_scope),
-        });
+            DomStylesheetOwnerChangeKind::ParsingFinished,
+            DomStylesheetOwnerTreeScopes::current(current_tree_scope),
+        ));
     }
 
     pub(super) fn mark_stylesheet_owner_change(&mut self, change: DomStylesheetOwnerChange) {

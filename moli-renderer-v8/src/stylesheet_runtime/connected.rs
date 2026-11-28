@@ -1303,6 +1303,7 @@ impl DocumentRuntime {
                 self.install_stylesheet_link_state(
                     handle,
                     LinkStyleState::new(Arc::clone(&load), import_completion),
+                    disposition.options().render_blocking(),
                 );
                 load
             };
@@ -1492,6 +1493,7 @@ impl DocumentRuntime {
                 self.install_stylesheet_link_state(
                     handle,
                     LinkStyleState::new(Arc::clone(&load), StylesheetCompletionState::Succeeded),
+                    false,
                 );
                 if let Some(client) = self.promote_stylesheet_link_client_if_ready(load) {
                     result.push_completed_stylesheet_client(client);
@@ -1888,6 +1890,11 @@ impl DocumentRuntime {
         self.stylesheet_lifecycle
             .owner_states
             .install_pending_operation(Arc::clone(&operation));
+        let render_blocking =
+            moli_stylesheet_blocking::style_element_render_blocking(&self.dom_host, handle);
+        if render_blocking {
+            self.block_rendering_on_stylesheet(handle);
+        }
     }
 
     fn prime_live_stylesheet_import_loads(
@@ -2004,6 +2011,9 @@ impl DocumentRuntime {
     ) -> PreparedStylesheetOwnerRuntimeChanges {
         let mut transitions = Vec::<(DomHandle, bool)>::new();
         for change in changes {
+            if change.preserves_owner_state() {
+                continue;
+            }
             let should_queue = match change.kind() {
                 DomStylesheetOwnerChangeKind::Registered
                 | DomStylesheetOwnerChangeKind::Contents
@@ -2289,9 +2299,13 @@ impl DocumentRuntime {
     ) -> bool {
         let native_modulepreload = match ready.operation() {
             ReadyConnectedStyleLoadOperation::Connected(operation) => {
-                self.stylesheet_lifecycle
+                if self
+                    .stylesheet_lifecycle
                     .owner_states
-                    .consume_operation_event(operation);
+                    .consume_operation_event(operation)
+                {
+                    self.unblock_rendering_on(ready.owner());
+                }
                 None
             }
             ReadyConnectedStyleLoadOperation::StylesheetLink(_) => None,
@@ -2321,13 +2335,15 @@ impl DocumentRuntime {
                 .stylesheet_lifecycle
                 .owner_states
                 .consume_link_event(load)
-            && !host_ptr.is_null()
-            && document_owner.is_some_and(|owner| {
-                unsafe { &*host_ptr }.connected_style_document_owner_is_current(owner)
-            })
         {
-            // Listeners may replace the Document or start a successor load.
-            self.request_parser_if_stylesheet_blockers_released(had_pending_blocker);
+            self.unblock_rendering_on(load.owner());
+            if !host_ptr.is_null()
+                && document_owner.is_some_and(|owner| {
+                    unsafe { &*host_ptr }.connected_style_document_owner_is_current(owner)
+                })
+            {
+                self.request_parser_if_stylesheet_blockers_released(had_pending_blocker);
+            }
         }
     }
 
