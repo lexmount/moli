@@ -1017,6 +1017,86 @@ fn exec_command_inline_fonts_preserve_selection_and_typing_style() {
 }
 
 #[test]
+fn exec_command_font_toggles_respect_selection_edges_and_existing_semantics() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-wrappers.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const css = value => document.execCommand("styleWithCSS", false, value);
+  const apply = name => document.execCommand(name);
+  const select = (node, from, to) => selection.setBaseAndExtent(node, from, node, to);
+
+  editor.innerHTML = "foo<strong>bar</strong>baz";
+  const strong = editor.querySelector("strong");
+  select(editor.lastChild, 0, 3);
+  const separate = apply("bold") && strong === editor.querySelector("strong") &&
+    editor.innerHTML === "foo<strong>bar</strong><b>baz</b>";
+
+  css("true");
+  editor.innerHTML = '<span style="font-weight:100">foobarbaz</span>';
+  const light = editor.firstChild;
+  select(light.firstChild, 3, 6);
+  const retained = apply("bold") && editor.firstChild === light && editor.children.length === 1 &&
+    light.style.fontWeight === "100" && light.firstElementChild.style.fontWeight === "bold" &&
+    selection.toString() === "bar";
+
+  editor.innerHTML = "fo<b>bar</b>ba";
+  selection.setBaseAndExtent(editor.firstChild, 1, editor.lastChild, 1);
+  const joined = apply("bold") && editor.children.length === 1 &&
+    editor.firstElementChild.style.fontWeight === "bold" &&
+    editor.firstElementChild.textContent === "obarb";
+
+  editor.innerHTML = '<span style="font-weight:700">foo</span>bar';
+  const authored = editor.firstChild;
+  select(editor.lastChild, 0, 3);
+  const reused = apply("bold") && editor.firstChild === authored &&
+    editor.children.length === 1 && authored.textContent === "foobar";
+
+  editor.innerHTML = "foo<cite>bar</cite>baz";
+  const citation = editor.querySelector("cite");
+  select(citation.firstChild, 0, 3);
+  const normalized = apply("italic") && citation.parentNode === editor && editor.children.length === 1 &&
+    citation.firstElementChild.style.fontStyle === "normal" && !document.queryCommandState("italic");
+
+  editor.innerHTML = "fo<cite>bar</cite>ba";
+  const inlineCitation = editor.querySelector("cite");
+  selection.setBaseAndExtent(editor.firstChild, 1, editor.lastChild, 1);
+  const combined = apply("italic") && editor.children.length === 1 &&
+    inlineCitation.parentNode === editor.firstElementChild && selection.toString() === "obarb" &&
+    editor.firstElementChild.style.fontStyle === "italic";
+
+  editor.innerHTML = "foo<cite>bar</cite>baz";
+  const firstCitation = editor.querySelector("cite");
+  select(editor, 1, 3);
+  const firstRetained = apply("italic") && firstCitation.parentNode === editor &&
+    editor.lastElementChild.style.fontStyle === "italic" && selection.toString() === "barbaz";
+
+  css("false");
+  editor.innerHTML = "abc<i>def</i>ghi";
+  selection.setBaseAndExtent(editor, 1, editor, 2);
+  const entireElement = apply("bold") && editor.innerHTML === "abc<b><i>def</i></b>ghi";
+  editor.innerHTML = "abc<i>def</i>ghi";
+  select(editor.querySelector("i").firstChild, 0, 3);
+  const contents = apply("bold") && editor.innerHTML === "abc<i><b>def</b></i>ghi";
+  return JSON.stringify({separate, retained, joined, reused, normalized, combined, firstRetained,
+    entireElement, contents});
+})()
+"#,
+        )
+        .expect("font wrapper probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"separate":true,"retained":true,"joined":true,"reused":true,"normalized":true,"combined":true,"firstRetained":true,"entireElement":true,"contents":true}"#
+    );
+}
+
+#[test]
 fn exec_command_font_name_retains_other_formatting_and_applies_to_typing() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-name.test/",
@@ -1420,6 +1500,50 @@ fn exec_command_background_reuses_ancestor_color_without_repainting_other_text()
         )
         .expect("background editing probe should evaluate");
     assert_eq!(result, r#"{"partial":true,"attributes":true,"image":true}"#);
+}
+
+#[test]
+fn exec_command_combines_legacy_font_attributes_and_reuses_inherited_color() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-font-editing.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("[contenteditable]");
+  const selection = getSelection();
+  document.execCommand("styleWithCSS", false, "false");
+  const apply = (command, value, target, from, to) => {
+    selection.setBaseAndExtent(target.firstChild, to, target.firstChild, from);
+    const range = selection.getRangeAt(0);
+    return document.execCommand(command, false, value)
+      && selection.direction === "backward" && selection.getRangeAt(0) === range;
+  };
+
+  editor.innerHTML = '<font size="7" color="#ff0000" face="serif">abc</font>';
+  const existing = editor.firstChild;
+  const combined = apply("fontName", "monospace", existing, 0, 3)
+    && editor.firstChild === existing && editor.querySelectorAll("font").length === 1
+    && existing.face === "monospace" && existing.size === "7" && existing.color === "#ff0000"
+    && selection.toString() === "abc" && document.queryCommandValue("fontName") === "monospace";
+
+  editor.innerHTML = '<font color="blue">foo<font size="6" color="brown">bar</font>baz</font>';
+  const outer = editor.firstChild;
+  const applied = apply("foreColor", "#0000ff", outer.querySelector("font"), 1, 3);
+  const [prefix, selected] = outer.children;
+  const inherited = applied && outer.children.length === 2 && outer.color === "blue"
+    && prefix.textContent === "b" && prefix.color === "brown" && prefix.size === "6"
+    && selected.textContent === "ar" && selected.color === "" && selected.size === "6"
+    && selection.toString() === "ar" && document.queryCommandValue("foreColor") === "rgb(0, 0, 255)";
+
+  return JSON.stringify({combined, inherited});
+})()
+"##,
+        )
+        .expect("legacy font attributes should stay on their existing wrappers");
+    assert_eq!(result, r#"{"combined":true,"inherited":true}"#);
 }
 
 #[test]
