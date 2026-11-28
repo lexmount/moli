@@ -4836,6 +4836,8 @@ dom/nodes/moveBefore/mutation-observer.html
 dom/nodes/moveBefore/nonce.html
 dom/nodes/moveBefore/object-crash-regression.html
 dom/nodes/moveBefore/popover-preserve.html
+dom/nodes/moveBefore/preserve-render-blocking-script.html
+dom/nodes/moveBefore/preserve-render-blocking-style.html
 dom/nodes/moveBefore/relevant-mutations.html
 dom/nodes/moveBefore/script-move-before.html
 dom/nodes/moveBefore/select-option-optgroup.html
