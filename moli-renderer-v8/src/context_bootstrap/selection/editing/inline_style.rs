@@ -5,6 +5,7 @@ use super::block_selection::{is_inline_node, node_edges, ordered_selection, sele
 use super::bookmarks::{
     SelectionBookmark, restore_editing_selection, split_bookmarked_element, split_bookmarked_text,
 };
+use super::line_break::is_inline_container;
 use super::{
     boundary_at_ancestor_edge, copy_editing_element, create_editing_element,
     editing_boundary_length, fragment_insertion_point, is_prohibited_paragraph_child, is_text,
@@ -44,10 +45,12 @@ pub(crate) enum EditingInlineStyle {
     Italic,
     Underline,
     StrikeThrough,
+    Subscript,
+    Superscript,
 }
 
 impl EditingInlineStyle {
-    const ALL: [Self; 4] = [
+    const INDEPENDENT_TOGGLES: [Self; 4] = [
         Self::Bold,
         Self::Italic,
         Self::Underline,
@@ -59,6 +62,7 @@ impl EditingInlineStyle {
             Self::Bold => "font-weight",
             Self::Italic => "font-style",
             Self::Underline | Self::StrikeThrough => TEXT_DECORATION,
+            Self::Subscript | Self::Superscript => "vertical-align",
         }
     }
 
@@ -69,6 +73,9 @@ impl EditingInlineStyle {
             (Self::Underline, true) => "underline",
             (Self::StrikeThrough, true) => "line-through",
             (Self::Underline | Self::StrikeThrough, false) => "none",
+            (Self::Subscript, true) => "sub",
+            (Self::Superscript, true) => "super",
+            (Self::Subscript | Self::Superscript, false) => "baseline",
             (_, false) => "normal",
         }
     }
@@ -79,6 +86,8 @@ impl EditingInlineStyle {
             Self::Italic => "i",
             Self::Underline => "u",
             Self::StrikeThrough => "strike",
+            Self::Subscript => "sub",
+            Self::Superscript => "sup",
         }
     }
 
@@ -88,7 +97,7 @@ impl EditingInlineStyle {
                 Self::Bold => node.is_html_element_named("strong"),
                 Self::Italic => node.is_html_element_named("em"),
                 Self::StrikeThrough => node.is_html_element_named("s"),
-                Self::Underline => false,
+                _ => false,
             }
     }
 
@@ -96,11 +105,22 @@ impl EditingInlineStyle {
         match self {
             Self::Underline => Some(TextDecorationLine::UNDERLINE),
             Self::StrikeThrough => Some(TextDecorationLine::LINE_THROUGH),
-            Self::Bold | Self::Italic => None,
+            _ => None,
+        }
+    }
+
+    fn script_position(self) -> Option<ScriptPosition> {
+        match self {
+            Self::Subscript => Some(ScriptPosition::Subscript),
+            Self::Superscript => Some(ScriptPosition::Superscript),
+            _ => None,
         }
     }
 
     fn is_active(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
+        if let Some(position) = self.script_position() {
+            return ScriptPosition::effective(observation, node) == position;
+        }
         let runtime = observation.runtime();
         let dom = runtime.dom_host();
         let element = if is_text(runtime, node) {
@@ -122,9 +142,64 @@ impl EditingInlineStyle {
                 match self {
                     Self::Bold => font.font_weight.value() >= 600.0,
                     Self::Italic => font.font_style != FontStyle::NORMAL,
-                    Self::Underline | Self::StrikeThrough => unreachable!(),
+                    _ => unreachable!(),
                 }
             })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptPosition {
+    Baseline,
+    Subscript,
+    Superscript,
+    Mixed,
+}
+
+impl ScriptPosition {
+    fn specified(node: &Node) -> Option<Self> {
+        if node.is_html_element_named("sub") {
+            Some(Self::Subscript)
+        } else if node.is_html_element_named("sup") {
+            Some(Self::Superscript)
+        } else {
+            None
+        }
+    }
+
+    fn effective(observation: &mut StyleObservation<'_>, node: DomHandle) -> Self {
+        let runtime = observation.runtime();
+        let dom = runtime.dom_host();
+        let mut position = Self::Baseline;
+        // Only the semantic wrappers contribute to the command state.
+        for element in std::iter::successors(inline_style_element(runtime, node), |&element| {
+            dom.parent_node(element)
+        }) {
+            if !observation
+                .read(element)
+                .rendered_style_facts()
+                .is_some_and(|style| is_inline_container(style.display))
+            {
+                break;
+            }
+            let Some(specified) = dom.node(element).and_then(Self::specified) else {
+                continue;
+            };
+            if position != Self::Baseline && position != specified {
+                return Self::Mixed;
+            }
+            position = specified;
+        }
+        position
+    }
+
+    fn change(self) -> InlineStyleChange<'static> {
+        match self {
+            Self::Baseline => InlineStyleChange::Toggle(EditingInlineStyle::Subscript, false),
+            Self::Subscript => InlineStyleChange::Toggle(EditingInlineStyle::Subscript, true),
+            Self::Superscript => InlineStyleChange::Toggle(EditingInlineStyle::Superscript, true),
+            Self::Mixed => unreachable!("a typing override has one script position"),
+        }
     }
 }
 
@@ -431,6 +506,18 @@ enum InlineStyleChange<'a> {
 }
 
 impl<'a> InlineStyleChange<'a> {
+    fn script_position(self) -> Option<ScriptPosition> {
+        let Self::Toggle(style, enabled) = self else {
+            return None;
+        };
+        let position = style.script_position()?;
+        Some(if enabled {
+            position
+        } else {
+            ScriptPosition::Baseline
+        })
+    }
+
     fn removed_decoration(self) -> Option<EditingInlineStyle> {
         match self {
             Self::Toggle(style, false) if style.decoration_line().is_some() => Some(style),
@@ -463,6 +550,12 @@ impl<'a> InlineStyleChange<'a> {
     }
 
     fn legacy_tag(self, css: bool) -> Option<&'static str> {
+        // Script elements also reduce the font size.
+        if let Self::Toggle(style, true) = self
+            && style.script_position().is_some()
+        {
+            return Some(style.tag());
+        }
         // The legacy editing algorithm uses a font element for size 7 in
         // both modes.
         if matches!(self, Self::Value(EditingInlineProperty::FontSize, value) if &*value.css_value == "xxx-large")
@@ -488,7 +581,9 @@ impl<'a> InlineStyleChange<'a> {
     }
 
     fn needs_source_edit(self) -> bool {
-        self.removed_decoration().is_some() || self.clears_background()
+        self.removed_decoration().is_some()
+            || self.clears_background()
+            || self.script_position().is_some()
     }
 
     fn declaration(self) -> String {
@@ -496,6 +591,9 @@ impl<'a> InlineStyleChange<'a> {
     }
 
     fn matches(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
+        if let Some(position) = self.script_position() {
+            return ScriptPosition::effective(observation, node) == position;
+        }
         match self {
             Self::Toggle(font, enabled) => font.is_active(observation, node) == enabled,
             Self::Value(EditingInlineProperty::FontSize, value) => {
@@ -539,6 +637,11 @@ impl<'a> InlineStyleChange<'a> {
         let Some(element) = runtime.dom_host().node(node) else {
             return false;
         };
+        if self.script_position().is_some() {
+            return is_inline_node(runtime, node)
+                && (ScriptPosition::specified(element).is_some()
+                    || self.has_inline_declaration(runtime, node));
+        }
         let presentation = match self {
             Self::Toggle(style, _) if style.decoration_line().is_some() => {
                 return style.is_semantic(element)
@@ -559,7 +662,7 @@ impl<'a> InlineStyleChange<'a> {
             }),
         };
         presentation
-            || (raw_inline_style_property_value(runtime, node, self.property()).is_some()
+            || (self.has_inline_declaration(runtime, node)
                 && (!matches!(self, Self::Value(EditingInlineProperty::BackgroundColor, _))
                     || StyleObservation::new(runtime)
                         .read(node)
@@ -567,10 +670,35 @@ impl<'a> InlineStyleChange<'a> {
                         .is_some_and(|style| style.display == ComputedDisplayKind::Inline)))
     }
 
+    fn has_inline_declaration(self, runtime: &PageScriptHost, node: DomHandle) -> bool {
+        let property = self.property();
+        if self.script_position().is_none() {
+            return raw_inline_style_property_value(runtime, node, property).is_some();
+        }
+        // Vertical alignment may be stored as the expanded CSS longhands.
+        runtime
+            .element_inline_style_declaration_state(node)
+            .map_or_else(
+                || {
+                    runtime
+                        .dom_host()
+                        .dom()
+                        .find_attribute(node, "style")
+                        .is_some_and(|attribute| {
+                            moli_css_parse::parse_declaration_block(attribute.value())
+                                .property_is_declared(property)
+                        })
+                },
+                |state| state.block.property_is_declared(property),
+            )
+    }
+
     fn preserves_other_wrapper(self, node: &Node) -> bool {
         let styles = match self {
-            Self::Toggle(style, _) if style.decoration_line().is_some() => {
-                &EditingInlineStyle::ALL[..]
+            Self::Toggle(style, _)
+                if style.decoration_line().is_some() || style.script_position().is_some() =>
+            {
+                &EditingInlineStyle::INDEPENDENT_TOGGLES[..]
             }
             _ => &[EditingInlineStyle::Bold, EditingInlineStyle::Italic],
         };
@@ -594,16 +722,25 @@ impl<'a> InlineStyleChange<'a> {
 #[derive(Clone)]
 pub(crate) struct EditingInlineStyleOverrides {
     pub(crate) host: DomHandle,
-    toggles: [Option<bool>; EditingInlineStyle::ALL.len()],
+    toggles: [Option<bool>; EditingInlineStyle::INDEPENDENT_TOGGLES.len()],
+    script_position: Option<ScriptPosition>,
     values: [Option<EditingPropertyValue>; EditingInlineProperty::ALL.len()],
 }
 
 impl EditingInlineStyleOverrides {
     fn get(&self, style: EditingInlineStyle) -> Option<bool> {
-        self.toggles[style as usize]
+        if let Some(position) = style.script_position() {
+            self.script_position.map(|pending| pending == position)
+        } else {
+            self.toggles[style as usize]
+        }
     }
 
     fn set(&mut self, value: InlineStyleChange<'_>) {
+        if let Some(position) = value.script_position() {
+            self.script_position = Some(position);
+            return;
+        }
         match value {
             InlineStyleChange::Toggle(style, enabled) => {
                 self.toggles[style as usize] = Some(enabled)
@@ -622,21 +759,32 @@ impl EditingInlineStyleOverrides {
                     .as_ref()
                     .map(|value| InlineStyleChange::Value(property, value))
             })
-            .chain(EditingInlineStyle::ALL.into_iter().filter_map(|style| {
-                self.get(style)
-                    .map(|value| InlineStyleChange::Toggle(style, value))
-            }))
+            .chain(
+                EditingInlineStyle::INDEPENDENT_TOGGLES
+                    .into_iter()
+                    .filter_map(|style| {
+                        self.get(style)
+                            .map(|value| InlineStyleChange::Toggle(style, value))
+                    }),
+            )
+            .chain(self.script_position.map(ScriptPosition::change))
     }
 
     fn retain_changes_for_node(&mut self, runtime: &PageScriptHost, node: DomHandle) {
         let mut observation = StyleObservation::new(runtime);
-        for style in EditingInlineStyle::ALL {
+        for style in EditingInlineStyle::INDEPENDENT_TOGGLES {
             if self
                 .get(style)
                 .is_some_and(|enabled| enabled == style.is_active(&mut observation, node))
             {
                 self.toggles[style as usize] = None;
             }
+        }
+        if self
+            .script_position
+            .is_some_and(|position| position == ScriptPosition::effective(&mut observation, node))
+        {
+            self.script_position = None;
         }
         for property in EditingInlineProperty::ALL {
             let value = &mut self.values[property as usize];
@@ -814,7 +962,8 @@ impl InlineStyleSelection {
                 .filter(|overrides| overrides.host == host)
                 .unwrap_or(EditingInlineStyleOverrides {
                     host,
-                    toggles: [None; EditingInlineStyle::ALL.len()],
+                    toggles: [None; EditingInlineStyle::INDEPENDENT_TOGGLES.len()],
+                    script_position: None,
                     values: std::array::from_fn(|_| None),
                 });
             overrides.set(change);
@@ -946,11 +1095,22 @@ impl InlineStyleSelection {
                 indeterminate: false,
             };
         }
-        let active = self
-            .leaves
-            .iter()
-            .filter(|&&leaf| font.is_active(&mut observation, leaf))
-            .count();
+        let mut active = 0;
+        for &leaf in &self.leaves {
+            let enabled = if let Some(position) = font.script_position() {
+                let effective = ScriptPosition::effective(&mut observation, leaf);
+                if effective == ScriptPosition::Mixed {
+                    return EditingInlineStyleState {
+                        active: false,
+                        indeterminate: true,
+                    };
+                }
+                effective == position
+            } else {
+                font.is_active(&mut observation, leaf)
+            };
+            active += usize::from(enabled);
+        }
         EditingInlineStyleState {
             active: active == self.leaves.len(),
             indeterminate: active != 0 && active != self.leaves.len(),
@@ -988,7 +1148,8 @@ impl InlineStyleEdit<'_, '_, '_> {
                 changed |= self.clear_conflicting_style(node)?;
             }
         }
-        if self.change.clears_background() {
+        let script_position = self.change.script_position();
+        if self.change.clears_background() || script_position == Some(ScriptPosition::Baseline) {
             return Some(changed);
         }
         let selection = self.selection()?;
@@ -1001,6 +1162,9 @@ impl InlineStyleEdit<'_, '_, '_> {
                 self.wrap(target, self.change, self.css, None)?;
             }
             changed = true;
+        }
+        if script_position.is_some() {
+            return Some(changed);
         }
         // An inline wrapper cannot override a descendant's own CSS rule.
         // Apply the value directly to the remaining leaves in that case.
@@ -1060,7 +1224,7 @@ impl InlineStyleEdit<'_, '_, '_> {
                 .filter(|&node| {
                     self.change.specified(self.runtime(), node)
                         && boundary_at_ancestor_edge(self.dom(), point, node).is_none()
-                        && !self.matches(node)
+                        && (self.change.script_position().is_some() || !self.matches(node))
                         && (!self.change.paints_background()
                             || (self.parent_supplies_background(node)
                                 && self.subtree_is_editable(node)))
@@ -1069,13 +1233,57 @@ impl InlineStyleEdit<'_, '_, '_> {
         let Some(ancestor) = ancestor else {
             return Some(split_text);
         };
+        let script_command = self.change.script_position().is_some();
         loop {
             let element = point.container;
+            let splits_script = script_command
+                && point.offset > 0
+                && (point.offset as usize) < self.dom().child_handles(element).count()
+                && self
+                    .dom()
+                    .node(element)
+                    .and_then(ScriptPosition::specified)
+                    .is_some();
             point = split_bookmarked_element(self.scope, self.runtime_ptr, point, self.bookmarks)?;
+            if splits_script {
+                let outside = if end {
+                    self.dom()
+                        .child_handles(point.container)
+                        .nth(point.offset as usize)?
+                } else {
+                    element
+                };
+                self.retain_nearest_script_wrapper(outside)?;
+            }
             if element == ancestor {
                 return Some(true);
             }
         }
+    }
+
+    fn retain_nearest_script_wrapper(&mut self, node: DomHandle) -> Option<()> {
+        let wrapper = self.dom().node(node)?.as_element()?;
+        let Some(child) = self
+            .dom()
+            .first_child(node)
+            .filter(|&child| self.dom().next_sibling(child).is_none())
+        else {
+            return Some(());
+        };
+        if wrapper.attributes().is_empty()
+            && self
+                .dom()
+                .node(child)
+                .and_then(ScriptPosition::specified)
+                .is_some()
+            && is_inline_node(self.runtime(), child)
+            && self.subtree_is_editable(node)
+        {
+            // This split side has its own script wrapper. Keep that position
+            // when pushing the outer wrapper away from the selected text.
+            unwrap_editing_element(self.scope, self.runtime_ptr, node, self.bookmarks)?;
+        }
+        Some(())
     }
 
     fn remove_decoration(
@@ -1219,9 +1427,9 @@ impl InlineStyleEdit<'_, '_, '_> {
     }
 
     fn clear_conflicting_style(&mut self, node: DomHandle) -> Option<bool> {
-        let element = self.dom().node(node)?.as_element()?;
-        let has_property =
-            raw_inline_style_property_value(self.runtime(), node, self.change.property()).is_some();
+        let dom_node = self.dom().node(node)?;
+        let element = dom_node.as_element()?;
+        let has_property = self.change.has_inline_declaration(self.runtime(), node);
         if self.change.legacy_tag(self.css) == Some("font")
             && element.is_html_element("font")
             && let Some((name @ ("color" | "size"), value)) = self.change.font_attribute()
@@ -1249,14 +1457,18 @@ impl InlineStyleEdit<'_, '_, '_> {
             return Some(has_property || replace_attribute);
         }
         let value_command = matches!(self.change, InlineStyleChange::Value(_, _));
+        let script_command = self.change.script_position().is_some();
         if !self.change.specified(self.runtime(), node)
-            || (!value_command && self.matches(node))
+            || (!value_command && !script_command && self.matches(node))
             || !self.subtree_is_editable(node)
         {
             return Some(false);
         }
-        let remove_tag = matches!(self.change, InlineStyleChange::Toggle(font, false) if font.is_semantic(self.dom().node(node)?))
-            && !element.has_attribute("is");
+        let remove_tag = (if script_command {
+            ScriptPosition::specified(dom_node).is_some()
+        } else {
+            matches!(self.change, InlineStyleChange::Toggle(font, false) if font.is_semantic(dom_node))
+        }) && !element.has_attribute("is");
         if has_property && self.change.paints_background() {
             if self.matches(node) {
                 return Some(false);
@@ -1696,7 +1908,7 @@ pub(super) fn insert_text_with_editing_styles<'s>(
     let insertion_node = node_wrapper_from_handle(scope, container)?;
     let root = node_wrapper_from_handle(scope, root)?;
     range_insert_node_at_boundary(scope, range, insertion_node, offset, root)?;
-    apply_typing_style_removals(scope, runtime_ptr, document, text, &styles)?;
+    apply_typing_source_edits(scope, runtime_ptr, document, text, &styles)?;
     Some(text)
 }
 
@@ -1728,7 +1940,7 @@ pub(super) fn format_inserted_text(
             )
             .then_some(())?;
     }
-    apply_typing_style_removals(scope, runtime_ptr, document, text, &styles)
+    apply_typing_source_edits(scope, runtime_ptr, document, text, &styles)
 }
 
 fn wrap_typing_text(
@@ -1761,7 +1973,7 @@ fn wrap_typing_text(
     Some(root)
 }
 
-fn apply_typing_style_removals(
+fn apply_typing_source_edits(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
@@ -1769,8 +1981,8 @@ fn apply_typing_style_removals(
     styles: &EditingInlineStyleOverrides,
 ) -> Option<()> {
     let css = css_styling_enabled(unsafe { &*runtime_ptr }, document);
-    // A nested declaration cannot clear an ancestor's line or highlight.
-    // Edit the inserted range to leave the formatting on either side.
+    // Clearing ancestor formatting and changing script position both
+    // require editing the inserted range within its surrounding elements.
     for change in styles.changes().filter(|change| change.needs_source_edit()) {
         let runtime = unsafe { &*runtime_ptr };
         if !node_has_rich_editing_host(runtime, document, styles.host, text) {
