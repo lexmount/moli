@@ -39,10 +39,10 @@ pub(crate) use horizontal_rule::replace_editable_selection_horizontal_rule;
 pub(crate) use image::replace_editable_selection_with_image;
 pub(crate) use indentation::indent_editable_selection;
 pub(crate) use inline_style::{
-    EditingFontFamilyState, EditingInlineStyle, EditingInlineStyleOverrides,
-    EditingInlineStyleState, editable_selection_font_family_state,
-    editable_selection_inline_style_state, editing_styles_at_caret,
-    set_editable_selection_font_family, toggle_editable_selection_inline_style,
+    EditingInlineProperty, EditingInlineStyle, EditingInlineStyleOverrides,
+    EditingInlineStyleState, EditingInlineValueState, editable_selection_inline_style_state,
+    editable_selection_inline_value_state, editing_styles_at_caret,
+    set_editable_selection_inline_value, toggle_editable_selection_inline_style,
 };
 use inline_style::{insert_text_with_editing_styles, typing_style_changes};
 pub(crate) use line_break::replace_editable_selection_line_break;

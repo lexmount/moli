@@ -62,7 +62,9 @@ impl ClickEventSource<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum TextEditInputType {
     None,
+    FormatBackColor,
     FormatBold,
+    FormatFontColor,
     FormatFontName,
     FormatIndent,
     FormatItalic,
@@ -103,7 +105,9 @@ impl TextEditInputType {
     fn as_str(self) -> &'static str {
         match self {
             Self::None => "",
+            Self::FormatBackColor => "formatBackColor",
             Self::FormatBold => "formatBold",
+            Self::FormatFontColor => "formatFontColor",
             Self::FormatFontName => "formatFontName",
             Self::FormatIndent => "formatIndent",
             Self::FormatItalic => "formatItalic",
@@ -143,7 +147,11 @@ impl TextEditInputType {
 
     pub(crate) fn data(self, text: &str) -> Option<&str> {
         match self {
-            Self::FormatFontName | Self::InsertText | Self::InsertLink => Some(text),
+            Self::FormatBackColor
+            | Self::FormatFontColor
+            | Self::FormatFontName
+            | Self::InsertText
+            | Self::InsertLink => Some(text),
             #[cfg(feature = "molio")]
             Self::InsertCompositionText | Self::InsertFromViewportPaste => Some(text),
             #[cfg(feature = "devtools")]
