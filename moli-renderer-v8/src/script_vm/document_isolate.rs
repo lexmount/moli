@@ -1,4 +1,5 @@
 use super::{
+    ISOLATE_MEMORY_PRESSURE_SAMPLE_INTERVAL,
     inspector::{
         DocumentInspectorBinding, RendererInspectorIsolateBackend,
         RendererInspectorIsolateBackendHandle,
@@ -34,7 +35,11 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
+
+const MODERATE_MEMORY_PRESSURE_INTERVAL: Duration = Duration::from_secs(17);
+const MODERATE_MEMORY_PRESSURE_GROWTH_BYTES: usize = 7 * 1024 * 1024;
 
 static DOCUMENT_ISOLATE_CREATED_COUNT: AtomicU64 = AtomicU64::new(0);
 static DOCUMENT_ISOLATE_DESTROYED_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -524,6 +529,15 @@ impl RendererPageScriptEnvironment {
         self.inner.renderer_document_isolate.identity_key()
     }
 
+    pub(crate) fn memory_pressure_deadline(&self) -> Instant {
+        self.inner
+            .renderer_document_isolate
+            .inner
+            .borrow()
+            .memory_pressure
+            .next_deadline()
+    }
+
     pub(crate) fn capture_initial_document_environment(
         &self,
         environment: super::ScriptVmInitialDocumentEnvironment,
@@ -827,6 +841,23 @@ impl RendererIsolateHandle {
         self.with_renderer_document_isolate_mut(op)
     }
 
+    pub(super) fn maintain_memory_pressure(&self, now: Instant) -> Instant {
+        let mut holder = self.inner.borrow_mut();
+        let RendererIsolateHolder {
+            isolate,
+            memory_pressure,
+            ..
+        } = &mut *holder;
+        with_entered_owned_isolate(isolate, |isolate| {
+            if memory_pressure.sample_when_due(now, || isolate_memory_usage(isolate)) {
+                isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+            }
+            self.deferred_context_host_releases
+                .drain_on_entered_isolate(isolate);
+        });
+        memory_pressure.next_deadline()
+    }
+
     pub(super) fn with_entered_renderer_document_isolate_and_bootstrap<T>(
         &self,
         op: impl FnOnce(&mut v8::OwnedIsolate, &IsolateBootstrapCache) -> Result<T>,
@@ -863,6 +894,51 @@ impl RendererIsolateHandle {
     }
 }
 
+/// Maintenance state shared by all Pages that use this isolate.
+struct IsolateMemoryPressure {
+    baseline: usize,
+    sample_deadline: Instant,
+    notification_deadline: Instant,
+}
+
+impl IsolateMemoryPressure {
+    fn new(now: Instant, memory_usage: usize) -> Self {
+        Self {
+            baseline: memory_usage,
+            sample_deadline: now + ISOLATE_MEMORY_PRESSURE_SAMPLE_INTERVAL,
+            notification_deadline: now + MODERATE_MEMORY_PRESSURE_INTERVAL,
+        }
+    }
+
+    fn next_deadline(&self) -> Instant {
+        self.sample_deadline.min(self.notification_deadline)
+    }
+
+    fn sample_when_due(&mut self, now: Instant, sample: impl FnOnce() -> usize) -> bool {
+        if now < self.next_deadline() {
+            return false;
+        }
+        let memory_usage = sample();
+        let notify = now >= self.notification_deadline
+            || memory_usage.saturating_sub(self.baseline) > MODERATE_MEMORY_PRESSURE_GROWTH_BYTES;
+        if notify {
+            self.baseline = memory_usage;
+            self.notification_deadline = now + MODERATE_MEMORY_PRESSURE_INTERVAL;
+        } else {
+            self.baseline = self.baseline.min(memory_usage);
+        }
+        self.sample_deadline = now + ISOLATE_MEMORY_PRESSURE_SAMPLE_INTERVAL;
+        notify
+    }
+}
+
+fn isolate_memory_usage(isolate: &mut v8::Isolate) -> usize {
+    let stats = isolate.get_heap_statistics();
+    stats
+        .used_heap_size()
+        .saturating_add(stats.external_memory())
+}
+
 /// Owns the renderer isolate and the resources retired with that isolate.
 pub(super) struct RendererIsolateHolder {
     deferred_context_host_releases: RendererDeferredContextHostReleaseQueue,
@@ -877,6 +953,7 @@ pub(super) struct RendererIsolateHolder {
     _platform_registration: V8PlatformIsolateRegistration,
     foreground_router: Option<crate::v8_platform::RendererIsolateForegroundTaskRouter>,
     isolate: v8::OwnedIsolate,
+    memory_pressure: IsolateMemoryPressure,
     // Declared after the isolate so destroyed/live accounting changes only
     // after `OwnedIsolate::drop` has completed disposal.
     _accounting: RendererDocumentIsolateAccountingGuard,
@@ -976,6 +1053,9 @@ impl RendererIsolateHolder {
             );
         }
 
+        let memory_pressure =
+            IsolateMemoryPressure::new(Instant::now(), isolate_memory_usage(&mut isolate));
+
         // `v8::Isolate::new` enters the isolate. Document isolates are owned
         // independently by PageVms and may be destroyed in any page order, so
         // no isolate may remain on V8's thread-local enter stack between
@@ -985,36 +1065,19 @@ impl RendererIsolateHolder {
         }
 
         Ok((
-            Self::new(
-                devtools_target_shutdown_registration,
-                inspector_backend,
-                isolate_bootstrap,
-                platform_registration,
+            Self {
+                deferred_context_host_releases: RendererDeferredContextHostReleaseQueue::default(),
+                _devtools_target_shutdown_registration: devtools_target_shutdown_registration,
+                inspector_backend: Some(inspector_backend),
+                bootstrap: isolate_bootstrap,
+                _platform_registration: platform_registration,
                 foreground_router,
                 isolate,
-            ),
+                memory_pressure,
+                _accounting: RendererDocumentIsolateAccountingGuard::new(),
+            },
             bridge_bindings,
         ))
-    }
-
-    pub(super) fn new(
-        devtools_target_shutdown_registration: Option<RendererDevToolsTargetShutdownRegistration>,
-        inspector_backend: RendererInspectorIsolateBackend,
-        bootstrap: IsolateBootstrapCache,
-        platform_registration: V8PlatformIsolateRegistration,
-        foreground_router: Option<crate::v8_platform::RendererIsolateForegroundTaskRouter>,
-        isolate: v8::OwnedIsolate,
-    ) -> Self {
-        Self {
-            deferred_context_host_releases: RendererDeferredContextHostReleaseQueue::default(),
-            _devtools_target_shutdown_registration: devtools_target_shutdown_registration,
-            inspector_backend: Some(inspector_backend),
-            bootstrap,
-            _platform_registration: platform_registration,
-            foreground_router,
-            isolate,
-            _accounting: RendererDocumentIsolateAccountingGuard::new(),
-        }
     }
 
     fn unregister_platform(&mut self) {
@@ -1102,7 +1165,52 @@ impl IsolateBootstrapCache {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    use super::IsolateMemoryPressure;
+
+    const MIB: usize = 1024 * 1024;
+
+    #[test]
+    fn isolate_memory_pressure_reaches_the_seventeen_second_deadline_between_samples() {
+        let started = Instant::now();
+        let at = |seconds| started + Duration::from_secs(seconds);
+        let mut pressure = IsolateMemoryPressure::new(started, 20 * MIB);
+
+        for seconds in [3, 6, 9, 12, 15] {
+            assert_eq!(pressure.next_deadline(), at(seconds));
+            assert!(!pressure.sample_when_due(at(seconds), || 20 * MIB));
+        }
+        assert_eq!(pressure.next_deadline(), at(17));
+        assert!(pressure.sample_when_due(at(17), || 20 * MIB));
+        assert_eq!(pressure.next_deadline(), at(20));
+    }
+
+    #[test]
+    fn isolate_memory_pressure_accumulates_growth_and_restarts_the_fallback() {
+        let started = Instant::now();
+        let at = |seconds| started + Duration::from_secs(seconds);
+        let mut pressure = IsolateMemoryPressure::new(started, 20 * MIB);
+
+        assert!(!pressure.sample_when_due(at(3), || 24 * MIB));
+        assert!(!pressure.sample_when_due(at(6), || 27 * MIB));
+        assert!(pressure.sample_when_due(at(9), || 27 * MIB + 1));
+        assert_eq!(pressure.notification_deadline, at(26));
+        assert!(!pressure.sample_when_due(at(9), || panic!("isolate was already sampled")));
+
+        assert!(!pressure.sample_when_due(at(12), || 18 * MIB));
+        assert!(pressure.sample_when_due(at(15), || 26 * MIB));
+        for seconds in [18, 21, 24, 27, 30] {
+            assert_eq!(pressure.next_deadline(), at(seconds));
+            assert!(!pressure.sample_when_due(at(seconds), || 26 * MIB));
+        }
+        assert_eq!(pressure.next_deadline(), at(32));
+        assert!(pressure.sample_when_due(at(32), || 26 * MIB));
+    }
 
     struct ContextSlotDropCounter(Rc<Cell<usize>>);
 

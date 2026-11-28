@@ -585,7 +585,11 @@ impl RendererOwnerLocalPageSlot {
             turn_scheduler: PageTurnScheduler::new(entry),
             #[cfg(feature = "molio")]
             navigation_updates: None,
-            owner_maintenance: RendererPageOwnerMaintenanceResidence::new(std::time::Instant::now()),
+            owner_maintenance: RendererPageOwnerMaintenanceResidence::new(
+                script_environment_pin
+                    .environment
+                    .memory_pressure_deadline(),
+            ),
             task_sources,
             lifecycle_gate: lifecycle_gate.map(LifecycleGate::new),
             page_creation_navigation_failure_publisher,
@@ -1832,7 +1836,7 @@ impl RendererOwnerLocalStore {
     fn settle_owner_maintenance_task(
         &mut self,
         task: RendererOwnerMaintenanceTask,
-        now: std::time::Instant,
+        next_deadline: std::time::Instant,
     ) -> Result<()> {
         let token = task.token();
         let page_slot = self
@@ -1845,7 +1849,7 @@ impl RendererOwnerLocalStore {
                     token.page_id.as_u64()
                 )
             })?;
-        page_slot.owner_maintenance.settle(task, now)?;
+        page_slot.owner_maintenance.settle(task, next_deadline)?;
         self.reindex_owner_maintenance_for_token(token);
         Ok(())
     }

@@ -474,31 +474,16 @@ impl ScriptVm {
         Ok(())
     }
 
-    pub(super) fn notify_renderer_document_isolate_memory_pressure(&mut self) -> Result<()> {
-        self.renderer_document_isolate
-            .with_entered_renderer_document_isolate(|isolate| {
-                let stats = isolate.get_heap_statistics();
-                if renderer_document_isolate_critical_pressure_required(
-                    stats.used_heap_size(),
-                    stats.heap_size_limit(),
-                ) {
-                    // One renderer process can host several Page isolates. A
-                    // target with a rapidly replaced child realm must not hit
-                    // V8's process-fatal heap limit before its owner can close
-                    // that target. Escalate the existing periodic maintenance
-                    // once this isolate consumes a third of its own limit.
-                    isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
-                    isolate.low_memory_notification();
-                } else {
-                    isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
-                }
-                Ok(())
-            })?;
+    pub(super) fn maintain_renderer_document_isolate_memory_pressure(
+        &mut self,
+        now: Instant,
+    ) -> Instant {
+        let next_deadline = self.renderer_document_isolate.maintain_memory_pressure(now);
         let mut host = self._context_host.borrow_mut();
         host.prune_collected_iframe_content_surfaces();
         host.native_bridge_mut()
             .prune_collected_isolated_world_wrapper_caches();
-        Ok(())
+        next_deadline
     }
 
     pub(super) fn snapshot_console_messages_in_context(
@@ -574,8 +559,12 @@ impl ScriptVmRendererDocumentIsolateOps<'_> {
         self.vm.collect_renderer_document_isolate_garbage()
     }
 
-    pub(crate) fn notify_renderer_document_isolate_memory_pressure(&mut self) -> Result<()> {
-        self.vm.notify_renderer_document_isolate_memory_pressure()
+    pub(crate) fn maintain_renderer_document_isolate_memory_pressure(
+        &mut self,
+        now: Instant,
+    ) -> Instant {
+        self.vm
+            .maintain_renderer_document_isolate_memory_pressure(now)
     }
 }
 

@@ -720,10 +720,12 @@ pub(in crate::runtime) fn claim_due_owner_maintenance_task_on_bound_owner_local_
 
 pub(in crate::runtime) fn settle_owner_maintenance_task_on_bound_owner_local_store(
     task: RendererOwnerMaintenanceTask,
-    now: std::time::Instant,
+    next_deadline: std::time::Instant,
 ) -> Result<()> {
     with_bound_render_runtime_owner_local_store_session(|session| {
-        session.store.settle_owner_maintenance_task(task, now)
+        session
+            .store
+            .settle_owner_maintenance_task(task, next_deadline)
     })
 }
 

@@ -201,8 +201,7 @@ fn inert_iframe_remains_windowless_across_gc() {
     for _ in 0..2 {
         vm.collect_renderer_document_isolate_garbage().unwrap();
     }
-    vm.notify_renderer_document_isolate_memory_pressure()
-        .unwrap();
+    vm.maintain_renderer_document_isolate_memory_pressure(Instant::now());
     assert_eq!(
         vm.eval(
             r#"
@@ -320,8 +319,7 @@ fn child_content_surface_maintenance_preserves_author_identity() {
         .expect("hold author-owned content surfaces across normal child detachment");
         churn_child_content_surfaces_for_inventory(&mut vm, 4);
         assert!(collected_native_context_count(&mut vm) > baseline_contexts);
-        vm.notify_renderer_document_isolate_memory_pressure()
-            .expect("existing owner maintenance prunes already collected targets");
+        vm.maintain_renderer_document_isolate_memory_pressure(Instant::now());
         assert_eq!(
             detached_content_surface_inventory(&vm)[..4],
             [1, 0, 1, 0],
@@ -348,8 +346,7 @@ fn child_content_surface_maintenance_preserves_author_identity() {
         vm.eval("savedChildDocument = savedChildWindow = savedChildNode = undefined; 'released'")
             .expect("release the remaining author references");
         assert_eq!(collected_native_context_count(&mut vm), baseline_contexts);
-        vm.notify_renderer_document_isolate_memory_pressure()
-            .expect("reclaim native cache storage after the last author reference");
+        vm.maintain_renderer_document_isolate_memory_pressure(Instant::now());
         assert_eq!(
             detached_content_surface_inventory(&vm),
             [0; 6],

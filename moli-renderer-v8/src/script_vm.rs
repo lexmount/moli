@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     pin::pin,
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::DocumentStartScript;
@@ -92,16 +92,7 @@ impl MainWindowProxyNavigationCommit {
     }
 }
 
-fn renderer_document_isolate_critical_pressure_required(
-    used_heap_size: usize,
-    heap_size_limit: usize,
-) -> bool {
-    if heap_size_limit == 0 {
-        return false;
-    }
-    let critical_threshold = heap_size_limit / 3 + usize::from(!heap_size_limit.is_multiple_of(3));
-    used_heap_size >= critical_threshold
-}
+pub(crate) const ISOLATE_MEMORY_PRESSURE_SAMPLE_INTERVAL: Duration = Duration::from_secs(3);
 
 #[cfg(test)]
 fn expect_ready_child_frame_owner_source_future_for_test<F>(future: F) -> F::Output
