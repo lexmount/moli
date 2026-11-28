@@ -1,11 +1,13 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::Arc;
 
+use super::super::editing_caret::{InlineWhitespaceNeighbors, is_collapsible_space};
 use super::block_selection::{is_inline_node, node_edges, ordered_selection, selection_overlap};
 use super::bookmarks::{
     SelectionBookmark, restore_editing_selection, split_bookmarked_element, split_bookmarked_text,
 };
-use super::line_break::is_inline_container;
+use super::line_break::{collapses_white_space, is_inline_container};
 use super::{
     boundary_at_ancestor_edge, copy_editing_element, create_editing_element,
     editing_boundary_length, fragment_insertion_point, is_prohibited_paragraph_child, is_text,
@@ -22,7 +24,7 @@ use crate::native_bridge::element::{
     style_for_element_handle,
 };
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
-use crate::style_engine::ComputedDisplayKind;
+use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::node_wrapper_from_handle;
 use style::color::{ColorFlags, ColorSpace};
 use style::properties::{ComputedValues, LonghandId, PropertyDeclaration, PropertyDeclarationId};
@@ -945,6 +947,51 @@ struct InlineStyleSelection {
     elements: Vec<DomHandle>,
 }
 
+fn selected_text_is_formattable(
+    observation: &mut StyleObservation<'_>,
+    neighbors: &mut InlineWhitespaceNeighbors,
+    node: DomHandle,
+    units: &[u16],
+    range: Range<usize>,
+) -> bool {
+    let Some(selected) = units.get(range.clone()).filter(|units| !units.is_empty()) else {
+        return false;
+    };
+    if selected
+        .iter()
+        .copied()
+        .any(|unit| !is_collapsible_space(unit))
+    {
+        return true;
+    }
+    let runtime = observation.runtime();
+    let Some(parent) = runtime.dom_host().parent_node(node) else {
+        return false;
+    };
+    let collapse = observation
+        .read(parent)
+        .rendered_style_facts()
+        .map_or(ComputedWhiteSpaceCollapseKind::Collapse, |style| {
+            style.white_space_collapse
+        });
+    let is_content = |&unit: &u16| !collapses_white_space(collapse, unit);
+    if selected.iter().any(is_content) {
+        return true;
+    }
+
+    // A collapsed space separates inline content on the same line. A
+    // block boundary, a br, or a preserved newline ends that line.
+    let mut has_content = |nearest, forward| match nearest {
+        Some(0x0a | 0x0d) if collapse == ComputedWhiteSpaceCollapseKind::PreserveBreaks => false,
+        Some(_) => true,
+        None => neighbors.has_content(runtime, node, forward),
+    };
+    has_content(
+        units[..range.start].iter().rev().copied().find(is_content),
+        false,
+    ) && has_content(units[range.end..].iter().copied().find(is_content), true)
+}
+
 impl InlineStyleSelection {
     fn apply(
         self,
@@ -1034,6 +1081,7 @@ impl InlineStyleSelection {
         let start = lift_editing_boundary(dom, host, start, false);
         let end = lift_editing_boundary(dom, host, end, true);
         let mut observation = StyleObservation::new(runtime);
+        let mut whitespace_neighbors = InlineWhitespaceNeighbors::default();
         let mut pending = dom.child_handles_reversed(host).collect::<Vec<_>>();
         while let Some(handle) = pending.pop() {
             let Some([first, last]) = selection_overlap(dom, handle, [start, end])? else {
@@ -1044,10 +1092,16 @@ impl InlineStyleSelection {
             }
             let node = dom.node(handle)?;
             if is_text(runtime, handle) {
-                let length = editing_boundary_length(dom, node, handle);
+                let units = node.character_data_value()?.utf16_units();
                 let from = first.map_or(0, |point| point.offset as usize);
-                let to = last.map_or(length, |point| point.offset as usize);
-                if from < to && to <= length {
+                let to = last.map_or(units.len(), |point| point.offset as usize);
+                if selected_text_is_formattable(
+                    &mut observation,
+                    &mut whitespace_neighbors,
+                    handle,
+                    &units,
+                    from..to,
+                ) {
                     selected.leaves.push(handle);
                 }
                 continue;
