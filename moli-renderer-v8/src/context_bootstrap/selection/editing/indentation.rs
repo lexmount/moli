@@ -11,7 +11,7 @@ use crate::context_bootstrap::selection_value_for_window;
 use crate::css_style::{CssStyleEntry, parse_css_declaration_list, serialize_css_style_entries};
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{ContentEditableState, DomHost, Node};
+use crate::dom::native::{ContentEditableState, DomHost, Node, NodeType};
 use crate::native_bridge::{
     PageScriptHost, SelectionBoundarySnapshot as Boundary, document::XHTML_NS,
 };
@@ -27,6 +27,108 @@ pub(crate) fn indent_editable_selection(
     outdent: bool,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<()> {
+    edit_indentation(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        &is_editable,
+        |edit, points| edit.apply(points, outdent),
+    )
+    .map(|_| ())
+}
+
+pub(super) enum BackspaceEdit {
+    Outdent,
+    LiftFirstItem(DomHandle),
+    MergeItems([DomHandle; 2]),
+}
+
+pub(super) fn backspace_at_block_start(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    block: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<BackspaceEdit> {
+    let dom = runtime.dom_host();
+    if block != host
+        && let Some(parent) = dom.parent_node(block)
+        && parent != host
+        && allows_list_item(dom, parent, block)
+        && is_editable(runtime, parent)
+        && std::iter::successors(dom.previous_sibling(block), |&node| {
+            dom.previous_sibling(node)
+        })
+        .all(|node| ignorable_list_spacing(runtime, parent, node))
+    {
+        return Some(BackspaceEdit::LiftFirstItem(block));
+    }
+    std::iter::successors(Some(block), |&node| dom.parent_node(node))
+        .take_while(|&node| {
+            node != host
+                && !dom.is_html_element_named(node, "td")
+                && !dom.is_html_element_named(node, "th")
+                && is_editable(runtime, node)
+        })
+        .any(|node| dom.node(node).and_then(indentation_kind).is_some())
+        .then_some(BackspaceEdit::Outdent)
+}
+
+pub(super) fn allows_list_item(dom: &DomHost, parent: DomHandle, item: DomHandle) -> bool {
+    (list_tag(dom, parent).is_some() && dom.is_html_element_named(item, "li"))
+        || (dom.is_html_element_named(parent, "dl") && is_description_item(dom, item))
+}
+
+fn is_description_item(dom: &DomHost, node: DomHandle) -> bool {
+    dom.is_html_element_named(node, "dt") || dom.is_html_element_named(node, "dd")
+}
+
+fn ignorable_list_spacing(runtime: &PageScriptHost, list: DomHandle, node: DomHandle) -> bool {
+    runtime.dom_host().node(node).is_some_and(|node| {
+        node.node_type() == NodeType::Comment
+            || node
+                .character_data_value()
+                .filter(|_| is_space_text(node))
+                .is_some_and(|text| {
+                    let units = text.utf16_units();
+                    collapsed_prefix(runtime, list, &units) == units.len()
+                })
+    })
+}
+
+pub(super) fn apply_backspace_edit(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    action: BackspaceEdit,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<bool> {
+    edit_indentation(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        is_editable,
+        |edit, points| match action {
+            BackspaceEdit::Outdent => edit.apply(points, true),
+            BackspaceEdit::LiftFirstItem(item) => {
+                edit.normalize_list_ancestors(points)?;
+                edit.lift_first_item(item)
+            }
+            BackspaceEdit::MergeItems(items) => edit.merge_list_items(items),
+        },
+    )
+}
+
+fn edit_indentation(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+    apply: impl FnOnce(&mut IndentationEdit<'_, '_, '_>, [Boundary; 2]) -> Option<()>,
+) -> Option<bool> {
     let runtime = unsafe { &*runtime_ptr };
     let [start, end] = ordered_selection(runtime, document)?;
     let dom = runtime.dom_host();
@@ -49,16 +151,17 @@ pub(crate) fn indent_editable_selection(
             runtime_ptr,
             document,
             host,
-            is_editable: &is_editable,
+            is_editable,
             bookmarks: &mut bookmarks,
             changed: false,
         };
-        edit.apply([start, end], outdent)?;
-        if edit.changed {
+        apply(&mut edit, [start, end])?;
+        let changed = edit.changed;
+        if changed {
             let dom = unsafe { &*runtime_ptr }.dom_host();
             restore_editing_selection(scope, dom, selection, range, &bookmarks, backward)?;
         }
-        Some(())
+        Some(changed)
     })
 }
 
@@ -119,16 +222,7 @@ impl IndentationEdit<'_, '_, '_> {
                 last = next;
             }
             if outdent {
-                // Moving an item out of a nested list promotes it to the
-                // outer list. Items that leave a top-level list become blocks.
-                if self.editable(parent) {
-                    let colors = self.list_item_colors(parent, &siblings);
-                    self.lift_siblings(&siblings)?;
-                    for item in siblings {
-                        self.fix_list_child(item)?;
-                    }
-                    self.restore_list_item_colors(colors)?;
-                }
+                self.outdent_list_items(parent, &siblings)?;
             } else {
                 self.indent_siblings(siblings, self.css_styling_enabled())?;
             }
@@ -145,6 +239,16 @@ impl IndentationEdit<'_, '_, '_> {
             return Some(vec![item]);
         }
 
+        self.normalize_list_ancestors(points)?;
+        let points = [
+            self.bookmarks[0].resolve(self.dom())?,
+            self.bookmarks[1].resolve(self.dom())?,
+        ];
+        let bounds = block_bounds_including_table_groups(self.runtime(), self.host, points)?;
+        self.targets(bounds, outdent)
+    }
+
+    fn normalize_list_ancestors(&mut self, points: [Boundary; 2]) -> Option<()> {
         let mut list_items = Vec::new();
         for point in points {
             let ancestors =
@@ -161,12 +265,7 @@ impl IndentationEdit<'_, '_, '_> {
         for item in list_items {
             self.normalize_sublists(item)?;
         }
-        let points = [
-            self.bookmarks[0].resolve(self.dom())?,
-            self.bookmarks[1].resolve(self.dom())?,
-        ];
-        let bounds = block_bounds_including_table_groups(self.runtime(), self.host, points)?;
-        self.targets(bounds, outdent)
+        Some(())
     }
 
     fn targets(&self, bounds: [Boundary; 2], outdent: bool) -> Option<Vec<DomHandle>> {
