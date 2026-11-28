@@ -36,9 +36,20 @@ pub(crate) fn replace_editable_selection_with_image(
     } else {
         let [start, end] = table::selection_boundaries(runtime, [start, end], &is_editable)?;
         let blocks = blocks_to_join(runtime, host, [start, end]);
-        let from =
-            expand_rich_replacement_boundary(dom, start, host, RangeBoundarySide::Start, false);
-        let to = expand_rich_replacement_boundary(dom, end, host, RangeBoundarySide::End, false);
+        let from = expand_rich_replacement_boundary(
+            dom,
+            start,
+            host,
+            RangeBoundarySide::Start,
+            is_inline_formatting,
+        );
+        let to = expand_rich_replacement_boundary(
+            dom,
+            end,
+            host,
+            RangeBoundarySide::End,
+            is_inline_formatting,
+        );
         (from, to, blocks)
     };
     // Validate the insertion point before deleting the selected contents.
@@ -56,6 +67,7 @@ pub(crate) fn replace_editable_selection_with_image(
             document,
             deletion,
             [from, to],
+            false,
             &is_editable,
         )?;
         for point in [from, to] {

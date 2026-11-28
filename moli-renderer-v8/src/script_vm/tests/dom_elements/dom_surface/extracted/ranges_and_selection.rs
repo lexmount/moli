@@ -2566,6 +2566,56 @@ fn exec_command_indentation_preserves_one_editing_range_and_list_items() {
 }
 
 #[test]
+fn exec_command_breaks_preserve_grids_when_replacing_a_table_edge_selection() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-break-table-edges.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.createElement('div');
+  editor.contentEditable = 'true';
+  document.body.append(editor);
+  editor.focus();
+  const selection = getSelection();
+  const firstTable = text => `<table><tbody><tr><td>keep</td><td>${text}</td></tr><tr></tr></tbody></table>`;
+  const nextTable = text => `<table><colgroup><col></colgroup><tbody><tr></tr></tbody><tbody><tr><td>${text}</td></tr></tbody></table>`;
+
+  function insert(command, separator, edge) {
+    document.execCommand('defaultParagraphSeparator', false, separator);
+    const into = edge === 'into';
+    const out = edge === 'out';
+    editor.innerHTML = into ? `foo${nextTable('bar')}` :
+      `${firstTable('foo')}${out ? 'bar' : `<p>remove</p>${nextTable('bar')}`}`;
+    const cells = editor.querySelectorAll('td');
+    const prefix = into ? editor : cells[1];
+    const begin = prefix.firstChild;
+    const end = out ? editor.lastChild : cells[cells.length - 1].firstChild;
+    const grid = [...editor.querySelectorAll('table, colgroup, col, tbody, tr, td')];
+    selection.setBaseAndExtent(end, 1, begin, 2);
+    if (!document.execCommand(command) || !selection.isCollapsed) return false;
+
+    const soft = command === 'insertLineBreak';
+    const replacement = soft ? 'fo<br><br>' : `<${separator}>fo</${separator}><${separator}><br></${separator}>`;
+    const expected = into ? `${replacement}${nextTable('ar')}` :
+      `${firstTable(replacement)}${out ? 'ar' : nextTable('ar')}`;
+    const caret = soft ? selection.anchorNode === prefix && selection.anchorOffset === 2 :
+      selection.anchorNode === prefix.firstElementChild.nextElementSibling && selection.anchorOffset === 0;
+    const after = [...editor.querySelectorAll('table, colgroup, col, tbody, tr, td')];
+    return editor.innerHTML === expected && caret && after.length === grid.length &&
+      after.every((node, i) => node === grid[i]);
+  }
+
+  const edges = ['into', 'out', 'across'];
+  return edges.every(edge => insert('insertLineBreak', 'div', edge) &&
+    ['div', 'p'].every(separator => insert('insertParagraph', separator, edge)));
+})()
+"#,
+        )
+        .expect("line and paragraph insertion should retain the partial tables and their cells");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_insert_line_break_preserves_the_line_and_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-line-break.test/",
