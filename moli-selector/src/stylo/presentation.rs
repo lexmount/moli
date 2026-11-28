@@ -19,7 +19,7 @@ use style::{
     stylesheets::{CssRuleType, Origin, UrlExtraData, layer_rule::LayerOrder},
     values::{
         generics::NonNegative,
-        specified::{LengthPercentage, NoCalcLength, NoCalcPercentage},
+        specified::{LengthPercentage, NoCalcLength, NoCalcPercentage, font::FontSize},
     },
 };
 use style_traits::{ParsingMode, ToCss};
@@ -133,6 +133,7 @@ fn html_presentation_attribute_applies(local_name: &str, name: &str) -> bool {
     match name {
         "hidden" => true,
         "align" => html_block_alignment(local_name).is_some() || is_html_table_row_part(local_name),
+        "color" | "size" => local_name == "font",
         "frameborder" => local_name == "iframe",
         "cellpadding" | "cellspacing" => local_name == "table",
         "bgcolor" | "valign" => local_name == "table" || is_html_table_row_part(local_name),
@@ -201,6 +202,23 @@ impl QueryElement<'_> {
         } else if element.namespace() == HTML_NAMESPACE {
             append_html_direction_declaration(*self, &mut block);
             append_html_text_alignment_declaration(*self, &mut block);
+            if element.local_name() == "font" {
+                if let Some(color) = element
+                    .attribute_ns("", "color")
+                    .and_then(parse_html_legacy_color)
+                {
+                    append_parsed_presentation_declaration(*self, "color", &color, &mut block);
+                }
+                if let Some(size) = element
+                    .attribute_ns("", "size")
+                    .and_then(parse_html_legacy_font_size)
+                {
+                    block.push(
+                        PropertyDeclaration::FontSize(FontSize::from_html_size(size)),
+                        Importance::Normal,
+                    );
+                }
+            }
             if has_html_embedded_dimensions(element.local_name()) {
                 append_html_embedded_dimension_declarations(element, &mut block);
             } else {
@@ -484,6 +502,24 @@ fn is_html_space(byte: u8) -> bool {
 /// This follows Blink's `ParseColorWithLegacyRules`: standard three/six digit
 /// hex and named colors win, while other non-empty values use HTML's historical
 /// replacement-and-component algorithm.
+/// Parse the integer prefix of an HTML `font` element's legacy size.
+fn parse_html_legacy_font_size(value: &str) -> Option<u8> {
+    let value = value.trim_ascii_start();
+    let (base, sign, digits) = if let Some(rest) = value.strip_prefix('+') {
+        (3, 1, rest)
+    } else if let Some(rest) = value.strip_prefix('-') {
+        (3, -1, rest)
+    } else {
+        (0, 1, value)
+    };
+    let mut digits = digits.bytes().take_while(u8::is_ascii_digit);
+    let first = digits.next()? - b'0';
+    let size = digits.fold(first, |size, digit| {
+        size.saturating_mul(10).saturating_add(digit - b'0')
+    });
+    Some((base + sign * i32::from(size)).clamp(1, 7) as u8)
+}
+
 fn parse_html_legacy_color(value: &str) -> Option<String> {
     if value.is_empty() {
         return None;

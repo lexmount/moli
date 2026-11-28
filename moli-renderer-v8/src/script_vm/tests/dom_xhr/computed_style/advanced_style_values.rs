@@ -1675,3 +1675,82 @@ fn raw_custom_function_scanner_filters_shadow_owner_media() {
         "--shadow-print-only()",
     );
 }
+
+#[test]
+fn legacy_font_color_hints_inherit_and_invalidate_on_attribute_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-color-presentation.test/",
+        r#"<!doctype html><style>font.override { color: blue }</style>
+           <div style="color: black"><font color="red"><span>Text</span></font></div>"#,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const font = document.querySelector("font");
+  const style = getComputedStyle(font.firstElementChild);
+  const colors = [style.color];
+  font.setAttribute("color", "#0f0");
+  colors.push(style.color);
+  font.className = "override";
+  colors.push(style.color);
+  font.className = "";
+  font.setAttribute("color", "chucknorris");
+  colors.push(style.color);
+  font.setAttribute("color", "transparent");
+  colors.push(style.color);
+  font.setAttribute("color", "red");
+  font.removeAttribute("color");
+  font.setAttributeNS("urn:other", "color", "red");
+  colors.push(style.color);
+  return colors.join("|");
+})()
+"##,
+        )
+        .expect("font color should update inherited styles when changed");
+    assert_eq!(
+        result,
+        "rgb(255, 0, 0)|rgb(0, 255, 0)|rgb(0, 0, 255)|rgb(192, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 0)"
+    );
+}
+
+#[test]
+fn legacy_font_size_hints_inherit_and_invalidate_on_attribute_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-size-presentation.test/",
+        r#"<!doctype html><style>font.override { font-size: 22px }</style>
+           <div style="font-size: 20px"><font size=" +1tail"><span>Text</span></font></div>
+           <span id="reference"></span>"#,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const font = document.querySelector("font");
+  const style = getComputedStyle(font.firstElementChild);
+  const reference = document.querySelector("#reference");
+  const size = keyword => {
+    reference.style.fontSize = keyword;
+    return getComputedStyle(reference).fontSize;
+  };
+  const absolute = style.fontSize === size("large");
+  font.size = "-1";
+  const relative = style.fontSize === size("small");
+  font.size = "999999999999999999999999999999";
+  const clamped = style.fontSize === size("xxx-large");
+  font.className = "override";
+  const cascade = style.fontSize === "22px";
+  font.className = "";
+  font.size = "+ 1";
+  const invalid = style.fontSize === "20px";
+  font.size = "5";
+  font.removeAttribute("size");
+  font.setAttributeNS("urn:other", "size", "5");
+  const removed = style.fontSize === "20px";
+  return [absolute, relative, clamped, cascade, invalid, removed].join("|");
+})()
+"##,
+        )
+        .expect("font size should update inherited styles when changed");
+    assert_eq!(result, "true|true|true|true|true|true");
+}
