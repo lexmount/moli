@@ -1811,9 +1811,14 @@ async fn same_context_background_session_can_stage_its_own_blocked_urls_before_a
     }))
     .await;
     consume_main_document_navigation_start(&mut ctx);
-    let _ = ctx.take_one();
-    let failed = ctx.take_one();
-    assert_eq!(failed["method"], "Network.loadingFailed");
+    let request = ctx.take_first_matching("blocked navigation request", |message| {
+        message["method"] == "Network.requestWillBeSent"
+            && message["params"]["request"]["url"] == "http://example.test/blocked/page"
+    });
+    let failed = ctx.take_first_matching("blocked navigation failure", |message| {
+        message["method"] == "Network.loadingFailed"
+            && message["params"]["requestId"] == request["params"]["requestId"]
+    });
     assert_eq!(failed["params"]["errorText"], "net::ERR_BLOCKED_BY_CLIENT");
     let activated_navigation = take_response_by_id(&mut ctx, 10419462);
     assert_eq!(

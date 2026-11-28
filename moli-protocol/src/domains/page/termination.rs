@@ -148,14 +148,20 @@ pub(super) fn try_start_stop_loading_command_dispatch(
     cmd: &Cmd<'_>,
 ) -> PageCommandTaskStep {
     let owner_scope = crate::conn::CommandOwnerScope::capture(conn, cmd.session_id);
-    stop_loading(conn, &owner_scope);
-    PageCommandTaskStep::Complete(CommandOutputPlan::success())
+    let mut plan = CommandOutputPlan::success();
+    plan.extend_background_events(stop_loading(conn, &owner_scope));
+    PageCommandTaskStep::Complete(plan)
 }
 
 /// Like Chromium's browser-side PageHandler::StopLoading, acknowledge the
 /// finite cancellation without waiting for a paused Renderer to service it.
 /// The existing supervisor retains the exact Native and Fetch cleanup work.
-pub(super) fn stop_loading(conn: &mut CdpConnection, owner: &CommandOwnerScope) {
+pub(super) fn stop_loading(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+) -> crate::conn::TargetEventPlan {
+    // Withdraw the URL at admission, before Fetch cleanup retires the request.
+    let events = conn.stop_initial_navigation_preview_for_owner(owner);
     let prepared = PreparedPageStopLoading::prepare(conn, owner);
     let target_id = conn
         .target_owner_identity_for_owner(owner)
@@ -174,6 +180,7 @@ pub(super) fn stop_loading(conn: &mut CdpConnection, owner: &CommandOwnerScope) 
         }
     });
     crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, target_id);
+    events
 }
 
 struct PreparedPageStopLoading {

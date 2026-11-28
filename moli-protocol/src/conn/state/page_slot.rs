@@ -152,6 +152,7 @@ struct PendingRendererDocumentCommit {
     attachment: moli_core::page::RendererAgentAttachmentId,
     fact: std::sync::Arc<moli_core::page::RendererMainDocumentCommit>,
     native_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
+    same_document_url: Option<url::Url>,
     early_lifecycle_events: Vec<RendererDocumentLifecycleEvent>,
     early_document_title: Option<moli_core::RendererDocumentTitleChanged>,
 }
@@ -892,6 +893,7 @@ impl TargetPageSlot {
             attachment,
             fact,
             native_document: None,
+            same_document_url: None,
             early_lifecycle_events: Vec::new(),
             early_document_title: None,
         });
@@ -1274,13 +1276,56 @@ impl TargetPageSlot {
             .as_ref()
     }
 
-    pub(crate) fn published_pending_document_url(&self) -> Option<&str> {
+    pub(crate) fn clear_pending_navigation_url(&mut self) {
+        if let Some(request) = self
+            .pending_navigation_request
+            .as_mut()
+            .filter(|request| !request.committed)
+        {
+            request.requested_url = None;
+        }
+    }
+
+    pub(crate) fn prepared_document_url(&self) -> Option<&str> {
         let commit = self
             .prepared_document_navigation_handoff()?
             .renderer_commit
             .as_ref()?;
         commit.native_document?;
-        Some(&commit.fact.url)
+        Some(
+            commit
+                .same_document_url
+                .as_ref()
+                .map_or(commit.fact.url.as_str(), url::Url::as_str),
+        )
+    }
+
+    pub(crate) fn update_prepared_document_url(
+        &mut self,
+        attachment: TargetPageAttachmentId,
+        navigation: &moli_core::page::RendererDocumentSourcedSameDocumentNavigation,
+    ) {
+        if !self
+            .prepared_document_navigation_handoff()
+            .is_some_and(|request| request.page_attachment_id == attachment)
+        {
+            return;
+        }
+        let source = navigation.source_document();
+        // document.open() restarts the lifecycle of the same native Document.
+        if let Some(commit) = self
+            .pending_navigation_request
+            .as_mut()
+            .and_then(|request| request.renderer_commit.as_mut())
+            .filter(|commit| {
+                commit.native_document.is_some_and(|document| {
+                    document.frame == source.frame && document.document == source.document
+                })
+            })
+            && let Ok(url) = url::Url::parse(&navigation.navigation().url)
+        {
+            commit.same_document_url = Some(url);
+        }
     }
 
     pub(crate) fn current_document_loader_id(&self) -> Option<&str> {

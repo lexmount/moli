@@ -955,8 +955,21 @@ async fn page_stop_loading_aborts_background_pending_fetch_without_activation() 
     let navigation = take_response_by_id(&mut ctx, 1037);
     assert_eq!(navigation["sessionId"], json!(session_id));
     assert_eq!(navigation["error"]["message"], json!("Navigation stopped"));
-    let failed = ctx.take_one();
-    assert_eq!(failed["method"], json!("Network.loadingFailed"));
+    let restored = |message: &Value| {
+        message["method"] == "Target.targetInfoChanged"
+            && message["params"]["targetInfo"]["targetId"] == second_target_id
+            && message["params"]["targetInfo"]["url"] == "about:blank#second"
+    };
+    assert_eq!(
+        ctx.sent.iter().filter(|message| restored(message)).count(),
+        1,
+        "{:?}",
+        ctx.sent
+    );
+    ctx.take_first_matching("stopped target discovery URL", restored);
+    let failed = ctx.take_first_matching("stopped navigation failure", |message| {
+        message["method"] == "Network.loadingFailed" && message["params"]["requestId"] == network_id
+    });
     assert_eq!(failed["sessionId"], json!(session_id));
     assert_eq!(failed["params"]["requestId"], network_id);
     assert_eq!(failed["params"]["errorText"], json!("Navigation stopped"));

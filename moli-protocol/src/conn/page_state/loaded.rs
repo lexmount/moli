@@ -351,14 +351,24 @@ impl PageTargetHost {
 
     pub(crate) fn document_url(&self) -> Option<&str> {
         let slot = self.runtime_slot.page_slot();
-        slot.published_pending_document_url()
-            .or_else(|| self.loaded_page().map(|page| page.final_url().as_str()))
-            .or_else(|| match slot.loaded_page_absence_reason()? {
-                TargetPageAbsenceReason::NavigationFailed
-                | TargetPageAbsenceReason::TargetClosed
-                | TargetPageAbsenceReason::TargetCrashed => None,
-                _ => self.committed_url().map(Url::as_str),
-            })
+        if let Some(url) = slot.prepared_document_url() {
+            return Some(url);
+        }
+        if let Some(page) = self.loaded_page() {
+            return Some(page.final_url().as_str());
+        }
+        match slot.loaded_page_absence_reason()? {
+            TargetPageAbsenceReason::NoTarget
+            | TargetPageAbsenceReason::InitialDocumentPageBuildPending
+            | TargetPageAbsenceReason::InitialDocumentPageBuildInProgress => {
+                self.committed_url().map(Url::as_str)
+            }
+            TargetPageAbsenceReason::NavigationFailed
+            | TargetPageAbsenceReason::TargetClosed
+            | TargetPageAbsenceReason::TargetCrashed => None,
+            #[cfg(test)]
+            TargetPageAbsenceReason::TestFixture => self.committed_url().map(Url::as_str),
+        }
     }
 
     /// DevTools target discovery can advertise the first pending navigation

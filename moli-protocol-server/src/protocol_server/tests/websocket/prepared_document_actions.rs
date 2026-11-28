@@ -910,12 +910,23 @@ async fn websocket_cdp_prepared_document_history_updates_survive_adoption_withou
                 .await;
                 assert!(result.last().unwrap().get("result").is_some(), "{result:?}");
             }
+            send_cdp_command(
+                &mut socket,
+                15,
+                "Log.enable",
+                Some(&session.session_id),
+                json!({}),
+            )
+            .await;
             let changed = fixture.url.replace("/page", "/changed");
             let mut observed = start_document(
                 &mut socket,
                 &session.session_id,
                 &fixture,
-                &format!("history.{action}(null,'','/changed');"),
+                &format!(
+                    "history.{action}(null,'','/changed');\
+                     setTimeout(() => {{ throw new Error('handoff URL'); }}, 0);"
+                ),
             )
             .await;
             let changed_event = |message: &Value| {
@@ -925,6 +936,21 @@ async fn websocket_cdp_prepared_document_history_updates_survive_adoption_withou
             if !observed.iter().any(changed_event) {
                 observed.extend(recv_until_match(&mut socket, changed_event).await);
             }
+            let lifecycle_error = |message: &Value| {
+                message["method"] == "Log.entryAdded"
+                    && message["sessionId"] == session.session_id
+                    && message["params"]["entry"]["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("handoff URL"))
+            };
+            if !observed.iter().any(lifecycle_error) {
+                observed.extend(recv_until_match(&mut socket, lifecycle_error).await);
+            }
+            let log = observed
+                .iter()
+                .find(|message| lifecycle_error(message))
+                .unwrap();
+            assert_eq!(log["params"]["entry"]["url"], changed, "{log:?}");
             assert!(
                 !observed
                     .iter()

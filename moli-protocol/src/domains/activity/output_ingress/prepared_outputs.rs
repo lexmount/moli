@@ -524,6 +524,8 @@ impl PreparedProtocolOutputs {
             }
             RendererOwnerAction::SameDocumentNavigation(navigation) => {
                 crate::domains::page::PagePreparedOutputs::from_renderer_same_document_navigation(
+                    conn,
+                    owner,
                     page_source.map(|(page, _)| page),
                     navigation,
                 )

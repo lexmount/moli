@@ -570,9 +570,9 @@ mod tests {
         page::{
             DevToolsSessionKey, RendererDocumentLifecycleIdentity,
             RendererDocumentSourcedSameDocumentNavigation,
-            RendererDocumentSourcedTopLevelLocationNavigation, RendererDocumentToken,
-            RendererFrameToken, RendererLifecycleEpoch, RendererPendingSameDocumentNavigation,
-            RendererRuntimeInspectorMessage, RendererRuntimeInspectorMessageBatch,
+            RendererDocumentSourcedTopLevelLocationNavigation,
+            RendererPendingSameDocumentNavigation, RendererRuntimeInspectorMessage,
+            RendererRuntimeInspectorMessageBatch,
         },
     };
 
@@ -677,37 +677,23 @@ mod tests {
 
     async fn connection_with_loaded_page() -> crate::testing::TestContext {
         let mut ctx = crate::testing::TestContext::from_conn(CdpConnection::new());
-        let page = ctx
-            .build_fixture_page("data:text/html,<title>runtime-command-barrier</title>")
-            .await
-            .expect("barrier test page should load");
         let mut browser_context = BrowserContext::new("BID-runtime-command-barrier".to_owned());
         browser_context.set_active_target_id("TID-runtime-command-barrier");
         browser_context.attach_active_session(SESSION_ID);
-        browser_context.set_committed_url_for_test(page.final_url().as_str().to_owned());
-        let _ = browser_context
-            .active_page_target_mut()
-            .runtime_slot
-            .replace_loaded_page(Some(page));
         ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser_context));
+        ctx.install_navigation_fixture_for_session_owner(
+            "data:text/html,<title>runtime-command-barrier</title>",
+            Some(SESSION_ID),
+        )
+        .await;
         ctx
     }
 
-    /// Returns the initial Document identity used by this minimal protocol
-    /// fixture. The fixture installs a loaded Page directly, so it has no
-    /// separate protocol-side root-Document binding to query.
     fn loaded_page_source_document(conn: &CdpConnection) -> RendererDocumentLifecycleIdentity {
-        let page_id = conn
-            .runtime_session_owner_slot(Some(SESSION_ID))
-            .expect("loaded Page should retain its runtime slot")
-            .loaded_page()
-            .expect("runtime slot should retain the loaded Page")
-            .renderer_page_id();
-        RendererDocumentLifecycleIdentity {
-            frame: RendererFrameToken { page_id },
-            document: RendererDocumentToken::new_for_testing(page_id, 1),
-            epoch: RendererLifecycleEpoch(1),
-        }
+        conn.target_root_document_lifecycle_identity_for_owner(&CommandOwnerScope::for_session(
+            SESSION_ID,
+        ))
+        .expect("the navigation fixture binds its root Document")
     }
 
     fn admit_registered_command(
@@ -746,11 +732,11 @@ mod tests {
 
     async fn route_same_document_navigation(
         ctx: &mut crate::testing::TestContext,
-        permit: Option<&super::RuntimeCommandOutputBarrierPermit>,
+        cause: Option<RendererRuntimeCommandCausalIdentity>,
         fragment: &str,
         command_context: &mut CommandDispatchContext,
     ) {
-        let (command_owner, renderer_cause, outputs) = ctx.with_fixture(|conn| {
+        let (command_owner, outputs) = ctx.with_fixture(|conn| {
             let command_owner = CommandOwnerScope::for_session(SESSION_ID);
             let source_document = loaded_page_source_document(conn);
             let page_source = Some((
@@ -774,19 +760,9 @@ mod tests {
                     ),
                     page_source,
                 );
-            let renderer_cause = permit.map(|permit| renderer_cause_for_permit(conn, permit));
-
-            (command_owner, renderer_cause, outputs)
+            (command_owner, outputs)
         });
-        project_publication(
-            ctx,
-            command_owner,
-            renderer_cause,
-            None,
-            outputs,
-            command_context,
-        )
-        .await;
+        project_publication(ctx, command_owner, cause, None, outputs, command_context).await;
     }
 
     async fn route_top_level_navigation_for_command(
@@ -870,7 +846,8 @@ mod tests {
         });
         let mut command_context = CommandDispatchContext::default();
 
-        route_same_document_navigation(&mut ctx, Some(&permit), "held", &mut command_context).await;
+        let cause = ctx.with_fixture(|conn| renderer_cause_for_permit(conn, &permit));
+        route_same_document_navigation(&mut ctx, Some(cause), "held", &mut command_context).await;
 
         assert_eq!(
             with_barriers(&ctx, |_conn, barriers| barriers.active_count()),
@@ -1143,20 +1120,16 @@ mod tests {
         let permit = with_barriers(&ctx, |conn, barriers| {
             admit_registered_command(conn, barriers, 21)
         });
-        ctx.with_fixture(|conn| {
-            conn.runtime_session_owner_slot_mut(Some(SESSION_ID))
-                .expect("runtime slot should remain installed")
-                .replace_page_attachment_id_for_test()
-        });
-        let mut command_context = CommandDispatchContext::default();
-
-        route_same_document_navigation(
-            &mut ctx,
-            Some(&permit),
-            "replacement",
-            &mut command_context,
+        let cause = ctx.with_fixture(|conn| renderer_cause_for_permit(conn, &permit));
+        ctx.install_navigation_fixture_for_session_owner(
+            "data:text/html,<title>replacement</title>",
+            Some(SESSION_ID),
         )
         .await;
+        let mut command_context = CommandDispatchContext::default();
+
+        route_same_document_navigation(&mut ctx, Some(cause), "replacement", &mut command_context)
+            .await;
 
         assert_eq!(
             with_barriers(&ctx, |_conn, barriers| barriers.held_output_count()),
@@ -1377,50 +1350,11 @@ mod tests {
         };
         let mut ctx = connection_with_loaded_page().await;
         ctx.with_fixture(|conn| {
-            use moli_core::page::{
-                RendererDocumentLifecycleSnapshot, RendererLifecycleEventStamp,
-                RendererPageCreationArtifacts,
-            };
             let owner = CommandOwnerScope::for_session(SESSION_ID);
             conn.with_target_devtools_session_state_for_owner_mut(&owner, |state| {
                 state.page_session_state.page_domain_enabled = true;
             })
             .unwrap();
-            let identity = loaded_page_source_document(conn);
-            let frame_id = conn
-                .target_session_owner_frame_tree_identity_for_owner(&owner)
-                .unwrap()
-                .0;
-            let runtime = conn
-                .runtime_session_owner_slot_mut_for_owner(&owner)
-                .unwrap();
-            if runtime.page_attachment_id().is_none() {
-                runtime.set_page_attachment_id_for_test(identity.document.page_id.as_u64());
-            }
-            let (binding, _) = conn.bind_renderer_document_lifecycle_for_owner(
-                &owner,
-                RendererPageCreationArtifacts {
-                    active_document: identity.document,
-                    active_epoch: identity.epoch,
-                    lifecycle_snapshot: RendererDocumentLifecycleSnapshot {
-                        frame: identity.frame,
-                        document: identity.document,
-                        epoch: identity.epoch,
-                        started: RendererLifecycleEventStamp {
-                            sequence: 1,
-                            timestamp_micros: 1,
-                        },
-                        dom_content_loaded: None,
-                        load: None,
-                        terminated: None,
-                    },
-                    initial_lifecycle_events: Vec::new(),
-                },
-                None,
-                frame_id,
-                crate::domains::page::LOADER_ID.to_owned(),
-            );
-            assert!(binding.is_some());
         });
         let permit = with_barriers(&ctx, |conn, barriers| {
             admit_registered_command(conn, barriers, 402)

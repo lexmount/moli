@@ -12,7 +12,7 @@ use crate::conn::state::{
 };
 use crate::conn::{
     BackgroundProtocolEvent, CommandOwnerScope, ConnectionNetworkRequestIdAllocator,
-    DocumentStartScript, EmulatedDeviceMetrics, FetchRequestStage,
+    DocumentNavigationToken, DocumentStartScript, EmulatedDeviceMetrics, FetchRequestStage,
     InitialDocumentPageInstallResult, InitialDocumentPageOwner, InstalledNavigationPage,
     LoadedNavigationPageCommit, LoadedNavigationRendererAttachmentCommit,
     NetworkErrorPageNavigation, PendingFetchNavigation, RuntimeBindingDefinition,
@@ -2133,6 +2133,43 @@ impl CdpConnection {
             == Some(expected)
     }
 
+    pub(crate) fn accepts_same_document_navigation_for_owner(
+        &self,
+        owner: &CommandOwnerScope,
+        residence: &TargetPageResidenceIdentity,
+        source: moli_core::RendererDocumentLifecycleIdentity,
+    ) -> bool {
+        if !self.target_page_output_residence_is_current(residence) {
+            return false;
+        }
+        let Some(slot) = self.runtime_session_owner_slot_for_owner(owner) else {
+            return false;
+        };
+        let page_slot = slot.page_slot();
+        let prepared = page_slot.prepared_document_output_binding();
+        let binding = prepared
+            .as_ref()
+            .map(|(_, binding)| binding)
+            .or_else(|| page_slot.renderer_document_lifecycle_binding());
+        binding.is_some_and(|binding| {
+            binding.page_attachment_id == residence.page_attachment_id()
+                && binding.renderer_frame == source.frame
+                && binding.renderer_document == source.document
+        })
+    }
+
+    pub(crate) fn update_prepared_document_url_for_owner(
+        &mut self,
+        owner: &CommandOwnerScope,
+        residence: &TargetPageResidenceIdentity,
+        navigation: &moli_core::page::RendererDocumentSourcedSameDocumentNavigation,
+    ) {
+        if let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(owner) {
+            slot.page_slot_mut()
+                .update_prepared_document_url(residence.page_attachment_id(), navigation);
+        }
+    }
+
     /// Authorizes deferred child-frame owner actions only while both the
     /// protocol attachment and the root renderer Document remain exact.
     pub(crate) fn target_root_document_protocol_attachment_identity_is_current(
@@ -2487,15 +2524,79 @@ impl CdpConnection {
             .pending_initial_navigation_url()
     }
 
-    pub(crate) fn take_pending_initial_navigation_for_owner(
+    /// Compare discovery's URL across one synchronous initial-navigation transition.
+    pub(crate) fn with_initial_navigation_url_change<T>(
         &mut self,
         owner: &CommandOwnerScope,
-    ) -> Option<crate::conn::PendingInitialNavigation> {
-        self.target_session_owner_mut_for_owner(owner)?
-            .target_mut()
-            .owner_state
-            .pending_initial_navigation
-            .take()
+        update: impl FnOnce(&mut Self) -> T,
+    ) -> (T, crate::conn::TargetEventPlan) {
+        let previous = self
+            .target_session_owner_ref_for_owner(owner)
+            .filter(|target| {
+                target.target_owner_state().is_on_initial_empty_document() == Some(true)
+            })
+            .map(|target| target.target().visible_url().to_owned());
+        let result = update(self);
+        let events = if previous.is_some_and(|previous| {
+            self.target_session_owner_ref_for_owner(owner)
+                .is_some_and(|target| target.target().visible_url() != previous)
+        }) {
+            self.target_info_changed_event_plan_for_owner(owner)
+        } else {
+            crate::conn::TargetEventPlan::default()
+        };
+        (result, events)
+    }
+
+    /// A download retains the request until delivery settles, without a Document commit.
+    pub(crate) fn resolve_navigation_as_download(
+        &mut self,
+        owner: &CommandOwnerScope,
+        token: &DocumentNavigationToken,
+    ) -> crate::conn::TargetEventPlan {
+        self.with_initial_navigation_url_change(owner, |conn| {
+            if let Some(slot) = conn.runtime_session_owner_slot_mut_for_owner(owner)
+                && slot.accepts_pending_document_navigation_event(token)
+            {
+                slot.page_slot_mut().clear_pending_navigation_url();
+            }
+        })
+        .1
+    }
+
+    pub(crate) fn stop_initial_navigation_preview_for_owner(
+        &mut self,
+        owner: &CommandOwnerScope,
+    ) -> crate::conn::TargetEventPlan {
+        self.with_initial_navigation_url_change(owner, |conn| {
+            if let Some(mut owner) = conn.target_session_owner_mut_for_owner(owner) {
+                let target = owner.target_mut();
+                target.owner_state.pending_initial_navigation = None;
+                target
+                    .runtime_slot
+                    .page_slot_mut()
+                    .clear_pending_navigation_url();
+            }
+        })
+        .1
+    }
+
+    pub(crate) fn clear_staged_initial_navigation_for_owner(
+        &mut self,
+        owner: &CommandOwnerScope,
+    ) -> crate::conn::TargetEventPlan {
+        if self
+            .runtime_session_owner_pending_initial_navigation_url_for_owner(owner)
+            .is_none()
+        {
+            return crate::conn::TargetEventPlan::default();
+        }
+        self.with_initial_navigation_url_change(owner, |conn| {
+            let _ = conn.with_target_owner_state_for_owner_mut(owner, |state| {
+                state.pending_initial_navigation = None;
+            });
+        })
+        .1
     }
 
     pub(crate) fn runtime_session_owner_initial_empty_document_url_for_owner(
@@ -4123,6 +4224,17 @@ mod tests {
             .unwrap();
         assert_eq!(attachment.page_owner(), &pending);
         assert!(conn.target_page_output_attachment_is_current(&attachment));
+        assert!(conn.accepts_same_document_navigation_for_owner(&owner, &pending, source));
+        let other_document = moli_core::RendererDocumentLifecycleIdentity {
+            document: moli_core::page::RendererDocumentToken::new_for_testing(
+                renderer_page.page_id(),
+                2,
+            ),
+            ..source
+        };
+        assert!(
+            !conn.accepts_same_document_navigation_for_owner(&owner, &pending, other_document,)
+        );
         assert!(!conn.target_page_residence_identity_is_current(&pending));
         assert!(conn.loaded_page_mut_for_owner(&owner).is_none());
         assert!(
