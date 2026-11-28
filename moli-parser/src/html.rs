@@ -2926,7 +2926,7 @@ mod tests {
     #[test]
     fn html_processing_instructions_keep_their_target_data_and_parent() {
         let document = parse_test_document(concat!(
-            "<!doctype html><?BeforeRoot?><html><head><?Head?>",
+            "<!doctype html><?BeforeRoot?><html><head><?Head \0=\"here\0\"?>",
             "<script type='text/plain'><?Raw?></script></head><body>",
             "<?_Marker  name=\"here\" ???><?xml-stylesheet href=\"style.css\"?>",
             "<?1invalid><?Unterminated",
@@ -2942,7 +2942,12 @@ mod tests {
         assert_eq!(processing_instruction(root, 1).target(), "BeforeRoot");
 
         let head = first_element_by_ns(&document, HTML_NS, "head");
-        assert_eq!(processing_instruction(head, 0).target(), "Head");
+        let instruction = processing_instruction(head, 0);
+        assert_eq!(instruction.target(), "Head");
+        assert_eq!(
+            instruction.value().as_str(),
+            Some("\u{fffd}=\"here\u{fffd}\"")
+        );
         let script = first_element_by_ns(&document, HTML_NS, "script");
         assert_eq!(document.inner_html(script).as_deref(), Some("<?Raw?>"));
 
