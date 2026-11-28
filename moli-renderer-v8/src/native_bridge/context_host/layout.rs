@@ -495,7 +495,19 @@ impl PageScriptHost {
             })
     }
 
-    pub(crate) fn invalidate_document_font_layout(&self, document: DomHandle) {
+    pub(crate) fn update_document_font_metrics(&self, document: DomHandle) {
+        self.with_font_services(document, |services| {
+            self.style_engine
+                .update_document_font_metrics(self.dom_host(), document, services);
+        });
+    }
+
+    pub(crate) fn document_fonts_changed(&self, document: DomHandle) {
+        self.update_document_font_metrics(document);
+        self.invalidate_document_font_layout(document);
+    }
+
+    fn invalidate_document_font_layout(&self, document: DomHandle) {
         if document != self.document_handle()
             && self
                 .child_browsing_context_host_for_document_handle(document)
@@ -1171,7 +1183,7 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         resources: impl IntoIterator<Item = &'a StylesheetLoadBlockingResource>,
-    ) {
+    ) -> bool {
         let changed = self.document_layout_state.borrow_mut().retain_active_slots(
             document,
             self.document_handle(),
@@ -1182,6 +1194,7 @@ impl PageScriptHost {
         if changed && !self.layout_policy().is_realtime() {
             self.invalidate_document_font_layout(document);
         }
+        changed
     }
 
     pub(crate) fn admit_document_web_font(
@@ -1218,6 +1231,7 @@ impl PageScriptHost {
         if let DocumentWebFontCompletion::Registered(outcome) = &completion {
             let changed = *outcome != moli_layout::WebFontRegistrationOutcome::Unchanged;
             if changed {
+                self.update_document_font_metrics(document);
                 self.note_realtime_document_layout_input_change(document);
             }
             // Geometry sampled while the request was pending contains fallback
