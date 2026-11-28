@@ -9,6 +9,11 @@ const RECENT_ACTIVITY_TRACE_LIMIT: usize = 128;
 
 #[derive(Debug)]
 pub enum CdpSchedulerEvent {
+    RendererOutputProjected {
+        cursor: moli_core::RendererOutputCursor,
+        delivery_predecessor: Option<moli_core::RendererOutputCursor>,
+        output: Vec<BackgroundProtocolEvent>,
+    },
     ProtocolTaskPrepared {
         pending: super::PendingProtocolSchedulerWork,
     },

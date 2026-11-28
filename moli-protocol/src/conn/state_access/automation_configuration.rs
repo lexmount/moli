@@ -889,6 +889,8 @@ mod tests {
                 .collect::<std::collections::VecDeque<_>>();
             while let Some(event) = events.pop_front() {
                 let pending = match event {
+                    // This owner-only fixture consumes producer receipts and actions.
+                    Input::Event(CdpSchedulerEvent::RendererOutputProjected { .. }) => continue,
                     Input::Event(CdpSchedulerEvent::ProtocolTaskPrepared { pending }) => {
                         Some(pending)
                     }

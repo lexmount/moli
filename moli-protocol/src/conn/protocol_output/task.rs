@@ -837,22 +837,25 @@ mod tests {
                 ))
             })
             .unwrap();
-        let mut projected_events = Vec::new();
-        let mut queue = std::collections::VecDeque::from(output);
-        while let Some(event) = queue.pop_front() {
-            let crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending } = event else {
-                panic!("the original FIFO only admits its concrete renderer projection");
-            };
-            let completed = ctx.drive_owned_wait(pending.wait()).await;
-            let output = ctx
-                .state
-                .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
-                .unwrap();
-            let (events, scheduler) = output.into_protocol_event_parts();
-            projected_events.extend(events);
-            queue.extend(scheduler);
-        }
-        assert!(projected_events.is_empty());
+        let projected: Vec<_> = output
+            .into_iter()
+            .map(|event| {
+                let crate::conn::CdpSchedulerEvent::RendererOutputProjected {
+                    cursor, output, ..
+                } = event
+                else {
+                    panic!(
+                        "filling a gap projects both finite renderer publications synchronously"
+                    );
+                };
+                assert!(output.is_empty());
+                cursor
+            })
+            .collect();
+        assert_eq!(
+            projected,
+            [RendererOutputCursor::new_for_test(stream, 1), cursor]
+        );
         ctx.with_fixture(|conn| assert!(work.renderer_output_predecessor_is_projected(conn)));
         let output = ctx.run_fixture_scheduler_work(work).await;
         assert_eq!(output.into_protocol_event_parts().0, vec![fact]);

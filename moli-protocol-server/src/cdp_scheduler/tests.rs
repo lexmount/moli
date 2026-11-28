@@ -1697,10 +1697,8 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                             .is_empty()
                     );
                     assert!(
-                        scheduler
-                            .complete_protocol_work(completions.recv().await.unwrap())
-                            .unwrap()
-                            .is_empty()
+                        completions.try_recv().is_err(),
+                        "finite projection owns no asynchronous task"
                     );
                     assert!(
                         scheduler
@@ -1957,6 +1955,21 @@ async fn external_load_wait_cannot_publish_post_load_before_held_load_output() {
         }
     }
 
+    async fn next_client_batch(
+        scheduler: &mut CdpScheduler,
+        receivers: &mut super::CdpSchedulerEventReceivers,
+    ) -> ProtocolOutputSequence {
+        if scheduler.next_protocol_scheduler_step() == ProtocolSchedulerStep::CompleteReadyResidence
+        {
+            return scheduler.complete_next_protocol_residence();
+        }
+        let input = receivers.recv_interleaved_input().await.unwrap();
+        scheduler
+            .complete_interleaved_scheduler_input(receivers, input)
+            .await
+            .unwrap_or_else(|failure| panic!("fixture input failed: {:?}", failure.into_parts().1))
+    }
+
     fn messages(output: &ProtocolOutputSequence) -> Vec<serde_json::Value> {
         output
             .events
@@ -2010,9 +2023,7 @@ async fn external_load_wait_cannot_publish_post_load_before_held_load_output() {
             let loader = navigated.loader_id.unwrap().into_string();
             let mut client = navigation.protocol_output.into_messages();
             while !client.iter().any(|event| event["method"] == "Page.domContentEventFired") {
-                let input = receivers.recv_interleaved_input().await.unwrap();
-                client.extend(scheduler.complete_interleaved_scheduler_input(&mut receivers, input).await
-                    .unwrap_or_else(|failure| panic!("DCL projection failed: {:?}", failure.into_parts().1)).into_messages());
+                client.extend(next_client_batch(&mut scheduler, &mut receivers).await.into_messages());
             }
             assert!(client.iter().all(|event| event["method"] != "Page.loadEventFired"),
                 "the held stylesheet must keep Load pending");
@@ -2022,9 +2033,7 @@ async fn external_load_wait_cannot_publish_post_load_before_held_load_output() {
             // Load. Retain that frozen batch at the scheduler delivery boundary
             // instead of handing it to the client.
             let frozen = loop {
-                let input = receivers.recv_interleaved_input().await.unwrap();
-                let output = scheduler.complete_interleaved_scheduler_input(&mut receivers, input).await
-                    .unwrap_or_else(|failure| panic!("lifecycle projection failed: {:?}", failure.into_parts().1));
+                let output = next_client_batch(&mut scheduler, &mut receivers).await;
                 let projected = messages(&output);
                 if projected.iter().any(|event| event["method"] == "Page.loadEventFired") {
                     break output;

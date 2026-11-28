@@ -2009,8 +2009,13 @@ impl CdpScheduler {
         &mut self,
         predecessor: &moli_core::RendererOutputFence,
     ) -> ProtocolOutputSequence {
-        let cursor = predecessor.cursor();
+        self.deliver_renderer_output_through(predecessor.cursor())
+    }
 
+    fn deliver_renderer_output_through(
+        &mut self,
+        cursor: moli_core::RendererOutputCursor,
+    ) -> ProtocolOutputSequence {
         let mut output = ProtocolOutputSequence::empty();
         while let Some(head) = self.queues.renderer_stream_head(cursor.stream())
             && head.sequence() <= cursor.sequence()
@@ -2341,12 +2346,10 @@ impl CdpScheduler {
         {
             immediate.append(resident);
         }
-        self.apply_scheduler_events(scheduler);
+        let delivery = self.apply_renderer_projection_completions(scheduler, Some(source));
         let mut output = self
             .route_background_events_around_inflight_navigation(immediate.into_background_events());
-        if let Some(delivery) = self.try_deliver_renderer_output(source) {
-            output.append(delivery);
-        }
+        output.append(delivery);
         Ok(output)
     }
 
@@ -2520,6 +2523,20 @@ impl CdpScheduler {
                 );
             }
             match event {
+                CdpSchedulerEvent::RendererOutputProjected {
+                    cursor,
+                    delivery_predecessor,
+                    output,
+                } => {
+                    self.queues
+                        .enqueue_pending_renderer_output_projection(cursor);
+                    self.queues
+                        .bind_renderer_delivery_predecessor(cursor, delivery_predecessor);
+                    assert!(self.queues.complete_renderer_output_projection(
+                        cursor,
+                        ProtocolOutputSequence::from_background_events(output)
+                    ));
+                }
                 CdpSchedulerEvent::ProtocolTaskPrepared { pending } => {
                     if let Some(cursor) = pending.renderer_projection_cursor() {
                         self.queues
@@ -2728,6 +2745,28 @@ impl CdpScheduler {
         )
     }
 
+    /// Materialize the whole projection turn, including source-attributed work,
+    /// before releasing its completed FIFO prefix to the waiting frontend.
+    fn apply_renderer_projection_completions(
+        &mut self,
+        events: Vec<CdpSchedulerEvent>,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) -> ProtocolOutputSequence {
+        let completed: Vec<_> = source
+            .into_iter()
+            .chain(events.iter().filter_map(|event| match event {
+                CdpSchedulerEvent::RendererOutputProjected { cursor, .. } => Some(*cursor),
+                _ => None,
+            }))
+            .collect();
+        self.apply_scheduler_events(events);
+        let mut output = ProtocolOutputSequence::empty();
+        for cursor in completed {
+            output.append(self.deliver_renderer_output_through(cursor));
+        }
+        output
+    }
+
     fn ingest_renderer_publication(
         &mut self,
         publication: RendererOutputTransportMessage,
@@ -2766,7 +2805,7 @@ impl CdpScheduler {
             self.queues
                 .enqueue_pending_renderer_output_projection(cursor);
         }
-        self.apply_scheduler_events(scheduler_events);
+        let output = self.apply_renderer_projection_completions(scheduler_events, None);
         if let Some(started) = trace_started {
             tracing::info!(
                 target: "moli_cdp_runtime",
@@ -2776,7 +2815,7 @@ impl CdpScheduler {
                 elapsed_us = %started.elapsed().as_micros(),
             );
         }
-        ProtocolOutputSequence::empty()
+        output
     }
 
     pub(crate) fn ingest_renderer_publication_now(

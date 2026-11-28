@@ -26,6 +26,14 @@ impl PendingProtocolWorkflow {
     pub(super) fn prepare(workflow: PreparedCommandWorkflow, target_id: Option<String>) -> Self {
         let mut context = CommandDispatchContext::default();
         let pending = workflow.start(&mut context, None, None);
+        Self::from_pending(pending, context, target_id)
+    }
+
+    pub(super) fn from_pending(
+        pending: crate::conn::command_workflow::PendingCommandWorkflowRecovery,
+        context: CommandDispatchContext,
+        target_id: Option<String>,
+    ) -> Self {
         Self {
             pending: async move { Rc::new(RefCell::new(Some(pending.wait().await))) }
                 .boxed_local()

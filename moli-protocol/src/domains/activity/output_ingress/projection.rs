@@ -49,23 +49,24 @@ impl RendererOutputProjection {
 
     pub(crate) async fn run(
         mut self,
+        first_wait: crate::domains::activity::PreparedProtocolOutputWait,
         driver: &mut ProtocolWorkflowDriver,
         context: &mut CommandWorkflowContext,
     ) -> Result<()> {
         let mut first_error = None;
+        let mut pending = first_wait;
         loop {
-            let access = driver.state_access();
-            let (next, pending) = context.with_state(driver, move |state, context| {
-                state.prepare_renderer_projection_batch(self, access, context)
-            })?;
-            self = next;
-            let Some(pending) = pending else {
-                break;
-            };
             if let Err(error) = pending.run(driver, context).await {
                 first_error.get_or_insert(error);
             }
             context.materialize_projection_output();
+            let access = driver.state_access();
+            let (next, wait) = context.with_state(driver, move |state, context| {
+                state.prepare_renderer_projection_batch(self, access, context)
+            })?;
+            self = next;
+            let Some(wait) = wait else { break };
+            pending = wait;
         }
         first_error.map_or(Ok(()), Err)
     }
