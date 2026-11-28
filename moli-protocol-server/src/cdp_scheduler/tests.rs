@@ -1335,7 +1335,7 @@ fn command_dependent_retirement_does_not_block_its_targets_output() {
     use moli_protocol::test_support::{
         publish_protocol_work, publish_retired_target_termination_after_command_output,
     };
-    for snapshot in [false, true] {
+    for bounded_drain in [false, true] {
         let mut conn = CdpConnection::new();
         let (permit, context) = conn.begin_command_response_flush_permit();
         publish_retired_target_termination_after_command_output(
@@ -1361,9 +1361,8 @@ fn command_dependent_retirement_does_not_block_its_targets_output() {
             Some(1),
             "a pending owner action cannot turn its command dependency into an output barrier"
         );
-        if snapshot {
-            let pending = std::mem::take(&mut scheduler.queues.protocol_residences);
-            let _ = scheduler.complete_protocol_residence_snapshot(pending);
+        if bounded_drain {
+            let _ = scheduler.complete_bounded_protocol_work(|_| true, true);
         } else {
             scheduler.close_protocol_residence_load_binding_window();
             let _ = scheduler.complete_next_protocol_residence();
@@ -1487,8 +1486,12 @@ fn pending_renderer_projection_keeps_its_load_window_while_peer_work_advances() 
         .apply_protocol_work_publications(vec![root_frame_stopped_loading_work(1, "FRAME-peer")]);
     assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(1));
     scheduler.close_protocol_residence_load_binding_window();
-    let snapshot = scheduler.queues.take_external_load_wait_snapshot();
-    assert_eq!(snapshot.len(), 1, "peer work may leave the queue");
+    let _ = scheduler.complete_ready_protocol_residences_for_external_load_wait();
+    assert_eq!(
+        scheduler.queues.protocol_residence_len(),
+        1,
+        "only the pending projection remains"
+    );
     assert_eq!(
         scheduler.queues.renderer_output_order(cursor),
         Some((Vec::new(), Some(candidate)))
@@ -1532,7 +1535,11 @@ fn renderer_owner_work_waits_for_its_original_projection_and_exact_load() {
     };
     assert_eq!(load_predecessors, &[load]);
     scheduler.queues.close_future_load_predecessor_window();
-    assert!(scheduler.queues.take_command_followup_snapshot().is_empty());
+    assert!(
+        scheduler
+            .complete_ready_protocol_residences_after_command()
+            .is_empty()
+    );
     assert_eq!(scheduler.next_ungated_protocol_residence_index(), None);
     scheduler.queues.satisfy_load_predecessor(load);
     assert_eq!(
@@ -1587,16 +1594,14 @@ fn complete_creation_delivery_blocks_child_across_specialized_drains() {
         scheduler.try_deliver_renderer_output(child).is_none(),
         "projection is not delivery"
     );
-    let snapshot = std::mem::take(&mut scheduler.queues.protocol_residences);
-    let child_work = snapshot.iter().find(|item| matches!(item,
-        ProtocolSchedulerResidence::RendererOutputPublication(work) if work.renderer_output_cursor == child)).unwrap();
     assert!(
         scheduler
-            .queues
-            .renderer_output_source_is_pending(child_work),
-        "taking the parent out of residence does not deliver it"
+            .complete_renderer_output_predecessor_before_runtime_response(
+                &RendererOutputFence::new_for_test(child)
+            )
+            .is_empty()
     );
-    scheduler.queues.restore_snapshot_to_front(snapshot);
+    assert_eq!(scheduler.queues.protocol_residence_len(), 2);
     scheduler.queues.satisfy_load_predecessor(load);
     let parent_work = scheduler.queues.protocol_residences.pop_front().unwrap();
     let mut output = scheduler.complete_protocol_residence(parent_work);
@@ -1692,7 +1697,7 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
     tokio::task::LocalSet::new()
         .run_until(async {
             for source_attribution in [false, true] {
-                for snapshot in [false, true] {
+                for bounded_drain in [false, true] {
                     let source = publication_cursor(&unconstrained_renderer_publication(
                         PageId::new_for_testing(91),
                     ));
@@ -1789,7 +1794,7 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                         "projection alone cannot release the navigation tail"
                     );
                     scheduler.queues.satisfy_load_predecessor(load);
-                    let commit = if snapshot {
+                    let commit = if bounded_drain {
                         scheduler.complete_renderer_output_predecessor_before_runtime_response(
                             &RendererOutputFence::new_for_test(native),
                         )
@@ -2307,14 +2312,14 @@ fn provisional_load_binding_prevents_specialized_wait_drain_from_overtaking_ingr
     let publication = post_load_renderer_publication(PageId::new_for_testing(7), 1);
     let cursor = publication_cursor(&publication);
     let candidate = future_load_candidate(&publication);
-    let mut queues = SchedulerQueues::default();
-    queues.enqueue_renderer_output_publication(
+    let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
+    scheduler.queues.enqueue_renderer_output_publication(
         cursor,
         ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
         Vec::new(),
         Some(candidate),
     );
-    queues.enqueue_protocol_work(
+    scheduler.queues.enqueue_protocol_work(
         moli_protocol::test_support::protocol_work_from_renderer_output(
             root_frame_stopped_loading_work(1, "FRAME-1"),
             cursor,
@@ -2322,10 +2327,12 @@ fn provisional_load_binding_prevents_specialized_wait_drain_from_overtaking_ingr
     );
 
     assert!(
-        queues.take_external_load_wait_snapshot().is_empty(),
+        scheduler
+            .complete_ready_protocol_residences_for_external_load_wait()
+            .is_empty(),
         "a specialized wait drain must not steal same-ingress work before command completion gets its load-binding opportunity"
     );
-    assert_eq!(queues.protocol_residence_len(), 2);
+    assert_eq!(scheduler.queues.protocol_residence_len(), 2);
 }
 
 #[tokio::test]
@@ -2796,7 +2803,7 @@ async fn background_navigation_blocks_only_its_target_protocol_residences() {
 }
 
 #[tokio::test]
-async fn protocol_residence_snapshot_skips_another_targets_navigation_gate() {
+async fn bounded_drain_skips_another_targets_navigation_gate() {
     let mut conn = CdpConnection::new();
     let navigation = arm_background_navigation_request(&mut conn, "LOADER-A");
     let target_a = navigation.target_id().to_owned();
@@ -2820,11 +2827,10 @@ async fn protocol_residence_snapshot_skips_another_targets_navigation_gate() {
             "LOADER-B".to_owned(),
         ),
     ]);
-    let snapshot = std::mem::take(&mut scheduler.queues.protocol_residences);
 
     assert!(
         scheduler
-            .complete_protocol_residence_snapshot(snapshot)
+            .complete_bounded_protocol_work(|_| true, true)
             .is_empty()
     );
     let remaining_sequences = scheduler
@@ -2861,7 +2867,7 @@ fn replacement_navigation_cancels_and_exactly_settles_the_target_owned_request()
 
 #[test]
 fn unattributed_fence_wait_does_not_block_an_independent_target() {
-    for snapshot in [false, true] {
+    for bounded_drain in [false, true] {
         let unresolved = publication_cursor(&unconstrained_renderer_publication(
             PageId::new_for_testing(101),
         ));
@@ -2883,11 +2889,10 @@ fn unattributed_fence_wait_does_not_block_an_independent_target() {
                 "LOADER-independent".into(),
             ),
         ]);
-        if snapshot {
-            let work = std::mem::take(&mut scheduler.queues.protocol_residences);
+        if bounded_drain {
             assert!(
                 scheduler
-                    .complete_protocol_residence_snapshot(work)
+                    .complete_bounded_protocol_work(|_| true, true)
                     .is_empty()
             );
         } else {
@@ -2903,18 +2908,17 @@ fn unattributed_fence_wait_does_not_block_an_independent_target() {
 
 #[test]
 fn channel_cleanup_does_not_wait_for_its_targets_navigation() {
-    for snapshot in [false, true] {
+    for bounded_drain in [false, true] {
         let mut conn = CdpConnection::new();
         let pending = arm_background_navigation_request(&mut conn, "LOADER-pending");
         moli_protocol::test_support::publish_bidi_channel_cleanup(&mut conn, "retired-channel");
         let wake = conn.take_scheduler_events();
         let (mut scheduler, _tasks) = CdpScheduler::new(conn);
         scheduler.apply_scheduler_events(wake);
-        if snapshot {
-            let work = std::mem::take(&mut scheduler.queues.protocol_residences);
+        if bounded_drain {
             assert!(
                 scheduler
-                    .complete_protocol_residence_snapshot(work)
+                    .complete_bounded_protocol_work(|_| true, true)
                     .is_empty()
             );
         } else {
@@ -2932,7 +2936,7 @@ fn channel_cleanup_does_not_wait_for_its_targets_navigation() {
 #[tokio::test]
 async fn target_retirement_waits_for_its_command_but_not_the_load_it_cancels() {
     tokio::task::LocalSet::new().run_until(async {
-    for snapshot in [false, true] {
+    for bounded_drain in [false, true] {
         let mut conn = CdpConnection::new();
         let pending = arm_background_navigation_request(&mut conn, "LOADER-pending");
         let context = conn.default_browser_context_id().to_owned();
@@ -2958,9 +2962,8 @@ async fn target_retirement_waits_for_its_command_but_not_the_load_it_cancels() {
         let _ = scheduler.finish_command_dispatch_output_flush(Some(
             super::CommandOutputReleasePermit::new(permit, None),
         ));
-        if snapshot {
-            let work = std::mem::take(&mut scheduler.queues.protocol_residences);
-            let _ = scheduler.complete_protocol_residence_snapshot(work);
+        if bounded_drain {
+            let _ = scheduler.complete_bounded_protocol_work(|_| true, true);
         } else {
             assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(1));
             let _ = scheduler.complete_next_protocol_residence();
@@ -2975,7 +2978,7 @@ async fn target_retirement_waits_for_its_command_but_not_the_load_it_cancels() {
 
 #[test]
 fn replacement_navigation_cannot_bypass_its_explicit_delivery_predecessor() {
-    for snapshot in [false, true] {
+    for bounded_drain in [false, true] {
         let mut conn = CdpConnection::new();
         let pending = arm_background_navigation_request(&mut conn, "LOADER-pending");
         let target = pending.target_id().to_owned();
@@ -3018,11 +3021,10 @@ fn replacement_navigation_cannot_bypass_its_explicit_delivery_predecessor() {
                 source,
             ),
         ]);
-        if snapshot {
-            let work = std::mem::take(&mut scheduler.queues.protocol_residences);
+        if bounded_drain {
             assert!(
                 scheduler
-                    .complete_protocol_residence_snapshot(work)
+                    .complete_bounded_protocol_work(|_| true, true)
                     .is_empty()
             );
         } else {
@@ -3040,7 +3042,7 @@ fn replacement_navigation_cannot_bypass_its_explicit_delivery_predecessor() {
 
 #[tokio::test]
 async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_owner() {
-    for (snapshot_drain, inherits_load_predecessor) in
+    for (bounded_drain, inherits_load_predecessor) in
         [(false, false), (true, false), (false, true), (true, true)]
     {
         let mut conn = CdpConnection::new();
@@ -3097,11 +3099,10 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
             Some(if inherits_load_predecessor { 2 } else { 1 }),
             "replacement must reach its owner even behind a load-blocked observation"
         );
-        if snapshot_drain {
-            let snapshot = std::mem::take(&mut scheduler.queues.protocol_residences);
+        if bounded_drain {
             assert!(
                 scheduler
-                    .complete_protocol_residence_snapshot(snapshot)
+                    .complete_bounded_protocol_work(|_| true, true)
                     .is_empty()
             );
         } else {
