@@ -1,3 +1,4 @@
+use super::block_join::preserve_sibling_block_formatting;
 use super::{
     DomHandle, NodeType, PageScriptHost, RangeBoundarySide, XHTML_NS, collapse_editing_selection,
     expand_rich_replacement_boundary, fragment_insertion_point, is_inline_formatting,
@@ -132,7 +133,15 @@ pub(super) fn delete_before_insertion<'s>(
         is_editable,
     )?;
     if let Some((left, right, parent)) = blocks {
-        merge_sibling_blocks(scope, runtime_ptr, left, right, parent, is_editable)?;
+        merge_sibling_blocks(
+            scope,
+            runtime_ptr,
+            document,
+            left,
+            right,
+            parent,
+            is_editable,
+        )?;
     }
     Some(insertion_range)
 }
@@ -265,6 +274,7 @@ pub(super) fn enclosing_sibling_blocks(
 pub(super) fn merge_sibling_blocks(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     left: DomHandle,
     right: DomHandle,
     parent: DomHandle,
@@ -280,6 +290,18 @@ pub(super) fn merge_sibling_blocks(
     let runtime = unsafe { &*runtime_ptr };
     if !adjacent(runtime) {
         return Some(());
+    }
+    preserve_sibling_block_formatting(
+        scope,
+        runtime_ptr,
+        document,
+        left,
+        right,
+        insertion_point_is_editable,
+    )?;
+    let runtime = unsafe { &*runtime_ptr };
+    if !adjacent(runtime) {
+        return None;
     }
     let tail = runtime.dom_host().child_handles(right).collect::<Vec<_>>();
     for child in tail {
