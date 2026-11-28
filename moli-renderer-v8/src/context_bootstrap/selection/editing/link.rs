@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use super::bookmarks::{SelectionBookmark, restore_editing_selection};
+use super::inline_style::{editing_styles_at_caret, format_inserted_text};
 use super::line_break::is_inline_container;
 use super::{
     boundary_order, is_inline_formatting, lift_editing_boundary, move_editing_nodes,
@@ -57,6 +58,7 @@ pub(crate) fn link_editable_selection(
     let range = selection_range(scope, selection)?;
     if order.is_eq() {
         let existing = anchor_ancestor(dom, start.container);
+        let styles = editing_styles_at_caret(runtime, document, host);
         return with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             if let Some((anchor, true)) = existing {
                 return Some(set_link_href(scope, runtime_ptr, anchor, href));
@@ -88,6 +90,9 @@ pub(crate) fn link_editable_selection(
                 .then_some(())?;
             let anchor_node = node_wrapper_from_handle(scope, anchor)?;
             range_insert_node_at_boundary(scope, range, start_node, offset, anchor_node)?;
+            if let Some(styles) = styles {
+                format_inserted_text(scope, runtime_ptr, document, text, styles)?;
+            }
             selection_store(
                 scope,
                 selection,
