@@ -293,6 +293,46 @@ async fn realtime_layout_image_decode_commits_dimensions_before_load_callback() 
 }
 
 #[tokio::test]
+async fn realtime_layout_image_decode_preserves_definite_absolute_size() {
+    use moli_page_types::LayoutPolicy;
+
+    for (height, attribute_height, before, after, new_layouts) in [
+        ("36px", 64, "36", "36", 0),
+        ("auto", 32, "18", "36", 1),
+        ("36px", 32, "36", "36", 1),
+    ] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://realtime-image.test/",
+            &loader,
+        );
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        assert_eq!(
+            vm.eval(&format!(r#"
+                globalThis.image = document.createElement('img');
+                image.style.cssText = 'position:absolute;left:2px;top:3px;width:36px;height:{height}';
+                image.setAttribute('width', '64');
+                image.setAttribute('height', '{attribute_height}');
+                document.body.append(image);
+                image.onload = () => {{ globalThis.loadedHeight = image.offsetHeight; }};
+                image.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+                String(image.offsetHeight)
+            "#)).unwrap(),
+            before
+        );
+        let builds = vm.layout_pass_observability_for_test().1;
+        run_next_image_event_task(&mut vm, &loader, "intrinsic size commit").await;
+        assert_eq!(vm.eval("String(image.naturalWidth)").unwrap(), "1");
+        assert_eq!(vm.eval("String(loadedHeight)").unwrap(), after);
+        assert_eq!(
+            vm.layout_pass_observability_for_test().1,
+            builds + new_layouts
+        );
+    }
+}
+
+#[tokio::test]
 async fn realtime_layout_stale_image_decode_does_not_invalidate_the_replacement() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

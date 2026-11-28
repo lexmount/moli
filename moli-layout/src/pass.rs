@@ -375,6 +375,51 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
             .is_some_and(|paint| paint.retains_resources())
     }
 
+    /// Update the image metadata when the current absolute box uses two
+    /// explicit axes and its resolved sizing ratio stays the same.
+    pub fn refresh_definite_image_intrinsic_size(
+        &mut self,
+        source: N,
+        intrinsic: Option<(f32, f32)>,
+    ) -> bool {
+        let Some(id) = self.world.source_box(source) else {
+            return false;
+        };
+        let layout_box = &mut self.world.boxes[id];
+        let style = &layout_box.style;
+        let size = style.taffy.size;
+        if !self.reusable_layout
+            || layout_box.kind != crate::LayoutBoxKind::Replaced
+            || !style.is_absolute_positioned()
+            || !layout_box
+                .element_semantics()
+                .is_some_and(|element| element.replaced == Some(crate::LayoutReplacedKind::Image))
+            || size.width.into_option().is_none()
+            || size.height.into_option().is_none()
+            || [
+                style.taffy.min_size.width,
+                style.taffy.min_size.height,
+                style.taffy.max_size.width,
+                style.taffy.max_size.height,
+            ]
+            .into_iter()
+            .any(|dimension| dimension.into_raw().is_sizing_keyword())
+        {
+            return false;
+        }
+        let Some(previous) = layout_box.replaced_context else {
+            return false;
+        };
+        let next = previous.with_image_intrinsic_dimensions(intrinsic);
+        if style.resolved_aspect_ratio(previous.inherent_ratio())
+            != style.resolved_aspect_ratio(next.inherent_ratio())
+        {
+            return false;
+        }
+        layout_box.replaced_context = Some(next);
+        true
+    }
+
     /// Release the old publication's paint inputs while retaining layout caches.
     pub fn discard_paint(&mut self) {
         if let Some(paint) = self.paint.take()
