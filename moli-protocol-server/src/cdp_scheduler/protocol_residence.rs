@@ -188,8 +188,7 @@ pub(super) struct SchedulerQueues {
     /// preserving order within each target lane.
     pub(super) protocol_residences: VecDeque<ProtocolSchedulerResidence>,
     next_protocol_work_publish_sequence: u64,
-    /// Complete publications not yet handed to ordered output. Snapshot drains
-    /// may temporarily remove residences, but do not satisfy delivery.
+    /// The head of each stream owns the next delivery opportunity.
     undelivered_renderer_outputs:
         HashMap<RendererOutputStreamIdentity, VecDeque<RendererOutputCursor>>,
 }
@@ -411,8 +410,7 @@ impl SchedulerQueues {
                     _ => None,
                 })
         {
-            // A snapshot does not satisfy an existing delivery dependency.
-            // Projection handoff retains that exact predecessor until delivery.
+            // Projection handoff retains the exact predecessor until delivery.
             work.delivery_predecessor = work
                 .delivery_predecessor
                 .filter(|earlier| {
@@ -649,24 +647,7 @@ impl SchedulerQueues {
         }
     }
 
-    /// Satisfies a residence temporarily checked out by a specialized drain.
-    ///
-    /// The same scheduling boundary closes both retained candidates and the
-    /// candidate carried by checked-out work.
-    pub(super) fn close_checked_out_load_binding_window(
-        &mut self,
-        residence: &mut ProtocolSchedulerResidence,
-    ) {
-        self.close_future_load_predecessor_window();
-        residence.close_load_binding_window();
-    }
-
-    /// Closes every provisional load-binding window admitted before the next
-    /// adapter turn.
-    ///
-    /// Specialized command/load drains can temporarily check concrete work
-    /// out of the main FIFO. They close the same window as the adapter;
-    /// retained candidates must not bind an unrelated later load.
+    /// End the binding opportunity for completed projections in this adapter turn.
     pub(super) fn close_future_load_predecessor_window(&mut self) {
         // Entering the scheduler proves that the biased command-completion
         // opportunity has passed for every publication already admitted.
@@ -749,71 +730,6 @@ impl SchedulerQueues {
         self.protocol_residences.remove(index)
     }
 
-    fn take_snapshot(
-        &mut self,
-        mut selected: impl FnMut(&ProtocolSchedulerResidence) -> bool,
-    ) -> VecDeque<ProtocolSchedulerResidence> {
-        let sources = self
-            .protocol_residences
-            .iter()
-            .filter_map(|residence| match residence {
-                ProtocolSchedulerResidence::RendererOutputPublication(work) => {
-                    Some((work.renderer_output_cursor, work.projection_pending))
-                }
-                _ => None,
-            })
-            .fold(
-                HashMap::<_, bool>::new(),
-                |mut sources, (cursor, pending)| {
-                    *sources.entry(cursor).or_default() |= pending;
-                    sources
-                },
-            );
-        let mut snapshot = VecDeque::new();
-        let mut retained = VecDeque::with_capacity(self.protocol_residences.len());
-        while let Some(residence) = self.protocol_residences.pop_front() {
-            let pending = match &residence {
-                ProtocolSchedulerResidence::RendererOutputPublication(work) => {
-                    work.projection_pending
-                }
-                ProtocolSchedulerResidence::ProtocolWork { work, .. } => work
-                    .renderer_output_source()
-                    .and_then(|source| sources.get(&source))
-                    .is_some_and(|projection_pending| {
-                        *projection_pending
-                            || work.kind() == ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction
-                    }),
-            };
-            if !pending && selected(&residence) {
-                snapshot.push_back(residence);
-            } else {
-                retained.push_back(residence);
-            }
-        }
-        self.protocol_residences = retained;
-        snapshot
-    }
-
-    pub(super) fn take_command_followup_snapshot(
-        &mut self,
-    ) -> VecDeque<ProtocolSchedulerResidence> {
-        self.take_snapshot(protocol_residence_is_command_followup_activity)
-    }
-
-    pub(super) fn take_external_load_wait_snapshot(
-        &mut self,
-    ) -> VecDeque<ProtocolSchedulerResidence> {
-        self.take_snapshot(protocol_residence_is_external_load_wait_activity)
-    }
-
-    pub(super) fn restore_snapshot_to_front(
-        &mut self,
-        mut snapshot: VecDeque<ProtocolSchedulerResidence>,
-    ) {
-        snapshot.append(&mut self.protocol_residences);
-        self.protocol_residences = snapshot;
-    }
-
     pub(super) fn satisfy_load_predecessor(
         &mut self,
         observation_id: DeferredMainDocumentLoadObservationId,
@@ -859,37 +775,4 @@ impl SchedulerQueues {
 pub(super) struct PendingMainDocumentLoadObservation {
     pub(super) observation_id: DeferredMainDocumentLoadObservationId,
     pub(super) output_interest: moli_protocol::DeferredMainDocumentLoadCompletionOutputInterest,
-}
-
-fn protocol_residence_is_command_followup_activity(residence: &ProtocolSchedulerResidence) -> bool {
-    matches!(
-        residence,
-        ProtocolSchedulerResidence::ProtocolWork {
-            work,
-            future_load_predecessor,
-            load_predecessors,
-            ..
-        } if future_load_predecessor.is_none()
-            && load_predecessors.is_empty()
-            && work.is_command_followup()
-    )
-}
-
-fn protocol_residence_is_external_load_wait_activity(
-    residence: &ProtocolSchedulerResidence,
-) -> bool {
-    matches!(
-        residence,
-        ProtocolSchedulerResidence::ProtocolWork {
-            work,
-            future_load_predecessor,
-            load_predecessors,
-            ..
-        }
-            if future_load_predecessor.is_none()
-                && load_predecessors.is_empty()
-                && (work.is_root_frame_stopped_loading()
-                || work.kind() == ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction
-                || work.navigation_dependency() == ProtocolNavigationDependency::ReplacesPendingLoad)
-    )
 }

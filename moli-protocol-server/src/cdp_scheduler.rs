@@ -2109,42 +2109,21 @@ impl CdpScheduler {
     pub(crate) fn complete_ready_protocol_residences_for_external_load_wait(
         &mut self,
     ) -> ProtocolOutputSequence {
-        let mut out = ProtocolOutputSequence::empty();
-        let mut snapshot = self.queues.take_external_load_wait_snapshot();
-        let mut retained = VecDeque::new();
-        let mut blocked_target_ids = Vec::new();
-        while let Some(mut residence) = snapshot.pop_front() {
-            self.queues
-                .close_checked_out_load_binding_window(&mut residence);
-            let target_ids = self.protocol_residence_navigation_gate_target_ids(&residence);
-            let has_pending_target_predecessor = target_ids
-                .iter()
-                .any(|target_id| blocked_target_ids.contains(target_id));
-            let has_pending_scheduler_predecessor = !self
-                .state
-                .with_state(|state| {
-                    self.queues
-                        .residence_is_ready_to_complete(&residence, &state)
-                })
-                .expect("live protocol actor state");
-            if has_pending_target_predecessor || has_pending_scheduler_predecessor {
-                retained.push_back(residence);
-                append_unique_target_ids(&mut blocked_target_ids, target_ids);
-                continue;
-            }
-            out.append(self.complete_protocol_residence(residence));
-        }
-        if !retained.is_empty() {
-            self.queues.restore_snapshot_to_front(retained);
-        }
-        out
+        self.complete_bounded_protocol_work(
+            |work| {
+                work.is_root_frame_stopped_loading()
+                    || work.kind() == ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction
+                    || work.navigation_dependency()
+                        == moli_protocol::ProtocolNavigationDependency::ReplacesPendingLoad
+            },
+            false,
+        )
     }
 
     pub(crate) fn complete_ready_protocol_residences_after_command(
         &mut self,
     ) -> ProtocolOutputSequence {
-        let snapshot = self.queues.take_command_followup_snapshot();
-        self.complete_protocol_residence_snapshot(snapshot)
+        self.complete_bounded_protocol_work(ProtocolSchedulerWork::is_command_followup, true)
     }
 
     /// Completes frozen outputs admitted from one exact renderer stream before
@@ -2232,49 +2211,78 @@ impl CdpScheduler {
         Ok(output)
     }
 
-    fn complete_protocol_residence_snapshot(
+    /// A wait may consume only the work selected when it began. Completing an
+    /// action can publish more work or insert an exact Load predecessor.
+    /// Capture just the publication identities and leave every payload in place.
+    fn complete_bounded_protocol_work(
         &mut self,
-        mut snapshot: VecDeque<ProtocolSchedulerResidence>,
+        include: impl Fn(&ProtocolSchedulerWork) -> bool,
+        respect_navigation_gate: bool,
     ) -> ProtocolOutputSequence {
+        let selected: Vec<_> = self
+            .queues
+            .protocol_residences
+            .iter()
+            .filter_map(|residence| match residence {
+                ProtocolSchedulerResidence::ProtocolWork {
+                    work,
+                    load_predecessors,
+                    future_load_predecessor,
+                } if load_predecessors.is_empty()
+                    && future_load_predecessor.is_none()
+                    && include(work) =>
+                {
+                    Some(work.publish_sequence())
+                }
+                _ => None,
+            })
+            .collect();
         let mut out = ProtocolOutputSequence::empty();
-        let mut retained = VecDeque::new();
         let mut blocked_target_ids = Vec::new();
-        while let Some(mut residence) = snapshot.pop_front() {
-            // This is an execution dependency of this action, not a barrier
-            // on later output from its target. Such output can be needed to
-            // finish the very command whose permit the action observes.
-            if residence.waits_for_command_output() {
-                retained.push_back(residence);
+        for sequence in selected {
+            let Some(index) = self.queues.protocol_residences.iter().position(|residence| matches!(
+                residence, ProtocolSchedulerResidence::ProtocolWork { work, .. } if work.publish_sequence() == sequence
+            )) else { continue };
+            let residence = &self.queues.protocol_residences[index];
+            if residence.waits_for_command_output()
+                || self.queues.renderer_output_source_is_pending(residence)
+            {
                 continue;
             }
-            let target_ids = self.protocol_residence_navigation_gate_target_ids(&residence);
-            if self.protocol_residence_waits_for_navigation(
-                &residence,
-                &target_ids,
-                &blocked_target_ids,
-            ) {
+            let target_ids = self.protocol_residence_navigation_gate_target_ids(residence);
+            let blocked = if respect_navigation_gate {
+                self.protocol_residence_waits_for_navigation(
+                    residence,
+                    &target_ids,
+                    &blocked_target_ids,
+                )
+            } else {
+                target_ids
+                    .iter()
+                    .any(|target| blocked_target_ids.contains(target))
+            };
+            if blocked {
                 append_unique_target_ids(&mut blocked_target_ids, target_ids);
-                retained.push_back(residence);
                 continue;
             }
-            self.queues
-                .close_checked_out_load_binding_window(&mut residence);
+            self.queues.close_future_load_predecessor_window();
+            let residence = &self.queues.protocol_residences[index];
             if !self
                 .state
                 .with_state(|state| {
                     self.queues
-                        .residence_is_ready_to_complete(&residence, &state)
+                        .residence_is_ready_to_complete(residence, &state)
                 })
                 .expect("live protocol actor state")
             {
                 append_unique_target_ids(&mut blocked_target_ids, target_ids);
-                retained.push_back(residence);
                 continue;
             }
+            let residence = self
+                .queues
+                .take_protocol_residence_at(index)
+                .expect("selected work remains resident");
             out.append(self.complete_protocol_residence(residence));
-        }
-        if !retained.is_empty() {
-            self.queues.restore_snapshot_to_front(retained);
         }
         out
     }
@@ -2304,7 +2312,7 @@ impl CdpScheduler {
         })
     }
 
-    /// Share this decision between readiness probing and snapshot draining.
+    /// Share this decision between readiness probing and bounded drains.
     /// Otherwise a load-blocked observation in front can indirectly reapply
     /// the very gate that a replacement navigation is allowed to bypass.
     fn protocol_residence_waits_for_navigation(
