@@ -1222,6 +1222,9 @@ pub(crate) fn build_computed_style_object<'s>(
         pseudo_element,
         pseudo_key,
     } = pseudo_argument;
+    let forced_empty = forced_empty
+        || matches!(pseudo_key, ComputedStylePseudoKey::DetailsContent)
+            && !host_ref.dom_host().is_html_element_named(handle, "details");
     let descriptor =
         ComputedStyleDescriptor::new(pseudo_key, computed_style_target_key(target_context));
     let host = unsafe { &mut *host_ptr };
