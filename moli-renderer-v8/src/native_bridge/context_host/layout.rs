@@ -241,7 +241,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn invalidate_layout_inputs(&self, change: LayoutInputChange) {
-        self.note_realtime_layout_input_change();
+        self.note_realtime_document_layout_input_change(document);
         match change {
             LayoutInputChange::StyleEnvironment => self
                 .style_engine
@@ -518,7 +518,19 @@ impl PageScriptHost {
         consume(&mut services.borrow_mut())
     }
 
-    pub(crate) fn invalidate_document_font_layout(&self, document: DomHandle) {
+    pub(crate) fn update_document_font_metrics(&self, document: DomHandle) {
+        self.with_font_services(document, |services| {
+            self.style_engine
+                .update_document_font_metrics(self.dom_host(), document, services);
+        });
+    }
+
+    pub(crate) fn document_fonts_changed(&self, document: DomHandle) {
+        self.update_document_font_metrics(document);
+        self.invalidate_document_font_layout(document);
+    }
+
+    fn invalidate_document_font_layout(&self, document: DomHandle) {
         if document != self.document_handle()
             && self
                 .child_browsing_context_host_for_document_handle(document)
@@ -1182,14 +1194,10 @@ impl PageScriptHost {
             return use_services(None);
         };
         services.with_stylesheet_font_declarations(
-            resources.web_fonts().iter().filter_map(|resource| {
-                let font = resource.web_font()?;
-                Some(moli_layout::WebFontDeclaration {
-                    slot: font.registration_slot(),
-                    source_key: font.resource_key(),
-                    face: font.face(),
-                })
-            }),
+            resources
+                .web_fonts()
+                .iter()
+                .filter_map(|resource| resource.web_font().map(|font| font.declaration())),
             |services| use_services(Some(services)),
         )
     }
@@ -1471,7 +1479,7 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         resources: impl IntoIterator<Item = &'a StylesheetLoadBlockingResource>,
-    ) {
+    ) -> bool {
         let changed = self.document_layout_state.borrow_mut().retain_active_slots(
             document,
             self.document_handle(),
@@ -1482,6 +1490,7 @@ impl PageScriptHost {
         if changed && !self.layout_policy().is_realtime() {
             self.invalidate_document_font_layout(document);
         }
+        changed
     }
 
     pub(crate) fn admit_document_web_font(
@@ -1518,6 +1527,7 @@ impl PageScriptHost {
         if let DocumentWebFontCompletion::Registered(outcome) = &completion {
             let changed = *outcome != moli_layout::WebFontRegistrationOutcome::Unchanged;
             if changed {
+                self.update_document_font_metrics(document);
                 self.note_realtime_document_layout_input_change(document);
             }
             // Geometry sampled while the request was pending contains fallback

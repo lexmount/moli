@@ -65,6 +65,7 @@ impl DocumentStyleWorld {
     pub(super) fn clear_for_document_replacement(&self) {
         self.registered_custom_properties.clear();
         self.clear_presentation();
+        self.document_state.document_fonts.clear();
         self.document_state.bump_source_set_generation();
         self.owner_style_sheet_sources.borrow_mut().clear_all();
         *self.linked_stylesheet_sources.borrow_mut() = LinkedStylesheetSources::default();
