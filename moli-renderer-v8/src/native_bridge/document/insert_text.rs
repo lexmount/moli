@@ -186,9 +186,14 @@ fn insert_text_step(
             && editing_host_at_boundary(runtime, document, node) == Some(host)
     };
     match line {
-        Some(line) => {
-            replace_editable_selection_text(scope, runtime_ptr, document, line, is_editable)
-        }
+        Some(line) => replace_editable_selection_text(
+            scope,
+            runtime_ptr,
+            document,
+            Some(host),
+            line,
+            is_editable,
+        ),
         None => {
             replace_editable_selection_paragraph(scope, runtime_ptr, document, host, is_editable)
         }

@@ -7,9 +7,9 @@ use super::line_break::{
     merge_sibling_blocks, table, white_space,
 };
 use super::{
-    RangeBoundarySide, collapse_editing_selection, editing_boundary_length, is_inline_formatting,
-    is_text, lone_editor_break_with, new_editing_range, node_wrapper_from_handle, range,
-    text_boundary,
+    RangeBoundarySide, adjacent_child, boundary_of_node, collapse_editing_selection,
+    editing_boundary_length, is_inline_formatting, is_text, lone_editor_break_with,
+    new_editing_range, node_wrapper_from_handle, range, text_boundary, whitespace,
 };
 use crate::context_bootstrap::selection::editing_caret::{
     adjacent_inline_content, is_replaced_element,
@@ -24,8 +24,6 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::range_boundary::point_order_in_dom;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use icu_segmenter::GraphemeClusterSegmenter;
-
-mod whitespace;
 
 type Boundary = SelectionBoundarySnapshot;
 
@@ -568,21 +566,6 @@ fn sibling_block_boundary(dom: &DomHost, left: DomHandle, right: DomHandle) -> A
     ])
 }
 
-fn adjacent_child(dom: &DomHost, point: Boundary, forward: bool) -> Option<DomHandle> {
-    let index = if forward {
-        point.offset
-    } else {
-        point.offset.checked_sub(1)?
-    };
-    dom.child_handles(point.container).nth(index as usize)
-}
-
-fn boundary_of_node(dom: &DomHost, node: DomHandle, after: bool) -> Option<Boundary> {
-    let container = dom.parent_node(node)?;
-    let offset = dom.child_index(container, node)? as u32 + u32::from(after);
-    Some(Boundary { container, offset })
-}
-
 fn inert_ancestor(dom: &DomHost, node: DomHandle) -> Option<DomHandle> {
     std::iter::successors(Some(node), |&node| dom.parent_node(node)).find(|&node| {
         dom.node(node)
@@ -624,7 +607,11 @@ fn is_empty_or_comment(dom: &DomHost, node: DomHandle) -> bool {
     })
 }
 
-fn terminal_break(runtime: &PageScriptHost, host: DomHandle, line_break: DomHandle) -> bool {
+pub(super) fn terminal_break(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    line_break: DomHandle,
+) -> bool {
     let dom = runtime.dom_host();
     let Some(parent) = dom.parent_node(line_break) else {
         return false;
