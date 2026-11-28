@@ -150,6 +150,14 @@ impl StylesheetResourceManifest {
         }
     }
 
+    pub(super) fn update_font_metrics(&self, fonts: &moli_layout::DocumentFontMetrics) -> bool {
+        fonts.update_stylesheets(
+            self.web_fonts
+                .iter()
+                .filter_map(|resource| resource.web_font().map(|font| font.declaration())),
+        )
+    }
+
     pub(super) fn snapshot(
         &self,
         generation: StylesheetResourceGeneration,

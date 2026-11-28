@@ -34,7 +34,7 @@ pub(crate) fn evaluate_media_query_list_with_context(
         return true;
     }
 
-    let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
+    let device = new_style_device_with_viewport(viewport, environment, quirks_mode, None);
     moli_css_parse::evaluate_media_query_list(media_text, &device, base_url, quirks_mode)
 }
 
@@ -61,7 +61,7 @@ pub(crate) fn evaluate_source_size_list(
     let environment = emulated_media
         .map(StyloStyleEnvironment::from_emulated_media)
         .unwrap_or_default();
-    let device = new_style_device_with_viewport(viewport, environment, QuirksMode::NoQuirks);
+    let device = new_style_device_with_viewport(viewport, environment, QuirksMode::NoQuirks, None);
     super::source_sizes::evaluate(sizes, &context, &device)
 }
 

@@ -7,7 +7,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -19,14 +19,16 @@ use parley::{
     FontContext, FontFamily, FontFamilyName, LayoutContext, TextStyle,
     fontique::{
         Attributes, Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight,
-        FontWidth, QueryFamily, QueryStatus,
+        FontWidth, QueryFamily, QueryFont, QueryStatus,
     },
 };
 use thiserror::Error;
 
 use crate::stylo_to_parley::TextBrush;
 
+mod font_metrics;
 mod font_source;
+pub use font_metrics::DocumentFontMetrics;
 pub use font_source::FontFaceData;
 
 pub(crate) struct ParleyDocumentServices {
@@ -424,6 +426,19 @@ impl ParleyDocumentServices {
         &mut self,
         style: &TextStyle<'static, 'static, TextBrush>,
     ) -> Option<(u64, u32)> {
+        let mut identity = None;
+        self.query_fonts(style, |font| {
+            identity = Some((font.blob.id(), font.index));
+            QueryStatus::Stop
+        });
+        identity
+    }
+
+    fn query_fonts(
+        &mut self,
+        style: &TextStyle<'static, 'static, TextBrush>,
+        matches: impl FnMut(&QueryFont) -> QueryStatus,
+    ) {
         let parsed_source;
         let families = match &style.font_family {
             FontFamily::Single(family) => vec![family],
@@ -450,12 +465,7 @@ impl ParleyDocumentServices {
             style.font_style,
             style.font_weight,
         ));
-        let mut identity = None;
-        query.matches_with(|font| {
-            identity = Some((font.blob.id(), font.index));
-            QueryStatus::Stop
-        });
-        identity
+        query.matches_with(matches);
     }
 }
 
@@ -909,6 +919,23 @@ pub(crate) struct LayoutFontInputs {
     web_font_order: WebFontOrder,
 }
 
+impl LayoutFontInputs {
+    fn select_stylesheet_fonts<'a>(
+        &mut self,
+        declarations: impl IntoIterator<Item = WebFontDeclaration<'a>>,
+    ) {
+        let selection =
+            stylesheet_font_selection(&self.web_fonts, &self.web_font_order, declarations);
+        self.web_fonts.retain(|slot, font| {
+            !font.membership.is_stylesheet_only() || selection.active.contains(slot.as_str())
+        });
+        self.web_fonts.extend(selection.additions);
+        self.web_font_order = selection.order;
+        self.web_font_order
+            .retain(|slot, _| self.web_fonts.contains_key(slot));
+    }
+}
+
 /// Lazily initialized text resources reused by successive layout demands for
 /// one committed Document.
 ///
@@ -1271,44 +1298,14 @@ impl DocumentLayoutServices {
         declarations: impl IntoIterator<Item = WebFontDeclaration<'a>>,
         consume: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let mut active = std::collections::BTreeSet::new();
-        let mut additions = Vec::new();
-        let mut order = self.web_font_order.clone();
-        order.retain(|_, priority| priority.group == WebFontPriorityGroup::Manual);
-        for (index, declaration) in declarations.into_iter().enumerate() {
-            active.insert(declaration.slot);
-            order.insert(
-                declaration.slot.to_owned(),
-                WebFontPriority::stylesheet(index),
-            );
-            if self.web_fonts.contains_key(declaration.slot) {
-                continue;
-            }
-            let Some(cached) = self.web_fonts.values().find(|font| {
-                // FontFace.load() can register a CSS-connected face before
-                // the native stylesheet loader registers the same source.
-                (font.membership.stylesheet
-                    || font.membership.font_face_set == Some(FontFaceSetMembership::Connected))
-                    && font.source_key.as_deref() == Some(declaration.source_key)
-            }) else {
-                continue;
-            };
-            // Only typed, validated descriptors may expose a cached payload.
-            if declaration.face.validate().is_err() {
-                continue;
-            }
-            additions.push((
-                declaration.slot.to_owned(),
-                RegisteredWebFont {
-                    face: declaration.face.clone(),
-                    sfnt_bytes: cached.sfnt_bytes.clone(),
-                    source_key: cached.source_key.clone(),
-                    membership: WebFontMembership::default()
-                        .with(WebFontRegistrationScope::Stylesheet),
-                },
-            ));
-        }
-        self.with_font_view(|slot| active.contains(slot), additions, order, consume)
+        let selection =
+            stylesheet_font_selection(&self.web_fonts, &self.web_font_order, declarations);
+        self.with_font_view(
+            |slot| selection.active.contains(slot),
+            selection.additions,
+            selection.order,
+            consume,
+        )
     }
 
     fn with_font_view<R>(
@@ -1398,6 +1395,60 @@ fn ordered_web_fonts<'a>(
     let mut fonts = fonts.iter().collect::<Vec<_>>();
     fonts.sort_by_key(|(slot, font)| font.priority(slot, order));
     fonts
+}
+
+struct StylesheetFontSelection<'a> {
+    active: BTreeSet<&'a str>,
+    additions: Vec<(String, RegisteredWebFont)>,
+    order: WebFontOrder,
+}
+
+fn stylesheet_font_selection<'a>(
+    fonts: &BTreeMap<String, RegisteredWebFont>,
+    order: &WebFontOrder,
+    declarations: impl IntoIterator<Item = WebFontDeclaration<'a>>,
+) -> StylesheetFontSelection<'a> {
+    let mut active = BTreeSet::new();
+    let mut additions = Vec::new();
+    let mut order = order.clone();
+    order.retain(|_, priority| priority.group == WebFontPriorityGroup::Manual);
+    for (index, declaration) in declarations.into_iter().enumerate() {
+        active.insert(declaration.slot);
+        order.insert(
+            declaration.slot.to_owned(),
+            WebFontPriority::stylesheet(index),
+        );
+        if fonts.contains_key(declaration.slot) {
+            continue;
+        }
+        let Some(cached) = fonts.values().find(|font| {
+            // FontFace.load() can register a CSS-connected face before the
+            // native stylesheet loader registers the same source.
+            (font.membership.stylesheet
+                || font.membership.font_face_set == Some(FontFaceSetMembership::Connected))
+                && font.source_key.as_deref() == Some(declaration.source_key)
+        }) else {
+            continue;
+        };
+        // Only typed, validated descriptors may expose a cached payload.
+        if declaration.face.validate().is_ok() {
+            additions.push((
+                declaration.slot.to_owned(),
+                RegisteredWebFont {
+                    face: declaration.face.clone(),
+                    sfnt_bytes: cached.sfnt_bytes.clone(),
+                    source_key: cached.source_key.clone(),
+                    membership: WebFontMembership::default()
+                        .with(WebFontRegistrationScope::Stylesheet),
+                },
+            ));
+        }
+    }
+    StylesheetFontSelection {
+        active,
+        additions,
+        order,
+    }
 }
 
 fn build_parley_services(
