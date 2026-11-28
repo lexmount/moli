@@ -103,7 +103,7 @@ impl CdpConnection {
     pub fn admit_renderer_output(
         &mut self,
         message: RendererOutputTransportMessage,
-    ) -> CdpTurnOutcome {
+    ) -> Vec<CdpSchedulerEvent> {
         let publication = match message {
             RendererOutputTransportMessage::Publication(publication) => Some(publication),
             RendererOutputTransportMessage::StreamControl(control) => {
@@ -126,15 +126,11 @@ impl CdpConnection {
                 None
             }
         };
-        let Some(publication) = publication else {
-            return CdpTurnOutcome::new_with_protocol_events(
-                Vec::new(),
-                self.take_scheduler_events(),
-            );
-        };
-        let ready = self.admit_renderer_output_publication(publication);
-        self.publish_admitted_renderer_projections(ready);
-        CdpTurnOutcome::new_with_protocol_events(Vec::new(), self.take_scheduler_events())
+        if let Some(publication) = publication {
+            let ready = self.admit_renderer_output_publication(publication);
+            self.publish_admitted_renderer_projections(ready);
+        }
+        self.take_scheduler_events()
     }
 
     fn publish_admitted_renderer_projections(&mut self, ready: RendererOutputIngressAdmission) {

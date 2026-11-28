@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use moli_core::RendererOutputCursor;
+use moli_core::{RendererOutputCursor, RendererOutputStreamIdentity};
 use moli_protocol::{
     DeferredMainDocumentLoadObservationId, DeferredMainDocumentLoadPredecessorCandidate,
     ProtocolNavigationDependency, ProtocolSchedulerWork, ProtocolSchedulerWorkKind,
@@ -190,7 +190,8 @@ pub(super) struct SchedulerQueues {
     next_protocol_work_publish_sequence: u64,
     /// Complete publications not yet handed to ordered output. Snapshot drains
     /// may temporarily remove residences, but do not satisfy delivery.
-    undelivered_renderer_outputs: HashSet<RendererOutputCursor>,
+    undelivered_renderer_outputs:
+        HashMap<RendererOutputStreamIdentity, VecDeque<RendererOutputCursor>>,
 }
 
 impl Default for SchedulerQueues {
@@ -199,7 +200,7 @@ impl Default for SchedulerQueues {
             protocol_residences: VecDeque::new(),
             pending_loads: Vec::new(),
             next_protocol_work_publish_sequence: 1,
-            undelivered_renderer_outputs: HashSet::new(),
+            undelivered_renderer_outputs: HashMap::new(),
         }
     }
 }
@@ -243,35 +244,20 @@ impl SchedulerQueues {
         self.protocol_residences.len()
     }
 
+    #[cfg(test)]
     pub(super) fn enqueue_renderer_output_publication(
         &mut self,
-        renderer_output_cursor: RendererOutputCursor,
+        cursor: RendererOutputCursor,
         output: ProtocolOutputSequence,
         load_predecessors: Vec<DeferredMainDocumentLoadObservationId>,
         future_load_predecessor: Option<DeferredMainDocumentLoadPredecessorCandidate>,
     ) {
-        assert!(
-            !output.is_empty(),
-            "only a concrete nonempty output batch may enter scheduler residence"
+        self.enqueue_pending_renderer_output_projection(
+            cursor,
+            load_predecessors,
+            future_load_predecessor,
         );
-        assert!(
-            load_predecessors.is_empty() || future_load_predecessor.is_none(),
-            "a concrete output batch cannot await both a future and an exact load predecessor"
-        );
-        self.undelivered_renderer_outputs
-            .insert(renderer_output_cursor);
-        self.protocol_residences
-            .push_back(ProtocolSchedulerResidence::RendererOutputPublication(
-                RendererOutputPublicationWork {
-                    renderer_output_cursor,
-                    output,
-                    projection_pending: false,
-                    delivery_predecessor: None,
-                    predecessors: Vec::new(),
-                    load_predecessors,
-                    future_load_predecessor,
-                },
-            ));
+        assert!(self.complete_renderer_output_projection(cursor, output));
     }
 
     pub(super) fn enqueue_pending_renderer_output_projection(
@@ -283,7 +269,12 @@ impl SchedulerQueues {
         if self.renderer_output_order(cursor).is_some() {
             return;
         }
-        self.undelivered_renderer_outputs.insert(cursor);
+        let fifo = self
+            .undelivered_renderer_outputs
+            .entry(cursor.stream())
+            .or_default();
+        let index = fifo.partition_point(|pending| pending.sequence() < cursor.sequence());
+        fifo.insert(index, cursor);
         let position = self.protocol_residences.iter().position(|residence| matches!(residence,
             ProtocolSchedulerResidence::RendererOutputPublication(work)
                 if work.renderer_output_cursor.stream() == cursor.stream() && work.renderer_output_cursor.sequence() > cursor.sequence()
@@ -373,30 +364,32 @@ impl SchedulerQueues {
         Ok(())
     }
 
-    pub(super) fn take_unconstrained_renderer_output(
-        &mut self,
-        cursor: RendererOutputCursor,
-    ) -> Option<ProtocolOutputSequence> {
-        let index = self.protocol_residences.iter().position(|residence| {
-            matches!(residence, ProtocolSchedulerResidence::RendererOutputPublication(work)
-                if work.renderer_output_cursor == cursor && !work.projection_pending
-                    && !self.delivery_predecessor_is_pending(work.delivery_predecessor)
-                    && work.predecessors.is_empty()
-                    && work.load_predecessors.is_empty() && work.future_load_predecessor.is_none())
-        })?;
-        match self.protocol_residences.remove(index) {
-            Some(ProtocolSchedulerResidence::RendererOutputPublication(work)) => {
-                self.finish_renderer_output_delivery(work.renderer_output_cursor);
-                Some(work.output)
-            }
-            _ => unreachable!("selected the original completed renderer output"),
-        }
+    pub(super) fn renderer_output_index(&self, cursor: RendererOutputCursor) -> Option<usize> {
+        self.protocol_residences.iter().position(|residence| matches!(residence,
+            ProtocolSchedulerResidence::RendererOutputPublication(work) if work.renderer_output_cursor == cursor
+        ))
+    }
+
+    pub(super) fn renderer_stream_head(
+        &self,
+        stream: RendererOutputStreamIdentity,
+    ) -> Option<RendererOutputCursor> {
+        self.undelivered_renderer_outputs
+            .get(&stream)?
+            .front()
+            .copied()
+    }
+
+    fn waits_for_renderer_delivery(&self, work: &RendererOutputPublicationWork) -> bool {
+        self.renderer_stream_head(work.renderer_output_cursor.stream())
+            != Some(work.renderer_output_cursor)
+            || self.delivery_predecessor_is_pending(work.delivery_predecessor)
     }
 
     pub(super) fn renderer_delivery_is_pending(&self, cursor: RendererOutputCursor) -> bool {
-        self.protocol_residences.iter().any(|residence| matches!(residence,
-            ProtocolSchedulerResidence::RendererOutputPublication(work)
-                if work.renderer_output_cursor == cursor && self.delivery_predecessor_is_pending(work.delivery_predecessor)
+        self.renderer_output_index(cursor).is_some_and(|index| matches!(
+            &self.protocol_residences[index], ProtocolSchedulerResidence::RendererOutputPublication(work)
+                if self.waits_for_renderer_delivery(work)
         ))
     }
 
@@ -422,20 +415,42 @@ impl SchedulerQueues {
             // Projection handoff retains that exact predecessor until delivery.
             work.delivery_predecessor = work
                 .delivery_predecessor
-                .filter(|earlier| undelivered.contains(earlier))
+                .filter(|earlier| {
+                    undelivered.get(&earlier.stream()).is_some_and(|pending| {
+                        pending
+                            .binary_search_by_key(&earlier.sequence(), |cursor| cursor.sequence())
+                            .is_ok()
+                    })
+                })
                 .or(predecessor);
         }
     }
 
     pub(super) fn finish_renderer_output_delivery(&mut self, cursor: RendererOutputCursor) {
-        assert!(
-            self.undelivered_renderer_outputs.remove(&cursor),
-            "one complete publication is handed to output once"
+        let pending = self
+            .undelivered_renderer_outputs
+            .get_mut(&cursor.stream())
+            .expect("delivered publication has a stream FIFO");
+        assert_eq!(
+            pending.pop_front(),
+            Some(cursor),
+            "only the stream head can be delivered"
         );
+        if pending.is_empty() {
+            self.undelivered_renderer_outputs.remove(&cursor.stream());
+        }
     }
 
     fn delivery_predecessor_is_pending(&self, predecessor: Option<RendererOutputCursor>) -> bool {
-        predecessor.is_some_and(|cursor| self.undelivered_renderer_outputs.contains(&cursor))
+        predecessor.is_some_and(|cursor| {
+            self.undelivered_renderer_outputs
+                .get(&cursor.stream())
+                .is_some_and(|pending| {
+                    pending
+                        .binary_search_by_key(&cursor.sequence(), |cursor| cursor.sequence())
+                        .is_ok()
+                })
+        })
     }
 
     pub(super) fn renderer_output_source_is_pending(
@@ -447,8 +462,7 @@ impl SchedulerQueues {
         // drains must not turn "projected" into "delivered".
         let (source, requires_delivery) = match residence {
             ProtocolSchedulerResidence::RendererOutputPublication(work) => {
-                return work.projection_pending
-                    || self.delivery_predecessor_is_pending(work.delivery_predecessor);
+                return work.projection_pending || self.waits_for_renderer_delivery(work);
             }
             ProtocolSchedulerResidence::ProtocolWork { work, .. } => (
                 work.renderer_output_source(),
@@ -784,29 +798,6 @@ impl SchedulerQueues {
         &mut self,
     ) -> VecDeque<ProtocolSchedulerResidence> {
         self.take_snapshot(protocol_residence_is_command_followup_activity)
-    }
-
-    /// Takes frozen output from the exact concrete Page stream up to one
-    /// Runtime response cursor.
-    ///
-    /// Same-stream order has already been admitted by
-    /// `OrderedRendererOutputIngress`; selecting `<= cursor` here closes only
-    /// the provisional load-binding window for those records. Exact load
-    /// predecessors remain authoritative and are never bypassed.
-    pub(super) fn take_renderer_output_predecessor_snapshot(
-        &mut self,
-        predecessor: RendererOutputCursor,
-    ) -> VecDeque<ProtocolSchedulerResidence> {
-        self.close_future_load_predecessor_window();
-        self.take_snapshot(|residence| {
-            matches!(
-                residence,
-                ProtocolSchedulerResidence::RendererOutputPublication(work)
-                    if work.renderer_output_cursor.stream() == predecessor.stream()
-                        && work.renderer_output_cursor.sequence() <= predecessor.sequence()
-                        && work.load_predecessors.is_empty()
-            )
-        })
     }
 
     pub(super) fn take_external_load_wait_snapshot(

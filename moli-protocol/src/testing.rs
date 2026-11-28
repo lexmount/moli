@@ -2524,16 +2524,10 @@ impl TestContext {
                 .entry(cursor.stream())
                 .or_insert(cursor.sequence());
         }
-        // Native projection keeps advancing. Only its materialized protocol
-        // effects wait for the source command's exact renderer insertion.
-        let outcome = self
+        let scheduler_events = self
             .state
             .with_state(|state| state.admit_renderer_output(publication))
             .expect("live test owner");
-        let (protocol_events, scheduler_events) = outcome.into_protocol_event_parts();
-        if !protocol_events.is_empty() {
-            work.push_back(TestSchedulerWork::ProtocolEvents(protocol_events));
-        }
         if !scheduler_events.is_empty() {
             work.push_back(TestSchedulerWork::SchedulerEvents(scheduler_events));
         }

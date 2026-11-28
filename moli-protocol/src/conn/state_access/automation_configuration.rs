@@ -939,21 +939,20 @@ mod tests {
 
         async fn advance(&mut self, handle: &crate::conn::ProtocolStateHandle) {
             use futures_util::StreamExt as _;
-            let output = tokio::select! {
+            let events = tokio::select! {
                 Some(completed) = self.pending.next(), if !self.pending.is_empty() => {
                     handle.with_state(|state| {
-                        state.connection.complete_owned_protocol_scheduler_work(completed)
+                        state.connection.complete_owned_protocol_scheduler_work(completed).into_protocol_event_parts().1
                     }).unwrap()
                 }
                 publication = self.receiver.recv() => {
                     let publication = publication.expect("fixture Native transport stays open");
                     handle.with_state(|state| {
                         state.connection.admit_renderer_output(publication)
-
                     }).unwrap()
                 }
             };
-            self.admit_scheduler_events(handle, output.into_protocol_event_parts().1);
+            self.admit_scheduler_events(handle, events);
         }
 
         async fn project_fence(
