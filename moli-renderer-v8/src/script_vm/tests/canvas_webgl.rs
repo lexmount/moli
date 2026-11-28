@@ -2705,24 +2705,28 @@ fn html_image_data_svg_exposes_intrinsic_dimensions() {
         .eval(
             r#"
 (() => {
-  const sized = new Image();
-  sized.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400"/>';
+  const sources = [
+    ['width="500" height="400"', 1],
+    ['width="400" viewBox="0 0 800 600"', 1],
+    ['', 1],
+    ['viewBox="0 0 96 12"', 1],
+    ['width="500" height="400"', 2],
+    ['width="400" viewBox="0 0 800 600"', 2],
+    ['width="400"', 2],
+    ['height="400"', 2],
+    ['', 2],
+    ['viewBox="0 0 96 12"', 2],
+  ];
+  const images = sources.map(([attributes, density]) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}/>`;
+    const url = 'data:image/svg+xml,' + encodeURIComponent(svg);
+    const image = new Image();
+    if (density === 1) image.src = url;
+    else image.srcset = `${url} ${density}x`;
+    return image;
+  });
 
-  const ratioWidth = new Image();
-  ratioWidth.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="400" viewBox="0 0 800 600"/>';
-
-  const noSize = new Image();
-  noSize.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
-
-  const fractionalConcreteHeight = new Image();
-  fractionalConcreteHeight.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 12"/>';
-
-  return [
-    [sized.naturalWidth, sized.naturalHeight].join('x'),
-    [ratioWidth.naturalWidth, ratioWidth.naturalHeight].join('x'),
-    [noSize.naturalWidth, noSize.naturalHeight].join('x'),
-    [fractionalConcreteHeight.naturalWidth, fractionalConcreteHeight.naturalHeight].join('x')
-  ].join('|');
+  return images.map(img => [img.naturalWidth, img.naturalHeight].join('x')).join('|');
 })()
 "#,
         )
@@ -2732,7 +2736,10 @@ fn html_image_data_svg_exposes_intrinsic_dimensions() {
     // against the replaced-element default object size.
     // Its DOM natural dimensions remain integers even when layout retains the
     // precise fractional concrete object size for aspect-ratio calculations.
-    assert_eq!(result, "500x400|400x300|300x150|300x38");
+    assert_eq!(
+        result,
+        "500x400|400x300|300x150|300x38|250x200|200x150|200x150|300x200|300x150|300x38"
+    );
 }
 
 #[test]
