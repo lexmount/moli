@@ -16,7 +16,9 @@ moli-image = { path = "../multi-media/moli-image" }
 moli-svg = { path = "../moli-svg" }
 moli-system-fonts = { path = "../moli-system-fonts" }
 moli-trace = { path = "../moli-trace" }
+parking_lot = "0.12"
 read-fonts = "0.41.0"
+skrifa = "0.44.0"
 slotmap = "1.1.1"
 stylo = "0.22"
 style_traits = { package = "stylo_traits", version = "0.22" }

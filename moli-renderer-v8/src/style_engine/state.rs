@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
+    sync::Arc,
 };
 
 use indexmap::IndexMap;
@@ -33,6 +34,7 @@ pub(super) struct RetainedStyleSystem {
     pub(super) stylist_identity: u64,
     pub(super) key: StyleWorldKey,
     pub(super) stylist: Stylist,
+    pub(super) document_fonts: Arc<moli_layout::DocumentFontMetrics>,
     pub(super) document_stylesheets: ActiveStylesheetCollection,
     pub(super) shadow_scopes: Vec<ShadowScopeStyles>,
     pub(super) stylesheet_resources: StylesheetResourceManifest,
@@ -108,6 +110,7 @@ pub(crate) struct ScreenStyleCoverage {
 
 pub(super) struct StyleDocumentState {
     pub(super) retained_style_system: RefCell<Option<RetainedStyleSystem>>,
+    pub(super) document_fonts: Arc<moli_layout::DocumentFontMetrics>,
     selector_caches: RefCell<SelectorCaches>,
     source_dirty_scopes: StyleSourceDirtyScopes,
     source_set_generation: Cell<u64>,
@@ -145,6 +148,7 @@ impl StyleDocumentState {
     pub(super) fn new() -> Self {
         Self {
             retained_style_system: RefCell::new(None),
+            document_fonts: Arc::default(),
             selector_caches: RefCell::new(SelectorCaches::default()),
             source_dirty_scopes: StyleSourceDirtyScopes::default(),
             source_set_generation: Cell::new(0),

@@ -1,6 +1,71 @@
 use super::*;
 
 #[test]
+fn loaded_font_changes_update_live_pseudo_element_ch_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-relative-units.test/",
+        r#"<!doctype html><style>
+            #probe { font: 24px "Metric Alias", monospace }
+            #probe::before { content: 'text'; font: 1ch monospace }
+        </style><div id="probe"></div>"#,
+    );
+    vm.eval(
+        "globalThis.pseudoStyle = getComputedStyle(document.getElementById('probe'), '::before')",
+    )
+    .unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "12px");
+
+    let (_, wide) = selection_order::order_font_data();
+    vm.eval(&format!(
+        "globalThis.metricFace = new FontFace('Metric Alias', Uint8Array.from(atob('{wide}'), c => c.charCodeAt(0))); \
+         document.fonts.add(metricFace)"
+    ))
+    .unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "24px");
+
+    vm.eval("metricFace.unicodeRange = 'U+0041'").unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "12px");
+    vm.eval("metricFace.unicodeRange = 'U+0030'").unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "24px");
+
+    vm.eval("document.fonts.delete(metricFace)").unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "12px");
+}
+
+#[test]
+fn removing_a_stylesheet_face_updates_live_ch_and_rch_units() {
+    let mut completions = RendererResourceCompletionTestHarness::new();
+    let (_, wide) = selection_order::order_font_data();
+    let mut vm = new_parsed_test_vm_with_completion_sender(
+        "https://font-relative-units.test/",
+        &format!(
+            r#"<!doctype html>
+            <style id="fontRule">
+                @font-face {{ font-family: Metric; src: url(data:font/ttf;base64,{wide}) }}
+            </style>
+            <style>
+                html {{ font: 25px Metric, monospace }}
+                #probe {{ letter-spacing: 1rch }}
+                #probe::before {{ content: 'text'; font: 1ch monospace }}
+            </style><div id="probe"></div>"#,
+        ),
+        completions.sender(),
+    );
+    vm.eval(
+        r#"globalThis.probeStyle = getComputedStyle(probe);
+           globalThis.pseudoStyle = getComputedStyle(probe, '::before');
+           document.fonts.load('25px Metric', '0');"#,
+    )
+    .unwrap();
+    complete_local_font_resources(&mut vm, &mut completions);
+    let read_metrics = "[pseudoStyle.fontSize, probeStyle.letterSpacing].join(',')";
+    assert_eq!(vm.eval(read_metrics).unwrap(), "25px,25px");
+
+    vm.eval("fontRule.sheet.deleteRule(0)").unwrap();
+    assert_eq!(vm.eval(read_metrics).unwrap(), "12.5px,12.5px");
+}
+
+#[test]
 fn font_set_queries_distinguish_generic_families_from_literal_names_in_each_realm() {
     let mut vm = new_storage_test_vm("https://font-query-family-kinds.test/");
     let bytes = include_bytes!("../../../../../../moli-layout/tests/fixtures/moli-ahem.ttf");

@@ -132,6 +132,7 @@ impl DocumentMedia {
             viewport,
             environment,
             quirks_mode,
+            None,
         ));
         self.snapshot.replace(Some(MediaSnapshot {
             viewport,
@@ -169,7 +170,7 @@ pub(crate) fn evaluate_parsed_media_list(
         return true;
     }
     crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
+    let device = new_style_device_with_viewport(viewport, environment, quirks_mode, None);
     media_list_matches(media, &device)
 }
 

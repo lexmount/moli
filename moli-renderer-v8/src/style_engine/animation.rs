@@ -362,6 +362,7 @@ impl MoliStyleEngine {
                 key.style_viewport(),
                 key.environment,
                 key.quirks_mode,
+                Some(std::sync::Arc::clone(&retained.document_fonts)),
             );
             device.set_body_text_color(current.body_text_color());
             device.update_root_font_relative_state(root);
