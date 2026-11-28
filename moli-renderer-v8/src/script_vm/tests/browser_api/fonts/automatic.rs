@@ -262,6 +262,7 @@ fn implicit_load_errors_preserve_observed_promises_and_font_set_events() {
         }
         vm.reconcile_document_font_resources();
         run_font_tasks(&mut vm);
+        assert!(!vm.has_queued_promise_rejections_for_test());
         assert_eq!(vm.eval("face.status").unwrap(), "error");
         assert_eq!(
             vm.eval("JSON.stringify(result)").unwrap(),

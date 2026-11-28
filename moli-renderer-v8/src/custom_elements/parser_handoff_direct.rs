@@ -15,7 +15,7 @@ use crate::{
     document_runtime::DomHandle,
     dom::native::Attribute,
     native_bridge::{PageScriptHost, document::XHTML_NS},
-    script_vm::perform_microtask_checkpoint_and_report_pending_promise_rejections,
+    script_vm::perform_window_microtask_checkpoint,
 };
 
 pub(super) fn construct_parser_created_custom_element_direct(
@@ -77,7 +77,7 @@ pub(super) fn construct_parser_created_custom_element_direct(
     if unsafe { &*host_ptr }.should_checkpoint_before_parser_custom_element_constructor()
         && can_perform_custom_element_microtask_checkpoint(scope)
     {
-        perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        perform_window_microtask_checkpoint(scope);
     }
     with_custom_element_reaction_scope(scope, host_ptr, |scope| {
         let invocation: CustomElementConstructorInvocation =

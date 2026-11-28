@@ -7,9 +7,19 @@
 
 use anyhow::Result;
 
-use crate::page_task_queue::PageDomManipulationTurnAction;
+use crate::page_task_queue::{PageDomManipulationTurnAction, PagePromiseRejectionTurnAction};
 
-use super::{IntoPageTaskCompletion, PageVm};
+use super::{IntoPageTaskCompletion, PageTaskCompletion, PageVm};
+
+impl IntoPageTaskCompletion for PagePromiseRejectionTurnAction {
+    fn into_page_task_completion(self) -> PageTaskCompletion {
+        match self {
+            Self::Dispatched => PageTaskCompletion::CallbackCompletion,
+            Self::AlreadyHandled => PageTaskCompletion::CheckpointOnly,
+            Self::Retired => PageTaskCompletion::NoCompletion,
+        }
+    }
+}
 
 impl PageVm {
     pub(super) async fn finish_selected_page_dom_manipulation_task(
@@ -19,6 +29,9 @@ impl PageVm {
     ) -> Result<()> {
         let completion = match action {
             PageDomManipulationTurnAction::BroadcastChannel(action) => {
+                action.into_page_task_completion()
+            }
+            PageDomManipulationTurnAction::PromiseRejection(action) => {
                 action.into_page_task_completion()
             }
             PageDomManipulationTurnAction::StorageEvent(action) => {

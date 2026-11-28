@@ -1,5 +1,6 @@
 use crate::page_task_queue::{
-    PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, RendererPageDomManipulationTask,
+    PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
+    RendererPageDomManipulationTask,
 };
 
 use super::PageVm;
@@ -13,6 +14,17 @@ impl PageVm {
             RendererPageDomManipulationTask::BroadcastChannel(task) => self
                 .apply_selected_page_broadcast_channel_delivery_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::BroadcastChannel)),
+            RendererPageDomManipulationTask::PromiseRejection(task) => {
+                let action =
+                    if task.owner.root_document == self.document_lifecycle.identity().document {
+                        self.vm_mut().apply_promise_rejection_task(task)?
+                    } else {
+                        PagePromiseRejectionTurnAction::Retired
+                    };
+                Ok(PageDomManipulationTurnOutcome::new(
+                    PageDomManipulationTurnAction::PromiseRejection(action),
+                ))
+            }
             RendererPageDomManipulationTask::StorageEvent(task) => self
                 .apply_selected_page_storage_event_delivery_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::StorageEvent)),

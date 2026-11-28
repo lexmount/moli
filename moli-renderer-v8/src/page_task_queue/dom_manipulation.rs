@@ -1,6 +1,7 @@
 use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 
 use crate::{
+    native_bridge::WindowExecutionContextIdentity,
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::PageOwnerTurnOutcome,
 };
@@ -60,6 +61,7 @@ use crate::runtime::RendererDocumentToken;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageDomManipulationOwner {
     BroadcastChannel(RendererPageBroadcastChannelDeliveryOwner),
+    PromiseRejection(RendererPagePromiseRejectionOwner),
     StorageEvent(RendererPageStorageEventDeliveryOwner),
     HashChange(RendererPageHashChangeDeliveryOwner),
     ElementToggle(RendererPageElementToggleEventOwner),
@@ -76,6 +78,7 @@ pub(crate) enum RendererPageDomManipulationOwner {
 #[derive(Debug)]
 pub(crate) enum RendererPageDomManipulationTask {
     BroadcastChannel(RendererPageBroadcastChannelDeliveryTask),
+    PromiseRejection(RendererPagePromiseRejectionTask),
     StorageEvent(RendererPageStorageEventDeliveryTask),
     HashChange(RendererPageHashChangeDeliveryTask),
     ElementToggle(RendererPageElementToggleEventTask),
@@ -93,6 +96,9 @@ impl RendererPageDomManipulationTask {
         match self {
             Self::BroadcastChannel(task) => {
                 RendererPageDomManipulationOwner::BroadcastChannel(task.owner())
+            }
+            Self::PromiseRejection(task) => {
+                RendererPageDomManipulationOwner::PromiseRejection(task.owner)
             }
             Self::StorageEvent(task) => {
                 RendererPageDomManipulationOwner::StorageEvent(task.owner())
@@ -130,6 +136,28 @@ impl RendererPageDomManipulationTask {
     }
 }
 
+/// A notification follows its Window realm across in-place document resets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RendererPagePromiseRejectionOwner {
+    pub(crate) root_document: RendererDocumentToken,
+    pub(crate) execution_context: WindowExecutionContextIdentity,
+}
+
+/// Promise handles stay on the owning ScriptVm. Only the notification ID
+/// crosses the shared task route.
+#[derive(Debug)]
+pub(crate) struct RendererPagePromiseRejectionTask {
+    pub(crate) owner: RendererPagePromiseRejectionOwner,
+    pub(crate) id: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PagePromiseRejectionTurnAction {
+    Dispatched,
+    AlreadyHandled,
+    Retired,
+}
+
 /// Semantic result of one selected HTML DOM-manipulation task.
 ///
 /// Scheduler and owner-loop wiring deliberately stop at this family boundary.
@@ -138,6 +166,7 @@ impl RendererPageDomManipulationTask {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PageDomManipulationTurnAction {
     BroadcastChannel(super::PageBroadcastChannelDeliveryTurnAction),
+    PromiseRejection(PagePromiseRejectionTurnAction),
     StorageEvent(super::PageStorageEventDeliveryTurnAction),
     HashChange(super::PageHashChangeDeliveryTurnAction),
     ElementToggle(super::PageElementToggleEventTurnAction),
@@ -177,6 +206,23 @@ impl RendererPageDomManipulationSender {
 
     pub(crate) fn broadcast_channel_delivery(&self) -> RendererPageBroadcastChannelDeliverySender {
         RendererPageBroadcastChannelDeliverySender::new(self.route.clone(), self.root_document)
+    }
+
+    pub(crate) fn send_promise_rejection(
+        &self,
+        execution_context: WindowExecutionContextIdentity,
+        id: u64,
+    ) -> Result<(), RendererPageDomManipulationRouteClosed> {
+        self.route
+            .send(RendererPageDomManipulationTask::PromiseRejection(
+                RendererPagePromiseRejectionTask {
+                    owner: RendererPagePromiseRejectionOwner {
+                        root_document: self.root_document,
+                        execution_context,
+                    },
+                    id,
+                },
+            ))
     }
 
     pub(crate) fn storage_event_delivery(&self) -> RendererPageStorageEventDeliverySender {

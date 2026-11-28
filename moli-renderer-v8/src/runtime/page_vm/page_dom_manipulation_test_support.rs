@@ -15,6 +15,7 @@ use super::PageVm;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PageDomManipulationTestFamily {
     BroadcastChannel,
+    PromiseRejection,
     StorageEvent,
     HashChange,
     ElementToggle,
@@ -34,6 +35,9 @@ impl PageDomManipulationTestFamily {
             (
                 Self::BroadcastChannel,
                 RendererPageDomManipulationOwner::BroadcastChannel(_)
+            ) | (
+                Self::PromiseRejection,
+                RendererPageDomManipulationOwner::PromiseRejection(_)
             ) | (
                 Self::StorageEvent,
                 RendererPageDomManipulationOwner::StorageEvent(_)

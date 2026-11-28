@@ -4,7 +4,7 @@ use crate::host::{
     begin_prepared_document_write_script_start,
 };
 use crate::planning::ScriptSource;
-use crate::script_vm::perform_microtask_checkpoint_and_report_pending_promise_rejections;
+use crate::script_vm::perform_window_microtask_checkpoint;
 use crate::types::ScriptKind;
 use crate::v8_execution_watchdog::{
     SCRIPT_TURN_WATCHDOG_TIMEOUT, V8ExecutionWatchdog, V8ExecutionWatchdogKind,
@@ -19,7 +19,7 @@ pub(in crate::document_runtime) enum DocumentWriteCurrentScriptEventBehavior {
 }
 
 fn perform_document_write_microtask_checkpoints(scope: &mut v8::PinScope<'_, '_>) {
-    perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    perform_window_microtask_checkpoint(scope);
 }
 
 impl DocumentRuntime {

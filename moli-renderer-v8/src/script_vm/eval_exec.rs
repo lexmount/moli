@@ -7,7 +7,7 @@ use url::Url;
 use super::ScriptVm;
 use super::native_module::RuntimeModuleScriptGraphStart;
 use super::post_parse::dynamic_script_execute_is_runnable_before_dom_content_loaded;
-use super::runtime_bindings::perform_microtask_checkpoint_and_report_pending_promise_rejections;
+use super::runtime_bindings::perform_window_microtask_checkpoint;
 use crate::context_bootstrap::dispatch_window_error_event_with_details;
 use crate::dynamic_script_owner::{DynamicScriptOwnerPoll, DynamicScriptRunnable};
 use crate::exception_reporting::{
@@ -624,7 +624,7 @@ impl ScriptVm {
             SCRIPT_TURN_WATCHDOG_TIMEOUT,
         );
         let watchdog_timeout = watchdog.timeout();
-        perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        perform_window_microtask_checkpoint(scope);
         let watchdog_timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
         if watchdog_timed_out {
             return Err(anyhow!(
