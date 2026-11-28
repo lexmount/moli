@@ -36,7 +36,8 @@ use peniko::{
 #[cfg(feature = "molio")]
 use std::ops::Range;
 use std::{borrow::Borrow, sync::Arc};
-use vello_cpu::{PixmapMut, RenderContext, Resources};
+use vello_common::geometry::RectU16;
+use vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, Resources};
 
 /// Maximum estimated RGBA bytes simultaneously owned by the output and nested
 /// filter surfaces in one raster call.
@@ -501,10 +502,7 @@ fn paint_fragment_stream_in_region<P: PaintScene, F: Borrow<PaintFragment>>(
             height: dimensions.height,
         };
         if let Some(region) = region.filter(|region| *region != full) {
-            let width = region.x + region.width;
-            let height = region.y + region.height;
-            let stride = width as usize * 4;
-            let mut prefix = vec![0; stride * height as usize];
+            filtered_rgba.resize(region.width as usize * region.height as usize * 4, 0);
             let mut painter = raster_scene(dimensions.width, dimensions.height);
             readback_pixels += paint_fragment_stream_in_region(
                 &mut painter,
@@ -516,16 +514,25 @@ fn paint_fragment_stream_in_region<P: PaintScene, F: Borrow<PaintFragment>>(
                 None,
             );
             painter.render_ctx.flush();
-            let pixmap = PixmapMut::new(width as u16, height as u16, &mut prefix)
-                .expect("filter storage has a checked shape");
-            painter.render_ctx.render(pixmap, &mut painter.resources);
-            let start = region.y as usize * stride + region.x as usize * 4;
-            let row_bytes = region.width as usize * 4;
-            filtered_rgba.reserve_exact(row_bytes * region.height as usize);
-            for row in 0..region.height as usize {
-                let offset = start + row * stride;
-                filtered_rgba.extend_from_slice(&prefix[offset..offset + row_bytes]);
-            }
+            let pixmap = PixmapMut::new(
+                region.width as u16,
+                region.height as u16,
+                &mut filtered_rgba,
+            )
+            .expect("filter storage has a checked shape");
+            painter.render_ctx.render_with(
+                pixmap,
+                &mut painter.resources,
+                RasterizerSettings {
+                    source_region: Some(RectU16::new(
+                        region.x as u16,
+                        region.y as u16,
+                        (region.x + region.width) as u16,
+                        (region.y + region.height) as u16,
+                    )),
+                    ..RasterizerSettings::default()
+                },
+            );
         } else {
             VelloCpuImageRenderer::new(dimensions.width, dimensions.height).render_to_vec(
                 |filtered_scene| {
