@@ -841,6 +841,19 @@ impl MoliStyleEngine {
         self.document_worlds.clear_presentation();
     }
 
+    pub(crate) fn update_document_font_metrics(
+        &self,
+        host: &DomHost,
+        document: DomHandle,
+        services: &moli_layout::DocumentLayoutServices,
+    ) {
+        let world = self.world_for_document(document);
+        if world.document_state.document_fonts.update(services) {
+            self.invalidation_cleanup_for_world(&world)
+                .invalidate_font_metrics(host);
+        }
+    }
+
     pub(crate) fn replace_layout_container_sizes(
         &self,
         host: &DomHost,
