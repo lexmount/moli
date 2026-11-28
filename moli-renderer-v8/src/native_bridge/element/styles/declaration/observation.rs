@@ -2,6 +2,8 @@ use std::{cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
 
 use style::{properties::ComputedValues, servo_arc::Arc as ServoArc};
 
+use style::values::{computed::Length, specified::font::FontSizeKeyword};
+
 use crate::{
     document_runtime::DomHandle,
     style_engine::{
@@ -17,7 +19,7 @@ use super::super::{
 };
 use super::sizing::LayoutSizeReads;
 use super::style_world::{
-    StyleObservationKey, prepare_style_world_update, stylesheet_query_fallback,
+    StyleObservationKey, prepare_style_world_update, quirks_mode, stylesheet_query_fallback,
     stylesheet_source_document_for_handle, stylo_style_environment,
 };
 
@@ -573,6 +575,17 @@ pub(crate) struct ComputedStyleRead<'a> {
     pub(super) context: StyleComputationContext,
     pub(super) observation_inputs: Rc<StyleObservationInputs<'a>>,
     pub(super) stylo_style: Option<StyloComputedStyleSnapshot>,
+}
+
+impl ComputedStyleRead<'_> {
+    pub(crate) fn font_size_keyword_px(&self, keyword: FontSizeKeyword) -> f32 {
+        let inputs = &self.observation_inputs;
+        let base = Length::new(inputs.environment().medium_font_size_px());
+        keyword
+            .to_length_without_context(quirks_mode(self.runtime, inputs.source_document()), base)
+            .0
+            .px()
+    }
 }
 
 #[cfg(test)]

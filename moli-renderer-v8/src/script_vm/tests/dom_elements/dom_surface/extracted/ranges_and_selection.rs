@@ -1065,6 +1065,62 @@ fn exec_command_font_name_retains_other_formatting_and_applies_to_typing() {
 }
 
 #[test]
+fn exec_command_font_size_formats_selection_and_typing() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-size.test/",
+        r#"<!doctype html><div contenteditable><font color=red size=2>abc</font>d</div>
+           <div contenteditable="plaintext-only">plain</div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [editor, plain] = document.querySelectorAll("div");
+  const selection = getSelection();
+  const events = [];
+  const setSize = value => document.execCommand("fontSize", false, value);
+  const size = () => document.queryCommandValue("fontSize");
+  const mixed = () => document.queryCommandIndeterm("fontSize");
+  editor.addEventListener("input", event => events.push([event.inputType, event.data]));
+  selection.selectAllChildren(editor);
+  const different = document.queryCommandSupported("fontSize") &&
+    document.queryCommandEnabled("fontSize") && size() === "2" && mixed();
+  const applied = setSize("+1") && size() === "4" && !mixed() &&
+    selection.toString() === "abcd" && editor.querySelector('font[color="red"][size="4"]')?.textContent === "abc";
+  const event = JSON.stringify(events) === '[["",null]]';
+  const unchanged = editor.innerHTML;
+  const invalid = !setSize("2em") && editor.innerHTML === unchanged;
+
+  editor.innerHTML = '<span style="font-size:15px">ab</span><span style="font-size:16px">cd</span>';
+  selection.selectAllChildren(editor);
+  const rounded = size() === "3" && mixed();
+
+  editor.textContent = "foo";
+  selection.collapse(editor.firstChild, 3);
+  document.execCommand("styleWithCSS", false, "true");
+  const eventCount = events.length;
+  const pending = setSize("1.0e2") && size() === "1" &&
+    editor.innerHTML === "foo" && events.length === eventCount;
+  const typed = document.execCommand("insertText", false, "x") && size() === "1" &&
+    editor.querySelector("span")?.style.fontSize === "x-small" && editor.textContent === "foox";
+  selection.selectAllChildren(editor);
+  const largest = setSize("100") && size() === "7" && !mixed() &&
+    [...editor.querySelectorAll('font[size="7"]')].map(font => font.textContent).join("") === "foox";
+
+  selection.selectAllChildren(plain);
+  const plaintext = !document.queryCommandEnabled("fontSize") && !setSize("4");
+  return JSON.stringify({different, applied, event, invalid, rounded, pending, typed, largest, plaintext});
+})()
+"#,
+        )
+        .expect("fontSize editing probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"different":true,"applied":true,"event":true,"invalid":true,"rounded":true,"pending":true,"typed":true,"largest":true,"plaintext":true}"#
+    );
+}
+
+#[test]
 fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-text-decoration.test/",
