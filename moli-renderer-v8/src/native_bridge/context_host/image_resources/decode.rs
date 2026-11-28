@@ -213,6 +213,9 @@ impl ImageDecodeCoordinator {
             encoded,
             Some(route.clone()),
             move |result, permit| {
+                let Some(permit) = permit else {
+                    return;
+                };
                 route.post(DecodeMessage::Complete {
                     result,
                     _permit: permit,
@@ -245,7 +248,7 @@ impl ImageDecodeCoordinator {
         descriptor: ImageResponseDescriptor,
         encoded: EncodedImage,
         route: Option<DecodeRoute>,
-        complete: impl FnOnce(ImageDecodeResult, OwnedSemaphorePermit) + Send + 'static,
+        complete: impl FnOnce(ImageDecodeResult, Option<OwnedSemaphorePermit>) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
         let waiting_bytes = encoded
             .payload
@@ -259,7 +262,13 @@ impl ImageDecodeCoordinator {
         runner.spawn(async move {
             // Wait before locking a shared decode or taking a worker. A stale
             // HTML request has no inbox left to receive the result.
-            let (slot, reservation) = job.start().await;
+            let Some((slot, reservation)) = job.start().await else {
+                complete(
+                    ImageDecodeResult::Failed("image store dropped".into()),
+                    None,
+                );
+                return;
+            };
             if route
                 .as_ref()
                 .is_some_and(|route| route.inbox.strong_count() == 0)
@@ -296,7 +305,7 @@ impl ImageDecodeCoordinator {
                 }
                 Err(error) => ImageDecodeResult::Failed(error),
             };
-            complete(result, slot);
+            complete(result, Some(slot));
         });
         Ok(())
     }
@@ -452,6 +461,79 @@ mod tests {
     use moli_parkable_image::{ParkableImageManager, ParkableImagePolicy};
 
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn image_decodes_wait_for_capacity_and_release_waiters_on_teardown() {
+        let store = super::super::state::ImageResourceStore::default();
+        let coordinator = &store.decode;
+        let budget = coordinator.budget().clone();
+        let runner = RendererResourceTaskRunner::from_current_tokio().unwrap();
+        let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let bytes = moli_image::encode_png(&pixels).unwrap().bytes;
+        let descriptor =
+            ImageResponseDescriptor::raster(moli_image::probe_raster_image(&bytes).unwrap());
+        let manager = ParkableImageManager::new(None, ParkableImagePolicy::default());
+        let image = manager.from_frozen_bytes(bytes);
+        let mut occupied = (0..IMAGE_DECODE_SLOTS)
+            .map(|_| budget.admit_job(0).unwrap())
+            .collect::<Vec<_>>();
+
+        let (send_result, mut result) = tokio::sync::oneshot::channel();
+        coordinator
+            .submit_job(
+                runner.clone(),
+                descriptor.clone(),
+                EncodedImage::uncached(image.clone()),
+                None,
+                move |decoded, slot| {
+                    drop(slot);
+                    let _ = send_result.send(decoded);
+                },
+            )
+            .expect("the response can wait for a decode slot");
+        assert!(matches!(
+            result.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(
+            budget.counters(),
+            (
+                IMAGE_DECODE_SLOTS,
+                image.len() + size_of::<DecodeMessage>(),
+                0
+            )
+        );
+
+        drop(occupied.pop().unwrap());
+        let decoded = tokio::time::timeout(Duration::from_secs(5), result)
+            .await
+            .expect("the waiting decode should take the released slot")
+            .unwrap();
+        assert!(matches!(decoded, ImageDecodeResult::Ready(_)));
+        drop(decoded);
+        occupied.push(budget.admit_job(0).unwrap());
+
+        let (send_result, result) = tokio::sync::oneshot::channel();
+        coordinator
+            .submit_resource(
+                runner,
+                descriptor,
+                EncodedImage::uncached(image),
+                move |decoded| {
+                    let _ = send_result.send(decoded);
+                },
+            )
+            .unwrap();
+        drop(store);
+        let cancelled = tokio::time::timeout(Duration::from_secs(5), result)
+            .await
+            .expect("teardown should settle the waiting preload")
+            .unwrap();
+        assert!(matches!(cancelled, ImageDecodeResult::Failed(_)));
+        assert_eq!(budget.counters(), (IMAGE_DECODE_SLOTS, 0, 0));
+        drop(occupied);
+        assert_eq!(budget.counters(), (0, 0, 0));
+    }
 
     async fn decoded(
         coordinator: &ImageDecodeCoordinator,

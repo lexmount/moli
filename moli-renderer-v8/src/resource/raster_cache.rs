@@ -443,9 +443,11 @@ impl RasterSource {
         drop(pending);
         let weak = Arc::downgrade(self);
         runner.spawn(async move {
-            let (_slot, reservation) = job.start().await;
-            drop(reservation);
-            let ready = if let Some(source) = weak.upgrade() {
+            let admission = job.start().await;
+            let ready = if let Some((_slot, reservation)) = admission
+                && let Some(source) = weak.upgrade()
+            {
+                drop(reservation);
                 let ready = source.warm_pixels().await;
                 // Close registration before draining. Dropping a cancelled
                 // task also expires the weak registration automatically.
