@@ -1943,21 +1943,14 @@ impl InlineStyleEdit<'_, '_, '_> {
         value: &str,
         important: bool,
     ) -> Option<()> {
-        let style = style_for_element_handle(self.scope, self.runtime_ptr, node)?;
-        set_style_property_from_object(self.scope, style, property, value, important);
-        if value.is_empty()
-            && self.dom().get_attribute_ns(node, None, "style").as_deref() == Some("")
-        {
-            unsafe { &mut *self.runtime_ptr }
-                .remove_attribute_ns_appending_to_current_reaction_queue(
-                    self.scope,
-                    self.runtime_ptr,
-                    node,
-                    None,
-                    "style",
-                );
-        }
-        Some(())
+        write_editing_style(
+            self.scope,
+            self.runtime_ptr,
+            node,
+            property,
+            value,
+            important,
+        )
     }
 
     fn can_wrap(&self, node: DomHandle) -> bool {
@@ -2025,6 +2018,98 @@ fn css_styling_enabled(runtime: &PageScriptHost, document: DomHandle) -> bool {
         .node(document)
         .and_then(Node::as_document)
         .is_some_and(|document| document.css_styling_enabled())
+}
+
+pub(super) fn write_editing_style(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    node: DomHandle,
+    property: &str,
+    value: &str,
+    important: bool,
+) -> Option<()> {
+    let style = style_for_element_handle(scope, runtime_ptr, node)?;
+    set_style_property_from_object(scope, style, property, value, important);
+    let runtime = unsafe { &mut *runtime_ptr };
+    if value.is_empty()
+        && runtime
+            .dom_host()
+            .get_attribute_ns(node, None, "style")
+            .as_deref()
+            == Some("")
+    {
+        runtime.remove_attribute_ns_appending_to_current_reaction_queue(
+            scope,
+            runtime_ptr,
+            node,
+            None,
+            "style",
+        );
+    }
+    Some(())
+}
+
+pub(super) fn create_block_style_wrapper(
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    property: &str,
+    value: &str,
+    declaration: Option<&str>,
+) -> DomHandle {
+    if let Some(declaration) = declaration {
+        let wrapper = create_editing_element(runtime, document, "span");
+        runtime
+            .dom_host_mut()
+            .set_attribute(wrapper, "style", declaration);
+        return wrapper;
+    }
+    let css = css_styling_enabled(runtime, document);
+    let command = match property {
+        "color" => Some(EditingInlineProperty::Color),
+        "font-family" => Some(EditingInlineProperty::FontFamily),
+        _ => None,
+    };
+    if let Some((property, parsed)) =
+        command.and_then(|cmd| cmd.parse(value).map(|value| (cmd, value)))
+    {
+        return create_inline_style_wrapper(
+            runtime,
+            document,
+            InlineStyleChange::Value(property, &parsed),
+            css,
+            None,
+        );
+    }
+    if !css {
+        let tag = match (property, value) {
+            ("font-weight", "bold" | "700") => Some("b"),
+            ("font-style", "italic") => Some("i"),
+            (TEXT_DECORATION, "underline") => Some("u"),
+            (TEXT_DECORATION, "line-through") => Some("s"),
+            _ => None,
+        };
+        if let Some(tag) = tag {
+            return create_editing_element(runtime, document, tag);
+        }
+    }
+    let wrapper = create_editing_element(runtime, document, "span");
+    runtime
+        .dom_host_mut()
+        .set_attribute(wrapper, "style", &format!("{property}: {value};"));
+    wrapper
+}
+
+pub(super) fn block_decoration_for_join(
+    runtime: &PageScriptHost,
+    block: DomHandle,
+) -> Option<(String, Option<String>)> {
+    let decoration = DeclaredDecoration::read(runtime, block)?;
+    (!decoration.lines.is_empty()).then(|| {
+        (
+            decoration.lines.to_css_string(),
+            decoration.retained_declaration(decoration.lines),
+        )
+    })
 }
 
 fn is_decoration_element(node: &Node) -> bool {
