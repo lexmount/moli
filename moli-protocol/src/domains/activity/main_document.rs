@@ -27,7 +27,6 @@ pub(crate) struct MainDocumentNavigationActivity {
     progress_gate: MainDocumentProgressGate,
     result_mode: LoadedNavigationResultMode,
     document_navigation_token: Option<DocumentNavigationToken>,
-    deferred_initial_renderer_document_lifecycle_events: Vec<RendererDocumentLifecycleEvent>,
 }
 
 enum LoadedNavigationResultMode {
@@ -87,7 +86,6 @@ impl MainDocumentNavigationActivity {
             progress_gate,
             result_mode: LoadedNavigationResultMode::Success,
             document_navigation_token,
-            deferred_initial_renderer_document_lifecycle_events: Vec::new(),
         }
     }
 
@@ -102,13 +100,6 @@ impl MainDocumentNavigationActivity {
     ) -> Self {
         self.result_mode = LoadedNavigationResultMode::NetworkErrorPage { error_text, commit };
         self
-    }
-
-    pub(crate) fn defer_initial_renderer_document_lifecycle_events_until_load_boundary(
-        &mut self,
-        events: Vec<RendererDocumentLifecycleEvent>,
-    ) {
-        self.deferred_initial_renderer_document_lifecycle_events = events;
     }
 
     pub(crate) fn state(&self) -> &NavigationDispatchState {
@@ -500,6 +491,7 @@ impl MainDocumentNavigationActivity {
 
     fn emit_renderer_load_boundary_facts(
         &mut self,
+        binding: Option<&CommittedRendererDocumentBinding>,
         conn: &mut CdpConnection,
         out: &mut BackgroundProtocolEventBuffer,
     ) {
@@ -510,22 +502,14 @@ impl MainDocumentNavigationActivity {
         // The Document's admitted lifecycle facts authorize this output.
         // Drain the network prefix before releasing the frozen load tail;
         // navigation waiters never participate in this publication boundary.
-        let renderer_events =
-            std::mem::take(&mut self.deferred_initial_renderer_document_lifecycle_events);
-        let (binding, mut accepted_events) = conn
-            .ingest_renderer_document_lifecycle_events_for_owner(
-                &self.state.owner,
-                renderer_events,
-            );
-        accepted_events.extend(
-            conn.release_renderer_document_load_visibility_barrier_for_owner(
+        let accepted_events = conn
+            .release_renderer_document_load_visibility_barrier_for_owner(
                 &self.state.owner,
                 &self.state.loader_id,
             )
-            .unwrap_or_default(),
-        );
+            .unwrap_or_default();
         let mut renderer_lifecycle_events = Vec::new();
-        if let Some(binding) = binding.as_ref() {
+        if let Some(binding) = binding {
             page::emit_bound_renderer_document_lifecycle_background_events(
                 conn,
                 &mut renderer_lifecycle_events,
@@ -609,8 +593,11 @@ impl MainDocumentLoadPublication {
         run_post_load: bool,
         out: &mut BackgroundProtocolEventBuffer,
     ) -> MainDocumentPostLoadAction {
-        self.navigation_activity
-            .emit_renderer_load_boundary_facts(conn, out);
+        self.navigation_activity.emit_renderer_load_boundary_facts(
+            self.renderer_document_binding.as_ref(),
+            conn,
+            out,
+        );
         let renderer_document = self
             .renderer_document_binding
             .as_ref()
@@ -818,11 +805,8 @@ mod tests {
         }
     }
 
-    fn connection_with_dcl_only_renderer_lifecycle() -> (
-        CdpConnection,
-        CommittedRendererDocumentBinding,
-        RendererDocumentLifecycleEvent,
-    ) {
+    fn connection_with_renderer_lifecycle_source() -> (CdpConnection, RendererDocumentLifecycleEvent)
+    {
         let mut conn = CdpConnection::new();
         let mut browser_context = BrowserContext::new("BID-load-publication".to_owned());
         browser_context.set_active_target_id("TID-load-publication");
@@ -848,6 +832,21 @@ mod tests {
                 reason: RendererLifecycleStartReason::InitialDocument,
             },
         };
+        (conn, started)
+    }
+
+    fn connection_with_dcl_only_renderer_lifecycle() -> (
+        CdpConnection,
+        CommittedRendererDocumentBinding,
+        RendererDocumentLifecycleEvent,
+    ) {
+        let (mut conn, started) = connection_with_renderer_lifecycle_source();
+        let RendererDocumentLifecycleEvent {
+            frame,
+            document,
+            epoch,
+            ..
+        } = started;
         let dcl = RendererDocumentLifecycleEvent {
             sequence: 2,
             timestamp_micros: 20,
@@ -856,7 +855,7 @@ mod tests {
             ),
             ..started
         };
-        let (binding, accepted) = conn.bind_renderer_document_lifecycle_for_owner(
+        let (binding, accepted) = conn.bind_and_ingest_lifecycle_for_test(
             &crate::conn::CommandOwnerScope::for_session("SID-nav"),
             moli_core::page::RendererPageCreationArtifacts {
                 active_document: document,
@@ -876,8 +875,8 @@ mod tests {
                     load: None,
                     terminated: None,
                 },
-                initial_lifecycle_events: vec![started, dcl],
             },
+            vec![started, dcl],
             None,
             "FRAME-1".to_owned(),
             "LID-1".to_owned(),
@@ -1667,14 +1666,14 @@ mod tests {
             let (_, snapshot) = conn
                 .renderer_document_lifecycle_authoritative_state_for_session_owner(Some("SID-nav"))
                 .unwrap();
-            let (binding, _) = conn.bind_renderer_document_lifecycle_for_owner(
+            let (binding, _) = conn.bind_and_ingest_lifecycle_for_test(
                 &owner,
                 moli_core::page::RendererPageCreationArtifacts {
                     active_document: started.document,
                     active_epoch: started.epoch,
                     lifecycle_snapshot: snapshot,
-                    initial_lifecycle_events: Vec::new(),
                 },
+                Vec::new(),
                 Some(token.clone()),
                 "FRAME-1".into(),
                 "LID-1".into(),
@@ -1809,7 +1808,7 @@ mod tests {
 
     #[test]
     fn navigation_adoption_keeps_load_after_document_open_before_domcontentloaded() {
-        let (mut conn, _, started) = connection_with_dcl_only_renderer_lifecycle();
+        let (mut conn, started) = connection_with_renderer_lifecycle_source();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
         let terminated = RendererDocumentLifecycleEvent {
@@ -1844,7 +1843,7 @@ mod tests {
             ),
             ..restarted
         };
-        let (binding, events) = conn.bind_renderer_document_lifecycle_for_owner(
+        let (binding, events) = conn.bind_and_ingest_lifecycle_for_test(
             &owner,
             moli_core::page::RendererPageCreationArtifacts {
                 active_document: started.document,
@@ -1864,8 +1863,8 @@ mod tests {
                     load: None,
                     terminated: None,
                 },
-                initial_lifecycle_events: vec![started, terminated, restarted, dcl],
             },
+            vec![started, terminated, restarted, dcl],
             None,
             "FRAME-1".into(),
             "LID-1".into(),
@@ -1966,7 +1965,7 @@ mod tests {
             .renderer_document_lifecycle_authoritative_state_for_session_owner(Some("SID-nav"))
             .unwrap();
         let replacement = RendererDocumentToken::new_for_testing(started.frame.page_id, 2);
-        conn.bind_renderer_document_lifecycle_for_owner(
+        conn.bind_and_ingest_lifecycle_for_test(
             &owner,
             moli_core::page::RendererPageCreationArtifacts {
                 active_document: replacement,
@@ -1975,8 +1974,8 @@ mod tests {
                     document: replacement,
                     ..snapshot
                 },
-                initial_lifecycle_events: Vec::new(),
             },
+            Vec::new(),
             Some(token),
             "FRAME-1".into(),
             "LID-2".into(),

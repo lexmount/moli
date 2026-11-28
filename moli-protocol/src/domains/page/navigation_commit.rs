@@ -9,10 +9,7 @@ use crate::conn::{
 use crate::domains::activity::MainDocumentNavigationActivity;
 use crate::domains::command_output::CommandOutputBuffer;
 use crate::domains::network::MaterializedLoadedDocumentProgress;
-use moli_core::page::{
-    RendererDocumentLifecycleEvent, RendererDocumentLifecycleEventKind,
-    RendererDocumentLifecycleMilestone, RendererPageCreationArtifacts, RendererRuntimeRealmInfo,
-};
+use moli_core::page::{RendererPageCreationArtifacts, RendererRuntimeRealmInfo};
 
 mod owned;
 pub(crate) use owned::{
@@ -107,14 +104,16 @@ impl LoadedNavigationPublication {
         }
     }
 
-    fn publish(mut self, conn: &mut CdpConnection, out: &mut CommandOutputBuffer) {
-        let early_title = if let Some(token) = self.token.as_ref()
+    fn publish(self, conn: &mut CdpConnection, out: &mut CommandOutputBuffer) {
+        let (journal_prefix, early_title) = if let Some(token) = self.token.as_ref()
             && let Some(slot) = conn.runtime_session_owner_slot_mut_for_owner(&self.state.owner)
         {
-            slot.merge_prepared_document_lifecycle_events(token, &mut self.page_creation_artifacts);
-            slot.take_prepared_document_title(token, &self.page_creation_artifacts)
+            (
+                slot.take_prepared_document_lifecycle_events(token, &self.page_creation_artifacts),
+                slot.take_prepared_document_title(token, &self.page_creation_artifacts),
+            )
         } else {
-            None
+            (Vec::new(), None)
         };
         let Self {
             state,
@@ -131,8 +130,6 @@ impl LoadedNavigationPublication {
             main_document_commit,
         } = self;
         let is_network_error_page = network_error_page.is_some();
-        let (page_creation_artifacts, mut deferred_initial_renderer_document_lifecycle_events) =
-            split_renderer_page_creation_lifecycle_at_load_boundary(page_creation_artifacts);
         let mut navigation_activity = MainDocumentNavigationActivity::new(
             state,
             final_url.clone(),
@@ -157,40 +154,30 @@ impl LoadedNavigationPublication {
             );
         }
 
-        let (renderer_document_binding, mut initial_renderer_document_lifecycle_events) = conn
-            .bind_renderer_document_lifecycle_for_owner(
-                &navigation_activity.state().owner,
-                page_creation_artifacts,
-                token.clone(),
-                navigation_activity.state().frame_id.clone(),
-                navigation_activity.state().loader_id.clone(),
-            );
+        let renderer_document_binding = conn.bind_renderer_document_lifecycle_for_owner(
+            &navigation_activity.state().owner,
+            page_creation_artifacts,
+            token.clone(),
+            navigation_activity.state().frame_id.clone(),
+            navigation_activity.state().loader_id.clone(),
+        );
         if let Some(change) = early_title {
             conn.apply_renderer_document_title_for_owner(
                 &navigation_activity.state().owner,
                 &change,
             );
         }
-        let load_visibility_barrier_armed = renderer_document_binding.is_some()
-            && conn.begin_renderer_document_load_visibility_barrier_for_owner(
+        if renderer_document_binding.is_some() {
+            conn.begin_renderer_document_load_visibility_barrier_for_owner(
                 &navigation_activity.state().owner,
                 &navigation_activity.state().loader_id,
             );
-        if load_visibility_barrier_armed {
-            // The creation artifact owns only the initial handoff prefix. Once
-            // that prefix is taken, every later lifecycle fact is frozen directly
-            // into the Page output FIFO, even if it is produced before protocol
-            // finishes installing this binding. Never read the Page back here:
-            // ordered ingress and the commit cursor preserve that handoff.
-            let (_, visible_events) = conn.ingest_renderer_document_lifecycle_events_for_owner(
-                &navigation_activity.state().owner,
-                std::mem::take(&mut deferred_initial_renderer_document_lifecycle_events),
-            );
-            initial_renderer_document_lifecycle_events.extend(visible_events);
         }
-        navigation_activity.defer_initial_renderer_document_lifecycle_events_until_load_boundary(
-            deferred_initial_renderer_document_lifecycle_events,
-        );
+        let (renderer_document_binding, initial_renderer_document_lifecycle_events) = conn
+            .ingest_renderer_document_lifecycle_events_for_owner(
+                &navigation_activity.state().owner,
+                journal_prefix,
+            );
         navigation_activity.emit_loaded_navigation_commit(
             conn,
             out,
@@ -200,65 +187,4 @@ impl LoadedNavigationPublication {
             renderer_output_predecessor,
         );
     }
-}
-
-fn split_renderer_page_creation_lifecycle_at_load_boundary(
-    mut artifacts: RendererPageCreationArtifacts,
-) -> (
-    RendererPageCreationArtifacts,
-    Vec<RendererDocumentLifecycleEvent>,
-) {
-    let Some(load_sequence) = artifacts
-        .lifecycle_snapshot
-        .load
-        .as_ref()
-        .map(|stamp| stamp.sequence)
-        .or_else(|| {
-            artifacts.initial_lifecycle_events.iter().find_map(|event| {
-                matches!(
-                    event.kind,
-                    RendererDocumentLifecycleEventKind::Milestone(
-                        RendererDocumentLifecycleMilestone::Load
-                    )
-                )
-                .then_some(event.sequence)
-            })
-        })
-    else {
-        return (artifacts, Vec::new());
-    };
-
-    let mut deferred = Vec::new();
-    let mut before_load = Vec::new();
-    for event in std::mem::take(&mut artifacts.initial_lifecycle_events) {
-        if event.sequence >= load_sequence {
-            deferred.push(event);
-        } else {
-            before_load.push(event);
-        }
-    }
-    artifacts.initial_lifecycle_events = before_load;
-    artifacts.lifecycle_snapshot.load = None;
-    if artifacts
-        .lifecycle_snapshot
-        .terminated
-        .as_ref()
-        .is_some_and(|stamp| stamp.sequence >= load_sequence)
-    {
-        artifacts.lifecycle_snapshot.terminated = None;
-    }
-
-    if !deferred.iter().any(|event| {
-        matches!(
-            event.kind,
-            RendererDocumentLifecycleEventKind::Milestone(RendererDocumentLifecycleMilestone::Load)
-        )
-    }) {
-        tracing::warn!(
-            load_sequence,
-            "renderer page creation snapshot contained load without its journal event"
-        );
-    }
-
-    (artifacts, deferred)
 }

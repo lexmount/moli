@@ -1318,7 +1318,7 @@ impl CdpConnection {
         target.runtime_slot.reset_subresource_cursor();
         target.runtime_slot.clear_websocket_artifacts();
         if let Some(loader_id) = loader_id {
-            let _ = target
+            target
                 .runtime_slot
                 .page_slot_mut()
                 .bind_renderer_document_lifecycle(

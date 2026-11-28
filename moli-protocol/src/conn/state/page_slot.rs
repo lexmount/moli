@@ -199,6 +199,9 @@ impl CommittedRendererDocumentBinding {
 #[derive(Debug, Default)]
 struct RendererDocumentLifecycleProtocolState {
     binding: Option<CommittedRendererDocumentBinding>,
+    /// Actual renderer state at adoption for owner waiters. Wire milestones
+    /// advance only when their records reach ordered protocol ingress.
+    at_adoption: Option<RendererDocumentLifecycleSnapshot>,
     authoritative: RendererDocumentLifecycleProtocolCursor,
     visible: RendererDocumentLifecycleProtocolCursor,
     load_visibility: RendererDocumentLoadVisibility,
@@ -533,6 +536,19 @@ impl TargetPageSlot {
                 page_attachment_id: TargetPageAttachmentId::allocate(),
             });
         true
+    }
+
+    pub(crate) fn initial_document_build_attachment(
+        &self,
+        frame: moli_core::page::RendererFrameToken,
+    ) -> Option<TargetPageAttachmentId> {
+        match &self.pending_renderer_page.binding {
+            Some(PendingRendererPageBinding::InitialDocumentBuild {
+                renderer_page,
+                page_attachment_id,
+            }) if renderer_page.page_id() == frame.page_id => Some(*page_attachment_id),
+            _ => None,
+        }
     }
 
     pub(crate) fn initial_document_page_build_waiter(
@@ -915,35 +931,25 @@ impl TargetPageSlot {
         true
     }
 
-    pub(crate) fn merge_prepared_document_lifecycle_events(
+    pub(crate) fn take_prepared_document_lifecycle_events(
         &mut self,
         token: &DocumentNavigationToken,
-        artifacts: &mut RendererPageCreationArtifacts,
-    ) {
+        artifacts: &RendererPageCreationArtifacts,
+    ) -> Vec<RendererDocumentLifecycleEvent> {
         let Some(commit) = self
             .pending_navigation_request
             .as_mut()
             .filter(|request| request.matches(token))
             .and_then(|request| request.renderer_commit.as_mut())
         else {
-            return;
+            return Vec::new();
         };
-        // The admitted request may have observed late facts from an old VM
-        // on the same Page. Only the reply's exact Document can inherit them.
-        artifacts.initial_lifecycle_events.extend(
-            std::mem::take(&mut commit.early_lifecycle_events)
-                .into_iter()
-                .filter(|event| {
-                    event.frame == artifacts.lifecycle_snapshot.frame
-                        && event.document == artifacts.active_document
-                }),
-        );
-        artifacts
-            .initial_lifecycle_events
-            .sort_by_key(|event| event.sequence);
-        artifacts
-            .initial_lifecycle_events
-            .dedup_by_key(|event| event.sequence);
+        let mut events = std::mem::take(&mut commit.early_lifecycle_events);
+        events.retain(|event| {
+            event.frame == artifacts.lifecycle_snapshot.frame
+                && event.document == artifacts.active_document
+        });
+        events
     }
 
     pub(crate) fn stage_prepared_document_title(
@@ -1451,12 +1457,11 @@ impl TargetPageSlot {
         navigation: Option<DocumentNavigationToken>,
         frame_id: String,
         loader_id: String,
-    ) -> Vec<RendererDocumentLifecycleEvent> {
+    ) {
         let RendererPageCreationArtifacts {
             active_document,
             active_epoch,
             lifecycle_snapshot,
-            initial_lifecycle_events,
         } = artifacts;
         if lifecycle_snapshot.document != active_document
             || lifecycle_snapshot.epoch != active_epoch
@@ -1468,7 +1473,7 @@ impl TargetPageSlot {
                 snapshot_epoch = ?lifecycle_snapshot.epoch,
                 "rejecting inconsistent renderer page creation lifecycle artifacts"
             );
-            return Vec::new();
+            return;
         }
         let Some(page_attachment_id) = self.page_attachment_id() else {
             tracing::debug!(
@@ -1476,31 +1481,14 @@ impl TargetPageSlot {
                 ?active_epoch,
                 "dropping renderer lifecycle artifacts without a current Page attachment"
             );
-            return Vec::new();
+            return;
         };
-        let initial_snapshot = initial_lifecycle_events
-            .iter()
-            .find(|event| {
-                event.frame == lifecycle_snapshot.frame
-                    && event.document == active_document
-                    && matches!(
-                        event.kind,
-                        RendererDocumentLifecycleEventKind::Started { .. }
-                    )
-            })
-            .map(|event| RendererDocumentLifecycleSnapshot {
-                frame: event.frame,
-                document: event.document,
-                epoch: event.epoch,
-                started: RendererLifecycleEventStamp {
-                    sequence: event.sequence,
-                    timestamp_micros: event.timestamp_micros,
-                },
-                dom_content_loaded: None,
-                load: None,
-                terminated: None,
-            })
-            .unwrap_or(lifecycle_snapshot);
+        let initial_snapshot = RendererDocumentLifecycleSnapshot {
+            dom_content_loaded: None,
+            load: None,
+            terminated: None,
+            ..lifecycle_snapshot
+        };
         let binding = CommittedRendererDocumentBinding {
             renderer_frame: lifecycle_snapshot.frame,
             renderer_document: active_document,
@@ -1511,28 +1499,62 @@ impl TargetPageSlot {
             page_attachment_id,
             document_open_replacement_epoch: None,
         };
-        tracing::trace!(
-            target: "moli_renderer_document_lifecycle",
-            renderer_document = ?active_document,
-            renderer_lifecycle_epoch = active_epoch.0,
-            frame_id = binding.frame_id,
-            loader_id = binding.loader_id,
-            page_attachment_id = binding.page_attachment_id.get(),
-            "bound renderer document lifecycle to committed protocol document"
-        );
-        let lifecycle_cursor =
-            RendererDocumentLifecycleProtocolCursor::from_snapshot(initial_snapshot);
+        let lifecycle = &self.renderer_document_lifecycle;
+        let preserves_journal = lifecycle.binding.as_ref().is_some_and(|observed| {
+            observed.shares_document_owner_with(&binding)
+                && (observed.renderer_epoch == binding.renderer_epoch
+                    || lifecycle.authoritative.last_sequence.is_some())
+        });
+        if !preserves_journal {
+            self.start_renderer_document_lifecycle(binding, initial_snapshot);
+        }
+        self.renderer_document_lifecycle.at_adoption = Some(lifecycle_snapshot);
+        self.retire_bound_prepared_document_navigation();
+    }
+
+    fn start_renderer_document_lifecycle(
+        &mut self,
+        binding: CommittedRendererDocumentBinding,
+        snapshot: RendererDocumentLifecycleSnapshot,
+    ) {
+        let cursor = RendererDocumentLifecycleProtocolCursor::from_snapshot(snapshot);
         self.renderer_document_lifecycle = RendererDocumentLifecycleProtocolState {
             binding: Some(binding),
-            authoritative: lifecycle_cursor,
-            visible: lifecycle_cursor,
-            load_visibility: RendererDocumentLoadVisibility::default(),
-            load_publications: Vec::new(),
+            authoritative: cursor,
+            visible: cursor,
+            ..Default::default()
         };
         self.root_post_load_observation = None;
-        let events = self.ingest_renderer_document_lifecycle_events(initial_lifecycle_events);
-        self.retire_bound_prepared_document_navigation();
-        events
+    }
+
+    pub(crate) fn start_reserved_document_lifecycle(
+        &mut self,
+        binding: CommittedRendererDocumentBinding,
+        event: RendererDocumentLifecycleEvent,
+    ) {
+        if self
+            .renderer_document_lifecycle
+            .binding
+            .as_ref()
+            .is_some_and(|observed| observed.shares_document_owner_with(&binding))
+        {
+            return;
+        }
+        self.start_renderer_document_lifecycle(
+            binding,
+            RendererDocumentLifecycleSnapshot {
+                frame: event.frame,
+                document: event.document,
+                epoch: event.epoch,
+                started: RendererLifecycleEventStamp {
+                    sequence: event.sequence,
+                    timestamp_micros: event.timestamp_micros,
+                },
+                dom_content_loaded: None,
+                load: None,
+                terminated: None,
+            },
+        );
     }
 
     pub(crate) fn begin_renderer_document_load_visibility_barrier(
@@ -1631,16 +1653,7 @@ impl TargetPageSlot {
         &mut self,
         mut events: Vec<RendererDocumentLifecycleEvent>,
     ) -> Vec<RendererDocumentLifecycleEvent> {
-        let binding_is_current = self
-            .renderer_document_lifecycle
-            .binding
-            .as_ref()
-            .is_some_and(|binding| {
-                Some(binding.page_attachment_id) == self.page_attachment_id()
-                    && binding.navigation.as_ref().is_none_or(|navigation| {
-                        self.committed_document_navigation.as_ref() == Some(navigation)
-                    })
-            });
+        let binding_is_current = self.renderer_document_lifecycle_binding().is_some();
         let handoff_pending = self.prepared_document_navigation_handoff().is_some();
         if let Some(commit) = self
             .pending_navigation_request
@@ -1734,7 +1747,16 @@ impl TargetPageSlot {
                     .authoritative
                     .snapshot
                     .is_some_and(|snapshot| snapshot.terminated.is_some());
-            if event.epoch != binding.renderer_epoch && !restarts_same_document {
+            let first_start = self
+                .renderer_document_lifecycle
+                .authoritative
+                .last_sequence
+                .is_none()
+                && matches!(
+                    event.kind,
+                    RendererDocumentLifecycleEventKind::Started { .. }
+                );
+            if event.epoch != binding.renderer_epoch && !first_start && !restarts_same_document {
                 tracing::debug!(
                     sequence = event.sequence,
                     event_epoch = event.epoch.0,
@@ -1743,7 +1765,7 @@ impl TargetPageSlot {
                 );
                 continue;
             }
-            if restarts_same_document {
+            if first_start || restarts_same_document {
                 self.renderer_document_lifecycle
                     .binding
                     .as_mut()
@@ -1788,10 +1810,13 @@ impl TargetPageSlot {
             .binding
             .as_ref()
             .filter(|binding| {
-                Some(binding.page_attachment_id) == self.page_attachment_id()
+                (Some(binding.page_attachment_id) == self.page_attachment_id()
                     && binding.navigation.as_ref().is_none_or(|navigation| {
                         self.committed_document_navigation.as_ref() == Some(navigation)
-                    })
+                    }))
+                    || (binding.navigation.is_none()
+                        && self.initial_document_build_attachment(binding.renderer_frame)
+                            == Some(binding.page_attachment_id))
             })
     }
 
@@ -1820,7 +1845,27 @@ impl TargetPageSlot {
         if binding.loader_id != expected_loader_id {
             return None;
         }
-        let snapshot = self.renderer_document_lifecycle.authoritative.snapshot?;
+        let observed = self.renderer_document_lifecycle.authoritative;
+        let snapshot = self
+            .renderer_document_lifecycle
+            .at_adoption
+            .filter(|snapshot| {
+                let last = snapshot
+                    .terminated
+                    .map(|stamp| stamp.sequence)
+                    .or_else(|| {
+                        snapshot
+                            .load
+                            .or(snapshot.dom_content_loaded)
+                            .map(|stamp| stamp.sequence)
+                    })
+                    .unwrap_or(snapshot.started.sequence);
+                snapshot.epoch == binding.renderer_epoch
+                    && observed
+                        .last_sequence
+                        .is_none_or(|sequence| sequence < last)
+            })
+            .or(observed.snapshot)?;
         let id = self
             .next_renderer_document_lifecycle_waiter_id
             .allocate_next();
@@ -2456,6 +2501,20 @@ mod renderer_document_lifecycle_tests {
         }
     }
 
+    impl TargetPageSlot {
+        fn bind_and_ingest(
+            &mut self,
+            artifacts: RendererPageCreationArtifacts,
+            events: Vec<RendererDocumentLifecycleEvent>,
+            navigation: Option<DocumentNavigationToken>,
+            frame_id: String,
+            loader_id: String,
+        ) -> Vec<RendererDocumentLifecycleEvent> {
+            self.bind_renderer_document_lifecycle(artifacts, navigation, frame_id, loader_id);
+            self.ingest_renderer_document_lifecycle_events(events)
+        }
+    }
+
     #[test]
     fn lifecycle_binding_requires_and_tracks_the_current_page_attachment() {
         let page_id = moli_core::PageId::new_for_testing(8);
@@ -2484,13 +2543,13 @@ mod renderer_document_lifecycle_tests {
                 load: None,
                 terminated: None,
             },
-            initial_lifecycle_events: vec![started],
         };
 
         let mut slot = TargetPageSlot::default();
         assert!(
-            slot.bind_renderer_document_lifecycle(
+            slot.bind_and_ingest(
                 artifacts.clone(),
+                vec![started],
                 None,
                 "FRAME-8".to_owned(),
                 "LOADER-8".to_owned(),
@@ -2501,8 +2560,9 @@ mod renderer_document_lifecycle_tests {
 
         slot.set_page_attachment_id_for_test(8);
         assert_eq!(
-            slot.bind_renderer_document_lifecycle(
+            slot.bind_and_ingest(
                 artifacts,
+                vec![started],
                 None,
                 "FRAME-8".to_owned(),
                 "LOADER-8".to_owned(),
@@ -2544,7 +2604,7 @@ mod renderer_document_lifecycle_tests {
         let navigation =
             slot.start_document_navigation("FRAME-9".to_owned(), "LOADER-9".to_owned());
         assert!(slot.commit_pending_document_navigation_if_matches(&navigation));
-        let accepted = slot.bind_renderer_document_lifecycle(
+        let accepted = slot.bind_and_ingest(
             RendererPageCreationArtifacts {
                 active_document: document,
                 active_epoch: epoch,
@@ -2563,8 +2623,8 @@ mod renderer_document_lifecycle_tests {
                     load: None,
                     terminated: None,
                 },
-                initial_lifecycle_events: vec![started, dcl],
             },
+            vec![started, dcl],
             Some(navigation),
             "FRAME-9".to_owned(),
             "LOADER-9".to_owned(),
@@ -2650,7 +2710,7 @@ mod renderer_document_lifecycle_tests {
             slot.start_document_navigation("FRAME-10".to_owned(), "LOADER-10".to_owned());
         assert!(slot.commit_pending_document_navigation_if_matches(&navigation));
         assert_eq!(
-            slot.bind_renderer_document_lifecycle(
+            slot.bind_and_ingest(
                 RendererPageCreationArtifacts {
                     active_document: document,
                     active_epoch: epoch,
@@ -2666,8 +2726,8 @@ mod renderer_document_lifecycle_tests {
                         load: None,
                         terminated: None,
                     },
-                    initial_lifecycle_events: vec![started],
                 },
+                vec![started],
                 Some(navigation),
                 "FRAME-10".to_owned(),
                 "LOADER-10".to_owned(),
@@ -2769,7 +2829,7 @@ mod renderer_document_lifecycle_tests {
             RendererDocumentLifecycleEventKind::Milestone(RendererDocumentLifecycleMilestone::Load),
         );
         let mut slot = page_slot_with_attachment();
-        slot.bind_renderer_document_lifecycle(
+        slot.bind_and_ingest(
             RendererPageCreationArtifacts {
                 active_document: document,
                 active_epoch: epoch,
@@ -2785,8 +2845,8 @@ mod renderer_document_lifecycle_tests {
                     load: None,
                     terminated: None,
                 },
-                initial_lifecycle_events: vec![started],
             },
+            vec![started],
             None,
             "FRAME-16".to_owned(),
             "LOADER-16".to_owned(),
@@ -2873,7 +2933,7 @@ mod renderer_document_lifecycle_tests {
             slot.start_document_navigation("FRAME-11".to_owned(), "LOADER-11".to_owned());
         assert!(slot.commit_pending_document_navigation_if_matches(&navigation));
         assert_eq!(
-            slot.bind_renderer_document_lifecycle(
+            slot.bind_and_ingest(
                 RendererPageCreationArtifacts {
                     active_document: document,
                     active_epoch: first_epoch,
@@ -2889,8 +2949,8 @@ mod renderer_document_lifecycle_tests {
                         load: None,
                         terminated: None,
                     },
-                    initial_lifecycle_events: vec![started, dcl],
                 },
+                vec![started, dcl],
                 Some(navigation),
                 "FRAME-11".to_owned(),
                 "LOADER-11".to_owned(),
@@ -2960,7 +3020,7 @@ mod renderer_document_lifecycle_tests {
             },
         );
         let mut slot = page_slot_with_attachment();
-        slot.bind_renderer_document_lifecycle(
+        slot.bind_and_ingest(
             RendererPageCreationArtifacts {
                 active_document: document,
                 active_epoch: first_epoch,
@@ -2976,8 +3036,8 @@ mod renderer_document_lifecycle_tests {
                     load: None,
                     terminated: None,
                 },
-                initial_lifecycle_events: vec![started],
             },
+            vec![started],
             None,
             "FRAME-10".to_owned(),
             "LOADER-10".to_owned(),
@@ -3082,7 +3142,7 @@ mod renderer_document_lifecycle_tests {
         ];
 
         let mut slot = page_slot_with_attachment();
-        let accepted = slot.bind_renderer_document_lifecycle(
+        let accepted = slot.bind_and_ingest(
             RendererPageCreationArtifacts {
                 active_document: document,
                 active_epoch: second_epoch,
@@ -3101,8 +3161,8 @@ mod renderer_document_lifecycle_tests {
                     load: None,
                     terminated: None,
                 },
-                initial_lifecycle_events: initial_events.clone(),
             },
+            initial_events.clone(),
             None,
             "FRAME-11".to_owned(),
             "LOADER-11".to_owned(),
@@ -3138,7 +3198,7 @@ mod renderer_document_lifecycle_tests {
             ),
         );
         let mut slot = page_slot_with_attachment();
-        slot.bind_renderer_document_lifecycle(
+        slot.bind_and_ingest(
             RendererPageCreationArtifacts {
                 active_document: document,
                 active_epoch: epoch,
@@ -3157,8 +3217,8 @@ mod renderer_document_lifecycle_tests {
                     load: None,
                     terminated: None,
                 },
-                initial_lifecycle_events: vec![started, dcl],
             },
+            vec![started, dcl],
             None,
             "FRAME-14".to_owned(),
             "LOADER-14".to_owned(),
@@ -3207,7 +3267,7 @@ mod renderer_document_lifecycle_tests {
                 reason: RendererLifecycleStartReason::CrossDocumentCommit,
             },
         );
-        slot.bind_renderer_document_lifecycle(
+        slot.bind_and_ingest(
             RendererPageCreationArtifacts {
                 active_document: successor,
                 active_epoch: successor_epoch,
@@ -3223,8 +3283,8 @@ mod renderer_document_lifecycle_tests {
                     load: None,
                     terminated: None,
                 },
-                initial_lifecycle_events: vec![successor_started],
             },
+            vec![successor_started],
             None,
             "FRAME-14".to_owned(),
             "LOADER-15".to_owned(),
@@ -3280,7 +3340,7 @@ mod renderer_document_lifecycle_tests {
             RendererDocumentLifecycleEventKind::Milestone(RendererDocumentLifecycleMilestone::Load),
         );
         let mut slot = page_slot_with_attachment();
-        slot.bind_renderer_document_lifecycle(
+        slot.bind_and_ingest(
             RendererPageCreationArtifacts {
                 active_document: document,
                 active_epoch: epoch,
@@ -3299,8 +3359,8 @@ mod renderer_document_lifecycle_tests {
                     }),
                     terminated: None,
                 },
-                initial_lifecycle_events: vec![started, load],
             },
+            vec![started, load],
             None,
             "FRAME-12".to_owned(),
             "LOADER-12".to_owned(),

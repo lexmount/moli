@@ -19,9 +19,8 @@ async fn devtools_script_navigation_exact_cursor_rejects_replaced_page_owner_act
             },
         ))
         .await;
-    let create_predecessor = create_outcome.renderer_output_predecessor();
-    let (create_result, create_events, native_events) =
-        create_outcome.into_parts_with_protocol_events();
+    let (create_result, create_events, native_events, create_predecessor) =
+        create_outcome.into_complete_parts();
     assert!(
         native_events
             .into_iter()

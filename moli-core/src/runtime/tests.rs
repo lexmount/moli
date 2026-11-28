@@ -253,6 +253,10 @@ async fn resolve_runtime_object_for_backend_node_id(
 async fn page_creation_diagnostics_only_report_materialized_runtime_contexts() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
+    let (sender, mut receiver) = crate::renderer_output_transport_channel();
+    browser
+        .js_runtime
+        .set_renderer_output_transport_sender(sender);
     let renderer_owner = browser.js_runtime.renderer_owner_handle();
     let page_url: Url = server.url("/runtime-context-diagnostics").parse()?;
     for (html, has_script) in [
@@ -320,12 +324,22 @@ async fn page_creation_diagnostics_only_report_materialized_runtime_contexts() -
             artifacts.lifecycle_snapshot.frame.page_id
         );
         assert_eq!(artifacts.active_epoch, artifacts.lifecycle_snapshot.epoch);
+        let mut events = Vec::new();
+        while let Ok(message) = receiver.try_recv() {
+            if let RendererOutputTransportMessage::Publication(publication) = message {
+                for record in publication.records() {
+                    if let RendererOutputItem::Observation(
+                        crate::RendererProtocolObservation::DocumentLifecycle(event),
+                    ) = record.item()
+                        && event.document == artifacts.active_document
+                    {
+                        events.push(*event);
+                    }
+                }
+            }
+        }
         assert_eq!(
-            artifacts
-                .initial_lifecycle_events
-                .iter()
-                .map(|event| event.kind)
-                .collect::<Vec<_>>(),
+            events.iter().map(|event| event.kind).collect::<Vec<_>>(),
             vec![
                 crate::page::RendererDocumentLifecycleEventKind::Started {
                     reason: crate::page::RendererLifecycleStartReason::InitialDocument,
@@ -341,8 +355,7 @@ async fn page_creation_diagnostics_only_report_materialized_runtime_contexts() -
         assert!(artifacts.lifecycle_snapshot.dom_content_loaded.is_some());
         assert!(artifacts.lifecycle_snapshot.load.is_some());
         assert!(
-            artifacts
-                .initial_lifecycle_events
+            events
                 .windows(2)
                 .all(|events| events[0].sequence < events[1].sequence
                     && events[0].timestamp_micros <= events[1].timestamp_micros)
@@ -4018,7 +4031,7 @@ async fn renderer_owner_create_page_command_produces_page() -> Result<()> {
         creation_artifacts.active_document.page_id.as_u64(),
         page.page_id()
     );
-    assert!(!creation_artifacts.initial_lifecycle_events.is_empty());
+    assert!(creation_artifacts.lifecycle_snapshot.load.is_some());
     assert!(page.take_page_creation_artifacts().is_none());
 
     server.shutdown().await;

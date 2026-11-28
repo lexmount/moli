@@ -1644,13 +1644,22 @@ impl CdpScheduler {
         if !classic_dialog && devtools_command_bypasses_document_admission(command) {
             return Ok(out);
         }
+        let script_target = matches!(
+            command,
+            AutomationCommand::EvaluateScript(_) | AutomationCommand::CallFunction(_)
+        )
+        .then_some(context.target_id.as_ref())
+        .flatten();
         let deadline = classic_dialog
             .then(|| timeout.map(|timeout| TokioInstant::now() + timeout))
             .flatten();
         while self
             .state
             .with_state(|state| {
-                state.has_inflight_background_navigation_for_devtools_context(context)
+                (state.has_inflight_background_navigation_for_devtools_context(context)
+                    || script_target.is_some_and(|target| {
+                        state.target_script_waits_for_page_adoption(target.as_str())
+                    }))
                     && !(classic_dialog
                         && state.has_current_javascript_dialog_for_devtools_context(context))
             })

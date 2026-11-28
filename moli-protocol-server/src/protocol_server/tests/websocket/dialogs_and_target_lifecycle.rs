@@ -2459,3 +2459,63 @@ async fn websocket_cdp_await_promise_delivers_all_console_events_before_evaluate
     socket.close(None).await.unwrap();
     abort_test_cdp_server(server).await;
 }
+
+#[tokio::test]
+async fn websocket_initial_document_journal_orders_parser_and_post_load_console() {
+    let (address, server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(address).await.unwrap();
+    let (mut socket, _) = connect_async(endpoint).await.unwrap();
+    let context = cdp_create_browser_context(&mut socket, 1).await;
+    let target = cdp_create_attached_target(&mut socket, 2, &context).await;
+    let session = Some(target.session_id.as_str());
+
+    for (id, method, params) in [
+        (10, "Runtime.enable", json!({})),
+        (11, "Page.enable", json!({})),
+        (
+            12,
+            "Page.setLifecycleEventsEnabled",
+            json!({"enabled": true}),
+        ),
+    ] {
+        send_cdp_command(&mut socket, id, method, session, params).await;
+    }
+    let mut messages = send_cdp_command(&mut socket, 13, "Page.navigate", session, json!({
+        "url": "data:text/html,<script>console.log('journal-parser');onload=()=>setTimeout(()=>console.log('journal-timer'),0)</script>"
+    })).await;
+    let loader = messages.iter().find(|event| event["id"] == 13).unwrap()["result"]["loaderId"]
+        .as_str()
+        .expect("new document loader")
+        .to_owned();
+    let marker = |event: &serde_json::Value| {
+        if event["sessionId"].as_str() != session {
+            return None;
+        }
+        match event["method"].as_str()? {
+            "Runtime.consoleAPICalled" => match event["params"]["args"][0]["value"].as_str()? {
+                "journal-parser" => Some("parser"),
+                "journal-timer" => Some("timer"),
+                _ => None,
+            },
+            "Page.lifecycleEvent" if event["params"]["loaderId"] == loader => {
+                match event["params"]["name"].as_str()? {
+                    "DOMContentLoaded" => Some("dcl"),
+                    "load" => Some("load"),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    };
+    for expected in ["parser", "dcl", "load", "timer"] {
+        if !messages.iter().any(|event| marker(event) == Some(expected)) {
+            messages.extend(
+                recv_until_match(&mut socket, |event| marker(event) == Some(expected)).await,
+            );
+        }
+    }
+    let order: Vec<_> = messages.iter().filter_map(marker).collect();
+    assert_eq!(order, ["parser", "dcl", "load", "timer"]);
+    socket.close(None).await.unwrap();
+    abort_test_cdp_server(server).await;
+}

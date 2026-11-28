@@ -2193,20 +2193,14 @@ impl CdpConnection {
         navigation: Option<DocumentNavigationToken>,
         frame_id: String,
         loader_id: String,
-    ) -> (
-        Option<CommittedRendererDocumentBinding>,
-        Vec<moli_core::page::RendererDocumentLifecycleEvent>,
-    ) {
-        let (binding, events, document_scope_changed) = {
-            let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(owner) else {
-                return (None, Vec::new());
-            };
+    ) -> Option<CommittedRendererDocumentBinding> {
+        let (binding, document_scope_changed) = {
+            let slot = self.runtime_session_owner_slot_mut_for_owner(owner)?;
             let previous_document_scope = slot
                 .page_slot()
                 .renderer_document_lifecycle_binding()
                 .map(CommittedRendererDocumentBinding::renderer_document_identity);
-            let events = slot
-                .page_slot_mut()
+            slot.page_slot_mut()
                 .bind_renderer_document_lifecycle(artifacts, navigation, frame_id, loader_id);
             slot.complete_prepared_document_output_adoption();
             let binding = slot
@@ -2216,16 +2210,62 @@ impl CdpConnection {
             let current_document_scope = binding
                 .as_ref()
                 .map(CommittedRendererDocumentBinding::renderer_document_identity);
-            (
-                binding,
-                events,
-                current_document_scope != previous_document_scope,
-            )
+            (binding, current_document_scope != previous_document_scope)
         };
         if document_scope_changed {
             self.retire_javascript_dialogs_for_owner(owner);
         }
-        (binding, events)
+        binding
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bind_and_ingest_lifecycle_for_test(
+        &mut self,
+        owner: &CommandOwnerScope,
+        artifacts: moli_core::page::RendererPageCreationArtifacts,
+        events: Vec<moli_core::page::RendererDocumentLifecycleEvent>,
+        navigation: Option<DocumentNavigationToken>,
+        frame_id: String,
+        loader_id: String,
+    ) -> (
+        Option<CommittedRendererDocumentBinding>,
+        Vec<moli_core::page::RendererDocumentLifecycleEvent>,
+    ) {
+        self.bind_renderer_document_lifecycle_for_owner(
+            owner, artifacts, navigation, frame_id, loader_id,
+        );
+        self.ingest_renderer_document_lifecycle_events_for_owner(owner, events)
+    }
+
+    fn bind_initial_document_journal_start(
+        &mut self,
+        owner: &CommandOwnerScope,
+        event: moli_core::page::RendererDocumentLifecycleEvent,
+    ) -> Option<()> {
+        let attachment = self
+            .runtime_session_owner_slot_for_owner(owner)?
+            .page_slot()
+            .initial_document_build_attachment(event.frame)?;
+        let loader_id = self
+            .target_host_for_owner(owner)?
+            .document
+            .initial_empty_document_loader_id_if_current()?
+            .to_owned();
+        let frame_id = self.target_id_for_owner(owner)?;
+        let binding = CommittedRendererDocumentBinding {
+            renderer_frame: event.frame,
+            renderer_document: event.document,
+            renderer_epoch: event.epoch,
+            navigation: None,
+            frame_id,
+            loader_id,
+            page_attachment_id: attachment,
+            document_open_replacement_epoch: None,
+        };
+        self.runtime_session_owner_slot_mut_for_owner(owner)?
+            .page_slot_mut()
+            .start_reserved_document_lifecycle(binding, event);
+        Some(())
     }
 
     pub(crate) fn ingest_renderer_document_lifecycle_events_for_owner(
@@ -2236,6 +2276,14 @@ impl CdpConnection {
         Option<CommittedRendererDocumentBinding>,
         Vec<moli_core::page::RendererDocumentLifecycleEvent>,
     ) {
+        if let Some(start) = events.first().filter(|event| {
+            matches!(
+                event.kind,
+                moli_core::page::RendererDocumentLifecycleEventKind::Started { .. }
+            )
+        }) {
+            self.bind_initial_document_journal_start(owner, *start);
+        }
         let (binding, events, document_scope_changed, document_input_stream_opened) = {
             let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(owner) else {
                 return (None, Vec::new());

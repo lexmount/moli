@@ -20,7 +20,11 @@ async fn automation_command_executes_target_create_and_get_targets() {
             },
         ))
         .await;
-    let (create_result, create_events, native_events) = create.into_parts_with_protocol_events();
+    let (create_result, create_events, native_events, predecessor) = create.into_complete_parts();
+    ctx.route_direct_command_renderer_predecessor_for_test(
+        predecessor.expect("initial document journal"),
+    )
+    .await;
     assert_eq!(native_events.len(), 1);
     assert!(
         native_events
@@ -103,7 +107,7 @@ async fn automation_command_preserves_target_create_typed_sidecar() {
         browser_context_id: None,
     };
 
-    let (result, scheduler_events, mut protocol_events) = ctx
+    let (result, scheduler_events, mut protocol_events, predecessor) = ctx
         .execute_owned_automation_command_for_test(AutomationCommand::CreateTarget(
             DevToolsCreateTargetCommand {
                 context: context.clone(),
@@ -113,7 +117,11 @@ async fn automation_command_preserves_target_create_typed_sidecar() {
             },
         ))
         .await
-        .into_parts_with_protocol_events();
+        .into_complete_parts();
+    ctx.route_direct_command_renderer_predecessor_for_test(
+        predecessor.expect("initial document journal"),
+    )
+    .await;
 
     assert!(scheduler_events.is_empty());
     result.expect("create target should succeed");
