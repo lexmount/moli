@@ -675,6 +675,54 @@ fn exec_command_delete_joins_nested_editable_blocks() {
 }
 
 #[test]
+fn exec_command_delete_keeps_live_ranges_and_styles_when_merging_blocks() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-delete-block-style.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement("div");
+  host.contentEditable = "true";
+  document.body.append(host);
+  host.focus();
+  const selection = getSelection();
+  host.innerHTML = '<p style="color: blue">foo<b>bar</b></p><p>baz</p>';
+  const left = host.firstChild;
+  const text = left.firstChild;
+  const inside = document.createRange();
+  inside.setStart(text, 1);
+  inside.setEnd(text, 3);
+  const between = document.createRange();
+  between.setStart(left, 1);
+  between.collapse(true);
+  selection.collapse(host.lastChild.firstChild, 0);
+  const wrapped = document.execCommand("delete") &&
+    left.firstChild.contains(text) &&
+    inside.startContainer === text && inside.startOffset === 1 &&
+    inside.endContainer === text && inside.endOffset === 3 &&
+    inside.toString() === "oo" &&
+    between.startContainer === left.firstChild && between.startOffset === 1;
+
+  host.innerHTML = '<div style="color: blue"><div contenteditable="false">keep</div>foo</div><div>bar</div>';
+  const retained = host.firstChild;
+  const uneditable = retained.firstChild;
+  const suffix = host.lastChild.firstChild;
+  const suffixColor = getComputedStyle(suffix.parentNode).color;
+  selection.collapse(retained.lastChild, 3);
+  const preserved = document.execCommand("forwardDelete") &&
+    uneditable.parentNode === retained && uneditable.textContent === "keep" &&
+    getComputedStyle(uneditable).color === "rgb(0, 0, 255)" &&
+    getComputedStyle(suffix.parentNode).color === suffixColor &&
+    host.childNodes.length === 1;
+  return wrapped && preserved;
+})()
+"#,
+        )
+        .expect("joining blocks should retain existing formatting and live ranges");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
     let mut vm = new_storage_html_test_vm("https://exec-command-backspace-block-boundary.test/");
     let result = vm
