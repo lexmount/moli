@@ -12,7 +12,7 @@ use super::{
     text_boundary,
 };
 use crate::context_bootstrap::selection::editing_caret::{
-    adjacent_inline_content, is_collapsible_space, is_replaced_element,
+    adjacent_inline_content, is_replaced_element,
 };
 use crate::context_bootstrap::selection::{selection_dispatch_change, selection_store};
 use crate::context_bootstrap::selection_value_for_window;
@@ -24,6 +24,8 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::range_boundary::point_order_in_dom;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use icu_segmenter::GraphemeClusterSegmenter;
+
+mod whitespace;
 
 type Boundary = SelectionBoundarySnapshot;
 
@@ -68,10 +70,34 @@ pub(crate) fn delete_editable_selection(
 
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
+    let mut whitespace_changed = false;
+    let mut start = start;
     let bounds = if order.is_eq() {
-        match adjacent_deletion(runtime, host, start, forward, &is_editable) {
-            Some(AdjacentDeletion::Contents(bounds)) => bounds,
-            Some(AdjacentDeletion::Backspace(action)) => {
+        let Some(mut action) = adjacent_deletion(runtime, host, start, forward, &is_editable)
+        else {
+            return Some(false);
+        };
+        let ([normalized_start, _], changed) = whitespace::prepare_boundaries(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            [start, start],
+            &is_editable,
+        )?;
+        start = normalized_start;
+        whitespace_changed = changed;
+        if changed {
+            let runtime = unsafe { &*runtime_ptr };
+            let Some(normalized) = adjacent_deletion(runtime, host, start, forward, &is_editable)
+            else {
+                return Some(true);
+            };
+            action = normalized;
+        }
+        match action {
+            AdjacentDeletion::Contents(bounds) => bounds,
+            AdjacentDeletion::Backspace(action) => {
                 return apply_backspace_edit(
                     scope,
                     runtime_ptr,
@@ -79,9 +105,10 @@ pub(crate) fn delete_editable_selection(
                     host,
                     action,
                     &is_editable,
-                );
+                )
+                .map(|changed| changed || whitespace_changed);
             }
-            Some(AdjacentDeletion::SelectTable([from, to])) => {
+            AdjacentDeletion::SelectTable([from, to]) => {
                 let range = new_editing_range(scope, document, from, to)?;
                 let anchor = node_wrapper_from_handle(scope, from.container)?;
                 let focus = node_wrapper_from_handle(scope, to.container)?;
@@ -96,9 +123,8 @@ pub(crate) fn delete_editable_selection(
                     "forward",
                 );
                 selection_dispatch_change(scope);
-                return Some(false);
+                return Some(whitespace_changed);
             }
-            None => return Some(false),
         }
     } else {
         let focus = if backward { start } else { end };
@@ -109,15 +135,37 @@ pub(crate) fn delete_editable_selection(
             [start, end]
         }
     };
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
     let [from, to] = match table::selection_boundaries(runtime, bounds, &is_editable) {
         Some(bounds) => bounds,
         None if table::spans_partial_table_edges(dom, bounds) => bounds,
-        None => return Some(false),
+        None => return Some(whitespace_changed),
     };
     if from == to {
-        return Some(false);
+        return Some(whitespace_changed);
     }
 
+    let caret = if order.is_eq() && forward && is_text(runtime, start.container) {
+        start
+    } else {
+        from
+    };
+    let caret_range = new_editing_range(scope, document, caret, caret)?;
+    let ([from, to], changed) = whitespace::prepare_boundaries(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        [from, to],
+        &is_editable,
+    )?;
+    whitespace_changed |= changed;
+    if from == to {
+        return Some(whitespace_changed);
+    }
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
     let siblings = enclosing_sibling_blocks(runtime, host, from.container, to.container);
     let other_blocks = if siblings.is_none() {
         blocks_to_join(runtime, host, [from, to])
@@ -141,12 +189,6 @@ pub(crate) fn delete_editable_selection(
         && dom
             .parent_node(from.container)
             .is_some_and(|parent| parent != host && !is_rendered_block(runtime, parent));
-    let caret = if order.is_eq() && forward && is_text(runtime, start.container) {
-        start
-    } else {
-        from
-    };
-    let caret_range = new_editing_range(scope, document, caret, caret)?;
     let deletion_range = new_editing_range(scope, document, from, to)?;
     table::delete_contents(
         scope,
@@ -199,6 +241,7 @@ pub(crate) fn delete_editable_selection(
     };
     let runtime = unsafe { &*runtime_ptr };
     if is_editable(runtime, caret.container) {
+        whitespace::preserve_at_caret(scope, runtime_ptr, host, caret, &is_editable);
         if removed_line_content || other_blocks.is_some() {
             pad_empty_line(scope, runtime_ptr, document, host, caret);
         }
@@ -628,15 +671,7 @@ fn adjacent_text_span(
         offset.checked_sub(1)?
     };
     let collapse = white_space(runtime, parent);
-    let collapses = |unit| match collapse {
-        ComputedWhiteSpaceCollapseKind::Collapse | ComputedWhiteSpaceCollapseKind::Other => {
-            is_collapsible_space(unit)
-        }
-        ComputedWhiteSpaceCollapseKind::PreserveBreaks => matches!(unit, 0x09 | 0x0c | 0x20),
-        ComputedWhiteSpaceCollapseKind::Preserve | ComputedWhiteSpaceCollapseKind::BreakSpaces => {
-            false
-        }
-    };
+    let collapses = |unit| collapses_white_space(collapse, unit);
     let (from, to) = if collapses(*units.get(at)?) {
         let from = at
             - units[..at]
