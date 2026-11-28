@@ -266,6 +266,11 @@ impl IndentationEdit<'_, '_, '_> {
                     self.lift_siblings(&[child])?;
                 }
             }
+            if self.editable(block) && self.first_visible_child(block).is_none() {
+                // An empty paragraph still needs a line for the caret.
+                let placeholder = self.create("br");
+                self.insert(placeholder, block, None)?;
+            }
         }
         Some(())
     }

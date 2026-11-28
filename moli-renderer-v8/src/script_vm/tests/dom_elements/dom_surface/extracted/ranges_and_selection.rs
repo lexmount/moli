@@ -824,6 +824,51 @@ fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_delete_keeps_an_editable_line_after_exiting_an_empty_list() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-delete-empty-list.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement("div");
+  host.contentEditable = "true";
+  document.body.append(host);
+  host.focus();
+  const selection = getSelection();
+
+  function exitAndType(listTag, separator, inTable, initialContent) {
+    document.execCommand("defaultParagraphSeparator", false, separator);
+    const list = `<${listTag}><li>${initialContent}</li></${listTag}>`;
+    host.innerHTML = inTable ? `<table><tr><td>${list}</td></tr></table>` : list;
+    const parent = inTable ? host.querySelector("td") : host;
+    selection.collapse(parent.querySelector("li"), 0);
+    if (!document.execCommand("delete")) {
+      return false;
+    }
+    const paragraph = parent.firstChild;
+    if (paragraph.localName !== separator || paragraph.innerHTML !== "<br>" ||
+        parent.childNodes.length !== 1 || selection.anchorNode !== paragraph ||
+        selection.anchorOffset !== 0 || !selection.isCollapsed) {
+      return false;
+    }
+    return document.execCommand("insertText", false, "x") &&
+      parent.firstChild === paragraph && paragraph.innerHTML === "x" &&
+      selection.anchorNode === paragraph.firstChild && selection.anchorOffset === 1;
+  }
+
+  return [false, true].every(inTable =>
+    ["ol", "ul"].every(listTag =>
+      ["div", "p"].every(separator =>
+        ["", "<br>"].every(initialContent =>
+          exitAndType(listTag, separator, inTable, initialContent)))));
+})()
+"#,
+        )
+        .expect("leaving an empty list should keep a paragraph available for typing");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_delete_preserves_visible_whitespace_and_live_boundaries() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-whitespace.test/");
     let result = vm
