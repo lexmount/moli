@@ -44,7 +44,7 @@ fn name_argument<'s>(
 }
 
 fn validate_name(scope: &mut v8::PinScope<'_, '_>, name: &DomStringValue) -> bool {
-    if crate::native_bridge::validate_attribute_name(name.as_str_lossy()) {
+    if ProcessingInstructionAttributes::is_valid_name(name) {
         return true;
     }
     throw_dom_exception(
@@ -52,6 +52,19 @@ fn validate_name(scope: &mut v8::PinScope<'_, '_>, name: &DomStringValue) -> boo
         "InvalidCharacterError",
         5,
         "The attribute name contains an invalid character.",
+    );
+    false
+}
+
+fn validate_value(scope: &mut v8::PinScope<'_, '_>, value: &DomStringValue) -> bool {
+    if ProcessingInstructionAttributes::is_valid_value(value) {
+        return true;
+    }
+    throw_dom_exception(
+        scope,
+        "InvalidCharacterError",
+        5,
+        "The attribute value contains an invalid XML character.",
     );
     false
 }
@@ -169,7 +182,7 @@ pub(super) fn processing_instruction_set_attribute<'s>(
     let Some(value) = argument(scope, &args, "setAttribute", 1) else {
         return;
     };
-    if !validate_name(scope, &name) {
+    if !validate_name(scope, &name) || !validate_value(scope, &value) {
         return;
     }
     let Some((host, handle)) = receiver(scope, &args) else {
