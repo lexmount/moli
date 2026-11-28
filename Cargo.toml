@@ -122,10 +122,10 @@ anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c
 
 [patch.crates-io]
 # CPU source-region readback and filtered layer reuse for document tiles.
-vello_cpu = { git = "https://github.com/ldm0/vello", rev = "7fc4e681c14bee9b467d5f9f2ba25f8d4db83b84" }
+vello_cpu = { git = "https://github.com/ldm0/vello", rev = "b9252ae20a2abe366babd8c081e8e7d6bc5aab24" }
 # Share glyph preparation between CPU rendering and PDF ink measurement.
-glifo = { git = "https://github.com/ldm0/vello", rev = "7fc4e681c14bee9b467d5f9f2ba25f8d4db83b84" }
-vello_common = { git = "https://github.com/ldm0/vello", rev = "7fc4e681c14bee9b467d5f9f2ba25f8d4db83b84" }
+glifo = { git = "https://github.com/ldm0/vello", rev = "b9252ae20a2abe366babd8c081e8e7d6bc5aab24" }
+vello_common = { git = "https://github.com/ldm0/vello", rev = "b9252ae20a2abe366babd8c081e8e7d6bc5aab24" }
 # Share AWS-LC 0.46 with aws-lc-rs until upstream openssl-sys updates its backend.
 openssl-sys = { git = "https://github.com/lexmount/rust-openssl", rev = "4497b245b09660f838dd00750616929b4cfe52ba" }
 parley = { git = "https://github.com/lexmount/parley", rev = "4d65ba4b8de4c7bb815b683d3dd66e78ddd46731" }

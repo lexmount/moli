@@ -6,14 +6,12 @@ use super::tiles::TILE_SIDE;
 
 use std::{borrow::Borrow, sync::Arc, time::Instant};
 
-use anyrender::{PaintScene, Scene};
 pub use chunks::SceneDamageSample;
 use chunks::{ChunkChanges, DisplayChunks};
 use effects::RetainedEffects;
 use moli_layout::{PaintFragment, PaintSnapshot};
-use peniko::kurbo::{Affine, Rect};
+use peniko::kurbo::Rect;
 use vello_common::geometry::RectU16;
-use vello_common::tile::Tile;
 use vello_cpu::{CompositeMode, PixmapMut, RasterizerSettings, RenderMode};
 
 use super::{
@@ -60,7 +58,6 @@ pub struct RetainedPaintScene {
     dimensions: RasterBufferLayout,
     device_scale: f32,
     tiles: RetainedRasterTiles,
-    overlay_pixels: Vec<u8>,
     interest: Option<RasterRegion>,
     chunks: DisplayChunks,
     chunk_changes: ChunkChanges,
@@ -79,13 +76,17 @@ impl RetainedPaintScene {
             device_scale: input.surface.device_scale,
             input,
             tiles: RetainedRasterTiles::default(),
-            overlay_pixels: Vec::new(),
             interest: None,
             chunks,
             chunk_changes: ChunkChanges::default(),
             text_measurer,
             effects: RetainedEffects::default(),
         })
+    }
+
+    /// Allocated tile and filter pixels that survive a capture.
+    pub fn retained_pixel_bytes(&self) -> usize {
+        self.tiles.retained_bytes() + self.effects.pixels.retained_bytes()
     }
 
     pub fn text_ink_counts(&self) -> (usize, usize) {
@@ -119,6 +120,9 @@ impl RetainedPaintScene {
                 .diff(&self.input, &next, &input, dimensions, trace_viewport);
         self.chunks = next;
         self.chunk_changes = changes;
+        if input.retained_effects.is_empty() {
+            self.effects = RetainedEffects::default();
+        }
         match damage {
             RasterDamage::Full => self.tiles = RetainedRasterTiles::default(),
             RasterDamage::Regions(regions) if regions.is_empty() => {
@@ -165,105 +169,79 @@ impl RetainedPaintScene {
         true
     }
 
-    /// Composite a viewport-relative front layer after the retained
-    /// scrolling layer, then return straight-alpha RGBA8 to the caller.
+    /// Composite a viewport-relative front layer after the retained scrolling
+    /// layer and return straight-alpha RGBA8. The pixel budget also includes
+    /// the caller's output and the batched tile readback.
     pub fn paint_with_overlay(
         &mut self,
         viewport: RasterRegion,
         pixels: &mut [u8],
         overlay: Option<&PaintSnapshot>,
+        pixel_budget: usize,
     ) -> Result<Option<TileRasterMetrics>, PaintError> {
-        let Some(overlay) = overlay else {
-            let result = self.paint_tiles(viewport, pixels)?;
-            if result.is_some() {
-                unpremultiply::<false>(pixels);
-            }
-            return Ok(result);
+        let extent = (self.dimensions.width, self.dimensions.height);
+        let Some(visible) = viewport.tile_cover(extent) else {
+            return Ok(None);
         };
-        let (dimensions, _) = validated_snapshot_layout(overlay)?;
-        if dimensions.width != viewport.width
-            || dimensions.height != viewport.height
-            || overlay.surface.device_scale != self.device_scale
-        {
+        let temporary_bytes = viewport.pixel_bytes() + visible.pixel_bytes();
+        let Some(retention_budget) = pixel_budget.checked_sub(temporary_bytes) else {
+            return Ok(None);
+        };
+        if visible.pixel_bytes() > retention_budget {
             return Ok(None);
         }
-        if pixels.len() != dimensions.byte_len {
-            return Err(PaintError::UnexpectedBufferLength {
-                expected: dimensions.byte_len,
-                actual: pixels.len(),
-            });
-        }
-
-        let offset_x = viewport.x % u32::from(Tile::WIDTH);
-        let offset_y = viewport.y % u32::from(Tile::HEIGHT);
-        let mut scratch = std::mem::take(&mut self.overlay_pixels);
-        let (target, storage) = if offset_x == 0 && offset_y == 0 {
-            (viewport, &mut *pixels)
+        let overlay_dimensions = if let Some(overlay) = overlay {
+            let (dimensions, _) = validated_snapshot_layout(overlay)?;
+            if dimensions.width != viewport.width
+                || dimensions.height != viewport.height
+                || overlay.surface.device_scale != self.device_scale
+            {
+                return Ok(None);
+            }
+            Some(dimensions)
         } else {
-            // Read an aligned document rectangle and crop after compositing.
-            let target = RasterRegion {
-                x: viewport.x - offset_x,
-                y: viewport.y - offset_y,
-                width: viewport.width + offset_x,
-                height: viewport.height + offset_y,
-            };
-            scratch.resize(target.width as usize * target.height as usize * 4, 0);
-            (target, scratch.as_mut_slice())
+            None
         };
-        let mut result = self.paint_tiles(target, storage)?;
-        if let Some(metrics) = &mut result {
+        let Some(mut metrics) = self.paint_tiles(viewport, visible, pixels, retention_budget)?
+        else {
+            return Ok(None);
+        };
+        if let (Some(overlay), Some(dimensions)) = (overlay, overlay_dimensions) {
             let started = Instant::now();
-            let mut painter = raster_scene(self.dimensions.width, self.dimensions.height);
-            let mut commands = Scene::new();
+            // The overlay is already in viewport coordinates. The viewport
+            // buffer can be its destination without a document-space copy.
+            let mut painter = raster_scene(dimensions.width, dimensions.height);
             paint_fragment_stream(
-                &mut commands,
+                &mut painter,
                 overlay,
                 &overlay.fragments,
                 f64::from(overlay.surface.device_scale),
                 surface_bounds(dimensions),
                 &mut RasterPaintResources::for_raster(dimensions.byte_len),
             )?;
-            painter.append_scene(
-                commands,
-                Affine::translate((f64::from(viewport.x), f64::from(viewport.y))),
-            );
             painter.render_ctx.flush();
-            let pixmap = PixmapMut::new(target.width as u16, target.height as u16, storage)
+            let pixmap = PixmapMut::new(dimensions.width as u16, dimensions.height as u16, pixels)
                 .expect("overlay storage has a checked shape");
             painter.render_ctx.render_with(
                 pixmap,
                 &mut painter.resources,
                 RasterizerSettings {
                     composite_mode: CompositeMode::SrcOver,
-                    source_region: Some(RectU16::new(
-                        target.x as u16,
-                        target.y as u16,
-                        (target.x + target.width) as u16,
-                        (target.y + target.height) as u16,
-                    )),
                     ..RasterizerSettings::default()
                 },
             );
-            if offset_x != 0 || offset_y != 0 {
-                let stride = target.width as usize * 4;
-                let start = offset_y as usize * stride + offset_x as usize * 4;
-                let row_bytes = viewport.width as usize * 4;
-                for (row, dest) in pixels.chunks_exact_mut(row_bytes).enumerate() {
-                    let origin = start + row * stride;
-                    dest.copy_from_slice(&scratch[origin..origin + row_bytes]);
-                }
-            }
-            unpremultiply::<false>(pixels);
             metrics.overlay_us = started.elapsed().as_micros();
         }
-        self.overlay_pixels = scratch;
-        Ok(result)
+        unpremultiply::<false>(pixels);
+        Ok(Some(metrics))
     }
 
     fn paint_tiles(
         &mut self,
         viewport: RasterRegion,
+        visible: RasterRegion,
         pixels: &mut [u8],
+        retention_budget: usize,
     ) -> Result<Option<TileRasterMetrics>, PaintError> {
         if self
             .interest
@@ -272,6 +250,7 @@ impl RetainedPaintScene {
             return Ok(None);
         }
         let dimensions = self.dimensions;
+        let bounds = surface_bounds(dimensions);
         let input = &self.input;
         let mut recorded_commands = 0;
         let mut readback_pixels = 0;
@@ -280,102 +259,101 @@ impl RetainedPaintScene {
         let mut rasterized_pixels = 0;
         let mut filter_us = 0;
         let mut reused_filters = 0;
-        let mut filter_bytes = 0;
         let mut tagged_filters = 0;
         let effects = &mut self.effects;
-        let retention = self.interest.unwrap_or(viewport);
-        let result = self.tiles.render(
-            (dimensions.width, dimensions.height),
-            viewport,
-            retention,
-            pixels,
-            |tiles| {
-                let missing = tiles
-                    .iter()
-                    .map(|tile| tile.region)
-                    .reduce(RasterRegion::union)
-                    .expect("at least one missing tile");
-                let (width, height) = (missing.width, missing.height);
-                let stride = width as usize * 4;
-                let mut region_pixels = vec![0; stride * height as usize];
-                let mut painter = raster_scene(dimensions.width, dimensions.height);
-                let start = Instant::now();
-                let bindings = effects.bind(input, self.interest);
-                paint_canvas(&mut painter, input.canvas_color, dimensions.bounds());
-                let regions = tiles.iter().map(|tile| tile.region).collect::<Vec<_>>();
-                let ranges = self.chunks.visible_ranges(&regions);
-                let commands: Vec<_> = ranges
-                    .into_iter()
-                    .flatten()
-                    .map(|index| SelectedFragment {
-                        index,
-                        fragment: &input.fragments[index],
-                    })
-                    .collect();
-                recorded_commands = commands.len();
-                let mut tag = |painter: &mut anyrender_vello_cpu::VelloCpuScenePainter,
-                               index: usize| {
-                    if let Some(identity) = bindings.get(&commands[index].index) {
-                        painter.render_ctx.identify_next_filter(*identity);
-                        tagged_filters += 1;
-                    }
-                };
-                readback_pixels += paint_fragment_stream_in_region(
-                    &mut painter,
-                    input,
-                    &commands,
-                    f64::from(input.surface.device_scale),
-                    surface_bounds(dimensions),
-                    Some(missing),
-                    (!bindings.is_empty()).then_some(&mut tag),
-                    &mut RasterPaintResources::for_raster(region_pixels.len()),
-                )?;
-                painter.render_ctx.flush();
-                record_us = Some(start.elapsed().as_micros());
-
-                let start = Instant::now();
-                let target = PixmapMut::new(width as u16, height as u16, &mut region_pixels)
-                    .expect("raster storage has a checked shape");
-                let settings = RasterizerSettings {
-                    source_region: Some(RectU16::new(
-                        missing.x as u16,
-                        missing.y as u16,
-                        (missing.x + width) as u16,
-                        (missing.y + height) as u16,
-                    )),
-                    ..RasterizerSettings::default()
-                };
-                let raster = painter.render_ctx.into_recorded_raster_reusing(
-                    painter.resources,
-                    RenderMode::OptimizeSpeed,
-                    Some(&mut effects.pixels),
-                );
-                filter_us = start.elapsed().as_micros();
-                reused_filters = effects.pixels.reused();
-                filter_bytes = effects.pixels.retained_bytes();
-                raster.render_with(target, settings);
-                for tile in tiles {
-                    let region = tile.region;
-                    let row_bytes = region.width as usize * 4;
-                    let origin = (region.y - missing.y) as usize * stride
-                        + (region.x - missing.x) as usize * 4;
-                    for (row, output) in tile.pixels.chunks_exact_mut(row_bytes).enumerate() {
-                        let start = origin + row * stride;
-                        output.copy_from_slice(&region_pixels[start..start + row_bytes]);
-                    }
+        let extent = (dimensions.width, dimensions.height);
+        let tile_bytes = self.tiles.prepare(
+            extent,
+            visible,
+            self.interest.unwrap_or(visible),
+            retention_budget,
+        );
+        effects.pixels.set_byte_limit(retention_budget - tile_bytes);
+        let result = self.tiles.render(extent, viewport, pixels, |tiles| {
+            let missing = tiles
+                .iter()
+                .map(|tile| tile.region)
+                .reduce(RasterRegion::union)
+                .expect("at least one missing tile");
+            let (width, height) = (missing.width, missing.height);
+            let stride = width as usize * 4;
+            let mut region_pixels = vec![0; stride * height as usize];
+            let mut painter = raster_scene(dimensions.width, dimensions.height);
+            let start = Instant::now();
+            let bindings = effects.bind(input, self.interest);
+            paint_canvas(&mut painter, input.canvas_color, bounds);
+            let regions = tiles.iter().map(|tile| tile.region).collect::<Vec<_>>();
+            let ranges = self.chunks.visible_ranges(&regions);
+            let commands: Vec<_> = ranges
+                .into_iter()
+                .flatten()
+                .map(|index| SelectedFragment {
+                    index,
+                    fragment: &input.fragments[index],
+                })
+                .collect();
+            recorded_commands = commands.len();
+            let mut tag = |painter: &mut anyrender_vello_cpu::VelloCpuScenePainter,
+                           index: usize| {
+                if let Some(identity) = bindings.get(&commands[index].index) {
+                    painter.render_ctx.identify_next_filter(*identity);
+                    tagged_filters += 1;
                 }
-                raster_us = start.elapsed().as_micros();
-                rasterized_pixels = u64::from(width) * u64::from(height);
-                Ok(())
-            },
-        )?;
+            };
+            readback_pixels += paint_fragment_stream_in_region(
+                &mut painter,
+                input,
+                &commands,
+                f64::from(input.surface.device_scale),
+                bounds,
+                Some(missing),
+                (!bindings.is_empty()).then_some(&mut tag),
+                &mut RasterPaintResources::for_raster(region_pixels.len()),
+            )?;
+            painter.render_ctx.flush();
+            record_us = Some(start.elapsed().as_micros());
+
+            let start = Instant::now();
+            let target = PixmapMut::new(width as u16, height as u16, &mut region_pixels)
+                .expect("raster storage has a checked shape");
+            let settings = RasterizerSettings {
+                source_region: Some(RectU16::new(
+                    missing.x as u16,
+                    missing.y as u16,
+                    (missing.x + width) as u16,
+                    (missing.y + height) as u16,
+                )),
+                ..RasterizerSettings::default()
+            };
+            let raster = painter.render_ctx.into_recorded_raster_reusing(
+                painter.resources,
+                RenderMode::OptimizeSpeed,
+                Some(&mut effects.pixels),
+            );
+            filter_us = start.elapsed().as_micros();
+            reused_filters = effects.pixels.reused();
+            raster.render_with(target, settings);
+            for tile in tiles {
+                let region = tile.region;
+                let row_bytes = region.width as usize * 4;
+                let origin =
+                    (region.y - missing.y) as usize * stride + (region.x - missing.x) as usize * 4;
+                for (row, output) in tile.pixels.chunks_exact_mut(row_bytes).enumerate() {
+                    let start = origin + row * stride;
+                    output.copy_from_slice(&region_pixels[start..start + row_bytes]);
+                }
+            }
+            raster_us = start.elapsed().as_micros();
+            rasterized_pixels = u64::from(width) * u64::from(height);
+            Ok(())
+        })?;
         Ok(result.map(|mut metrics| {
             metrics.record_us = record_us;
             metrics.tile_raster_us = raster_us;
             metrics.filter_us = filter_us;
             metrics.reused_filters = reused_filters;
             metrics.tagged_filters = tagged_filters;
-            metrics.filter_bytes = filter_bytes;
+            metrics.filter_bytes = self.effects.pixels.retained_bytes();
             metrics.rasterized_pixels = rasterized_pixels;
             metrics.color_filter_pixels = readback_pixels;
             metrics.reused_chunks = self.chunk_changes.unchanged;

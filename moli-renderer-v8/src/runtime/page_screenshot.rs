@@ -559,6 +559,7 @@ pub(crate) enum ImageCaptureInput {
     Viewport(moli_layout::PaintSnapshot),
     #[cfg(feature = "devtools")]
     Document {
+        working_bytes: usize,
         recording: Arc<moli_layout::PaintSnapshot>,
         viewport_overlay: Option<Arc<moli_layout::PaintSnapshot>>,
         coverage: moli_paint::RasterRegion,
@@ -641,6 +642,7 @@ impl PreparedImageCapture {
                 viewport_overlay,
                 coverage,
                 viewport,
+                ..
             } => state.render_document_viewport(
                 recording,
                 viewport_overlay,
@@ -721,17 +723,21 @@ impl RendererScreencastFrameRasterJob {
     pub(super) async fn finish_on_worker(
         mut self,
     ) -> anyhow::Result<RendererCaptureScreencastFrameReply> {
+        let working_bytes = match &self.capture.input {
+            ImageCaptureInput::Document { working_bytes, .. } => *working_bytes,
+            ImageCaptureInput::Viewport(_) => 0,
+        };
         if let Some(stream) = self.stream.take() {
             let pending = stream
                 .upgrade()
                 .ok_or_else(|| anyhow::anyhow!("screencast subscription has closed"))?
-                .submit_with_state(move |state| self.finish_using(state))?;
+                .submit_with_state(working_bytes, move |state| self.finish_using(state))?;
             pending.await?
         } else {
             // Native callers can capture one frame without a CDP subscription.
             let stream = RendererRasterStream::default();
             stream
-                .submit_with_state(move |state| self.finish_using(state))?
+                .submit_with_state(working_bytes, move |state| self.finish_using(state))?
                 .await?
         }
     }
