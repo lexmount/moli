@@ -1563,7 +1563,7 @@ async fn font_face_invalid_data_url_uses_later_sources_without_eager_loading() {
 "#
     );
     let result =
-        eval_owned_font_loading_fixture("https://font-face-data-url-fallback.test/", &script).await;
+        eval_font_loading_fixture("https://font-face-data-url-fallback.test/", &script).await;
     assert_eq!(
         result,
         r#"{"before":"unloaded","afterLoad":"loading","reactionRanBeforeAwait":false,"reactionRanAfterAwait":true,"returnedLoaded":true,"resolvedSelf":true,"stableLoaded":true,"final":"loaded"}"#
