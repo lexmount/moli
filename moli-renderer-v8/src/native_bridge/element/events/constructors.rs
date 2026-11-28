@@ -75,6 +75,8 @@ pub(crate) enum TextEditInputType {
     FormatOutdent,
     FormatRemove,
     FormatStrikeThrough,
+    FormatSubscript,
+    FormatSuperscript,
     FormatUnderline,
     InsertText,
     #[cfg(feature = "molio")]
@@ -118,6 +120,8 @@ impl TextEditInputType {
             Self::FormatOutdent => "formatOutdent",
             Self::FormatRemove => "formatRemove",
             Self::FormatStrikeThrough => "formatStrikeThrough",
+            Self::FormatSubscript => "formatSubscript",
+            Self::FormatSuperscript => "formatSuperscript",
             Self::FormatUnderline => "formatUnderline",
             Self::InsertText => "insertText",
             #[cfg(feature = "molio")]
@@ -173,6 +177,8 @@ impl TextEditInputType {
             | Self::FormatOutdent
             | Self::FormatRemove
             | Self::FormatStrikeThrough
+            | Self::FormatSubscript
+            | Self::FormatSuperscript
             | Self::FormatUnderline
             | Self::InsertHorizontalRule
             | Self::InsertLineBreak
