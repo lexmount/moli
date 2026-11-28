@@ -4,6 +4,11 @@
   };
   const same = (actual, expected, description) =>
     check(JSON.stringify(actual) === JSON.stringify(expected), description + ': ' + JSON.stringify(actual));
+  const invalidCharacter = (operation, description) => {
+    let error;
+    try { operation(); } catch (caught) { error = caught; }
+    check(error?.name === 'InvalidCharacterError', description);
+  };
   const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
   const html = document.implementation.createHTMLDocument('detached');
   const frame = document.createElement('iframe');
@@ -57,16 +62,23 @@
     check(pi.getAttribute('a') === '3', 'nodeValue reparses');
     pi.textContent = 'b="4"';
     check(pi.getAttribute('a') === null && pi.getAttribute('b') === '4', 'textContent reparses');
-    pi.setAttribute('odd"key', 'retained');
-    check(pi.getAttribute('odd"key') === 'retained', 'attribute serialization suppresses reparsing');
+    observer.takeRecords();
+    for (const name of ['odd"key', '0leading', '\ud800', '\u{f0000}']) {
+      invalidCharacter(() => pi.setAttribute(name, 'value'), 'invalid XML attribute name');
+      invalidCharacter(() => pi.toggleAttribute(name, false), 'invalid XML toggle name');
+    }
+    for (const value of ['\0', '\ud800a\udc00', '\ufffe']) {
+      invalidCharacter(() => pi.setAttribute('b', value), 'invalid XML attribute value');
+    }
+    check(pi.data === 'b="4"' && observer.takeRecords().length === 0,
+      'invalid attribute edits leave data and observers untouched');
+    pi.setAttribute('\u{10000}', '\u{10ffff}\r\n');
     pi.data = pi.data;
-    check(!pi.hasAttributes(), 'an equal data assignment reparses the whole map');
-    pi.setAttribute('raw', '\ud800a\udc00');
-    check(pi.getAttribute('raw') === '\ud800a\udc00', 'UTF-16 attribute values');
-    pi.data = pi.data;
-    check(pi.getAttribute('raw') === '\ud800a\udc00', 'UTF-16 data round trip');
-    pi.setAttribute('\ud800', 'name');
-    check(pi.getAttribute('\ud800') === 'name' && pi.getAttribute('\ufffd') === null, 'UTF-16 attribute names');
+    check(pi.getAttribute('\u{10000}') === '\u{10ffff}\r\n', 'supplementary XML name and value round trip');
+    for (const value of ['a\0b', 'a\ud800b']) {
+      pi.data = `raw="${value}"`;
+      check(pi.data === `raw="${value}"` && !pi.hasAttributes(), 'invalid XML characters remain in data only');
+    }
     pi.data = 'a="1" a="2"';
     check(!pi.hasAttributes(), 'duplicate data invalidates the complete map');
     observer.disconnect();

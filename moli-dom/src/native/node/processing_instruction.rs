@@ -2,9 +2,7 @@ use indexmap::IndexMap;
 
 use super::super::DomStringValue;
 
-/// The ordered, case-sensitive attribute map associated with a processing
-/// instruction. Data edits parse XML pseudo-attributes; attribute edits retain
-/// this map while serializing data, including names that are not XML Names.
+/// The ordered, case-sensitive XML pseudo-attributes of a processing instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessingInstructionAttributes {
     values: Option<Box<IndexMap<DomStringValue, DomStringValue>>>,
@@ -12,6 +10,9 @@ pub struct ProcessingInstructionAttributes {
 
 impl ProcessingInstructionAttributes {
     pub fn from_data(data: &DomStringValue) -> Self {
+        if !Self::is_valid_value(data) {
+            return Self::default();
+        }
         let units = data.utf16_units();
         let Some(values) = parse_pseudo_attributes(&units) else {
             return Self::default();
@@ -19,6 +20,19 @@ impl ProcessingInstructionAttributes {
         Self {
             values: (!values.is_empty()).then(|| Box::new(values)),
         }
+    }
+
+    pub fn is_valid_name(name: &DomStringValue) -> bool {
+        name.as_str().is_some_and(|name| {
+            let mut characters = name.chars();
+            characters.next().is_some_and(xml_name_start) && characters.all(xml_name_character)
+        })
+    }
+
+    pub fn is_valid_value(value: &DomStringValue) -> bool {
+        value
+            .as_str()
+            .is_some_and(|value| value.chars().all(xml_character))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -172,6 +186,10 @@ fn xml_name_character(character: char) -> bool {
         || matches!(character, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
 }
 
+fn xml_character(character: char) -> bool {
+    matches!(character as u32, 0x9 | 0xa | 0xd | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x10000..=0x10ffff)
+}
+
 fn character_reference(input: &[u16]) -> Option<char> {
     for (name, character) in [
         ("amp", '&'),
@@ -200,10 +218,7 @@ fn character_reference(input: &[u16]) -> Option<char> {
         let digit = char::from_u32(u32::from(*unit))?.to_digit(radix)?;
         scalar = scalar.checked_mul(radix)?.checked_add(digit)?;
     }
-    if !matches!(scalar, 0x9 | 0xa | 0xd | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x10000..=0x10ffff) {
-        return None;
-    }
-    char::from_u32(scalar)
+    char::from_u32(scalar).filter(|&character| xml_character(character))
 }
 
 #[cfg(test)]
@@ -245,6 +260,8 @@ mod tests {
             "a='1'b='2'",
             "a='unterminated",
             "a='1'\u{c}b='2'",
+            "a='1' b='\0'",
+            "a='1' b='\u{fffe}'",
         ] {
             assert!(
                 ProcessingInstructionAttributes::from_data(&data.into()).is_empty(),
@@ -259,10 +276,7 @@ mod tests {
         attributes.set("A".into(), "first".into());
         attributes.set("a".into(), "<&>\"'".into());
         attributes.set("A".into(), "updated".into());
-        attributes.set(
-            "raw".into(),
-            DomStringValue::from_utf16(&[0xd800, 0x61, 0xdc00]),
-        );
+        attributes.set("raw".into(), "\u{10ffff}a\r\n".into());
         assert_eq!(
             attributes
                 .keys()
