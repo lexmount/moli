@@ -532,6 +532,6 @@ pub(super) fn sync_registration<'s>(
         }
     });
     if changed {
-        host.invalidate_document_font_layout(document);
+        host.document_fonts_changed(document);
     }
 }
