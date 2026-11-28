@@ -1,12 +1,14 @@
-use super::super::{editing_boundary_length, live_ranges_character_data_edit};
+use super::super::editing_caret::is_replaced_element;
+use super::deletion::is_editing_block_display;
+use super::line_break::{collapses_white_space, white_space};
 use super::{
-    Boundary, adjacent_child, boundary_of_node, is_editing_block_display, is_replaced_element,
-    is_text, new_editing_range, range, white_space,
+    adjacent_child, boundary_of_node, editing_boundary_length, is_text,
+    live_ranges_character_data_edit, new_editing_range, range,
 };
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
-use crate::native_bridge::PageScriptHost;
 use crate::native_bridge::element::ComputedStyleRead;
+use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 
 const SPACE: u16 = 0x20;
@@ -59,6 +61,82 @@ pub(super) fn preserve_at_caret(
 ) {
     let edits = edits_at(unsafe { &*runtime_ptr }, host, caret, false, is_editable);
     apply_edits(scope, runtime_ptr, edits, is_editable);
+}
+
+pub(super) fn preserve_inserted_text(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    host: DomHandle,
+    caret: Boundary,
+    inserted: &[u16],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) {
+    let Some(offset) = caret.offset.checked_sub(inserted.len() as u32) else {
+        return;
+    };
+    let start = Boundary {
+        container: caret.container,
+        offset,
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    let mut edits = edits_at(runtime, host, start, false, is_editable);
+    // When the whole insertion is whitespace, its two endpoints belong to
+    // the same run. The start scan has already covered the complete run.
+    if inserted.iter().any(|&unit| !matches!(unit, SPACE | NBSP)) {
+        if let Some(edit) = internal_inserted_spaces(runtime, start, inserted) {
+            edits.push(edit);
+        }
+        edits.extend(edits_at(runtime, host, caret, false, is_editable));
+    }
+    apply_edits(scope, runtime_ptr, edits, is_editable);
+}
+
+fn internal_inserted_spaces(
+    runtime: &PageScriptHost,
+    start: Boundary,
+    inserted: &[u16],
+) -> Option<SpaceEdit> {
+    let is_space = |unit| matches!(unit, SPACE | NBSP);
+    let first = inserted.iter().position(|&unit| !is_space(unit))?;
+    let last = inserted.iter().rposition(|&unit| !is_space(unit))?;
+    let interior = inserted.get(first + 1..last)?;
+    if !interior.iter().any(|&unit| is_space(unit)) {
+        return None;
+    }
+    let parent = runtime.dom_host().parent_node(start.container)?;
+    let collapse = white_space(runtime, parent);
+    if !collapses_white_space(collapse, SPACE) {
+        return None;
+    }
+    let is_line_break =
+        |unit| matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit);
+    let mut replacement = interior.to_vec();
+    let mut index = 0;
+    while index < interior.len() {
+        if !is_space(interior[index]) {
+            index += 1;
+            continue;
+        }
+        let end = index
+            + interior[index..]
+                .iter()
+                .take_while(|&&unit| is_space(unit))
+                .count();
+        replacement[index..end].copy_from_slice(&canonical_spaces(
+            end - index,
+            is_line_break(inserted[first + index]),
+            is_line_break(inserted[first + 1 + end]),
+        ));
+        index = end;
+    }
+    (replacement != interior).then(|| SpaceEdit {
+        original: SpaceSpan {
+            node: start.container,
+            start: start.offset as usize + first + 1,
+            units: interior.to_vec(),
+        },
+        replacement: replacement.into_iter().map(Some).collect(),
+    })
 }
 
 struct SpaceSpan {
@@ -291,7 +369,7 @@ fn canonical_spaces(count: usize, at_start: bool, at_end: bool) -> Vec<u16> {
         (_, false, true) => &[SPACE, NBSP, NBSP],
         (_, true, true) => &[NBSP, SPACE, NBSP],
     };
-    let pair = if at_start {
+    let pair = if at_start || (count.is_multiple_of(2) && !at_end) {
         [NBSP, SPACE]
     } else {
         [SPACE, NBSP]
