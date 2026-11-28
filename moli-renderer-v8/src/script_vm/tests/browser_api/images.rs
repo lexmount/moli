@@ -6,10 +6,11 @@ use tokio::{
 
 const ONE_BY_ONE_GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
+const RED_PIXEL_GIF: &[u8] =
+    b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+
 #[tokio::test]
 async fn canvas_draw_image_reads_same_origin_http_pixels() {
-    const RED_PIXEL_GIF: &[u8] =
-        b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
     for same_origin in [true, false] {
         let (url, _, server) =
             spawn_image_response_server("200 OK", "image/gif", RED_PIXEL_GIF).await;
@@ -330,6 +331,104 @@ async fn realtime_layout_image_decode_preserves_definite_absolute_size() {
             builds + new_layouts
         );
     }
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_reused_image_geometry_matches_fresh_object_fit_pixels() {
+    use moli_layout::{LayoutFlushReason, LayoutPassRequest, PaintCaptureRequest};
+    use moli_page_types::LayoutPolicy;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for (fit, expected_red_pixels) in [("contain", 21 * 21), ("none", 1), ("scale-down", 1)]
+            {
+                let loader =
+                    ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+                loader.set_image_fetch_enabled(true);
+                let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+                    "https://realtime-image-fit.test/",
+                    &loader,
+                );
+                vm.set_layout_policy(LayoutPolicy::Realtime);
+                vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+                vm.eval(&format!(
+                    r#"
+                globalThis.image = document.createElement('img');
+                image.style.cssText =
+                    'position:absolute;left:2px;top:3px;width:35px;height:21px;object-fit:{fit}';
+                image.setAttribute('width', '64');
+                image.setAttribute('height', '64');
+                document.body.append(image);
+                image.src = '/fit.gif';
+            "#
+                ))
+                .unwrap();
+                let host = vm.context_host_weak_for_test().upgrade().unwrap();
+                let document = host.borrow().document_handle();
+                let viewport = host.borrow().layout_viewport_for_document(document);
+                let session = crate::runtime::RendererScreencastPaintSession::default();
+                let paint = |vm: &mut ScriptVm| {
+                    vm.paint_current_screen_layout(
+                        Some(&session),
+                        viewport,
+                        PaintCaptureRequest::viewport(),
+                        LayoutFlushReason::Screenshot,
+                    )
+                    .unwrap()
+                    .unwrap()
+                };
+
+                let before = paint(&mut vm);
+                let builds = vm.layout_pass_observability_for_test().1;
+                let request = vm.take_pending_subresource_fetch_infos();
+                assert_eq!(request.len(), 1);
+                vm.fulfill_pending_subresource_fetch(
+                    request[0].internal_id,
+                    200,
+                    vec![("Content-Type".into(), "image/gif".into())],
+                    crate::runtime::RendererSyntheticResponseBody::from_bytes(
+                        RED_PIXEL_GIF.to_vec(),
+                    ),
+                )
+                .unwrap();
+                run_next_image_event_task(&mut vm, &loader, "object-fit image decode").await;
+                let retained = paint(&mut vm);
+                assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{fit}");
+                assert_ne!(
+                    before, retained,
+                    "decoding must update the paint input for {fit}"
+                );
+
+                let fresh = host
+                    .borrow()
+                    .build_layout_pass_for_document(
+                        document,
+                        LayoutPassRequest::with_paint(viewport, LayoutFlushReason::Screenshot),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let actual = moli_paint::raster_snapshot(&retained).unwrap();
+                let expected =
+                    moli_paint::raster_snapshot(fresh.paint_snapshot().unwrap()).unwrap();
+                assert!(
+                    actual.rgba == expected.rgba,
+                    "retained pixels differ for {fit}"
+                );
+                assert_eq!(
+                    actual
+                        .rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|pixel| **pixel == [255, 0, 0, 255])
+                        .count(),
+                    expected_red_pixels,
+                    "{fit}"
+                );
+            }
+        })
+        .await;
 }
 
 #[tokio::test]
