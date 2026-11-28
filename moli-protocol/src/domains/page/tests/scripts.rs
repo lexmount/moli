@@ -202,8 +202,8 @@ async fn add_script_to_evaluate_on_new_document_keeps_duplicate_registrations_di
             .as_ref()
             .expect("browser context")
             .active_page_target()
-            .owner_state
-            .document_start_scripts
+            .preload_scripts
+            .entries
             .len()
     });
     assert_eq!(
@@ -781,11 +781,10 @@ async fn create_isolated_world_requires_matching_frame_and_uses_fresh_initial_do
         browser_context.begin_active_target_initial_empty_document("about:blank".into());
         browser_context
             .active_page_target_mut()
-            .owner_state
-            .pending_initial_navigation = Some(crate::conn::PendingInitialNavigation {
-            url: "data:text/html,<main>utility</main>".into(),
-            auxiliary: None,
-        });
+            .set_pending_initial_navigation(Some(crate::conn::PendingInitialNavigation {
+                url: "data:text/html,<main>utility</main>".into(),
+                auxiliary: None,
+            }));
     });
     ctx.process_async(json!({
         "id": 42,

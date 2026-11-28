@@ -83,7 +83,6 @@ async fn close_target_success() {
             .runtime_slot
             .set_next_subresource_fetch_request_id_for_test(5);
         bc.active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed();
         bc.record_captured_response_body("REQ-old".into(), "body".into(), [None]);

@@ -147,11 +147,10 @@ pub(in crate::domains) fn inspector_issue_prepared_outputs(
     let page_attachment_id = document_binding.page_attachment_id;
     let frame_id = document_binding.frame_id.clone();
     let loader_id = document_binding.loader_id.clone();
-    let Some(storage) = conn.with_target_owner_state_for_owner_mut(owner, |owner_state| {
-        owner_state
-            .audits_storage_state
-            .append_concrete_issue(issue);
-        owner_state.audits_storage_state.clone()
+    let Some(storage) = conn.with_target_host_for_owner_mut(owner, |target| {
+        let document = &mut target.document;
+        document.audits_storage_state.append_concrete_issue(issue);
+        document.audits_storage_state.clone()
     }) else {
         return prepared;
     };
@@ -224,16 +223,16 @@ fn push_runtime_observable_source_prepared_outputs(
 
 fn push_runtime_observable_tail_prepared_outputs(
     prepared: &mut ObservablePreparedOutputs,
-    conn: &mut CdpConnection,
+    conn: &CdpConnection,
     source: &super::TargetRuntimeObservableSourceOutput,
     owner: &CommandOwnerScope,
     deliver_log_to_enabled_sessions: bool,
     runtime_audience: RuntimeObservableAudience,
 ) {
-    let owner_state = conn
-        .target_owner_state_for_owner(owner)
-        .cloned()
-        .unwrap_or_default();
+    let Some(target) = conn.target_host_for_owner(owner) else {
+        return;
+    };
+    let document = &target.document;
     let include_console_api_messages = !renderer_agent_owns_page_console_api_events(conn, owner);
 
     push_console_log_source_prepared_outputs(
@@ -241,7 +240,7 @@ fn push_runtime_observable_tail_prepared_outputs(
         conn,
         source,
         owner,
-        &owner_state,
+        document,
         include_console_api_messages,
         deliver_log_to_enabled_sessions,
     );
@@ -269,7 +268,7 @@ fn push_runtime_observable_tail_prepared_outputs(
         let include_runtime_console_api_messages =
             !renderer_runtime_agent_owns_page_console_api_events(conn, &event_owner);
         if let Some(items) = source.source_items_prepared_for_state(
-            &owner_state.runtime_observable_state,
+            &document.runtime_observable_state,
             include_runtime_console_api_messages,
         ) {
             prepared.push_runtime_observable_items(attachment, items);
@@ -282,7 +281,7 @@ fn push_console_log_source_prepared_outputs(
     conn: &CdpConnection,
     source: &super::TargetRuntimeObservableSourceOutput,
     owner: &CommandOwnerScope,
-    owner_state: &crate::conn::TargetOwnerState,
+    document: &crate::conn::TargetDocumentState,
     include_console_api_messages: bool,
     deliver_log_to_enabled_sessions: bool,
 ) {
@@ -297,7 +296,7 @@ fn push_console_log_source_prepared_outputs(
                     .console_enabled,
                 false,
                 include_console_api_messages,
-                owner_state,
+                document,
                 &devtools_session_state.console_output_session_state,
                 owner.session_id(),
             ),
@@ -317,7 +316,7 @@ fn push_console_log_source_prepared_outputs(
         &queue,
         source.url(),
         source.identity(),
-        owner_state,
+        document,
         owner,
     );
 }
@@ -435,10 +434,10 @@ pub(in crate::domains) fn live_log_prepared_outputs_for_renderer_network_fact(
     conn: &CdpConnection,
     owner: &CommandOwnerScope,
 ) -> ObservablePreparedOutputs {
-    let owner_state = conn
-        .target_owner_state_for_owner(owner)
-        .cloned()
-        .unwrap_or_default();
+    let Some(target) = conn.target_host_for_owner(owner) else {
+        return ObservablePreparedOutputs::default();
+    };
+    let document = &target.document;
     let Some(runtime_slot) = conn.runtime_session_owner_slot_for_owner(owner) else {
         return ObservablePreparedOutputs::default();
     };
@@ -458,7 +457,7 @@ pub(in crate::domains) fn live_log_prepared_outputs_for_renderer_network_fact(
         &queue,
         url,
         source,
-        &owner_state,
+        document,
         owner,
     );
     prepared
@@ -471,10 +470,7 @@ fn observable_console_log_prepared_outputs_for_session_owner(
     console_allowed: bool,
     log_allowed: bool,
 ) -> Option<ObservablePreparedOutputs> {
-    let owner_state = conn
-        .target_owner_state_for_session(session_id)
-        .cloned()
-        .unwrap_or_default();
+    let document = &conn.target_host_for_session(session_id)?.document;
     let runtime_slot = conn.runtime_session_owner_slot(session_id)?;
     let owner = CommandOwnerScope::capture(conn, session_id);
     let url = conn.runtime_session_owner_document_url_for_owner(&owner)?;
@@ -499,7 +495,7 @@ fn observable_console_log_prepared_outputs_for_session_owner(
                     .console_enabled,
                 false,
                 include_console_api_messages,
-                &owner_state,
+                document,
                 &devtools_session_state.console_output_session_state,
                 session_id,
             ),
@@ -513,7 +509,7 @@ fn observable_console_log_prepared_outputs_for_session_owner(
             &queue,
             url,
             source,
-            &owner_state,
+            document,
             &owner,
         );
     }
@@ -527,7 +523,7 @@ fn push_log_prepared_outputs_for_enabled_sessions(
     queue: &TargetObservableOutputQueue,
     url: &str,
     source: ObservableSourceIdentity,
-    owner_state: &crate::conn::TargetOwnerState,
+    document: &crate::conn::TargetDocumentState,
     owner: &CommandOwnerScope,
 ) {
     // A concrete Page error is stored once but observed by every Log agent
@@ -553,7 +549,7 @@ fn push_log_prepared_outputs_for_enabled_sessions(
             false,
             true,
             true,
-            owner_state,
+            document,
             &devtools_session_state.console_output_session_state,
             event_session_id,
         ));

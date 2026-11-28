@@ -344,7 +344,7 @@ mod tests {
     use serde_json::json;
 
     use crate::conn::{
-        BackgroundProtocolEvent, BrowserContext, PageTargetHost, TargetIdentityState,
+        BackgroundProtocolEvent, BrowserContext, PageTargetHost, TargetDocumentSecurityContext,
         TargetPageSlot,
     };
     use crate::domains::observable_output::{
@@ -435,7 +435,7 @@ mod tests {
                     .page_session_state
                     .log_enabled,
                 true,
-                &bc.active_page_target().owner_state,
+                &bc.active_page_target().document,
                 &bc.active_page_target().devtools_sessions
                     [moli_page_types::DevToolsSessionKey::Primary]
                     .console_output_session_state,
@@ -469,7 +469,7 @@ mod tests {
                     .as_ref()
                     .expect("browser context should be loaded")
                     .active_page_target()
-                    .owner_state
+                    .document
                     .console_output_state
                     .console_domain_cursor()
                     == (1, 1),
@@ -763,7 +763,7 @@ mod tests {
             "TID-background".to_owned(),
             Some("SID-background".to_owned()),
             "data:text/html,background-owner".to_owned(),
-            TargetIdentityState::new("null".into(), "InsecureScheme".into()),
+            TargetDocumentSecurityContext::new("null".into(), "InsecureScheme".into()),
             TargetPageSlot::with_loaded_page_for_test(background_page),
         ));
         bc.background_target_mut("TID-background")
@@ -860,7 +860,7 @@ mod tests {
             "TID-activated".to_owned(),
             Some("SID-activated".to_owned()),
             "data:text/html,activated-owner".to_owned(),
-            TargetIdentityState::new("null".into(), "InsecureScheme".into()),
+            TargetDocumentSecurityContext::new("null".into(), "InsecureScheme".into()),
             TargetPageSlot::with_loaded_page_for_test(activated_page),
         ));
         bc.background_target_mut("TID-activated")
@@ -1478,7 +1478,7 @@ mod tests {
             .as_ref()
             .expect("browser context should exist")
             .active_page_target()
-            .owner_state
+            .document
             .runtime_observable_state;
         assert!(
             !state.has_unemitted_source(
@@ -1520,7 +1520,7 @@ mod tests {
             .as_ref()
             .expect("browser context should exist")
             .active_page_target()
-            .owner_state
+            .document
             .runtime_observable_state;
         assert!(
             !state.has_unemitted_source(

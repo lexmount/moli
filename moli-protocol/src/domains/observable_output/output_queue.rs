@@ -5,7 +5,7 @@ use moli_core::page::ScriptObservableOutputItem;
 use crate::conn::DevToolsConsoleOutputSessionState;
 use crate::conn::TargetRuntimeSlot;
 use crate::conn::{
-    BackgroundProtocolEvent, CdpConnection, TargetOwnerState, TargetPageAttachmentId,
+    BackgroundProtocolEvent, CdpConnection, TargetDocumentState, TargetPageAttachmentId,
     TargetPageProtocolAttachmentIdentity,
 };
 use crate::domains::activity::ProtocolOutputSink;
@@ -326,7 +326,7 @@ impl ObservableSessionAuditsPreparedRange {
         let session_id = self.session_id();
         let runtime_slot = conn.runtime_session_owner_slot(session_id)?;
         let document_binding = runtime_slot.committed_renderer_document_binding()?;
-        let owner_state = conn.target_owner_state_for_session(session_id)?;
+        let document = &conn.target_host_for_session(session_id)?.document;
         let session_state = conn.target_page_session_state_for_session(session_id)?;
         if document_binding.renderer_document_identity() != self.source_document
             || document_binding.page_attachment_id != self.page_attachment_id
@@ -334,7 +334,7 @@ impl ObservableSessionAuditsPreparedRange {
             || document_binding.loader_id != self.loader_id
             || session_state
                 .audits
-                .pending_cursor(&owner_state.audits_storage_state)
+                .pending_cursor(&document.audits_storage_state)
                 != Some(self.cursor)
         {
             return None;
@@ -504,12 +504,12 @@ impl ObservableConsoleLogPreparedRange {
         }
         if self.domain == ObservableConsoleLogDomain::Log {
             let captured_cursor = self.log_cursor?;
-            let owner_state = conn.target_owner_state_for_session(session_id)?;
+            let document = &conn.target_host_for_session(session_id)?.document;
             let session_state = conn.target_devtools_session_state_for_session(session_id)?;
             let current_cursor = session_state
                 .console_output_session_state
                 .pending_log_cursor(
-                    owner_state.log_storage_state,
+                    document.log_storage_state,
                     self.lifecycle_end,
                     self.network_end,
                 );
@@ -566,8 +566,9 @@ impl ObservableConsoleLogEmissionCursor {
     ) {
         match self.domain {
             ObservableConsoleLogDomain::Console => {
-                let _ = conn.with_target_owner_state_for_session_mut(session_id, |owner_state| {
-                    owner_state.console_output_state.advance_to_current(
+                let _ = conn.with_target_host_for_session_mut(session_id, |target| {
+                    let document = &mut target.document;
+                    document.console_output_state.advance_to_current(
                         TargetConsoleOutputDomain::Console,
                         self.console_end,
                         self.lifecycle_end,
@@ -701,7 +702,7 @@ impl TargetObservableOutputQueue {
         &self,
         runtime_frontend_enabled: bool,
         include_console_api_messages: bool,
-        owner_state: &TargetOwnerState,
+        document: &TargetDocumentState,
     ) -> Option<ObservableRuntimePreparedItems> {
         if !runtime_frontend_enabled {
             return None;
@@ -709,7 +710,7 @@ impl TargetObservableOutputQueue {
         runtime_source_prepared_items(
             self.runtime_source_output.as_ref()?,
             include_console_api_messages,
-            owner_state,
+            document,
         )
     }
 
@@ -720,7 +721,7 @@ impl TargetObservableOutputQueue {
         console_enabled: bool,
         log_enabled: bool,
         include_console_api_messages: bool,
-        owner_state: &TargetOwnerState,
+        document: &TargetDocumentState,
         log_session_state: &DevToolsConsoleOutputSessionState,
         log_event_session_id: Option<&str>,
     ) -> ObservablePreparedOutputs {
@@ -738,7 +739,7 @@ impl TargetObservableOutputQueue {
                 lifecycle_end,
                 network_end,
                 include_console_api_messages,
-                owner_state,
+                document,
                 log_session_state,
                 None,
             );
@@ -753,7 +754,7 @@ impl TargetObservableOutputQueue {
                 lifecycle_end,
                 network_end,
                 true,
-                owner_state,
+                document,
                 log_session_state,
                 log_event_session_id,
             );
@@ -771,13 +772,13 @@ impl TargetObservableOutputQueue {
         lifecycle_end: usize,
         network_end: usize,
         include_console_api_messages: bool,
-        owner_state: &TargetOwnerState,
+        document: &TargetDocumentState,
         log_session_state: &DevToolsConsoleOutputSessionState,
         log_event_session_id: Option<&str>,
     ) {
         let (console_start, lifecycle_start, network_start, log_cursor) = match domain {
             ObservableConsoleLogDomain::Console => {
-                let Some(cursor) = owner_state.console_output_state.pending_cursor(
+                let Some(cursor) = document.console_output_state.pending_cursor(
                     TargetConsoleOutputDomain::Console,
                     console_end,
                     lifecycle_end,
@@ -793,7 +794,7 @@ impl TargetObservableOutputQueue {
             }
             ObservableConsoleLogDomain::Log => {
                 let Some(cursor) = log_session_state.pending_log_cursor(
-                    owner_state.log_storage_state,
+                    document.log_storage_state,
                     lifecycle_end,
                     network_end,
                 ) else {
@@ -838,10 +839,10 @@ impl TargetObservableOutputQueue {
 fn runtime_source_prepared_items(
     source: &TargetRuntimeObservableSourceOutput,
     include_console_api_messages: bool,
-    owner_state: &TargetOwnerState,
+    document: &TargetDocumentState,
 ) -> Option<ObservableRuntimePreparedItems> {
     source.source_items_prepared_for_state(
-        &owner_state.runtime_observable_state,
+        &document.runtime_observable_state,
         include_console_api_messages,
     )
 }
@@ -1116,7 +1117,7 @@ mod tests {
         );
 
         let prepared = queue
-            .runtime_source_prepared_items(true, true, &bc.active_page_target().owner_state)
+            .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
             .expect("queue should produce RuntimeObservable prepared items");
         let (items, cursor) = prepared.into_output_emission_parts_for_test();
 
@@ -1152,22 +1153,22 @@ mod tests {
         ));
 
         bc.active_page_target_mut()
-            .owner_state
+            .document
             .runtime_observable_state
             .mark_emitted_console_counts(std::collections::HashMap::from([(5, 1)]));
         bc.active_page_target_mut()
-            .owner_state
+            .document
             .runtime_observable_state
             .mark_emitted_exception_entries(1);
         assert!(
             queue
-                .runtime_source_prepared_items(true, true, &bc.active_page_target().owner_state)
+                .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
                 .is_none(),
             "owner cursor should suppress source output already emitted from this queue item"
         );
         assert!(
             queue
-                .runtime_source_prepared_items(false, true, &bc.active_page_target().owner_state)
+                .runtime_source_prepared_items(false, true, &bc.active_page_target().document)
                 .is_none(),
             "disabled Runtime should not produce RuntimeObservable prepared items"
         );
@@ -1192,7 +1193,7 @@ mod tests {
         );
 
         let prepared = queue
-            .runtime_source_prepared_items(true, true, &bc.active_page_target().owner_state)
+            .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
             .expect(
                 "contextless lifecycle source should still advance the RuntimeObservable cursor",
             );
@@ -1234,7 +1235,7 @@ mod tests {
         );
 
         let prepared = queue
-            .runtime_source_prepared_items(true, true, &bc.active_page_target().owner_state)
+            .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
             .expect("renderer producer source item should materialize RuntimeObservable output");
         let (items, cursor) = prepared.into_output_emission_parts_for_test();
 
@@ -1306,7 +1307,7 @@ mod tests {
             &second_snapshot,
         );
         let prepared = queue
-            .runtime_source_prepared_items(true, true, &bc.active_page_target().owner_state)
+            .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
             .expect("combined source deltas should produce the full RuntimeObservable tail");
         let (items, cursor) = prepared.into_output_emission_parts_for_test();
 
@@ -1324,12 +1325,12 @@ mod tests {
         );
 
         bc.active_page_target_mut()
-            .owner_state
+            .document
             .runtime_observable_state
             .mark_emitted_console_counts(std::collections::HashMap::from([(5, 1)]));
 
         let prepared = queue
-            .runtime_source_prepared_items(true, true, &bc.active_page_target().owner_state)
+            .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
             .expect("latest appended source item should produce the new RuntimeObservable tail");
         let (items, cursor) = prepared.into_output_emission_parts_for_test();
 
@@ -1372,7 +1373,7 @@ mod tests {
 
         let queue = TargetObservableOutputQueue::from_runtime_slot_source_outputs(&runtime_slot);
         let prepared = queue
-            .runtime_source_prepared_items(true, true, &bc.active_page_target().owner_state)
+            .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
             .expect("stored queue source should materialize RuntimeObservable items");
         let (items, cursor) = prepared.into_output_emission_parts_for_test();
 
@@ -1385,12 +1386,12 @@ mod tests {
         ));
 
         bc.active_page_target_mut()
-            .owner_state
+            .document
             .runtime_observable_state
             .mark_emitted_console_counts(std::collections::HashMap::from([(5, 1)]));
         assert!(
             queue
-                .runtime_source_prepared_items(true, true, &bc.active_page_target().owner_state)
+                .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
                 .is_none(),
             "stored source output must still respect owner RuntimeObservable cursor state"
         );
@@ -1619,7 +1620,7 @@ mod tests {
                 .page_session_state
                 .log_enabled,
             true,
-            &bc.active_page_target().owner_state,
+            &bc.active_page_target().document,
             &bc.active_page_target().devtools_sessions
                 [moli_page_types::DevToolsSessionKey::Primary]
                 .console_output_session_state,
@@ -1671,7 +1672,7 @@ mod tests {
             .console_output_session_state
             .console_enabled = true;
         bc.active_page_target_mut()
-            .owner_state
+            .document
             .console_output_state
             .advance_console_domain_to_current(1, 0);
         let queue = TargetObservableOutputQueue {
@@ -1697,7 +1698,7 @@ mod tests {
                 .page_session_state
                 .log_enabled,
             true,
-            &bc.active_page_target().owner_state,
+            &bc.active_page_target().document,
             &bc.active_page_target().devtools_sessions
                 [moli_page_types::DevToolsSessionKey::Primary]
                 .console_output_session_state,

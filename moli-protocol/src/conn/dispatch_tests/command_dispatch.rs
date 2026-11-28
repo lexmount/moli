@@ -1039,8 +1039,8 @@ async fn command_dispatch_completes_live_page_preload_without_legacy_fallback() 
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .iter()
                 .any(|(stored_id, script)| {
                     stored_id == &identifier
@@ -1081,8 +1081,8 @@ async fn command_dispatch_completes_live_page_preload_without_legacy_fallback() 
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .is_empty(),
             "preload removal should clear persisted owner state"
         )

@@ -1504,14 +1504,14 @@ async fn activate_target_chain_restores_multiple_set_auto_attach_background_load
                 "TID-000000000F".into(),
                 None,
                 "about:blank#second".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ));
             bc.insert_page_target_host(crate::conn::PageTargetHost::new(
                 "TID-0000000010".into(),
                 None,
                 "about:blank#third".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ));
         });
@@ -1707,14 +1707,14 @@ async fn close_target_restores_loaded_runtime_to_previous_set_auto_attach_target
                 "TID-000000000F".into(),
                 None,
                 "about:blank#second".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ));
             bc.insert_page_target_host(crate::conn::PageTargetHost::new(
                 "TID-0000000010".into(),
                 None,
                 "about:blank#third".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ));
         });
@@ -1964,7 +1964,7 @@ async fn page_command_on_background_target_session_routes_without_activating_loa
                 "TID-000000000F".into(),
                 Some("SID-bg".into()),
                 "about:blank#second".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ))
     });

@@ -171,7 +171,8 @@ impl TargetSessionOwnerMut<'_> {
 
     fn enable_audits(mut self) -> SessionOwnerAuditsEnableResult {
         // Concrete inspector events can reach the target before the Page report catches up.
-        let storage = self.mutate_target_owner_state(|state| state.audits_storage_state.clone());
+        let storage =
+            self.mutate_page_state(|target, _| target.document.audits_storage_state.clone());
         let cursor =
             self.mutate_session_state_ref(|state| state.enable_audits_with_storage(&storage));
         let replay = cursor.and_then(|cursor| {
@@ -191,7 +192,7 @@ impl TargetSessionOwnerMut<'_> {
 
     fn enable_log(mut self) -> SessionOwnerLogEnableResult {
         let output = self.log_output_snapshot();
-        let storage = self.mutate_target_owner_state(|owner_state| owner_state.log_storage_state);
+        let storage = self.mutate_page_state(|target, _| target.document.log_storage_state);
         let should_replay =
             self.mutate_session_state_ref(|state| state.enable_log_with_storage(storage));
         let replay = should_replay
@@ -226,7 +227,8 @@ impl TargetSessionOwnerMut<'_> {
             .log_output_snapshot()
             .map(|output| (output.lifecycle_errors.len(), output.network_entries.len()))
             .unwrap_or_default();
-        self.mutate_target_owner_state(|owner_state| {
+        self.mutate_page_state(|target, _| {
+            let owner_state = &mut target.document;
             owner_state
                 .log_storage_state
                 .clear_at(lifecycle_end, network_end);
@@ -377,7 +379,8 @@ impl TargetSessionOwnerMut<'_> {
         let Some((console_entries, lifecycle_errors)) = self.console_counts() else {
             return;
         };
-        self.mutate_target_owner_state(|owner_state| {
+        self.mutate_page_state(|target, _| {
+            let owner_state = &mut target.document;
             owner_state
                 .console_output_state
                 .advance_console_domain_to_current(console_entries, lifecycle_errors);
@@ -493,7 +496,7 @@ impl CdpConnection {
         from_cache: bool,
         body: crate::conn::CapturedBody,
     ) -> bool {
-        self.with_target_owner_state_for_owner_mut(owner, |owner_state| {
+        self.with_target_host_for_owner_mut(owner, |owner_state| {
             owner_state.page_resource_store.record_main_document_body(
                 frame_id,
                 loader_id,
@@ -523,7 +526,7 @@ impl CdpConnection {
         {
             return false;
         }
-        self.with_target_owner_state_for_owner_mut(owner, |owner_state| {
+        self.with_target_host_for_owner_mut(owner, |owner_state| {
             owner_state.page_resource_store.commit_main_document(
                 frame_id,
                 loader_id,
@@ -544,7 +547,7 @@ impl CdpConnection {
             .runtime_session_owner_slot(session_id)?
             .committed_document_loader_id()?
             .to_owned();
-        self.target_owner_state_for_session(session_id)?
+        self.target_host_for_session(session_id)?
             .page_resource_store
             .main_document_for_loader(&loader_id)
     }
@@ -555,8 +558,8 @@ impl CdpConnection {
         session_id: Option<&str>,
         frame_id: &str,
     ) -> Option<bool> {
-        self.target_owner_state_for_session(session_id)
-            .map(|owner_state| owner_state.has_attached_child_frame_id(frame_id))
+        self.target_host_for_session(session_id)
+            .map(|target| target.document.has_attached_child_frame_id(frame_id))
     }
 
     pub(crate) fn discard_uncommitted_main_document_resource_for_owner(
@@ -564,7 +567,7 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
         loader_id: &str,
     ) {
-        let _ = self.with_target_owner_state_for_owner_mut(owner, |owner_state| {
+        let _ = self.with_target_host_for_owner_mut(owner, |owner_state| {
             owner_state
                 .page_resource_store
                 .discard_uncommitted_loader(loader_id);

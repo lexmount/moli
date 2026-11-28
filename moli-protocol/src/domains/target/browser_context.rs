@@ -13,10 +13,7 @@ use crate::automation::{
     DevToolsTargetFilterEntry, DevToolsTargetId, DevToolsTargetInfo, DevToolsTargetKind,
     DevToolsWindowState, FrontendProtocol, RuntimeConsoleEvent,
 };
-use crate::conn::{
-    BackgroundProtocolEvent, TargetOwnerState, TargetWindowSurfaceState,
-    monotonic_timestamp_seconds,
-};
+use crate::conn::{BackgroundProtocolEvent, TargetWindowSurfaceState, monotonic_timestamp_seconds};
 use crate::domains::observable_output::runtime_console_message_type_and_text;
 
 use super::*;
@@ -220,37 +217,20 @@ pub(in crate::domains) fn devtools_client_window_info_for_target(
         .map(|context| context.id.as_str());
     for browser_context in conn.browser_contexts() {
         if let Some(target) = browser_context.page_target(target_id.as_str()) {
-            return Some(devtools_client_window_info_from_owner_state(
-                target_id.clone(),
-                active_browser_context_id == Some(browser_context.id.as_str())
+            let geometry = target.window_surface_geometry;
+            return Some(DevToolsClientWindowInfo {
+                client_window: target_id.clone(),
+                active: active_browser_context_id == Some(browser_context.id.as_str())
                     && browser_context.is_active_target(target_id.as_str()),
-                Some(&target.owner_state),
-            ));
+                state: devtools_window_state_from_target_surface(target.window_surface_state),
+                width: geometry.width,
+                height: geometry.height,
+                x: geometry.x,
+                y: geometry.y,
+            });
         }
     }
     None
-}
-
-fn devtools_client_window_info_from_owner_state(
-    target_id: DevToolsTargetId,
-    active: bool,
-    owner_state: Option<&TargetOwnerState>,
-) -> DevToolsClientWindowInfo {
-    let state = owner_state
-        .map(|owner_state| {
-            devtools_window_state_from_target_surface(owner_state.window_surface_state)
-        })
-        .unwrap_or(DevToolsWindowState::Normal);
-    let geometry = owner_state.map(|owner_state| owner_state.window_surface_geometry);
-    DevToolsClientWindowInfo {
-        client_window: target_id,
-        active,
-        state,
-        width: geometry.map(|geometry| geometry.width).unwrap_or(0),
-        height: geometry.map(|geometry| geometry.height).unwrap_or(0),
-        x: geometry.map(|geometry| geometry.x).unwrap_or(0),
-        y: geometry.map(|geometry| geometry.y).unwrap_or(0),
-    }
 }
 
 fn devtools_window_state_from_target_surface(

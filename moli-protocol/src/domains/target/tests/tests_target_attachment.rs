@@ -1387,7 +1387,7 @@ async fn session_route_finds_committed_browser_page_and_worker_sessions() {
         "TID-000000000D".to_owned(),
         Some("SID-inactive-background".to_owned()),
         "about:blank".into(),
-        crate::conn::TargetIdentityState::new_tab(),
+        crate::conn::TargetDocumentSecurityContext::new_tab(),
         crate::conn::TargetPageSlot::empty_for_test_fixture(),
     ));
     assert!(inactive.assign_attached_session_to_target(
@@ -2397,31 +2397,20 @@ async fn detach_from_target_removes_only_selected_session_document_start_scripts
                     .as_ref()
                     .unwrap()
                     .active_page_target()
-                    .owner_state
+                    .preload_scripts
             };
-            assert_eq!(owner_state.document_start_scripts.len(), 2);
-            assert!(
-                owner_state
-                    .document_start_scripts
-                    .iter()
-                    .any(|(identifier, script)| {
-                        identifier == "1"
-                            && script.devtools_session
-                                == Some(moli_page_types::DevToolsSessionKey::Primary)
-                    })
-            );
-            assert!(
-                owner_state
-                    .document_start_scripts
-                    .iter()
-                    .any(|(identifier, script)| {
-                        identifier == "2"
-                            && script.devtools_session
-                                == Some(moli_page_types::DevToolsSessionKey::Attached(
-                                    "SID-preload-attached".to_owned(),
-                                ))
-                    })
-            );
+            assert_eq!(owner_state.entries.len(), 2);
+            assert!(owner_state.entries.iter().any(|(identifier, script)| {
+                identifier == "1"
+                    && script.devtools_session == Some(moli_page_types::DevToolsSessionKey::Primary)
+            }));
+            assert!(owner_state.entries.iter().any(|(identifier, script)| {
+                identifier == "2"
+                    && script.devtools_session
+                        == Some(moli_page_types::DevToolsSessionKey::Attached(
+                            "SID-preload-attached".to_owned(),
+                        ))
+            }));
         });
     }
 
@@ -2453,12 +2442,12 @@ async fn detach_from_target_removes_only_selected_session_document_start_scripts
                     .as_ref()
                     .unwrap()
                     .active_page_target()
-                    .owner_state
+                    .preload_scripts
             };
-            assert_eq!(owner_state.document_start_scripts.len(), 1);
+            assert_eq!(owner_state.entries.len(), 1);
             assert_eq!(
                 owner_state
-                    .document_start_scripts
+                    .entries
                     .iter()
                     .filter_map(|(_, script)| script.devtools_session.clone())
                     .collect::<Vec<_>>(),
@@ -2559,8 +2548,8 @@ async fn detach_fail_closes_page_before_retiring_unremovable_session_scripts() {
                 .as_ref()
                 .unwrap()
                 .active_page_target()
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .iter()
                 .any(|(_, script)| {
                     script.devtools_session
@@ -2587,19 +2576,15 @@ async fn detach_fail_closes_page_before_retiring_unremovable_session_scripts() {
 
     ctx.with_fixture(|conn| {
         let target = conn.browser_context.as_ref().unwrap().active_page_target();
-        assert!(target.owner_state.target_crash_state.is_crashed());
+        assert!(target.target_crash_state.is_crashed());
         assert!(target.loaded_page().is_none());
         assert!(
-            target
-                .owner_state
-                .document_start_scripts
-                .iter()
-                .all(|(_, script)| {
-                    script.devtools_session
-                        != Some(moli_page_types::DevToolsSessionKey::Attached(
-                            "SID-cleanup-attached".to_owned(),
-                        ))
-                }),
+            target.preload_scripts.entries.iter().all(|(_, script)| {
+                script.devtools_session
+                    != Some(moli_page_types::DevToolsSessionKey::Attached(
+                        "SID-cleanup-attached".to_owned(),
+                    ))
+            }),
             "session records may retire after the failed renderer has been closed"
         );
     });
@@ -2698,7 +2683,7 @@ async fn detach_fail_closes_page_when_fetch_disable_cannot_reach_renderer() {
     ctx.with_fixture(|conn| {
         let target = conn.browser_context.as_ref().unwrap().active_page_target();
         assert!(
-            target.owner_state.target_crash_state.is_crashed(),
+            target.target_crash_state.is_crashed(),
             "a failed renderer Fetch cleanup must fail the Page closed"
         );
         assert!(target.loaded_page().is_none());

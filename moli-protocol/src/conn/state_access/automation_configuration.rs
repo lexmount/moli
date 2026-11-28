@@ -180,12 +180,7 @@ mod tests {
         handle
             .with_state(|state| {
                 let context = state.connection.browser_context.as_ref().unwrap();
-                assert!(
-                    context
-                        .active_page_target()
-                        .owner_state
-                        .window_document_hidden()
-                );
+                assert!(context.active_page_target().window_document_hidden());
                 assert_eq!(context.snapshot_cookies().unwrap().len(), 1);
             })
             .unwrap();
@@ -246,7 +241,6 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .active_page_target()
-                .owner_state
                 .window_surface_geometry
         });
         let browser = replacement.with_fixture(|conn| conn.browser_context.take().unwrap());
@@ -256,14 +250,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind, DevToolsErrorKind::NoSuchTarget);
         original.with_fixture(|conn| {
-            let state = {
-                &conn
-                    .browser_context
-                    .as_ref()
-                    .unwrap()
-                    .active_page_target()
-                    .owner_state
-            };
+            let state = { &conn.browser_context.as_ref().unwrap().active_page_target() };
             assert!(!state.window_document_hidden());
             assert_eq!(state.window_surface_geometry, expected_geometry);
         });
@@ -710,9 +697,10 @@ mod tests {
                             assert_eq!(
                                 state
                                     .connection
-                                    .target_owner_state_for_owner(&owner)
+                                    .target_host_for_owner(&owner)
                                     .unwrap()
-                                    .document_start_scripts
+                                    .preload_scripts
+                                    .entries
                                     .len(),
                                 1
                             );

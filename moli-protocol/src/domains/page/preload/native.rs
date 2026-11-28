@@ -92,8 +92,13 @@ fn add(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> Result<Operation, CommandOutp
     let session = conn.target_renderer_runtime_inspector_session_id_for_owner(&owner);
     let script_owner = DevToolsSessionKey::from_wire_session_id(session.as_deref());
     let recorded = conn
-        .with_target_owner_state_for_owner_mut(&owner, |state| {
-            record_document_start_script(state, target.as_deref(), Some(&script_owner), &script)
+        .with_target_host_for_owner_mut(&owner, |state| {
+            record_document_start_script(
+                &mut state.preload_scripts,
+                target.as_deref(),
+                Some(&script_owner),
+                &script,
+            )
         })
         .ok_or_else(|| CommandOutputPlan::error(-31998, "TargetNotLoaded"))?;
     let identifier = DevToolsPreloadScriptId::from(recorded.identifier);

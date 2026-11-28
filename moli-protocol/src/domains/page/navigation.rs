@@ -2047,8 +2047,10 @@ pub(crate) fn emit_prepared_child_frame_activity(
     }
     let (binding, mut document) = activity.into_parts();
     let owner = CommandOwnerScope::for_page_attachment(binding.attachment());
-    conn.with_target_owner_state_for_owner_mut(&owner, |state| {
-        state.observe_frame_index_document(binding.root_document());
+    conn.with_target_host_for_owner_mut(&owner, |state| {
+        state
+            .document
+            .observe_frame_index_document(binding.root_document());
     });
     let mut activity_events = Vec::new();
     let timing_enabled = moli_trace::cdp_nav_timing_enabled();
@@ -2132,8 +2134,8 @@ pub(crate) fn emit_prepared_child_frame_activity(
         );
     }
     for commit in document.commits {
-        let _ = conn.with_target_owner_state_for_owner_mut(&owner, |state| {
-            state.frame_index.update_document(
+        let _ = conn.with_target_host_for_owner_mut(&owner, |state| {
+            state.document.frame_index.update_document(
                 &commit.frame_id,
                 &commit.url,
                 Some(&commit.loader_id),
@@ -2197,8 +2199,8 @@ pub(crate) fn emit_prepared_child_frame_activity(
         }
     }
     for load in document.loads {
-        let _ = conn.with_target_owner_state_for_owner_mut(&owner, |state| {
-            state.frame_index.update_document(
+        let _ = conn.with_target_host_for_owner_mut(&owner, |state| {
+            state.document.frame_index.update_document(
                 &load.navigation_commit.frame_id,
                 &load.navigation_commit.url,
                 Some(&load.navigation_commit.loader_id),
@@ -2322,8 +2324,8 @@ pub(crate) fn emit_prepared_child_frame_tree_background_events(
                     Some(browser_context_id),
                 );
                 let is_new_attachment = conn
-                    .with_target_owner_state_for_owner_mut(owner, |owner_state| {
-                        owner_state.frame_index.attach(record.clone())
+                    .with_target_host_for_owner_mut(owner, |owner_state| {
+                        owner_state.document.frame_index.attach(record.clone())
                     })
                     .unwrap_or(false);
                 if is_new_attachment {
@@ -2341,8 +2343,8 @@ pub(crate) fn emit_prepared_child_frame_tree_background_events(
             }
             PagePreparedChildFrameTreeEvent::Detached { frame_id } => {
                 let mut removed = conn
-                    .with_target_owner_state_for_owner_mut(owner, |owner_state| {
-                        owner_state.frame_index.remove_subtree(&frame_id)
+                    .with_target_host_for_owner_mut(owner, |owner_state| {
+                        owner_state.document.frame_index.remove_subtree(&frame_id)
                     })
                     .unwrap_or_default();
                 if let Some(frame) = removed.pop() {
@@ -2475,7 +2477,7 @@ fn reloaded_after_crash_session_ids(
     owner: &CommandOwnerScope,
 ) -> Vec<Option<String>> {
     if !conn
-        .target_owner_state_for_owner(owner)
+        .target_host_for_owner(owner)
         .is_some_and(|owner_state| owner_state.target_crash_state.is_crashed())
     {
         return Vec::new();
@@ -2495,7 +2497,7 @@ fn clear_crash_state_after_navigation(
     owner: &CommandOwnerScope,
     reloaded_after_crash_session_ids: &[Option<String>],
 ) {
-    let _ = conn.with_target_owner_state_for_owner_mut(owner, |owner_state| {
+    let _ = conn.with_target_host_for_owner_mut(owner, |owner_state| {
         owner_state.target_crash_state.clear();
     });
     for session_id in reloaded_after_crash_session_ids {
@@ -2511,7 +2513,7 @@ fn clear_crash_state_after_navigation_into_plan(
     owner: &CommandOwnerScope,
     reloaded_after_crash_session_ids: &[Option<String>],
 ) {
-    let _ = conn.with_target_owner_state_for_owner_mut(owner, |owner_state| {
+    let _ = conn.with_target_host_for_owner_mut(owner, |owner_state| {
         owner_state.target_crash_state.clear();
     });
     for session_id in reloaded_after_crash_session_ids {
@@ -3014,8 +3016,9 @@ pub(super) fn start_initial_document_navigation_for_session_owner(
 ) -> Result<NavigateCommandStart, CommandOutputPlan> {
     // Keep the staged URL in discovery until the pending request takes over.
     let Some(pending) = conn
-        .target_owner_state_for_owner(owner)
-        .and_then(|state| state.pending_initial_navigation.clone())
+        .target_host_for_owner(owner)
+        .and_then(crate::conn::PageTargetHost::pending_initial_navigation)
+        .cloned()
     else {
         if conn.browser_context.is_none() {
             return Err(CommandOutputPlan::error(-31998, "BrowserContextNotLoaded"));
@@ -3129,10 +3132,10 @@ fn emit_same_document_navigation_background_event(
         url: url.as_str().to_owned(),
         navigation_type: navigation_type.to_owned(),
     };
-    let _ = conn.with_target_owner_state_for_owner_mut(owner, |state| {
-        if let Some(mut frame) = state.frame_index.get(&frame_id).cloned() {
+    let _ = conn.with_target_host_for_owner_mut(owner, |state| {
+        if let Some(mut frame) = state.document.frame_index.get(&frame_id).cloned() {
             frame.url = url.as_str().to_owned();
-            state.frame_index.insert(frame);
+            state.document.frame_index.insert(frame);
         }
     });
     out.push(BackgroundProtocolEvent::automation_only(

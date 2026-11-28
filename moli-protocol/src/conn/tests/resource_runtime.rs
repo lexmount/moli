@@ -2,7 +2,7 @@ use super::*;
 use crate::DevToolsDocumentLifecycleWaitState;
 use crate::conn::{
     CdpInitialStoragePartition, CommandOwnerScope, LoadedNavigation, NavigationLoadOutcome,
-    PageTargetHost, TargetIdentityState, TargetPageSlot,
+    PageTargetHost, TargetDocumentSecurityContext, TargetPageSlot,
 };
 use moli_core::runtime::storage_partition::StoragePartitionState;
 use std::sync::{
@@ -2455,9 +2455,10 @@ async fn direct_page_preload_routes_to_inactive_active_owner_without_activating_
     });
     ctx.with_fixture(|conn| {
         assert!(
-            conn.target_owner_state_for_session(Some("SID-B"))
+            conn.target_host_for_session(Some("SID-B"))
                 .expect("inactive owner state should be readable")
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .iter()
                 .any(|(identifier, script)| identifier == "1"
                     && script.source == "globalThis.__inactivePreload = 'ready';"),
@@ -2481,9 +2482,10 @@ async fn direct_page_preload_routes_to_inactive_active_owner_without_activating_
     });
     ctx.with_fixture(|conn| {
         assert!(
-            conn.target_owner_state_for_session(Some("SID-B"))
+            conn.target_host_for_session(Some("SID-B"))
                 .expect("inactive owner state should be readable")
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .is_empty(),
             "removeScriptToEvaluateOnNewDocument should mutate the inactive target owner"
         )
@@ -2499,7 +2501,7 @@ async fn direct_page_preload_routes_to_inactive_background_owner_without_activat
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     ctx.with_fixture(|conn| conn.push_inactive_browser_context_fixture_for_test(inactive));
@@ -2518,9 +2520,10 @@ async fn direct_page_preload_routes_to_inactive_background_owner_without_activat
     ) });
     ctx.with_fixture(|conn| {
         assert!(
-            conn.target_owner_state_for_session(Some("SID-background"))
+            conn.target_host_for_session(Some("SID-background"))
                 .expect("background owner state should be readable")
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .iter()
                 .any(|(identifier, script)| identifier == "1"
                     && script.source == "globalThis.__backgroundPreload = 'ready';"),
@@ -2542,8 +2545,8 @@ async fn direct_page_preload_routes_to_inactive_background_owner_without_activat
     ) });
     ctx.with_fixture(|conn| {
         assert!(
-            conn.target_owner_state_for_session(Some("SID-background"))
-                .is_none_or(|state| state.document_start_scripts.is_empty()),
+            conn.target_host_for_session(Some("SID-background"))
+                .is_none_or(|state| state.preload_scripts.entries.is_empty()),
             "removeScriptToEvaluateOnNewDocument should mutate the inactive background owner"
         )
     });
@@ -2558,7 +2561,7 @@ async fn direct_network_enable_routes_to_inactive_background_owner_without_activ
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     ctx.with_fixture(|conn| conn.push_inactive_browser_context_fixture_for_test(inactive));
@@ -2603,7 +2606,7 @@ async fn direct_attached_network_enable_for_background_target_does_not_enable_pr
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     assert!(
@@ -2651,7 +2654,7 @@ async fn direct_network_enable_routes_to_active_background_owner_without_activat
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(active));
@@ -2837,7 +2840,7 @@ async fn direct_background_command_does_not_emit_active_observable_output_under_
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(active));
@@ -2913,8 +2916,7 @@ let inactive = {
     assert_eq!(
         inactive
             .active_page_target()
-            .owner_state
-            .console_output_state
+            .document.console_output_state
             .console_domain_cursor(),
         (0, 0),
         "V8 Inspector owns buffered Console API replay; the protocol observable cursor must not claim the same message"
@@ -2972,8 +2974,7 @@ let inactive = {
     assert_eq!(
         inactive
             .active_page_target()
-            .owner_state
-            .console_output_state
+            .document.console_output_state
             .console_domain_cursor(),
         (0, 0),
         "clearing or disabling V8-owned Console output must not manufacture a protocol-queue cursor"
@@ -2990,7 +2991,7 @@ async fn direct_console_routes_to_inactive_background_owner_without_activating_s
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     ctx.with_fixture(|conn| conn.push_inactive_browser_context_fixture_for_test(inactive));
@@ -3151,7 +3152,7 @@ async fn direct_console_routes_to_loaded_background_owner_and_advances_backgroun
             inactive
                 .background_target("TID-background")
                 .expect("background target must exist")
-                .owner_state
+                .document
                 .console_output_state
                 .console_domain_cursor(),
             (0, 0),
@@ -3181,8 +3182,7 @@ let inactive = {
         inactive
             .background_target("TID-background")
             .expect("background target must exist")
-            .owner_state
-            .console_output_state
+            .document.console_output_state
             .console_domain_cursor(),
         (0, 0),
         "clearing V8-owned Console output must not advance the separate protocol observable cursor"
@@ -3260,7 +3260,7 @@ async fn direct_log_enable_routes_to_inactive_background_owner_without_activatin
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     ctx.with_fixture(|conn| conn.push_inactive_browser_context_fixture_for_test(inactive));
@@ -3312,7 +3312,7 @@ async fn direct_log_enable_routes_to_loaded_background_owner_without_replaying_c
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     );
     background.set_committed_url_for_test(page.final_url().as_str().to_owned());
@@ -3432,7 +3432,7 @@ async fn direct_log_disable_routes_to_inactive_background_owner_without_activati
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     inactive
@@ -3631,7 +3631,7 @@ async fn direct_network_policy_routes_to_inactive_background_owner_without_activ
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     ));
     ctx.with_fixture(|conn| conn.push_inactive_browser_context_fixture_for_test(inactive));

@@ -91,8 +91,8 @@ async fn same_context_background_session_can_stage_its_own_pre_document_state_be
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .len(),
                 1
             );
@@ -100,8 +100,8 @@ async fn same_context_background_session_can_stage_its_own_pre_document_state_be
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts[0]
+                    .preload_scripts
+                    .entries[0]
                     .0,
                 script_id
             );
@@ -115,8 +115,8 @@ async fn same_context_background_session_can_stage_its_own_pre_document_state_be
             assert!(
                 active
                     .active_page_target()
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
         });
@@ -309,8 +309,8 @@ async fn same_context_background_session_can_stage_its_own_utility_pre_document_
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .len(),
                 1
             );
@@ -318,8 +318,8 @@ async fn same_context_background_session_can_stage_its_own_utility_pre_document_
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts[0]
+                    .preload_scripts
+                    .entries[0]
                     .0,
                 script_id
             );
@@ -333,8 +333,8 @@ async fn same_context_background_session_can_stage_its_own_utility_pre_document_
             assert!(
                 active
                     .active_page_target()
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
         });
@@ -570,8 +570,8 @@ async fn same_context_background_session_can_remove_its_own_binding_before_activ
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .len(),
                 1
             );
@@ -579,8 +579,8 @@ async fn same_context_background_session_can_remove_its_own_binding_before_activ
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts[0]
+                    .preload_scripts
+                    .entries[0]
                     .0,
                 script_id
             );
@@ -735,8 +735,8 @@ async fn same_context_background_session_can_remove_its_own_preload_before_activ
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
         });
@@ -922,8 +922,8 @@ async fn same_context_background_session_can_remove_its_own_utility_binding_befo
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .len(),
                 1
             );
@@ -931,8 +931,8 @@ async fn same_context_background_session_can_remove_its_own_utility_binding_befo
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts[0]
+                    .preload_scripts
+                    .entries[0]
                     .0,
                 script_id
             );
@@ -1116,8 +1116,8 @@ async fn same_context_background_session_can_remove_its_own_utility_preload_befo
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
         });

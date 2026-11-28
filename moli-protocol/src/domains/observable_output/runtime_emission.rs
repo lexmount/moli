@@ -23,12 +23,11 @@ pub(in crate::domains) fn advance_runtime_observable_cursors_to_current_for_owne
     if let Some((context_console_counts, exception_entries)) =
         runtime_observable_cursor_end_from_owner_queue_for_owner(conn, owner)
     {
-        let _ = conn.with_target_owner_state_for_owner_mut(owner, |owner_state| {
-            owner_state.runtime_observable_state.advance_to_current(
-                context_console_counts,
-                0,
-                exception_entries,
-            );
+        let _ = conn.with_target_host_for_owner_mut(owner, |owner_state| {
+            owner_state
+                .document
+                .runtime_observable_state
+                .advance_to_current(context_console_counts, 0, exception_entries);
         });
         return;
     }
@@ -37,12 +36,15 @@ pub(in crate::domains) fn advance_runtime_observable_cursors_to_current_for_owne
     else {
         return;
     };
-    let _ = conn.with_target_owner_state_for_owner_mut(owner, |owner_state| {
-        owner_state.runtime_observable_state.advance_to_current(
-            HashMap::new(),
-            owner_queue_console_entries,
-            exception_entries,
-        );
+    let _ = conn.with_target_host_for_owner_mut(owner, |owner_state| {
+        owner_state
+            .document
+            .runtime_observable_state
+            .advance_to_current(
+                HashMap::new(),
+                owner_queue_console_entries,
+                exception_entries,
+            );
     });
 }
 
@@ -103,11 +105,13 @@ fn mark_runtime_observable_activity_emitted_for_session_owner(
     exception_entries: usize,
 ) {
     let owner_session_id = runtime_observable_owner_session_id(conn, session_id);
-    let _ = conn.with_target_owner_state_for_session_mut(owner_session_id, |owner_state| {
+    let _ = conn.with_target_host_for_session_mut(owner_session_id, |owner_state| {
         owner_state
+            .document
             .runtime_observable_state
             .mark_emitted_console_counts(context_console_counts);
         owner_state
+            .document
             .runtime_observable_state
             .mark_emitted_exception_entries(exception_entries);
     });
@@ -128,8 +132,8 @@ fn runtime_observable_owner_state<'a>(
     owner_session_id: Option<&str>,
     default_state: &'a TargetRuntimeObservableState,
 ) -> &'a TargetRuntimeObservableState {
-    conn.target_owner_state_for_session(owner_session_id)
-        .map(|owner_state| &owner_state.runtime_observable_state)
+    conn.target_host_for_session(owner_session_id)
+        .map(|owner_state| &owner_state.document.runtime_observable_state)
         .unwrap_or(default_state)
 }
 
@@ -243,11 +247,11 @@ mod tests {
                 .as_mut()
                 .expect("browser context should exist");
             bc.active_page_target_mut()
-                .owner_state
+                .document
                 .runtime_observable_state
                 .mark_emitted_console_counts(HashMap::from([(7, 1)]));
             bc.active_page_target_mut()
-                .owner_state
+                .document
                 .runtime_observable_state
                 .mark_emitted_exception_entries(1);
         }
@@ -297,7 +301,7 @@ mod tests {
             .as_ref()
             .expect("browser context should exist")
             .active_page_target()
-            .owner_state
+            .document
             .runtime_observable_state;
         assert_eq!(
             state.emitted_console_entries(),

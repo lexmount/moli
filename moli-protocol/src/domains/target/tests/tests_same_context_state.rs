@@ -414,7 +414,6 @@ async fn same_context_targets_restore_their_own_crash_state_after_switching() {
             .as_mut()
             .unwrap()
             .active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed()
     });
@@ -508,7 +507,6 @@ async fn same_context_targets_restore_their_own_crash_state_after_switching() {
                 .as_ref()
                 .expect("active browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })
@@ -536,7 +534,6 @@ async fn same_context_targets_restore_their_own_crash_state_after_switching() {
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })
@@ -1091,12 +1088,13 @@ async fn same_context_targets_restore_their_own_security_identity_after_switchin
             let bc = conn.browser_context.as_ref().expect("browser context");
             assert_eq!(bc.active_target_id(), Some("TID-000000000A"));
             assert_eq!(
-                bc.active_page_target().target_identity().security_origin(),
+                bc.active_page_target().document.security.security_origin(),
                 "https://a.example"
             );
             assert_eq!(
                 bc.active_page_target()
-                    .target_identity()
+                    .document
+                    .security
                     .secure_context_type(),
                 "Secure"
             );
@@ -1123,12 +1121,13 @@ async fn same_context_targets_restore_their_own_security_identity_after_switchin
             let bc = conn.browser_context.as_ref().expect("browser context");
             assert_eq!(bc.active_target_id(), Some(second_target_id.as_str()));
             assert_eq!(
-                bc.active_page_target().target_identity().security_origin(),
+                bc.active_page_target().document.security.security_origin(),
                 "null"
             );
             assert_eq!(
                 bc.active_page_target()
-                    .target_identity()
+                    .document
+                    .security
                     .secure_context_type(),
                 "InsecureScheme"
             );
@@ -1354,7 +1353,6 @@ async fn same_context_targets_restore_their_own_crash_state_after_session_scoped
             .as_mut()
             .unwrap()
             .active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed()
     });
@@ -1423,7 +1421,6 @@ async fn same_context_targets_restore_their_own_crash_state_after_session_scoped
                 .as_ref()
                 .expect("active browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })
@@ -1475,7 +1472,6 @@ async fn same_context_targets_restore_their_own_crash_state_after_session_scoped
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })
@@ -1500,7 +1496,6 @@ async fn same_context_targets_restore_their_own_crash_state_after_session_scoped
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })

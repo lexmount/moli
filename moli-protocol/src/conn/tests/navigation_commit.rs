@@ -371,7 +371,7 @@ async fn owned_protocol_tail_stages_lifecycle_after_commit_until_its_finite_publ
                     let completed = ctx.drive_owned_wait(&mut wait).await;
                     let history_before_publication = ctx.with_fixture(|conn| {
                         assert_eq!(
-                            conn.with_target_owner_state_for_owner_mut(&navigation.owner, |owner| owner.navigation_history_document.map(|(_, document)| document)).flatten(),
+                            conn.with_target_host_for_owner_mut(&navigation.owner, |owner| owner.navigation_history.recorded_document.map(|(_, document)| document)).flatten(),
                             Some(source.document),
                             "adoption retains the reply's stable Document before its native journal is consumed"
                         );

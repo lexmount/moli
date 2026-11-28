@@ -560,7 +560,7 @@ async fn runtime_disable_advances_background_owner_observable_cursor_without_act
             browser_context
                 .background_target("TID-background")
                 .expect("background target must exist")
-                .owner_state
+                .document
                 .runtime_observable_state
                 .emitted_console_entries(),
             queue_console_entries,

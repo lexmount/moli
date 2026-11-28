@@ -41,7 +41,6 @@ impl SurfaceOverrideInputs {
             window_is_focused: browser_context.window_is_focused,
             window_document_hidden: browser_context
                 .active_page_target()
-                .owner_state
                 .window_document_hidden(),
         }
     }
@@ -67,7 +66,7 @@ impl SurfaceOverrideInputs {
             focus_emulation_enabled: state.effective_emulation_state.focus_emulation_enabled,
             active_target_surface: selected_tab,
             window_is_focused: false,
-            window_document_hidden: state.owner_state.window_document_hidden(),
+            window_document_hidden: state.window_document_hidden(),
         }
     }
 
@@ -256,8 +255,8 @@ impl BrowserContext {
         let target_id = self.active_target_id();
         scripts.extend(
             self.active_page_target()
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .iter()
                 .map(|(identifier, script)| {
                     Self::target_document_start_script_descriptor(target_id, identifier, script)

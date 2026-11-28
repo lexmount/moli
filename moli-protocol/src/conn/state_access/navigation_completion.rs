@@ -84,7 +84,7 @@ impl ProtocolWorkflowState<'_> {
         {
             return Vec::new();
         }
-        let _ = conn.commit_loaded_navigation_target_identity_for_owner(&owner, &main_commit, &url);
+        let _ = conn.commit_loaded_navigation_document_state_for_owner(&owner, &main_commit, &url);
         if conn
             .target_runtime_configuration_for_owner(&owner)
             .is_some_and(|state| state.runtime_frontend_enabled)

@@ -478,8 +478,8 @@ async fn same_context_targets_remove_only_their_own_pre_document_script_identifi
             assert!(
                 active
                     .active_page_target()
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
             let staged = active
@@ -489,8 +489,8 @@ async fn same_context_targets_remove_only_their_own_pre_document_script_identifi
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .len(),
                 1
             );
@@ -498,8 +498,8 @@ async fn same_context_targets_remove_only_their_own_pre_document_script_identifi
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts[0]
+                    .preload_scripts
+                    .entries[0]
                     .0,
                 "1"
             );
@@ -638,8 +638,8 @@ async fn same_context_targets_remove_only_their_own_utility_pre_document_script_
             assert!(
                 active
                     .active_page_target()
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
             let staged = active
@@ -649,8 +649,8 @@ async fn same_context_targets_remove_only_their_own_utility_pre_document_script_
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .len(),
                 1
             );
@@ -658,8 +658,8 @@ async fn same_context_targets_remove_only_their_own_utility_pre_document_script_
                 active
                     .background_target(staged.target_id())
                     .expect("background target must exist")
-                    .owner_state
-                    .document_start_scripts[0]
+                    .preload_scripts
+                    .entries[0]
                     .0,
                 "1"
             );
@@ -2755,14 +2755,20 @@ async fn same_context_targets_restore_only_their_own_utility_pre_document_bindin
             "TID-000000000F".into(),
             None,
             "about:blank#second".into(),
-            crate::conn::TargetIdentityState::new(crate::conn::URL_BASE.into(), "Secure".into()),
+            crate::conn::TargetDocumentSecurityContext::new(
+                crate::conn::URL_BASE.into(),
+                "Secure".into(),
+            ),
             crate::conn::TargetPageSlot::empty_for_test_fixture(),
         ));
         bc.insert_page_target_host(crate::conn::PageTargetHost::new(
             "TID-0000000010".into(),
             None,
             "about:blank#third".into(),
-            crate::conn::TargetIdentityState::new(crate::conn::URL_BASE.into(), "Secure".into()),
+            crate::conn::TargetDocumentSecurityContext::new(
+                crate::conn::URL_BASE.into(),
+                "Secure".into(),
+            ),
             crate::conn::TargetPageSlot::empty_for_test_fixture(),
         ));
     });

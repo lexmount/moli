@@ -18,13 +18,19 @@ impl CdpConnection {
         let session =
             moli_page_types::DevToolsSessionKey::from_wire_session_id(inspector.as_deref());
         let keys = self
-            .target_owner_state_for_session(Some(session_id))
-            .map(|state| state.document_start_script_registry_keys_for_session(&session))
+            .target_host_for_session(Some(session_id))
+            .map(|state| {
+                state
+                    .preload_scripts
+                    .document_start_script_registry_keys_for_session(&session)
+            })
             .unwrap_or_default();
         // Browser withdrawal takes effect for every later navigation even if
         // the original renderer's script removal is still pending or fails.
-        let _ = self.with_target_owner_state_for_owner_mut(&owner, |state| {
-            state.remove_document_start_scripts_for_session(&session)
+        let _ = self.with_target_host_for_owner_mut(&owner, |state| {
+            state
+                .preload_scripts
+                .remove_document_start_scripts_for_session(&session)
         });
         let mut updates = SessionPageUpdates::default();
         if let Some(page) = self.loaded_page_mut_for_owner(&owner) {

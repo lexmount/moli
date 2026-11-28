@@ -1018,7 +1018,7 @@ async fn background_fetch_runtime_activity_broadcasts_to_attached_network_sessio
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     );
 

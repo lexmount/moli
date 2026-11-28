@@ -29,8 +29,8 @@ async fn explicit_child_navigation_does_not_depend_on_projected_attachment_event
     // The Native tree is authoritative even while its frameAttached output
     // has not reached the protocol observation index.
     ctx.with_fixture(|conn| {
-        conn.with_target_owner_state_for_session_mut(Some("SID-frame-routing"), |state| {
-            state.clear_attached_child_frame_ids()
+        conn.with_target_host_for_session_mut(Some("SID-frame-routing"), |state| {
+            state.document.clear_attached_child_frame_ids()
         })
         .unwrap()
     });

@@ -497,7 +497,7 @@ async fn stale_initial_document_page_build_does_not_overwrite_committed_page() {
         browsing_context_group: None,
     };
     ctx.with_fixture(|conn| {
-        conn.commit_loaded_navigation_target_identity_for_owner(
+        conn.commit_loaded_navigation_document_state_for_owner(
             &owner,
             &real_page_commit,
             &parsed_real_page_url,
@@ -650,7 +650,7 @@ async fn stale_initial_document_page_build_does_not_overwrite_committed_page() {
 
             browser_context
                 .active_page_target()
-                .owner_state
+                .document
                 .initial_empty_document_state()
                 .expect("initial empty document state should remain recorded")
         };

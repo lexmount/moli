@@ -402,6 +402,19 @@ struct PendingRendererPageReservation {
     initial_build_completion: Option<watch::Sender<Option<Result<(), String>>>>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PendingInitialNavigation {
+    pub(crate) url: String,
+    pub(crate) auxiliary: Option<InitialAuxiliaryNavigation>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct InitialAuxiliaryNavigation {
+    pub(crate) response: Option<moli_core::page::RendererAuxiliaryDocumentResponse>,
+    pub(crate) environment: Option<moli_core::page::RendererCapturedDocumentEnvironment>,
+    pub(crate) initiator: Option<moli_core::page::RendererNavigationInitiator>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct TargetPageSlot {
     loaded_page: Option<Page>,
@@ -409,6 +422,7 @@ pub(crate) struct TargetPageSlot {
     page_attachment_id: Option<TargetPageAttachmentId>,
     page_residence_publisher: Option<TargetPageResidencePublisher>,
     pub(in crate::conn) synthetic_scroll_admissions: CommandAdmissionQueue,
+    pub(super) pending_initial_navigation: Option<PendingInitialNavigation>,
     pending_navigation_request: Option<PendingNavigationRequest>,
     committed_document_navigation: Option<DocumentNavigationToken>,
     renderer_document_lifecycle: RendererDocumentLifecycleProtocolState,
@@ -745,6 +759,7 @@ impl TargetPageSlot {
             request_id: NavigationRequestId::allocate(),
         };
         self.cancel_pending_document_navigation();
+        self.pending_initial_navigation = None;
         self.pending_navigation_request = Some(PendingNavigationRequest::new(token.clone()));
         token
     }

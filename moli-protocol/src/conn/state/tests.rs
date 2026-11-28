@@ -6,6 +6,7 @@ use super::super::fetch_support::{
     FetchAuthChallenge, PendingFetchAuthNavigation, PendingFetchNavigation,
     PendingSubresourceFetchOwnerKind,
 };
+use super::PageTargetHost;
 use super::browser_context::BrowserContext;
 use super::devtools_session::DevToolsSessionState;
 use super::fetch::{
@@ -17,7 +18,6 @@ use super::navigation_outcome::{NavigationDispatchState, NavigationResultProject
 use super::page_slot::DocumentStartScript;
 use super::runtime_slot::TargetRuntimeSlot;
 use super::session::TargetPageSessionState;
-use super::{PageTargetHost, target_state::TargetOwnerState};
 
 use serde_json::json;
 use std::collections::HashMap;
@@ -1147,7 +1147,11 @@ fn active_target_state_groups_runtime_fetch_and_owner_state() {
 
     assert!(!context.active_page_target().runtime_slot.has_loaded_page());
     assert!(!context.active_page_target().fetch_owner.is_enabled());
-    assert!(context.active_page_target().owner_state.is_default());
+    assert!(
+        context
+            .active_page_target()
+            .has_default_document_and_target_state()
+    );
 
     context
         .active_page_target_mut()
@@ -1162,10 +1166,7 @@ fn active_target_state_groups_runtime_fetch_and_owner_state() {
             request_stage: FetchRequestStage::Response,
         }],
     );
-    context
-        .active_page_target_mut()
-        .owner_state
-        .next_document_start_script_id = 7;
+    context.active_page_target_mut().preload_scripts.next_id = 7;
 
     assert!(
         context
@@ -1180,13 +1181,7 @@ fn active_target_state_groups_runtime_fetch_and_owner_state() {
             .matching_document_request_stage(&Url::parse("https://example.test/").unwrap()),
         Some(FetchRequestStage::Response)
     );
-    assert_eq!(
-        context
-            .active_page_target()
-            .owner_state
-            .next_document_start_script_id,
-        7
-    );
+    assert_eq!(context.active_page_target().preload_scripts.next_id, 7);
 }
 
 #[test]
@@ -1253,14 +1248,9 @@ fn navigation_history_seed_entry_preserves_pending_update() {
 
 #[test]
 fn initial_empty_document_seeds_browser_navigation_history_metadata() {
-    let mut owner = TargetOwnerState::default();
+    let mut owner = PageTargetHost::empty("TID-initial".to_owned());
 
-    owner.begin_initial_empty_document(
-        "TID-initial".to_owned(),
-        "about:blank".to_owned(),
-        None,
-        None,
-    );
+    owner.begin_initial_empty_document("about:blank".to_owned(), None, None);
 
     let (current_index, entries) = owner.navigation_history_snapshot(None);
     assert_eq!(current_index, 0);
@@ -1272,15 +1262,12 @@ fn initial_empty_document_seeds_browser_navigation_history_metadata() {
 
 #[test]
 fn direct_target_initial_url_replaces_empty_document_history_entry() {
-    let mut owner = TargetOwnerState::default();
+    let mut owner = PageTargetHost::empty("TID-direct".to_owned());
 
-    owner.begin_initial_empty_document(
-        "TID-direct".to_owned(),
-        "about:blank".to_owned(),
-        None,
-        None,
-    );
-    owner.mark_next_navigation_history_replace_initial_empty_document();
+    owner.begin_initial_empty_document("about:blank".to_owned(), None, None);
+    owner
+        .navigation_history
+        .mark_replace_initial_empty_document("auto_toplevel");
     owner.record_loaded_page_navigation_history((
         "https://example.test/direct".to_owned(),
         "direct".to_owned(),
@@ -1385,24 +1372,23 @@ fn navigation_history_traversal_reuses_same_document_entries() {
 }
 
 #[test]
-fn background_target_keeps_owner_state_independent_from_network_artifacts() {
+fn background_document_observations_are_independent_from_target_preloads_and_network() {
     let mut target = PageTargetHost::with_url("TID-A".to_owned(), None, "about:blank".to_owned());
 
-    let mut owner_state = TargetOwnerState {
-        next_document_start_script_id: 9,
-        ..Default::default()
-    };
-    owner_state
+    target.preload_scripts.next_id = 9;
+    target
+        .document
         .runtime_observable_state
         .mark_emitted_console_counts(HashMap::from([(42, 3)]));
-    owner_state
+    target
+        .document
         .runtime_observable_state
         .mark_emitted_exception_entries(2);
-    owner_state.log_storage_state.clear_at(2, 3);
-    owner_state
+    target.document.log_storage_state.clear_at(2, 3);
+    target
+        .document
         .console_output_state
         .advance_console_domain_to_current(3, 1);
-    target.owner_state = owner_state;
 
     assert!(
         target
@@ -1410,7 +1396,7 @@ fn background_target_keeps_owner_state_independent_from_network_artifacts() {
             .collected_network_data_artifacts()
             .is_empty()
     );
-    let restored = std::mem::take(&mut target.owner_state);
+    let restored = std::mem::take(&mut target.document);
     assert_eq!(
         restored
             .runtime_observable_state
@@ -1435,14 +1421,14 @@ fn background_target_keeps_owner_state_independent_from_network_artifacts() {
             .console_output_state
             .has_unemitted_console_domain(3, 2)
     );
-    assert_eq!(restored.next_document_start_script_id, 9);
-    assert!(target.owner_state.is_default());
+    assert_eq!(target.preload_scripts.next_id, 9);
+    assert!(target.document.is_default());
 }
 
 #[test]
 fn committed_document_navigation_state_clears_document_local_runtime_state() {
-    let mut owner_state = TargetOwnerState::default();
-    owner_state.document_start_scripts.push((
+    let mut target = PageTargetHost::empty("TID-1".to_owned());
+    target.preload_scripts.entries.push((
         "1".to_owned(),
         DocumentStartScript {
             registry_key: None,
@@ -1453,7 +1439,8 @@ fn committed_document_navigation_state_clears_document_local_runtime_state() {
             bidi_channel_handoffs: Vec::new(),
         },
     ));
-    owner_state
+    target
+        .document
         .frame_index
         .insert(crate::frame_index::FrameRecord::new(
             "FRAME-child",
@@ -1461,31 +1448,36 @@ fn committed_document_navigation_state_clears_document_local_runtime_state() {
             "TID-1",
             Some("BID-1".into()),
         ));
-    owner_state
+    target
+        .document
         .runtime_observable_state
         .mark_emitted_exception_entries(3);
-    owner_state
+    target
+        .document
         .console_output_state
         .advance_console_domain_to_current(7, 2);
-    owner_state.clear_committed_document_navigation_state();
+    target.document.reset_for_document(None);
+    assert!(target.document.frame_index.is_empty());
 
     assert_eq!(
-        owner_state
+        target
+            .document
             .runtime_observable_state
             .emitted_exception_entries(),
         0,
         "new document navigation must reset Runtime observable cursors"
     );
     assert!(
-        owner_state
+        target
+            .document
             .console_output_state
             .has_unemitted_console_domain(7, 2),
         "new document navigation must reset Console domain cursors"
     );
     assert_eq!(
-        owner_state.document_start_scripts.len(),
+        target.preload_scripts.entries.len(),
         1,
-        "pre-document scripts are target-owner state, not document-local cursor state"
+        "target preloads survive a Document replacement"
     );
 }
 
@@ -1502,15 +1494,13 @@ fn devtools_session_runtime_context_clear_resets_child_default_emission_cursor()
 }
 
 #[test]
-fn background_target_mutates_owner_state_in_place() {
+fn background_target_updates_document_and_preloads_in_place() {
     let mut target = PageTargetHost::with_url("TID-A".to_owned(), None, "about:blank".to_owned());
 
     let identifier = {
-        let owner_state = &mut target.owner_state;
-        owner_state.next_document_start_script_id =
-            owner_state.next_document_start_script_id.wrapping_add(1);
-        let identifier = owner_state.next_document_start_script_id.to_string();
-        owner_state.document_start_scripts.push((
+        target.preload_scripts.next_id = target.preload_scripts.next_id.wrapping_add(1);
+        let identifier = target.preload_scripts.next_id.to_string();
+        target.preload_scripts.entries.push((
             identifier.clone(),
             DocumentStartScript {
                 registry_key: None,
@@ -1521,32 +1511,32 @@ fn background_target_mutates_owner_state_in_place() {
                 bidi_channel_handoffs: Vec::new(),
             },
         ));
-        owner_state
+        target
+            .document
             .console_output_state
             .advance_console_domain_to_current(7, 3);
         identifier
     };
 
     assert_eq!(identifier, "1");
-    let background_state = &target.owner_state;
-    assert_eq!(background_state.next_document_start_script_id, 1);
-    assert_eq!(background_state.document_start_scripts.len(), 1);
+    assert_eq!(target.preload_scripts.next_id, 1);
+    assert_eq!(target.preload_scripts.entries.len(), 1);
     assert!(
-        !background_state
+        !target
+            .document
             .console_output_state
             .has_unemitted_console_domain(7, 3)
     );
 
     {
-        let owner_state = &mut target.owner_state;
-        owner_state.next_document_start_script_id = 0;
-        owner_state.document_start_scripts.clear();
-        owner_state.clear_observable_output_state();
+        target.preload_scripts.next_id = 0;
+        target.preload_scripts.entries.clear();
+        target.document.clear_observable_output_state();
     }
 
     assert!(
-        target.owner_state.is_default(),
-        "resetting owner state must leave the host's embedded state at its default"
+        target.has_default_document_and_target_state(),
+        "clearing preloads and observations restores the host's default state"
     );
 }
 
@@ -1709,7 +1699,7 @@ fn active_target_initial_empty_document_record_tracks_navigation_lifecycle() {
 
     let target = context.active_page_target();
     let initial = target
-        .owner_state
+        .document
         .initial_empty_document_state()
         .expect("active target should record initial empty document");
     assert_eq!(initial.target_id(), "TID-initial-active");
@@ -1725,7 +1715,7 @@ fn active_target_initial_empty_document_record_tracks_navigation_lifecycle() {
     assert!(
         context
             .active_page_target()
-            .owner_state
+            .document
             .initial_empty_document_state()
             .expect("initial empty document state")
             .materialized()
@@ -1736,7 +1726,7 @@ fn active_target_initial_empty_document_record_tracks_navigation_lifecycle() {
         .expect("active target should start document navigation");
     let pending = context
         .active_page_target()
-        .owner_state
+        .document
         .initial_empty_document_state()
         .expect("initial empty document state");
     assert!(pending.is_on_initial_empty_document());
@@ -1748,7 +1738,7 @@ fn active_target_initial_empty_document_record_tracks_navigation_lifecycle() {
     );
     let cleared = context
         .active_page_target()
-        .owner_state
+        .document
         .initial_empty_document_state()
         .expect("initial empty document state");
     assert!(cleared.is_on_initial_empty_document());
@@ -1760,7 +1750,7 @@ fn active_target_initial_empty_document_record_tracks_navigation_lifecycle() {
     context.commit_document_navigation_if_matches(&committed);
     let exited = context
         .active_page_target()
-        .owner_state
+        .document
         .initial_empty_document_state()
         .expect("initial empty document state");
     assert!(exited.exited());
@@ -1830,7 +1820,7 @@ fn background_target_initial_empty_document_record_tracks_navigation_lifecycle()
         .background_target("TID-initial-bg")
         .expect("background target must exist");
     let initial = target
-        .owner_state
+        .document
         .initial_empty_document_state()
         .expect("background target should record initial empty document");
     assert_eq!(initial.target_id(), "TID-initial-bg");
@@ -1846,7 +1836,7 @@ fn background_target_initial_empty_document_record_tracks_navigation_lifecycle()
         context
             .background_target("TID-initial-bg")
             .expect("background target must exist")
-            .owner_state
+            .document
             .initial_empty_document_state()
             .expect("initial empty document state")
             .materialized()
@@ -1861,7 +1851,7 @@ fn background_target_initial_empty_document_record_tracks_navigation_lifecycle()
     let exited = context
         .background_target("TID-initial-bg")
         .expect("background target must exist")
-        .owner_state
+        .document
         .initial_empty_document_state()
         .expect("initial empty document state");
     assert!(exited.exited());

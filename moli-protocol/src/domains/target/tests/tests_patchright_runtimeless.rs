@@ -217,8 +217,7 @@ let first_context = {
     assert_eq!(
         first_context
             .active_page_target()
-            .owner_state
-            .document_start_scripts
+            .preload_scripts.entries
             .len(),
         1
     );

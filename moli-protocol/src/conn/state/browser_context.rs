@@ -27,6 +27,7 @@ use crate::conn::cookie_manager_surface::BrowserContextCookieManagerSurface;
 use super::{
     DevToolsSessionState,
     dedicated_worker_target::DedicatedWorkerTargetState,
+    document::TargetDocumentState,
     emulation::{
         EmulatedDeviceMetrics, EmulatedGeolocationOverrideState, EmulatedNetworkConditions,
     },
@@ -35,7 +36,6 @@ use super::{
     page_target_host::{PageTargetHost, PageTargetRegistry},
     service_worker_target::ServiceWorkerTargetState,
     shared_worker_target::SharedWorkerTargetState,
-    target_state::TargetOwnerState,
 };
 
 pub struct BrowserContext {
@@ -942,7 +942,7 @@ impl BrowserContext {
                 .count(),
             "ownerStates": self.page_targets.iter().map(|target| json!({
                 "targetId": target.target_id(),
-                "ownerState": target.owner_state.moli_memory_diagnostics(target.runtime_slot.has_pending_document_navigation()),
+                "ownerState": target.document_and_target_diagnostics(),
             })).collect::<Vec<_>>(),
         });
         json!({
@@ -1013,7 +1013,7 @@ impl BrowserContext {
             "activeFetch": active_target
                 .map(|target| target.fetch_owner.moli_memory_diagnostics()),
             "activeOwnerState": active_target
-                .map(|target| target.owner_state.moli_memory_diagnostics(target.runtime_slot.has_pending_document_navigation())),
+                .map(|target| target.document_and_target_diagnostics()),
             "targetHosts": target_host_state_diagnostics,
         })
     }
@@ -1056,7 +1056,7 @@ impl BrowserContext {
         };
         materialized_initial_empty_document_missing_page_error(
             target_id,
-            &target.owner_state,
+            &target.document,
             target.has_loaded_page(),
         )
         .map_or(Ok(()), Err)
@@ -1068,7 +1068,7 @@ impl BrowserContext {
         };
         !target.has_loaded_page()
             && target
-                .owner_state
+                .document
                 .can_install_current_initial_empty_document_page()
     }
 
@@ -1082,8 +1082,7 @@ impl BrowserContext {
         let Some(target) = self.page_target(target_id) else {
             return false;
         };
-        let owner_state = &target.owner_state;
-        owner_state.pending_initial_navigation_url().is_some()
+        target.pending_initial_navigation_url().is_some()
             && !target.runtime_slot.has_pending_document_navigation()
     }
 
@@ -1212,7 +1211,7 @@ impl BrowserContext {
         // Initial Documents already own their placeholder history entry.
         // Freeze that native identity before a new handoff can replace the
         // installed binding. Reusing the same Document must not append it.
-        if !target.owner_state.navigation_history_state.is_empty()
+        if !target.navigation_history.is_empty()
             && target
                 .runtime_slot
                 .page_slot()
@@ -1225,7 +1224,7 @@ impl BrowserContext {
                     .renderer_document_lifecycle_binding(),
             )
         {
-            target.owner_state.navigation_history_document = Some((
+            target.navigation_history.recorded_document = Some((
                 super::RendererPageResidenceIdentity::from_page(page),
                 binding.renderer_document,
             ));
@@ -1233,7 +1232,6 @@ impl BrowserContext {
         let token = target
             .runtime_slot
             .start_document_navigation(target_id.to_owned(), loader_id);
-        target.owner_state.pending_initial_navigation = None;
         self.close_dedicated_workers_outside_navigation_page(target_id, None);
         Some(token)
     }
@@ -1794,14 +1792,16 @@ impl BrowserContext {
     #[cfg(test)]
     pub(crate) fn set_target_security_origin(&mut self, security_origin: String) {
         self.active_page_target_mut()
-            .target_identity
+            .document
+            .security
             .set_security_origin(security_origin);
     }
 
     #[cfg(test)]
     pub(crate) fn set_target_secure_context_type(&mut self, secure_context_type: String) {
         self.active_page_target_mut()
-            .target_identity
+            .document
+            .security
             .set_secure_context_type(secure_context_type);
     }
 }
@@ -1816,10 +1816,10 @@ pub(crate) struct TargetInitialEmptyDocumentMissingPage {
 
 fn materialized_initial_empty_document_missing_page_error(
     target_id: &str,
-    owner_state: &TargetOwnerState,
+    document: &TargetDocumentState,
     has_loaded_page: bool,
 ) -> Option<TargetInitialEmptyDocumentMissingPage> {
-    (owner_state.has_materialized_current_initial_empty_document() && !has_loaded_page).then(|| {
+    (document.has_materialized_current_initial_empty_document() && !has_loaded_page).then(|| {
         TargetInitialEmptyDocumentMissingPage {
             target_id: target_id.to_owned(),
         }

@@ -394,7 +394,7 @@ async fn background_set_blocked_urls_updates_loaded_owner_page_without_activatio
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     );
     let mut inactive = BrowserContext::new("BID-background".to_owned());

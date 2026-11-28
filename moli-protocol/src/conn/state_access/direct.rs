@@ -764,9 +764,10 @@ mod tests {
                 },
             );
             assert!(
-                conn.target_owner_state_for_owner(&owner)
+                conn.target_host_for_owner(&owner)
                     .unwrap()
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
         });
@@ -822,9 +823,10 @@ mod tests {
                 },
             );
             assert!(
-                conn.target_owner_state_for_owner(&owner)
+                conn.target_host_for_owner(&owner)
                     .unwrap()
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
             assert!(conn.loaded_page_mut_for_owner(&owner).is_some());
@@ -972,9 +974,10 @@ mod tests {
                 .with_state(|state| {
                     state
                         .connection
-                        .target_owner_state_for_session(Some("SID-direct-state"))
+                        .target_host_for_session(Some("SID-direct-state"))
                         .unwrap()
-                        .document_start_scripts
+                        .preload_scripts
+                        .entries
                         .len()
                 })
                 .unwrap(),
@@ -994,9 +997,10 @@ mod tests {
                 .with_state(|state| {
                     state
                         .connection
-                        .target_owner_state_for_session(Some("SID-direct-state"))
+                        .target_host_for_session(Some("SID-direct-state"))
                         .unwrap()
-                        .document_start_scripts
+                        .preload_scripts
+                        .entries
                         .len()
                 })
                 .unwrap(),

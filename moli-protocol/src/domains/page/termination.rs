@@ -356,7 +356,7 @@ impl PreparedPageCrash {
     ) -> Vec<BackgroundProtocolEvent> {
         if action.is_current_host(conn)
             && conn
-                .target_owner_state_for_owner(action.owner_scope())
+                .target_host_for_owner(action.owner_scope())
                 .is_some_and(|state| state.target_crash_state.is_crashed())
         {
             events

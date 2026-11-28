@@ -319,8 +319,8 @@ async fn preload_proxy_and_listener_run_through_direct_state_without_a_mailbox()
         })).await.unwrap();
         let preload_owner = command_owner.clone();
         inspect(&access, move |conn| {
-            conn.with_target_owner_state_for_owner_mut(&preload_owner, |state| {
-                state.document_start_scripts.push((
+            conn.with_target_host_for_owner_mut(&preload_owner, |state| {
+                state.preload_scripts.entries.push((
                     "owned-preload".into(),
                     crate::conn::DocumentStartScript {
                         registry_key: None,

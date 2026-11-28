@@ -74,8 +74,8 @@ impl BrowserContext {
             .replace_loaded_page(page);
         self.ingest_active_target_output_updates();
         self.active_page_target_mut()
-            .owner_state
-            .clear_loaded_document_context_state();
+            .document
+            .clear_attached_child_frame_ids();
         self.clear_active_target_loaded_document_session_state();
         previous
     }
@@ -91,8 +91,8 @@ impl BrowserContext {
             .clear_loaded_page_with_reason(reason);
         self.ingest_active_target_output_updates();
         self.active_page_target_mut()
-            .owner_state
-            .clear_loaded_document_context_state();
+            .document
+            .clear_attached_child_frame_ids();
         self.clear_active_target_loaded_document_session_state();
         previous
     }
@@ -154,8 +154,8 @@ impl PageTargetHost {
                 });
         let primary_session_id = self.session_id().map(str::to_owned);
         let previous_title = self
-            .owner_state
-            .committed_document_title()
+            .document
+            .title()
             .map(str::to_owned)
             .or_else(|| self.loaded_page().map(Page::document_title));
         let previous_attachment = match renderer_attachment_commit {
@@ -223,16 +223,15 @@ impl PageTargetHost {
         ),
         browsing_context_group: moli_core::page::RendererBrowsingContextGroup,
     ) {
-        self.owner_state.mark_initial_empty_document_exited();
+        self.mark_initial_empty_document_exited();
         // The reply owns its exact Document even when its native commit
         // publication has not been projected yet. document.open() restarts
         // its lifecycle epoch without starting another history navigation.
         let history_document = (native_source.0, native_source.1.document);
-        let already_committed =
-            self.owner_state.navigation_history_document == Some(history_document);
-        if !already_committed || self.owner_state.committed_document.is_none() {
-            self.owner_state
-                .commit_document_url(history_url.clone(), is_error_document);
+        let already_committed = self.navigation_history.recorded_document == Some(history_document);
+        if !already_committed || self.committed_url().is_none() {
+            self.document
+                .commit_url(history_url.clone(), is_error_document);
         }
         // A published title from an earlier epoch must not override the
         // reply's replacement title, even though both share one history entry.
@@ -244,35 +243,32 @@ impl PageTargetHost {
                 (page, binding.renderer_document_identity()) == native_source
             });
         let committed_document_title = if already_committed && same_published_lifecycle {
-            self.owner_state
-                .committed_document_title
+            self.document
+                .title
                 .clone()
                 .unwrap_or(committed_document_title)
         } else {
             committed_document_title
         };
         if already_committed {
-            self.owner_state
-                .refresh_current_navigation_history_title(committed_document_title.clone());
-            self.owner_state.clear_pending_navigation_history_update();
+            self.navigation_history
+                .refresh_current_entry_title(committed_document_title.clone());
+            self.navigation_history.clear_pending_update();
         } else {
             if let Some(previous_title) = previous_title {
-                self.owner_state
-                    .refresh_current_navigation_history_title(previous_title);
+                self.navigation_history
+                    .refresh_current_entry_title(previous_title);
             }
-            self.owner_state
-                .record_loaded_page_navigation_history_with_group(
-                    (history_url.to_string(), committed_document_title.clone()),
-                    Some(browsing_context_group),
-                );
+            self.record_loaded_page_navigation_history_with_group(
+                (history_url.to_string(), committed_document_title.clone()),
+                Some(browsing_context_group),
+            );
         }
-        self.owner_state.navigation_history_document = Some(history_document);
+        self.navigation_history.recorded_document = Some(history_document);
         // Concrete child output may precede Page-handle adoption. Retain only
         // the tree already observed for this exact Native Document.
-        self.owner_state
-            .clear_committed_document_navigation_state_for_document(Some(native_source.1));
-        self.owner_state
-            .commit_document_title(committed_document_title);
+        self.document.reset_for_document(Some(native_source.1));
+        self.commit_document_title(committed_document_title);
         for session in self.devtools_sessions.states_mut() {
             session.clear_runtime_context_metadata();
         }
@@ -298,10 +294,7 @@ impl PageTargetHost {
         );
         self.runtime_slot
             .bind_existing_page_to_committed_renderer_agent_candidate(&transaction)?;
-        let previous_title = self
-            .owner_state
-            .committed_document_title()
-            .map(str::to_owned);
+        let previous_title = self.document.title().map(str::to_owned);
         let new_attachment_id = transaction.current().id();
         if let Some(previous) = transaction.previous()
             && previous.id() != new_attachment_id
@@ -343,10 +336,7 @@ impl PageTargetHost {
     }
 
     pub(crate) fn committed_url(&self) -> Option<&Url> {
-        self.owner_state
-            .committed_document
-            .as_ref()
-            .map(|document| &document.url)
+        self.document.committed_url()
     }
 
     pub(crate) fn document_url(&self) -> Option<&str> {
@@ -380,33 +370,20 @@ impl PageTargetHost {
     }
 
     pub(crate) fn initial_pending_url(&self) -> Option<&str> {
-        if self.owner_state.is_on_initial_empty_document() != Some(true) {
+        if self.document.is_on_initial_empty_document() != Some(true) {
             return None;
         }
         self.runtime_slot()
             .page_slot()
             .pending_navigation_url()
             .map(Url::as_str)
-            .or_else(|| self.owner_state.pending_initial_navigation_url())
+            .or_else(|| self.pending_initial_navigation_url())
     }
 
     #[cfg(test)]
     pub(crate) fn set_committed_url_for_test(&mut self, url: String) {
-        self.owner_state
-            .commit_document_url(Url::parse(&url).expect("valid fixture document URL"), false);
-    }
-
-    pub(crate) fn set_target_security_origin(&mut self, security_origin: String) {
-        self.target_identity.set_security_origin(security_origin);
-    }
-
-    pub(crate) fn set_target_secure_context_type(&mut self, secure_context_type: String) {
-        self.target_identity
-            .set_secure_context_type(secure_context_type);
-    }
-
-    pub(crate) fn target_identity(&self) -> &super::super::TargetIdentityState {
-        &self.target_identity
+        self.document
+            .commit_url(Url::parse(&url).expect("valid fixture document URL"), false);
     }
 
     pub(crate) fn runtime_slot(&self) -> &TargetRuntimeSlot {

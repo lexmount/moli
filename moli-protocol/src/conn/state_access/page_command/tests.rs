@@ -58,8 +58,8 @@ async fn assert_owned_page_wait(method: &str) {
             .await;
         if method == "Page.createIsolatedWorld" {
             fixture.with_fixture(|conn| {
-                conn.with_target_owner_state_for_session_mut(Some("SID-page-owned"), |state| {
-                    state.document_start_scripts.push((
+                conn.with_target_host_for_session_mut(Some("SID-page-owned"), |state| {
+                    state.preload_scripts.entries.push((
                         "owned-bidi".to_owned(),
                         crate::conn::DocumentStartScript {
                             registry_key: None,

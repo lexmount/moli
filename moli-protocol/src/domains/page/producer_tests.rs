@@ -2529,9 +2529,12 @@ async fn prepared_child_frame_activity_keeps_implicit_owner_after_foreground_cha
     );
     let activity = super::PagePreparedChildFrameActivity::from_document(binding, document);
     ctx.with_fixture(|conn| {
-        conn.with_target_owner_state_for_session_mut(Some("SID-2"), |state| {
-            state.observe_frame_index_document(renderer_document_identity_for_test(2, 1));
+        conn.with_target_host_for_session_mut(Some("SID-2"), |state| {
             state
+                .document
+                .observe_frame_index_document(renderer_document_identity_for_test(2, 1));
+            state
+                .document
                 .frame_index
                 .insert(crate::frame_index::FrameRecord::new(
                     "peer-child",
@@ -2557,15 +2560,16 @@ async fn prepared_child_frame_activity_keeps_implicit_owner_after_foreground_cha
     ctx.with_fixture(|conn| assert!(events.iter().all(|event| event.route_is_current(conn))));
     ctx.with_fixture(|conn| {
         assert!(
-            conn.target_owner_state_for_session(Some("SID-1"))
+            conn.target_host_for_session(Some("SID-1"))
                 .unwrap()
+                .document
                 .has_attached_child_frame_id(child_id)
         )
     });
     ctx.with_fixture(|conn| {
-        let peer = conn.target_owner_state_for_session(Some("SID-2")).unwrap();
-        assert!(peer.has_attached_child_frame_id("peer-child"));
-        assert!(!peer.has_attached_child_frame_id(child_id));
+        let peer = conn.target_host_for_session(Some("SID-2")).unwrap();
+        assert!(peer.document.has_attached_child_frame_id("peer-child"));
+        assert!(!peer.document.has_attached_child_frame_id(child_id));
     });
     ctx.with_fixture(|conn| {
         assert!(
@@ -2741,8 +2745,9 @@ fn child_frame_tree_emission_deduplicates_attach_and_removes_owner_state_on_deta
         1
     );
     assert!(
-        conn.target_owner_state_for_session(Some("SID-1"))
+        conn.target_host_for_session(Some("SID-1"))
             .expect("owner state should exist")
+            .document
             .has_attached_child_frame_id(&child_frame_id),
         "initial child-frame attachment should be recorded before the next prepare"
     );
@@ -2771,8 +2776,9 @@ fn child_frame_tree_emission_deduplicates_attach_and_removes_owner_state_on_deta
     );
     assert!(
         !conn
-            .target_owner_state_for_session(Some("SID-1"))
+            .target_host_for_session(Some("SID-1"))
             .expect("owner state should exist")
+            .document
             .has_attached_child_frame_id(&child_frame_id),
         "detach must remove the child frame from the owner state"
     );
@@ -3537,8 +3543,7 @@ async fn initial_document_navigation_valid_history_supersedes_older_admission() 
             .browser_context
             .as_mut()
             .unwrap()
-            .active_page_target_mut()
-            .owner_state;
+            .active_page_target_mut();
         for url in ["data:text/html,previous", "about:blank"] {
             state.record_loaded_page_navigation_history((url.to_owned(), String::new()));
         }
@@ -3795,9 +3800,8 @@ async fn initial_document_navigation_only_committed_root_traversal_supersedes() 
                 .browser_context
                 .as_mut()
                 .unwrap()
-                .active_page_target_mut()
-                .owner_state;
-            state.navigation_history_state.clear();
+                .active_page_target_mut();
+            state.navigation_history.clear();
             for (index, entry_url) in ["about:blank#first", "about:blank#second"]
                 .into_iter()
                 .enumerate()
