@@ -726,6 +726,63 @@ fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
 }
 
 #[test]
+fn exec_command_delete_preserves_visible_whitespace_and_live_boundaries() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-delete-whitespace.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  document.body.append(editor);
+  editor.focus();
+  const selection = getSelection();
+
+  editor.innerHTML = "<b>foo </b> bar";
+  const left = editor.firstChild.firstChild;
+  const right = editor.lastChild;
+  const tracked = document.createRange();
+  tracked.setStart(right, 1);
+  tracked.setEnd(right, 4);
+  selection.collapse(left, 3);
+  document.execCommand("forwardDelete");
+  const acrossNodes = editor.innerHTML === "<b>foo</b>bar" &&
+    selection.anchorNode === left && selection.anchorOffset === 3 &&
+    tracked.startContainer === right && tracked.startOffset === 0 && tracked.toString() === "bar";
+
+  editor.innerHTML = "foo &nbsp;";
+  selection.collapse(editor.firstChild, 5);
+  document.execCommand("delete");
+  const trailingSpace = editor.innerHTML === "foo&nbsp;" && selection.anchorOffset === 4;
+
+  editor.innerHTML = "<div>foo </div><div> bar</div>";
+  selection.collapse(editor.lastChild.firstChild, 0);
+  document.execCommand("delete");
+  const joined = editor.innerHTML === "<div>foobar</div>";
+
+  editor.innerHTML = "<pre>foo  bar</pre>";
+  selection.collapse(editor.firstChild.firstChild, 3);
+  document.execCommand("forwardDelete");
+  const preserved = editor.innerHTML === "<pre>foo bar</pre>";
+
+  editor.innerHTML = "<b>foo&nbsp;</b> bar";
+  selection.collapse(editor.lastChild, 1);
+  document.execCommand("delete");
+  const styled = editor.innerHTML === "<b>foo&nbsp;</b>bar";
+
+  editor.innerHTML = "<div> abc</div>";
+  selection.collapse(editor.firstChild.firstChild, 1);
+  document.execCommand("delete");
+  const unchanged = editor.innerHTML === "<div> abc</div>" && selection.anchorOffset === 1;
+  return JSON.stringify([acrossNodes, trailingSpace, joined, preserved, styled, unchanged]);
+})()
+"#,
+        )
+        .expect("editing should preserve the visible spaces at the deletion point");
+    assert_eq!(result, "[true,true,true,true,true,true]");
+}
+
+#[test]
 fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     let mut vm = new_storage_test_vm("https://exec-command-delete-inert-selection.test/");
 
