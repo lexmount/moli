@@ -312,6 +312,10 @@ impl PageScriptHost {
         self.next_child_classic_script_load_id =
             self.next_child_classic_script_load_id.wrapping_add(1);
         script.node_id = crate::dom::NodeId::new(script_handle.index());
+        if script.fetch_metadata.render_blocking && self.element_can_block_rendering(script_handle)
+        {
+            self.block_rendering_on(script_handle, false);
+        }
         let script_for_load = script.clone();
         self.pending_child_external_classic_document_scripts.insert(
             load_id,

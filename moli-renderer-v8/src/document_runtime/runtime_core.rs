@@ -159,6 +159,7 @@ impl DocumentRuntime {
             root_document_parser: None,
             windowless_document_parsers: HashMap::new(),
             post_parse_schedule_invalidated: false,
+            render_blocking_elements: HashMap::new(),
             stylesheet_lifecycle,
             main_parser_continuation:
                 super::main_parser_continuation::MainParserContinuationState::new(
@@ -309,6 +310,7 @@ impl DocumentRuntime {
             windowless_document_parsers: _,
             post_parse_schedule_invalidated: _,
             stylesheet_lifecycle: _,
+            render_blocking_elements: _,
             main_parser_continuation: _,
             pending_stylesheet_source_css_projection_owners: _,
             pending_connected_style_load_prime_result: _,

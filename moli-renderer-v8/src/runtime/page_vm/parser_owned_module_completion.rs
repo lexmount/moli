@@ -218,6 +218,9 @@ impl PageVm {
                 DocumentScriptExecutionOutcome::NoProgress,
             ));
         };
+        self.vm_mut()
+            .document_runtime
+            .unblock_rendering_on(script_continuation.script.node_id);
         tracing::debug!(
             url = %script_continuation.script.url,
             completion_owner = ?script_continuation.completion_owner(),

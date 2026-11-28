@@ -207,6 +207,10 @@ impl ChildPerformanceTimeOrigin {
     pub(super) fn now() -> Self {
         Self(DocumentTiming::default())
     }
+
+    pub(super) fn started_at(&self) -> std::time::Instant {
+        self.0.started_at()
+    }
 }
 
 pub(crate) struct ChildBrowsingContextNavigationSeedSnapshot {
@@ -244,7 +248,6 @@ impl PageScriptHost {
             self.child_browsing_contexts
                 .get(&frame)?
                 .performance_time_origin
-                .0
                 .started_at(),
         )
     }
