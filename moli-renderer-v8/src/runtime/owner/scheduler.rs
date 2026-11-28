@@ -1210,21 +1210,24 @@ impl RendererOwnerHandle {
         let (entry, action_result) =
             execute_owner_maintenance_task_on_local_lane(executor, entry, task).await;
 
-        // Rearm the stable maintenance residence regardless of the V8
-        // notification result. Leaving the admitted deadline unresolved would
+        // Rearm the stable maintenance residence even if the local task
+        // was cancelled. Leaving the admitted deadline unresolved would
         // either stop future maintenance or recreate the expired-deadline
         // owner spin this lane is designed to eliminate.
+        let next_deadline = action_result.as_ref().copied().unwrap_or_else(|_| {
+            Instant::now() + crate::script_vm::ISOLATE_MEMORY_PRESSURE_SAMPLE_INTERVAL
+        });
         let settlement_result =
-            settle_owner_maintenance_task_on_bound_owner_local_store(task, Instant::now());
+            settle_owner_maintenance_task_on_bound_owner_local_store(task, next_deadline);
         // Maintenance does not own protocol/runtime output publication. A
         // plain residence restore keeps that boundary with the Page task or
         // command that produced the output.
         restore_entry_after_command_on_bound_owner_local_store(token, entry);
 
         let result = match (action_result, settlement_result) {
-            (Ok(()), Ok(())) => Ok(()),
+            (Ok(_), Ok(())) => Ok(()),
             (Err(action_error), Ok(())) => Err(action_error),
-            (Ok(()), Err(settlement_error)) => Err(settlement_error),
+            (Ok(_), Err(settlement_error)) => Err(settlement_error),
             (Err(action_error), Err(settlement_error)) => Err(anyhow!(
                 "owner maintenance failed ({action_error:#}) and its residence settlement also failed ({settlement_error:#})"
             )),

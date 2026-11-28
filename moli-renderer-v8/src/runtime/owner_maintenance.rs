@@ -16,7 +16,7 @@
 //! prevents an expired periodic deadline from being re-admitted while the
 //! concrete owner turn is waiting behind another bounded turn.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Result, ensure};
 
@@ -25,13 +25,9 @@ use super::owner_local_store::{
 };
 use crate::local_executor::JsLocalExecutor;
 
-const ACTIVE_PAGE_MODERATE_MEMORY_PRESSURE_PERIOD: Duration = Duration::from_secs(1);
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RendererOwnerMaintenanceAction {
-    /// Ask V8 to perform memory-pressure maintenance for the isolate currently
-    /// attached to this Page. The isolate selects moderate or critical
-    /// pressure from its current heap occupancy.
+    /// Sample memory and notify the Page's current isolate when pressure is due.
     MemoryPressure,
 }
 
@@ -71,11 +67,9 @@ pub(super) struct RendererPageOwnerMaintenanceResidence {
 }
 
 impl RendererPageOwnerMaintenanceResidence {
-    pub(super) fn new(now: Instant) -> Self {
+    pub(super) fn new(deadline: Instant) -> Self {
         Self {
-            state: RendererPageOwnerMaintenanceState::Scheduled {
-                deadline: next_moderate_memory_pressure_deadline_after(now),
-            },
+            state: RendererPageOwnerMaintenanceState::Scheduled { deadline },
         }
     }
 
@@ -111,7 +105,7 @@ impl RendererPageOwnerMaintenanceResidence {
     pub(super) fn settle(
         &mut self,
         task: RendererOwnerMaintenanceTask,
-        now: Instant,
+        next_deadline: Instant,
     ) -> Result<()> {
         let RendererPageOwnerMaintenanceState::Admitted { scheduled_for } = self.state else {
             anyhow::bail!("owner maintenance task settled without an admitted residence");
@@ -121,7 +115,7 @@ impl RendererPageOwnerMaintenanceResidence {
             "owner maintenance task settled a different admitted deadline"
         );
         self.state = RendererPageOwnerMaintenanceState::Scheduled {
-            deadline: next_moderate_memory_pressure_deadline_after(now),
+            deadline: next_deadline,
         };
         Ok(())
     }
@@ -131,24 +125,19 @@ impl RendererPageOwnerMaintenanceResidence {
     }
 }
 
-fn next_moderate_memory_pressure_deadline_after(now: Instant) -> Instant {
-    now.checked_add(ACTIVE_PAGE_MODERATE_MEMORY_PRESSURE_PERIOD)
-        .unwrap_or(now)
-}
-
 pub(super) async fn execute_owner_maintenance_task_on_local_lane(
     local_executor: JsLocalExecutor,
     entry: LivePageEntry,
     task: RendererOwnerMaintenanceTask,
-) -> (LivePageEntry, Result<()>) {
+) -> (LivePageEntry, Result<Instant>) {
     run_entry_on_bound_owner_local_store_local_task(local_executor, entry, move |entry| {
         Box::pin(async move {
             match task.action() {
-                RendererOwnerMaintenanceAction::MemoryPressure => entry
+                RendererOwnerMaintenanceAction::MemoryPressure => Ok(entry
                     .page_vm_mut()
                     .vm_mut()
                     .renderer_document_isolate_ops()
-                    .notify_renderer_document_isolate_memory_pressure(),
+                    .maintain_renderer_document_isolate_memory_pressure(Instant::now())),
             }
         })
     })
@@ -157,6 +146,8 @@ pub(super) async fn execute_owner_maintenance_task_on_local_lane(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::PageId;
 
@@ -183,15 +174,11 @@ mod tests {
         let task = second_residence
             .claim_if_due(token(), deadline)
             .expect("deadline should be due");
+        let next_deadline = deadline + Duration::from_secs(2);
         second_residence
-            .settle(task, deadline)
+            .settle(task, next_deadline)
             .expect("matching admitted task should settle");
-        assert!(
-            second_residence
-                .indexed_deadline()
-                .expect("settlement should rearm the residence")
-                > deadline
-        );
+        assert_eq!(second_residence.indexed_deadline(), Some(next_deadline));
     }
 
     #[test]

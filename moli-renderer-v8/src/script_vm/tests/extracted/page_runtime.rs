@@ -619,19 +619,6 @@ fn dom_wrapper_expando_survives_renderer_document_isolate_garbage_collection() {
         .expect("wrapper expando probe should evaluate");
     assert_eq!(retained, "retained");
 }
-#[test]
-fn renderer_document_isolate_memory_pressure_escalates_at_one_third_of_heap_limit() {
-    assert!(!renderer_document_isolate_critical_pressure_required(0, 0));
-    assert!(!renderer_document_isolate_critical_pressure_required(
-        33, 100
-    ));
-    assert!(renderer_document_isolate_critical_pressure_required(
-        34, 100
-    ));
-    assert!(renderer_document_isolate_critical_pressure_required(
-        100, 100
-    ));
-}
 #[tokio::test]
 async fn child_javascript_url_nested_frame_uses_inherited_frame_src_policy() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
