@@ -1941,8 +1941,6 @@ dom/events/webkit-animation-start-event.html
 dom/events/webkit-transition-end-event.html
 dom/lists/DOMTokenList-coverage-for-attributes.html
 dom/nodes/ParentNode-querySelector-escapes.html
-dom/nodes/moveBefore/preserve-render-blocking-script.html
-dom/nodes/moveBefore/preserve-render-blocking-style.html
 dom/observable/tentative/idlharness.html
 dom/ranges/tentative/OpaqueRange-auto-disconnect.html
 dom/ranges/tentative/OpaqueRange-basic.html
