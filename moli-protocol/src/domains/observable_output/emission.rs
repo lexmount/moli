@@ -343,7 +343,9 @@ mod tests {
     };
     use serde_json::json;
 
-    use crate::conn::{BrowserContext, PageTargetHost, TargetDocumentSecurityContext, TargetPageSlot};
+    use crate::conn::{
+        BrowserContext, PageTargetHost, TargetDocumentSecurityContext, TargetPageSlot,
+    };
     use crate::domains::observable_output::{
         ObservablePreparedOutputSlot, TargetRuntimeObservableSourceSummary,
         observable_backlog_activity_outputs_for_session_owner as observable_backlog_activity_outputs,
