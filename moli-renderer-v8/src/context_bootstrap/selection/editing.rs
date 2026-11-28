@@ -127,8 +127,20 @@ pub(crate) fn replace_editable_selection_text(
     let (caret, offset) = if let Some((text, offsets)) = text_span {
         replace_text_span(scope, runtime_ptr, text, offsets, &units)?
     } else {
-        let range = new_editing_range(scope, document, start, end)?;
-        range_delete_contents(scope, range)?;
+        let range = if let Some(host) = typing_host.filter(|_| !order.is_eq()) {
+            delete_selection_for_typing(
+                scope,
+                runtime_ptr,
+                document,
+                host,
+                [start, end],
+                &insertion_point_is_editable,
+            )?
+        } else {
+            let range = new_editing_range(scope, document, start, end)?;
+            range_delete_contents(scope, range)?;
+            range
+        };
         let mut start = range::native_range_boundary_handles(scope, range)?.start;
         let runtime = unsafe { &*runtime_ptr };
         // Removing selected elements can run their disconnected callbacks.
@@ -214,6 +226,85 @@ pub(crate) fn replace_editable_selection_text(
     Some(true)
 }
 
+fn delete_selection_for_typing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    bounds: [SelectionBoundarySnapshot; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let [start, end] = line_break::table::selection_boundaries(runtime, bounds, is_editable)
+        .or_else(|| line_break::table::spans_partial_table_edges(dom, bounds).then_some(bounds))?;
+    let start = typing_selection_start(runtime, host, start, end, is_editable);
+    let link = link::fully_selected_start_link(dom, host, start, end);
+    let caret = line_break::delete_before_insertion(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        [start, end],
+        line_break::InsertionKind::Text,
+        is_editable,
+    )?;
+    if let Some(link) = link {
+        link::unlink_replaced_link(scope, runtime_ptr, document, link, caret, is_editable)
+    } else {
+        Some(caret)
+    }
+}
+
+fn typing_selection_start(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    start: SelectionBoundarySnapshot,
+    end: SelectionBoundarySnapshot,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> SelectionBoundarySnapshot {
+    let dom = runtime.dom_host();
+    let length = dom.node(start.container).map_or(0, |node| {
+        editing_boundary_length(dom, node, start.container)
+    });
+    let edge = lift_editing_boundary(dom, host, start, true);
+    // Only change equivalent positions. Stepping past an empty element
+    // would remove that element from the deletion range.
+    let Some(point) = (length != 0)
+        .then(|| text_boundary(dom, start.container, start.offset, RangeBoundarySide::Start))
+        .flatten()
+        .map(|(container, offset)| SelectionBoundarySnapshot { container, offset })
+        .filter(|&point| {
+            is_editable(runtime, point.container)
+                && boundary_order(dom, point, end).is_some_and(|order| order.is_lt())
+                && lift_editing_boundary(dom, edge.container, point, false) == edge
+        })
+    else {
+        return start;
+    };
+    // Keep formatting at the start, while allowing fully selected, bare
+    // spans to be deleted from the surrounding element.
+    let formatted = std::iter::successors(dom.parent_node(point.container), |&node| {
+        dom.parent_node(node)
+    })
+    .take_while(|&node| node != edge.container)
+    .any(|node| {
+        dom.node(node).is_some_and(|node| {
+            is_inline_formatting(node)
+                && node.as_element().is_some_and(|element| {
+                    !element.is_html_element("span") || !element.attributes().is_empty()
+                })
+        })
+    });
+    if point == start || formatted {
+        return point;
+    }
+    if is_text(runtime, start.container) && start.offset as usize == length {
+        return boundary_of_node(dom, start.container, true).unwrap_or(start);
+    }
+    start
+}
+
 fn typing_placeholder(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -272,19 +363,22 @@ pub(crate) fn replace_editable_selection_fragment(
         if !order.is_eq() {
             let dom = unsafe { &*runtime_ptr }.dom_host();
             let block_content = fragment_has_prohibited_children(dom, fragment);
+            let is_wrapper = |node: &Node| {
+                is_inline_formatting(node) || (block_content && is_paragraph_or_heading(node))
+            };
             start = expand_rich_replacement_boundary(
                 dom,
                 start,
                 host,
                 RangeBoundarySide::Start,
-                block_content,
+                is_wrapper,
             );
             end = expand_rich_replacement_boundary(
                 dom,
                 end,
                 host,
                 RangeBoundarySide::End,
-                block_content,
+                is_wrapper,
             );
         }
     }
@@ -606,7 +700,7 @@ fn expand_rich_replacement_boundary(
     mut boundary: SelectionBoundarySnapshot,
     host: DomHandle,
     side: RangeBoundarySide,
-    block_content: bool,
+    is_wrapper: impl Fn(&Node) -> bool,
 ) -> SelectionBoundarySnapshot {
     let after = matches!(side, RangeBoundarySide::End);
     let mut expanded = boundary;
@@ -614,8 +708,7 @@ fn expand_rich_replacement_boundary(
         let Some(node) = dom.node(boundary.container) else {
             break;
         };
-        let wrapper =
-            is_inline_formatting(node) || (block_content && is_paragraph_or_heading(node));
+        let wrapper = is_wrapper(node);
         if !wrapper && !matches!(node.node_type(), NodeType::Text | NodeType::CDataSection) {
             break;
         }
