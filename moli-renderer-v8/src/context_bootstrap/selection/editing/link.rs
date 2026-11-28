@@ -5,7 +5,7 @@ use super::inline_style::{editing_styles_at_caret, format_inserted_text};
 use super::line_break::is_inline_container;
 use super::{
     boundary_order, is_inline_formatting, lift_editing_boundary, move_editing_nodes,
-    new_editing_range, range_insert_node_at_boundary, split_editing_ancestor,
+    new_editing_range, range, range_insert_node_at_boundary, split_editing_ancestor,
     unwrap_editing_element,
 };
 use crate::context_bootstrap::selection::{
@@ -199,20 +199,8 @@ pub(crate) fn unlink_editable_selection(
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         let mut unwrapped = false;
         for (anchor, unwrap) in anchors {
-            if !unwrap {
-                unsafe { &mut *runtime_ptr }
-                    .remove_attribute_ns_appending_to_current_reaction_queue(
-                        scope,
-                        runtime_ptr,
-                        anchor,
-                        None,
-                        "href",
-                    )
-                    .then_some(())?;
-                continue;
-            }
-            unwrap_editing_element(scope, runtime_ptr, anchor, &mut bookmarks)?;
-            unwrapped = true;
+            unlink_element(scope, runtime_ptr, anchor, unwrap, &mut bookmarks)?;
+            unwrapped |= unwrap;
         }
         if unwrapped {
             restore_editing_selection(
@@ -226,6 +214,98 @@ pub(crate) fn unlink_editable_selection(
         }
         Some(true)
     })
+}
+
+pub(super) fn is_editing_link(node: &Node) -> bool {
+    node.as_element().is_some_and(|element| {
+        element.is_html_element("a")
+            && element.has_attribute("href")
+            && element.content_editable_state() == ContentEditableState::Inherit
+            && !element.has_attribute("inert")
+    })
+}
+
+pub(super) fn fully_selected_start_link(
+    dom: &DomHost,
+    host: DomHandle,
+    start: Boundary,
+    end: Boundary,
+) -> Option<DomHandle> {
+    let anchor = std::iter::successors(Some(start.container), |&node| dom.parent_node(node))
+        .take_while(|&node| node != host)
+        .find(|&node| dom.node(node).is_some_and(is_editing_link))?;
+    // Replacing text within a link continues it. A selection that consumes
+    // the link and extends beyond it only retains the other inline formatting.
+    (!dom.dom().contains(anchor, end.container)
+        && lift_editing_boundary(dom, anchor, start, false)
+            == (Boundary {
+                container: anchor,
+                offset: 0,
+            }))
+    .then_some(anchor)
+}
+
+pub(super) fn unlink_replaced_link<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    anchor: DomHandle,
+    caret: v8::Local<'s, v8::Object>,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let point = range::native_range_boundary_handles(scope, caret)?.start;
+    let Some(element) = dom
+        .node(anchor)
+        .filter(|node| is_editing_link(node))
+        .and_then(Node::as_element)
+    else {
+        return Some(caret);
+    };
+    if !dom.dom().contains(anchor, point.container) {
+        return Some(caret);
+    }
+    if !is_editable(runtime, anchor) || !is_editable(runtime, dom.parent_node(anchor)?) {
+        return None;
+    }
+    let unwrap = element.attributes().len() == 1;
+    let point = Boundary {
+        container: point.container,
+        offset: point.offset,
+    };
+    let mut bookmarks = [SelectionBookmark::new(dom, point, false); 2];
+    with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        unlink_element(scope, runtime_ptr, anchor, unwrap, &mut bookmarks)?;
+        if unwrap {
+            let point = bookmarks[0].resolve(unsafe { &*runtime_ptr }.dom_host())?;
+            new_editing_range(scope, document, point, point)
+        } else {
+            Some(caret)
+        }
+    })
+}
+
+fn unlink_element(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    anchor: DomHandle,
+    unwrap: bool,
+    bookmarks: &mut [SelectionBookmark; 2],
+) -> Option<()> {
+    if unwrap {
+        unwrap_editing_element(scope, runtime_ptr, anchor, bookmarks)
+    } else {
+        unsafe { &mut *runtime_ptr }
+            .remove_attribute_ns_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                anchor,
+                None,
+                "href",
+            )
+            .then_some(())
+    }
 }
 
 fn plan_link_changes(

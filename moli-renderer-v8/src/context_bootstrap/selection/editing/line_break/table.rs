@@ -1,5 +1,7 @@
 use super::{DomHandle, PageScriptHost, XHTML_NS, create_break, is_text, new_editing_range, range};
 use crate::context_bootstrap::range_algorithms::range_delete_contents;
+use crate::context_bootstrap::selection::editing::{boundary_of_node, boundary_order};
+use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::dom::native::DomHost;
 use crate::native_bridge::SelectionBoundarySnapshot;
 use crate::range_boundary::point_order_in_dom;
@@ -94,12 +96,17 @@ pub(in crate::context_bootstrap::selection::editing) fn delete_contents<'s>(
     document: DomHandle,
     range: v8::Local<'s, v8::Object>,
     [start, end]: [SelectionBoundarySnapshot; 2],
+    pad_other_cells: bool,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<()> {
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     let Some((first, last, table)) = spanning_cells(dom, start.container, end.container) else {
-        return range_delete_contents(scope, range);
+        let bounds = [start, end];
+        if !spans_partial_table_edges(dom, bounds) {
+            return range_delete_contents(scope, range);
+        }
+        return delete_across_table_edges(scope, runtime_ptr, document, range, bounds);
     };
     // Keep the table grid intact. Range.deleteContents on the original
     // endpoints would remove fully selected cells and rows.
@@ -149,31 +156,93 @@ pub(in crate::context_bootstrap::selection::editing) fn delete_contents<'s>(
         }
         range_delete_contents(scope, range)?;
     }
-    let runtime = unsafe { &mut *runtime_ptr };
+    let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     let row = dom.parent_node(first);
-    let empty = |cell| {
-        dom.child_handles(cell).all(|child| {
-            is_text(runtime, child)
-                && dom
-                    .node(child)
-                    .and_then(|node| node.character_data_value())
-                    .is_some_and(|data| data.utf16_units().is_empty())
-        })
+    let cells_to_pad = if pad_other_cells {
+        // The first cell receives the replacement. Keep an editable line
+        // in each following cell whose selected contents were cleared.
+        &cells[from + 1..=to]
+    } else if row.is_some() && row == dom.parent_node(last) && is_empty_cell(runtime, first) {
+        &cells[to..=to]
+    } else {
+        &[]
     };
-    if row.is_some()
-        && row == dom.parent_node(last)
-        && enclosing_table(dom, last) == Some(table)
-        && is_editable(runtime, last)
-        && empty(first)
-        && empty(last)
-    {
-        let placeholder = create_break(runtime, document);
-        runtime
-            .append_child(scope, runtime_ptr, last, placeholder)
-            .then_some(())?;
+    for &cell in cells_to_pad {
+        let runtime = unsafe { &mut *runtime_ptr };
+        if enclosing_table(runtime.dom_host(), cell) == Some(table)
+            && is_editable(runtime, cell)
+            && is_empty_cell(runtime, cell)
+        {
+            let placeholder = create_break(runtime, document);
+            runtime
+                .append_child(scope, runtime_ptr, cell, placeholder)
+                .then_some(())?;
+        }
     }
     Some(())
+}
+
+fn delete_across_table_edges<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    range: v8::Local<'s, v8::Object>,
+    [start, end]: [SelectionBoundarySnapshot; 2],
+) -> Option<()> {
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let tables = [start, end].map(|point| enclosing_table(dom, point.container));
+    let mut ranges = Vec::new();
+    let mut from = start;
+    // A partially selected table keeps its grid, including columns and empty
+    // rows before the first cell or after the last cell.
+    for table in tables.into_iter().flatten() {
+        for node in dom.elements_by_tag_name(table, "*", true) {
+            let element = dom.node(node)?.as_element()?;
+            if element.namespace() != XHTML_NS
+                || !matches!(
+                    element.local_name(),
+                    "col" | "colgroup" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td"
+                )
+                || enclosing_table(dom, node) != Some(table)
+            {
+                continue;
+            }
+            let before = boundary_of_node(dom, node, false)?;
+            let after = boundary_of_node(dom, node, true)?;
+            if boundary_order(dom, from, before)?.is_le()
+                && boundary_order(dom, after, end)?.is_le()
+            {
+                if from != before {
+                    ranges.push(new_editing_range(scope, document, from, before)?);
+                }
+                from = after;
+            }
+        }
+    }
+    if from == start {
+        return range_delete_contents(scope, range);
+    }
+    if from != end {
+        ranges.push(new_editing_range(scope, document, from, end)?);
+    }
+    with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        for range in ranges {
+            range_delete_contents(scope, range)?;
+        }
+        Some(())
+    })
+}
+
+fn is_empty_cell(runtime: &PageScriptHost, cell: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    dom.child_handles(cell).all(|child| {
+        is_text(runtime, child)
+            && dom
+                .node(child)
+                .and_then(|node| node.character_data_value())
+                .is_some_and(|data| data.utf16_units().is_empty())
+    })
 }
 
 fn spanning_cells(
