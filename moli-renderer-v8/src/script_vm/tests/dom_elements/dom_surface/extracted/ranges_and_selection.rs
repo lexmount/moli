@@ -675,6 +675,57 @@ fn exec_command_delete_joins_nested_editable_blocks() {
 }
 
 #[test]
+fn exec_command_backspace_updates_block_boundaries_and_preserves_the_caret() {
+    let mut vm = new_storage_html_test_vm("https://exec-command-backspace-block-boundary.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement("div");
+  host.contentEditable = "true";
+  document.body.append(host);
+  host.focus();
+  document.execCommand("defaultParagraphSeparator", false, "p");
+  const selection = getSelection();
+  const events = [];
+  host.addEventListener("input", event => events.push(event.inputType));
+  const cases = [
+    ["foo<br><ol><li><b>bar</b></li><li>tail</li></ol>",
+     "foo<p><b>bar</b></p><ol><li>tail</li></ol>"],
+    ["<ol>\n<li><b>bar</b></li>\n</ol>", "<p><b>bar</b></p>"],
+    ["<dl><dt><b>bar</b></dt><dd>tail</dd></dl>",
+     "<p><b>bar</b></p><dl><dd>tail</dd></dl>"],
+    ["<ol><li>foo</li><li><b>bar</b></li></ol>",
+     "<ol><li>foo<br><b>bar</b></li></ol>"],
+    ["foo<blockquote><p><b>bar</b></p><p>tail</p></blockquote>",
+     "foo<p><b>bar</b></p><blockquote><p>tail</p></blockquote>"]
+  ];
+  const preserved = ["true", "plaintext-only"].every(mode => {
+    host.contentEditable = mode;
+    return cases.every(([before, expected]) => {
+      host.innerHTML = before;
+      const text = host.querySelector("b").firstChild;
+      selection.collapse(text, 0);
+      return document.execCommand("delete") && host.innerHTML === expected &&
+        selection.isCollapsed && selection.anchorNode === text && selection.anchorOffset === 0;
+    });
+  });
+
+  host.innerHTML = "<p>foo</p>bar";
+  const left = host.firstChild.firstChild;
+  selection.collapse(host.lastChild, 0);
+  const joined = document.execCommand("delete") && host.innerHTML === "<p>foobar</p>" &&
+    selection.isCollapsed && selection.anchorNode === left && selection.anchorOffset === 3;
+  return JSON.stringify([preserved, joined, events.length,
+    events.every(type => type === "deleteContentBackward")]);
+})()
+"#,
+        )
+        .expect("backspace should edit at block boundaries in both modes");
+    assert_eq!(result, "[true,true,11,true]");
+}
+
+#[test]
 fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     let mut vm = new_storage_test_vm("https://exec-command-delete-inert-selection.test/");
 

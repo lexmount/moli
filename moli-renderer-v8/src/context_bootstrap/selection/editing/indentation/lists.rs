@@ -1,7 +1,10 @@
 use super::super::is_prohibited_paragraph_child;
 use super::super::list::EditingListKind;
 use super::super::{block_selection::node_edges, boundary_order};
-use super::{IndentationEdit, inline_declarations, is_space_text};
+use super::{
+    IndentationEdit, allows_list_item, ignorable_list_spacing, inline_declarations,
+    is_description_item, is_space_text,
+};
 use crate::css_style::{CssStyleEntry, serialize_css_style_entries};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::DomHost;
@@ -9,6 +12,82 @@ use crate::native_bridge::SelectionBoundarySnapshot as Boundary;
 use crate::native_bridge::element::{StyleMode, style_property_value};
 
 impl IndentationEdit<'_, '_, '_> {
+    pub(super) fn lift_first_item(&mut self, item: DomHandle) -> Option<()> {
+        let list = self.dom().parent_node(item)?;
+        if !self.editable(list) || !allows_list_item(self.dom(), list, item) {
+            return Some(());
+        }
+        let mut spacing = self
+            .dom()
+            .child_handles(list)
+            .take_while(|&node| node != item)
+            .collect::<Vec<_>>();
+        if !spacing
+            .iter()
+            .all(|&node| ignorable_list_spacing(self.runtime(), list, node))
+        {
+            return Some(());
+        }
+        let following = std::iter::successors(self.dom().next_sibling(item), |&node| {
+            self.dom().next_sibling(node)
+        });
+        if following
+            .clone()
+            .all(|node| ignorable_list_spacing(self.runtime(), list, node))
+        {
+            spacing.extend(following);
+        }
+        for node in spacing {
+            self.remove_at_boundary(node)?;
+        }
+        // The lifted item provides the same block boundary as a single
+        // preceding line break.
+        if let Some(br) = self.previous_visible_sibling(list)
+            && self.is_redundant_break(br)
+        {
+            self.remove_at_boundary(br)?;
+        }
+        self.outdent_list_items(list, &[item])
+    }
+
+    pub(super) fn outdent_list_items(
+        &mut self,
+        list: DomHandle,
+        items: &[DomHandle],
+    ) -> Option<()> {
+        if self.editable(list) {
+            let colors = self.list_item_colors(list, items);
+            self.lift_siblings(items)?;
+            // Items lifted into an outer list retain their list semantics.
+            for &item in items {
+                self.fix_list_child(item)?;
+            }
+            self.restore_list_item_colors(colors)?;
+        }
+        Some(())
+    }
+
+    pub(super) fn merge_list_items(&mut self, [left, right]: [DomHandle; 2]) -> Option<()> {
+        if !self.editable(left)
+            || !self.editable(right)
+            || self.dom().next_sibling(left) != Some(right)
+        {
+            return Some(());
+        }
+        // Backspace removes the second marker while preserving its line.
+        if self
+            .last_visible_child(left)
+            .is_some_and(|tail| self.inline(tail) && !self.is_break(tail))
+            && self
+                .first_visible_child(right)
+                .is_some_and(|head| self.inline(head))
+        {
+            let br = self.create("br");
+            self.insert(br, left, None)?;
+        }
+        self.move_contents_and_remove(right, left, None)
+    }
+
     pub(super) fn list_item_with_selected_tail(
         &self,
         [start, end]: [Boundary; 2],
@@ -155,13 +234,16 @@ impl IndentationEdit<'_, '_, '_> {
     }
 
     pub(super) fn fix_list_child(&mut self, item: DomHandle) -> Option<()> {
-        if !self.dom().is_html_element_named(item, "li") || !self.editable(item) {
+        if !self.editable(item)
+            || (!self.dom().is_html_element_named(item, "li")
+                && !is_description_item(self.dom(), item))
+        {
             return Some(());
         }
         let parent = self.dom().parent_node(item)?;
         let list = std::iter::successors(Some(parent), |&node| self.dom().parent_node(node))
             .take_while(|&node| node == self.host || self.editable(node))
-            .find(|&node| list_tag(self.dom(), node).is_some());
+            .find(|&node| allows_list_item(self.dom(), node, item));
         if let Some(list) = list {
             while self.dom().parent_node(item) != Some(list) {
                 self.lift_siblings(&[item])?;
