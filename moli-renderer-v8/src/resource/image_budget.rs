@@ -38,6 +38,10 @@ pub(crate) enum ImageResourceBudgetError {
 }
 
 impl SharedImageResourceBudget {
+    pub(crate) fn close_jobs(&self) {
+        self.slots.close();
+    }
+
     pub(crate) fn shares_domain(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.state, &other.state)
     }
@@ -118,9 +122,11 @@ pub(crate) enum ImageDecodeJob {
 }
 
 impl ImageDecodeJob {
-    pub(crate) async fn start(self) -> (OwnedSemaphorePermit, Option<ImageQueuedBytesPermit>) {
+    pub(crate) async fn start(
+        self,
+    ) -> Option<(OwnedSemaphorePermit, Option<ImageQueuedBytesPermit>)> {
         match self {
-            Self::Active(slot) => (slot, None),
+            Self::Active(slot) => Some((slot, None)),
             Self::Waiting(reservation) => {
                 let slot = reservation
                     .budget
@@ -128,8 +134,8 @@ impl ImageDecodeJob {
                     .clone()
                     .acquire_owned()
                     .await
-                    .expect("the image decoder never closes its semaphore");
-                (slot, Some(reservation))
+                    .ok()?;
+                Some((slot, Some(reservation)))
             }
         }
     }
