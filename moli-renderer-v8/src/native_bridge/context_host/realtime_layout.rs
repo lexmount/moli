@@ -565,7 +565,12 @@ impl PageScriptHost {
         else {
             unreachable!("resolved document paint recording");
         };
+        let working_bytes = viewport.retained_viewport_working_bytes((
+            document.surface.css_width.ceil() as u32,
+            document.surface.css_height.ceil() as u32,
+        ))?;
         Some(crate::runtime::ImageCaptureInput::Document {
+            working_bytes,
             recording: document.clone(),
             viewport_overlay: viewport_overlay.clone(),
             coverage: *coverage,

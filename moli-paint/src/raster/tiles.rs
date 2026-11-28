@@ -46,6 +46,45 @@ impl RasterRegion {
         }
     }
 
+    /// Minimum pixel storage for the output, the visible tiles, and their batched readback.
+    pub fn retained_viewport_working_bytes(self, extent: (u32, u32)) -> Option<usize> {
+        let visible = self.tile_cover(extent)?;
+        let needed = self
+            .pixel_bytes()
+            .saturating_add(visible.pixel_bytes().saturating_mul(2));
+        (needed <= super::MAX_TRANSIENT_RASTER_BYTES).then_some(needed)
+    }
+
+    pub(super) fn pixel_bytes(self) -> usize {
+        (self.width as usize)
+            .saturating_mul(self.height as usize)
+            .saturating_mul(PIXEL_BYTES)
+    }
+
+    pub(super) fn tile_cover(self, (width, height): (u32, u32)) -> Option<Self> {
+        let right = self.x.checked_add(self.width)?;
+        let bottom = self.y.checked_add(self.height)?;
+        if self.width == 0 || self.height == 0 || right > width || bottom > height {
+            return None;
+        }
+        let x = self.x / TILE_SIDE * TILE_SIDE;
+        let y = self.y / TILE_SIDE * TILE_SIDE;
+        Some(Self {
+            x,
+            y,
+            width: right
+                .div_ceil(TILE_SIDE)
+                .saturating_mul(TILE_SIDE)
+                .min(width)
+                - x,
+            height: bottom
+                .div_ceil(TILE_SIDE)
+                .saturating_mul(TILE_SIDE)
+                .min(height)
+                - y,
+        })
+    }
+
     pub(super) fn union(self, other: Self) -> Self {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
@@ -120,6 +159,40 @@ impl RetainedRasterTiles {
         self.tiles.retain(|_, tile| !tile.region.intersects(damage));
     }
 
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.tiles.values().map(|tile| tile.pixels.capacity()).sum()
+    }
+
+    /// Reserves the visible tile set before any missing tile is allocated.
+    /// Recently visible pixels can share the remaining budget.
+    pub(super) fn prepare(
+        &mut self,
+        extent: (u32, u32),
+        visible: RasterRegion,
+        retention: RasterRegion,
+        max_bytes: usize,
+    ) -> usize {
+        if self.extent != Some(extent) {
+            self.tiles.clear();
+            self.extent = Some(extent);
+        }
+        self.tiles
+            .retain(|_, tile| tile.region.intersects(retention));
+        let visible_bytes = visible.pixel_bytes();
+        let other_bytes: usize = self
+            .tiles
+            .values()
+            .filter(|tile| !tile.region.intersects(visible))
+            .map(|tile| tile.pixels.capacity())
+            .sum();
+        if visible_bytes.saturating_add(other_bytes) > max_bytes {
+            self.tiles.retain(|_, tile| tile.region.intersects(visible));
+            visible_bytes
+        } else {
+            visible_bytes + other_bytes
+        }
+    }
+
     /// Composes an integer viewport. The source rasterizer must render the
     /// requested region from the complete scene, using its existing clips,
     /// effect source extents and sampling phase.
@@ -127,7 +200,6 @@ impl RetainedRasterTiles {
         &mut self,
         extent: (u32, u32),
         viewport: RasterRegion,
-        retention: RasterRegion,
         pixels: &mut [u8],
         rasterize_regions: impl FnOnce(&mut [RasterTile]) -> Result<(), PaintError>,
     ) -> Result<Option<TileRasterMetrics>, PaintError> {
@@ -154,13 +226,6 @@ impl RetainedRasterTiles {
             });
         }
 
-        if self.extent != Some(extent) {
-            self.tiles.clear();
-            self.extent = Some(extent);
-        }
-        debug_assert!(retention.contains(viewport));
-        self.tiles
-            .retain(|_, tile| tile.region.intersects(retention));
         let mut metrics = TileRasterMetrics::default();
         let first_x = viewport.x / TILE_SIDE * TILE_SIDE;
         let first_y = viewport.y / TILE_SIDE * TILE_SIDE;
@@ -193,7 +258,7 @@ impl RetainedRasterTiles {
                 self.tiles.insert((tile.region.x, tile.region.y), tile);
             }
         }
-        metrics.retained_bytes = self.tiles.values().map(|tile| tile.pixels.len()).sum();
+        metrics.retained_bytes = self.retained_bytes();
         Ok(Some(metrics))
     }
 }
@@ -245,10 +310,16 @@ mod tests {
         let extent = (TILE_SIDE, 3 * TILE_SIDE);
         let mut tiles = RetainedRasterTiles::default();
         let bytes = TILE_SIDE as usize * TILE_SIDE as usize * PIXEL_BYTES;
-        let render = |tiles: &mut RetainedRasterTiles, viewport, retention, color| {
+        let render = |tiles: &mut RetainedRasterTiles, viewport: RasterRegion, retention, color| {
             let mut pixels = vec![0; bytes];
+            tiles.prepare(
+                extent,
+                viewport.tile_cover(extent).unwrap(),
+                retention,
+                usize::MAX,
+            );
             let metrics = tiles
-                .render(extent, viewport, retention, &mut pixels, |missing| {
+                .render(extent, viewport, &mut pixels, |missing| {
                     for tile in missing {
                         tile.pixels.fill(color);
                     }

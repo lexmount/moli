@@ -6,7 +6,11 @@ use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex};
 use tokio::sync::oneshot;
 
-type RasterJob = Box<dyn FnOnce(&mut RasterStreamState) + Send>;
+struct RasterJob {
+    render: Box<dyn FnOnce(&mut RasterStreamState) + Send>,
+    #[cfg(feature = "devtools")]
+    working_bytes: usize,
+}
 
 enum WorkerEvent {
     Retire(u64),
@@ -17,6 +21,8 @@ enum WorkerEvent {
 pub(crate) struct RasterStreamState {
     #[cfg(feature = "devtools")]
     scene: Option<moli_paint::RetainedPaintScene>,
+    #[cfg(feature = "devtools")]
+    pixel_budget: Option<usize>,
 }
 
 impl RasterStreamState {
@@ -44,7 +50,13 @@ impl RasterStreamState {
             moli_paint::raster_buffer_layout(viewport.width as f32, viewport.height as f32, 1.0)?;
         let mut rgba = vec![0; layout.byte_len];
         let metrics = scene
-            .paint_with_overlay(viewport, &mut rgba, viewport_overlay.as_deref())?
+            .paint_with_overlay(
+                viewport,
+                &mut rgba,
+                viewport_overlay.as_deref(),
+                self.pixel_budget
+                    .unwrap_or(moli_paint::MAX_TRANSIENT_RASTER_BYTES),
+            )?
             .context("retained viewport is outside the recording")?;
         if profile {
             if recording_changed {
@@ -102,9 +114,53 @@ impl RasterStreamState {
     }
 
     #[cfg(feature = "devtools")]
+    fn retained_pixel_bytes(&self) -> usize {
+        self.scene
+            .as_ref()
+            .map_or(0, moli_paint::RetainedPaintScene::retained_pixel_bytes)
+    }
+
+    #[cfg(feature = "devtools")]
     pub(crate) fn clear_scene(&mut self) {
         self.scene = None;
     }
+}
+
+/// Make space before the active capture allocates output or missing tiles.
+#[cfg(feature = "devtools")]
+fn reserve_raster_pixel_budget(
+    streams: &mut HashMap<u64, RasterStreamState>,
+    current: u64,
+    working_bytes: usize,
+    limit: usize,
+) -> Option<usize> {
+    if working_bytes == 0 {
+        return None;
+    }
+    let limit_for_idle = limit.saturating_sub(working_bytes);
+    let mut idle_bytes: usize = streams
+        .iter()
+        .filter(|(id, _)| **id != current)
+        .map(|(_, state)| state.retained_pixel_bytes())
+        .sum();
+    if idle_bytes > limit_for_idle {
+        for (id, state) in streams.iter_mut() {
+            if *id != current {
+                idle_bytes -= state.retained_pixel_bytes();
+                state.clear_scene();
+                if idle_bytes <= limit_for_idle {
+                    break;
+                }
+            }
+        }
+    }
+    let available = limit - idle_bytes;
+    if let Some(state) = streams.get_mut(&current)
+        && state.retained_pixel_bytes() > available.saturating_sub(working_bytes)
+    {
+        state.clear_scene();
+    }
+    Some(available)
 }
 
 static RASTER_WORKER: LazyLock<Arc<RasterWorker>> = LazyLock::new(Arc::default);
@@ -144,19 +200,28 @@ impl RendererRasterStream {
         &self,
         raster: impl FnOnce() -> T + Send + 'static,
     ) -> Result<oneshot::Receiver<T>> {
-        self.submit_with_state(move |_| raster())
+        self.submit_with_state(
+            #[cfg(feature = "devtools")]
+            0,
+            move |_| raster(),
+        )
     }
 
     pub(crate) fn submit_with_state<T: Send + 'static>(
         &self,
+        #[cfg(feature = "devtools")] working_bytes: usize,
         raster: impl FnOnce(&mut RasterStreamState) -> T + Send + 'static,
     ) -> Result<oneshot::Receiver<T>> {
         let (result, receiver) = oneshot::channel();
-        let job: RasterJob = Box::new(move |state| {
-            if !result.is_closed() {
-                let _ = result.send(raster(state));
-            }
-        });
+        let job = RasterJob {
+            render: Box::new(move |state| {
+                if !result.is_closed() {
+                    let _ = result.send(raster(state));
+                }
+            }),
+            #[cfg(feature = "devtools")]
+            working_bytes,
+        };
         let replaced = {
             let mut queue = self.worker.queue.lock();
             if !queue.running {
@@ -241,8 +306,19 @@ impl RasterWorker {
                     streams.remove(&id);
                 }
                 WorkerEvent::Render(id, job) => {
+                    #[cfg(feature = "devtools")]
+                    let pixel_budget = reserve_raster_pixel_budget(
+                        &mut streams,
+                        id,
+                        job.working_bytes,
+                        moli_paint::MAX_TRANSIENT_RASTER_BYTES,
+                    );
                     let state = streams.entry(id).or_default();
-                    job(state);
+                    #[cfg(feature = "devtools")]
+                    {
+                        state.pixel_budget = pixel_budget;
+                    }
+                    (job.render)(state);
                 }
             }
         }
@@ -255,6 +331,55 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[cfg(feature = "devtools")]
+    #[test]
+    fn retained_stream_reservation_releases_idle_pixels_before_allocating() {
+        use moli_layout::{PaintColor, PaintSnapshot, PaintViewport};
+
+        let viewport = moli_paint::RasterRegion {
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 256,
+        };
+        let working = viewport
+            .retained_viewport_working_bytes((256, 256))
+            .unwrap();
+        let warm = || {
+            let snapshot = Arc::new(PaintSnapshot::new(
+                PaintViewport::new(256, 256, 1.0),
+                PaintColor::WHITE,
+            ));
+            let mut state = RasterStreamState::default();
+            state
+                .render_document_viewport(snapshot, None, viewport, viewport, false)
+                .unwrap();
+            state
+        };
+        let mut streams = HashMap::from([(1, warm()), (2, warm())]);
+        let tile_bytes = working / 3;
+        let limit = working + tile_bytes;
+        assert_eq!(
+            reserve_raster_pixel_budget(&mut streams, 3, working, limit),
+            Some(working)
+        );
+        assert_eq!(
+            streams
+                .values()
+                .map(RasterStreamState::retained_pixel_bytes)
+                .sum::<usize>(),
+            tile_bytes
+        );
+        let mut current = warm();
+        current.pixel_budget = Some(working);
+        streams.insert(3, current);
+        assert_eq!(
+            reserve_raster_pixel_budget(&mut streams, 3, working, limit),
+            Some(working)
+        );
+        assert_eq!(streams[&3].retained_pixel_bytes(), 0);
+    }
 
     #[test]
     fn starts_on_demand_and_keeps_only_the_latest_job_per_stream() {

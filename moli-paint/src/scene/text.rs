@@ -40,8 +40,8 @@ pub(super) fn paint_text_shadow(
     let clip = Rect::new(
         0.0,
         0.0,
-        f64::from(snapshot.viewport.css_width),
-        f64::from(snapshot.viewport.css_height),
+        f64::from(snapshot.surface.css_width),
+        f64::from(snapshot.surface.css_height),
     );
     let blur = text_shadow_blur(shadow);
     if blur > 0.0 {
