@@ -1,6 +1,7 @@
+use super::block_join::{blocks_to_join, child_within, join_blocks};
 use super::line_break::{
-    create_break, enclosing_sibling_blocks, is_inline_container, merge_sibling_blocks, table,
-    white_space,
+    collapses_white_space, create_break, enclosing_sibling_blocks, is_inline_container,
+    merge_sibling_blocks, table, white_space,
 };
 use super::{
     RangeBoundarySide, collapse_editing_selection, editing_boundary_length, is_inline_formatting,
@@ -103,8 +104,13 @@ pub(crate) fn delete_editable_selection(
         return Some(false);
     }
 
-    let blocks = enclosing_sibling_blocks(runtime, host, from.container, to.container);
-    let removed_line_content = blocks.is_some()
+    let siblings = enclosing_sibling_blocks(runtime, host, from.container, to.container);
+    let other_blocks = if siblings.is_none() && (!order.is_eq() || forward) {
+        blocks_to_join(runtime, host, [from, to])
+    } else {
+        None
+    };
+    let removed_line_content = siblings.is_some()
         || (editing_block(runtime, host, from.container)
             == editing_block(runtime, host, to.container)
             && ([from, to]
@@ -144,8 +150,32 @@ pub(crate) fn delete_editable_selection(
             prune_empty_boundary(scope, runtime_ptr, host, point.container, &is_editable);
         }
     }
-    if let Some((left, right, parent)) = blocks {
-        join_blocks(scope, runtime_ptr, left, right, parent, &is_editable);
+    let runtime = unsafe { &*runtime_ptr };
+    let other_blocks = other_blocks.filter(|&[left, right]| {
+        // Keep a surviving child block when the range consumed the entire
+        // inline line before it. An empty source still needs pruning.
+        order.is_eq()
+            || left != host
+            || runtime.dom_host().first_child(right).is_none()
+            || has_inline_before_child_block(runtime, host, right)
+    });
+    if let Some((left, right, parent)) = siblings {
+        join_sibling_blocks(scope, runtime_ptr, left, right, parent, &is_editable);
+    } else if let Some([left, right]) = other_blocks {
+        let runtime = unsafe { &*runtime_ptr };
+        if let Some(line_break) =
+            lone_editor_break_with(runtime.dom_host(), right, is_inline_formatting)
+        {
+            remove_joining_break(scope, runtime_ptr, right, line_break, &is_editable);
+        }
+        let _ = join_blocks(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            [left, right],
+            &is_editable,
+        );
     }
 
     let caret = range::native_range_boundary_handles(scope, caret_range)?.start;
@@ -155,7 +185,7 @@ pub(crate) fn delete_editable_selection(
     };
     let runtime = unsafe { &*runtime_ptr };
     if is_editable(runtime, caret.container) {
-        if removed_line_content {
+        if removed_line_content || other_blocks.is_some() {
             pad_empty_line(scope, runtime_ptr, document, host, caret);
         }
         let runtime = unsafe { &*runtime_ptr };
@@ -181,10 +211,6 @@ fn adjacent_deletion(
     loop {
         let node = dom.node(point.container)?;
         if is_text(runtime, point.container) {
-            // The visual edge of a different block is a separate deletion unit.
-            if editing_block(runtime, host, point.container) != block {
-                return None;
-            }
             let parent = node.parent_node_id()?;
             let units = node.character_data_value()?.utf16_units();
             if let Some((from, to)) = adjacent_text_span(
@@ -195,6 +221,11 @@ fn adjacent_deletion(
                 point.offset,
                 forward,
             ) {
+                if editing_block(runtime, host, point.container) != block {
+                    return forward
+                        .then(|| forward_block_deletion(runtime, host, [caret, point]))
+                        .flatten();
+                }
                 let from = Boundary {
                     container: point.container,
                     offset: from,
@@ -236,6 +267,19 @@ fn adjacent_deletion(
                 let follows_block = forward
                     && adjacent_child(dom, point, false)
                         .is_some_and(|node| is_rendered_block(runtime, node));
+                if forward
+                    && line_break
+                    && !follows_block
+                    && let Some(next) = std::iter::successors(dom.next_sibling(child), |&node| {
+                        dom.next_sibling(node)
+                    })
+                    .find(|&node| !is_empty_or_comment(dom, node))
+                    && is_rendered_block(runtime, next)
+                    && let Some(end) = leading_block_boundary(runtime, next, is_editable)
+                    && let Some(deletion) = forward_block_deletion(runtime, host, [caret, end])
+                {
+                    return Some(deletion);
+                }
                 if line_break && !follows_block && terminal_break(runtime, host, child) {
                     point = exit;
                     continue;
@@ -259,7 +303,7 @@ fn adjacent_deletion(
                 {
                     return style.visibility_visible.then(atom);
                 }
-                if !is_inline_container(style.display) {
+                if is_editing_block_display(style.display) {
                     // A trailing blank line can be represented by a BR directly
                     // after a block, with the caret at their shared boundary.
                     if !forward
@@ -288,25 +332,15 @@ fn adjacent_deletion(
                     {
                         return Some(atom());
                     }
-                    let (start, end) = if forward {
-                        (block, child)
-                    } else {
-                        (child, block)
-                    };
-                    let (left, right, _) = enclosing_sibling_blocks(runtime, host, start, end)?;
+                    if forward {
+                        let end = leading_block_boundary(runtime, child, is_editable)?;
+                        return forward_block_deletion(runtime, host, [caret, end]);
+                    }
+                    let (left, right, _) = enclosing_sibling_blocks(runtime, host, child, block)?;
                     if dom.next_sibling(left) != Some(right) {
                         return None;
                     }
-                    return Some(AdjacentDeletion::Contents([
-                        Boundary {
-                            container: left,
-                            offset: dom.child_handles(left).count() as u32,
-                        },
-                        Boundary {
-                            container: right,
-                            offset: 0,
-                        },
-                    ]));
+                    return Some(sibling_block_boundary(dom, left, right));
                 }
             }
             point = Boundary {
@@ -328,6 +362,104 @@ fn adjacent_deletion(
         }
         point = boundary_of_node(dom, point.container, forward)?;
     }
+}
+
+fn leading_block_boundary(
+    runtime: &PageScriptHost,
+    mut block: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    let dom = runtime.dom_host();
+    loop {
+        if !is_editable(runtime, block)
+            || inert_ancestor(dom, block).is_some()
+            || dom.is_html_element_named(block, "table")
+            || dom
+                .node(block)
+                .and_then(|node| node.as_element())
+                .is_some_and(is_replaced_element)
+        {
+            return None;
+        }
+        let collapse = white_space(runtime, block);
+        let child = dom
+            .child_handles(block)
+            .enumerate()
+            .find(|&(_, child)| !ignorable_line_edge(dom, child, collapse));
+        if let Some((_, child)) = child.filter(|&(_, child)| is_rendered_block(runtime, child)) {
+            block = child;
+        } else {
+            let offset =
+                child.map_or_else(|| dom.child_handles(block).count(), |(offset, _)| offset);
+            return Some(Boundary {
+                container: block,
+                offset: offset as u32,
+            });
+        }
+    }
+}
+
+fn has_inline_before_child_block(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    block: DomHandle,
+) -> bool {
+    let dom = runtime.dom_host();
+    let Some(branch) = child_within(dom, host, block) else {
+        return false;
+    };
+    let collapse = white_space(runtime, host);
+    std::iter::successors(dom.previous_sibling(branch), |&node| {
+        dom.previous_sibling(node)
+    })
+    .find(|&node| !ignorable_line_edge(dom, node, collapse))
+    .is_some_and(|node| !is_rendered_block(runtime, node))
+}
+
+fn ignorable_line_edge(
+    dom: &DomHost,
+    node: DomHandle,
+    collapse: ComputedWhiteSpaceCollapseKind,
+) -> bool {
+    is_empty_or_comment(dom, node)
+        || dom
+            .node(node)
+            .and_then(|node| node.character_data_value())
+            .is_some_and(|data| {
+                data.utf16_units()
+                    .iter()
+                    .all(|&unit| collapses_white_space(collapse, unit))
+            })
+}
+
+fn forward_block_deletion(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    [from, to]: [Boundary; 2],
+) -> Option<AdjacentDeletion> {
+    let dom = runtime.dom_host();
+    if to.offset == 0
+        && let Some((left, right, _)) =
+            enclosing_sibling_blocks(runtime, host, from.container, to.container)
+        && dom.next_sibling(left) == Some(right)
+    {
+        return Some(sibling_block_boundary(dom, left, right));
+    }
+    blocks_to_join(runtime, host, [from, to])?;
+    Some(AdjacentDeletion::Contents([from, to]))
+}
+
+fn sibling_block_boundary(dom: &DomHost, left: DomHandle, right: DomHandle) -> AdjacentDeletion {
+    AdjacentDeletion::Contents([
+        Boundary {
+            container: left,
+            offset: dom.child_handles(left).count() as u32,
+        },
+        Boundary {
+            container: right,
+            offset: 0,
+        },
+    ])
 }
 
 fn adjacent_child(dom: &DomHost, point: Boundary, forward: bool) -> Option<DomHandle> {
@@ -367,9 +499,14 @@ pub(super) fn editing_block(
 fn is_rendered_block(runtime: &PageScriptHost, node: DomHandle) -> bool {
     ComputedStyleRead::new(runtime, node)
         .rendered_style_facts()
-        .is_some_and(|style| {
-            style.display != ComputedDisplayKind::None && !is_inline_container(style.display)
-        })
+        .is_some_and(|style| is_editing_block_display(style.display))
+}
+
+pub(super) fn is_editing_block_display(display: ComputedDisplayKind) -> bool {
+    !matches!(
+        display,
+        ComputedDisplayKind::None | ComputedDisplayKind::InlineTable
+    ) && !is_inline_container(display)
 }
 
 fn is_empty_or_comment(dom: &DomHost, node: DomHandle) -> bool {
@@ -506,7 +643,7 @@ pub(super) fn prune_empty_boundary(
     }
 }
 
-fn join_blocks(
+fn join_sibling_blocks(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     left: DomHandle,
@@ -530,15 +667,26 @@ fn join_blocks(
         } else {
             (left, trailing_break(dom, left))
         };
-    if let Some(line_break) = redundant_break
-        && let Some(container) = dom.parent_node(line_break)
-        && is_editable(runtime, container)
-    {
-        let _ =
-            unsafe { &mut *runtime_ptr }.remove_child(scope, runtime_ptr, container, line_break);
-        prune_empty_boundary(scope, runtime_ptr, block, container, is_editable);
+    if let Some(line_break) = redundant_break {
+        remove_joining_break(scope, runtime_ptr, block, line_break, is_editable);
     }
     let _ = merge_sibling_blocks(scope, runtime_ptr, left, right, parent, is_editable);
+}
+
+fn remove_joining_break(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    block: DomHandle,
+    line_break: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if let Some(container) = runtime.dom_host().parent_node(line_break)
+        && is_editable(runtime, container)
+        && runtime.remove_child(scope, runtime_ptr, container, line_break)
+    {
+        prune_empty_boundary(scope, runtime_ptr, block, container, is_editable);
+    }
 }
 
 fn canonical_caret(runtime: &PageScriptHost, host: DomHandle, caret: Boundary) -> Boundary {
