@@ -1316,18 +1316,14 @@ impl CdpConnection {
         let target = resolved.target_mut();
         // stop() aborts traversal signals and API promises, but script cannot
         // cancel the browser's physical cross-document history traversal.
-        if target
-            .owner_state
-            .navigation_history_state
-            .is_pending_traversal()
-        {
+        if target.navigation_history.is_pending_traversal() {
             return;
         }
         if target
             .runtime_slot
             .stop_pending_document_navigation(source_document)
         {
-            target.owner_state.clear_pending_navigation_history_update();
+            target.navigation_history.clear_pending_update();
         }
     }
 
@@ -1341,7 +1337,7 @@ impl CdpConnection {
             .page_slot_mut()
             .cancel_uncommitted_document_navigation()
         {
-            target.owner_state.clear_pending_navigation_history_update();
+            target.navigation_history.clear_pending_update();
         }
     }
 
@@ -2687,17 +2683,14 @@ impl CdpConnection {
     ) -> Option<moli_core::RendererNavigationHistoryRequest> {
         let target = self.target_session_owner_ref_for_owner(owner)?.target();
         let request = requested.or_else(|| {
-            target
-                .owner_state
-                .navigation_history_state
-                .renderer_navigation_request(
-                    &target.loaded_page()?.navigation_history(),
-                    url,
-                    reload,
-                )
+            target.navigation_history.renderer_navigation_request(
+                &target.loaded_page()?.navigation_history(),
+                url,
+                reload,
+            )
         })?;
         Some(
-            if target.owner_state.is_on_initial_empty_document() == Some(true) {
+            if target.document.is_on_initial_empty_document() == Some(true) {
                 request.with_initial_empty_source()
             } else {
                 request
