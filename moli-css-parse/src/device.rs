@@ -74,6 +74,15 @@ pub fn create_style_device(
 /// The fixed-width counterpart to Stylo's proportional medium size.
 const FIXED_MEDIUM_PX: f32 = 13.0;
 
+/// Base for the CSS keyword size table, including the document's text scale.
+pub fn medium_font_size_for_generic(generic: GenericFontFamily, text_scale: f32) -> Length {
+    let size = match generic {
+        GenericFontFamily::Monospace => FIXED_MEDIUM_PX,
+        _ => FONT_MEDIUM_PX,
+    };
+    Length::new((size * text_scale).round())
+}
+
 /// Browser font settings shared by live documents, standalone CSS and SVG images.
 #[derive(Debug)]
 struct BrowserFontMetrics {
@@ -85,8 +94,8 @@ impl BrowserFontMetrics {
     /// Scale each default independently before Stylo looks up keyword sizes.
     fn new(text_scale: f32) -> Self {
         Self {
-            medium: Length::new((FONT_MEDIUM_PX * text_scale).round()),
-            fixed: Length::new((FIXED_MEDIUM_PX * text_scale).round()),
+            medium: medium_font_size_for_generic(GenericFontFamily::None, text_scale),
+            fixed: medium_font_size_for_generic(GenericFontFamily::Monospace, text_scale),
         }
     }
 
@@ -128,10 +137,7 @@ impl FontMetricsProvider for BrowserFontMetrics {
     // Numeric relative sizes use the configured ratio even when OS text
     // scaling has rounded the two keyword defaults to different pixels.
     fn unscaled_base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
-        Length::new(match generic {
-            GenericFontFamily::Monospace => FIXED_MEDIUM_PX,
-            _ => FONT_MEDIUM_PX,
-        })
+        medium_font_size_for_generic(generic, 1.0)
     }
 }
 

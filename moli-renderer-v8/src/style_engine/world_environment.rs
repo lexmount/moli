@@ -3,7 +3,10 @@ use style::{
     media_queries::MediaType,
     queries::values::PrefersColorScheme,
     servo::media_features::PrefersContrast,
-    values::specified::color::{ColorSchemeFlags, ForcedColors},
+    values::{
+        computed::{Length, font::GenericFontFamily},
+        specified::color::{ColorSchemeFlags, ForcedColors},
+    },
 };
 
 use crate::{
@@ -230,6 +233,10 @@ impl StyloStyleEnvironment {
 
     pub(super) fn preferred_text_scale(self) -> f32 {
         f32::from(self.preferred_text_scale_percent.unwrap_or(100)) / 100.0
+    }
+
+    pub(crate) fn medium_font_size(self, generic: GenericFontFamily) -> Length {
+        moli_css_parse::medium_font_size_for_generic(generic, self.preferred_text_scale())
     }
 
     pub(crate) fn with_page_color_schemes(mut self, color_schemes: ColorSchemeFlags) -> Self {

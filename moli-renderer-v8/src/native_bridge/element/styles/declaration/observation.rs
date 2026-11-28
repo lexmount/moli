@@ -9,6 +9,8 @@ use style::{
     values::computed::UserSelect,
 };
 
+use style::values::{computed::font::GenericFontFamily, specified::font::FontSizeKeyword};
+
 use crate::{
     document_runtime::DomHandle,
     native_bridge::animation::{
@@ -27,9 +29,7 @@ use super::super::super::super::PageScriptHost;
 use super::super::{computed_style_flat_tree_step, style_viewport_for_document};
 use super::sizing::LayoutSizeReads;
 use super::style_world::{
-    StyleObservationKey, prepare_style_world_update, stylesheet_source_document_for_handle,
-    stylo_style_environment,
-};
+    StyleObservationKey, prepare_style_world_update, quirks_mode, stylesheet_source_document_for_handle, stylo_style_environment,};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::native_bridge::element::styles) struct StyleComputationContext {
@@ -762,6 +762,21 @@ impl ComputedStyleRead<'_> {
 
     pub(super) fn containing_shadow_root(&self, handle: DomHandle) -> Option<DomHandle> {
         self.observation_inputs.containing_shadow_root(handle)
+    }
+}
+
+impl ComputedStyleRead<'_> {
+    pub(crate) fn font_size_keyword_px(&self, keyword: FontSizeKeyword) -> f32 {
+        let inputs = &self.observation_inputs;
+        let generic = self
+            .computed_values()
+            .and_then(|style| style.get_font().font_family.families.single_generic())
+            .unwrap_or(GenericFontFamily::None);
+        let base = inputs.environment().medium_font_size(generic);
+        keyword
+            .to_length_without_context(quirks_mode(self.runtime, inputs.source_document()), base)
+            .0
+            .px()
     }
 }
 

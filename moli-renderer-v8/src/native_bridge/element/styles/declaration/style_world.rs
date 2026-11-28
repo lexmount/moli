@@ -188,7 +188,7 @@ fn complete_style_world_snapshot(
     Rc::new(inputs)
 }
 
-fn quirks_mode(
+pub(super) fn quirks_mode(
     runtime: &PageScriptHost,
     document: Option<DomHandle>,
 ) -> style::context::QuirksMode {
