@@ -1,4 +1,4 @@
-use super::block_join::{join_replacement_blocks, replacement_blocks};
+use super::block_join::{blocks_to_join, join_blocks};
 use super::deletion::{editing_block, prune_empty_boundary};
 use super::line_break::{allows_inline_editing_content, table};
 use super::{
@@ -35,7 +35,7 @@ pub(crate) fn replace_editable_selection_with_image(
         (start, end, None)
     } else {
         let [start, end] = table::selection_boundaries(runtime, [start, end], &is_editable)?;
-        let blocks = replacement_blocks(runtime, host, [start, end]);
+        let blocks = blocks_to_join(runtime, host, [start, end]);
         let from =
             expand_rich_replacement_boundary(dom, start, host, RangeBoundarySide::Start, false);
         let to = expand_rich_replacement_boundary(dom, end, host, RangeBoundarySide::End, false);
@@ -62,7 +62,7 @@ pub(crate) fn replace_editable_selection_with_image(
             prune_empty_boundary(scope, runtime_ptr, host, point.container, &is_editable);
         }
         if let Some(blocks) = blocks {
-            join_replacement_blocks(scope, runtime_ptr, document, host, blocks, &is_editable)?;
+            join_blocks(scope, runtime_ptr, document, host, blocks, &is_editable)?;
         }
     }
 
