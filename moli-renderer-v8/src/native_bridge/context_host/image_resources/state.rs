@@ -351,11 +351,12 @@ impl ImageResourceStore {
         let ImageResourceState::Ready(resource) = &self.slots.get(&element)?.state else {
             return None;
         };
-        let (width, height) = intrinsic_dimensions(resource);
         let (width, height) = match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(_) => (width, height),
-            // SVG uses its rounded concrete object size at the DOM boundary.
-            super::ImageDecodeMetadata::Svg(_) => (width.round(), height.round()),
+            super::ImageDecodeMetadata::Raster(_) => intrinsic_dimensions(resource),
+            super::ImageDecodeMetadata::Svg(metadata) => {
+                let (width, height) = metadata.density_corrected_natural_size(resource.density);
+                (width.round(), height.round())
+            }
         };
         Some((width.max(0.0) as u32, height.max(0.0) as u32))
     }

@@ -214,6 +214,18 @@ pub struct SvgImageMetadata {
 }
 
 impl SvgImageMetadata {
+    /// Correct the intrinsic axes for an HTML image request's pixel density
+    /// before filling in missing dimensions with the default sizing algorithm.
+    pub fn density_corrected_natural_size(self, density: f64) -> (f32, f32) {
+        let density = if density > 0.0 { density } else { 1.0 };
+        let scale = |dimension: f32| (f64::from(dimension) / density) as f32;
+        concrete_object_size(
+            self.intrinsic_width.map(scale),
+            self.intrinsic_height.map(scale),
+            self.intrinsic_ratio,
+        )
+    }
+
     pub fn concrete_dimensions(self) -> Option<(u32, u32)> {
         Some((
             rounded_dimension(self.concrete_width)?,
