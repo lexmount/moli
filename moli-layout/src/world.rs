@@ -84,6 +84,13 @@ impl LayoutBoxKind {
         matches!(self, Self::Text)
     }
 
+    pub(crate) const fn is_table_wrapper(self) -> bool {
+        matches!(
+            self,
+            Self::TableWrapper | Self::InlineTableWrapper | Self::AnonymousTableWrapper
+        )
+    }
+
     /// Whether this box is one of CSS Display's internal table boxes.
     ///
     /// A table wrapper and its caption are deliberately excluded. Properties

@@ -201,8 +201,9 @@ where
     pub(crate) fn compute_atomic_inline_layout(
         &mut self,
         child: LayoutBoxId,
-        inputs: LayoutInput,
+        mut inputs: LayoutInput,
         horizontal_margin: f32,
+        needs_baseline: bool,
     ) -> LayoutOutput {
         let layout_box = &self.boxes[child];
         let preferred_width = layout_box.style.taffy.size.width;
@@ -217,73 +218,53 @@ where
                     | LayoutDisplay::InlineListItem
                     | LayoutDisplay::InlineTable
             );
-        if !uses_fit_content {
+        if uses_fit_content
+            && let AvailableSpace::Definite(available_width) = inputs.available_space.width
+        {
+            let intrinsic_inputs = LayoutInput {
+                known_dimensions: Size::NONE,
+                known_dimensions_are_definite: Size {
+                    width: true,
+                    height: true,
+                },
+                ..inputs
+            };
+            let fit_content = self.measure_fit_content_width(
+                child,
+                intrinsic_inputs,
+                available_width - horizontal_margin,
+            );
+            inputs.known_dimensions.width = Some(fit_content);
+            inputs.known_dimensions_are_definite.width = true;
+            inputs.known_dimensions_are_definite.height |= inputs.known_dimensions.height.is_none();
+        } else if !uses_fit_content
+            && !is_replaced
+            && inputs.sizing_mode == SizingMode::InherentSize
+            && inputs.known_dimensions.width.is_none()
+        {
             // The IFC owns an atomic inline's preferred intrinsic width just
             // as Taffy's block parent owns its children's sizing keywords.
             // A definite line width must not turn min-content into fit-content.
-            let inputs = if !is_replaced
-                && inputs.sizing_mode == taffy::SizingMode::InherentSize
-                && inputs.known_dimensions.width.is_none()
-            {
-                let width = if preferred_width.is_min_content() {
-                    AvailableSpace::MinContent
-                } else if preferred_width.is_max_content() {
-                    AvailableSpace::MaxContent
-                } else {
-                    inputs.available_space.width
-                };
-                LayoutInput {
-                    available_space: Size {
-                        width,
-                        ..inputs.available_space
-                    },
-                    ..inputs
-                }
+            inputs.available_space.width = if preferred_width.is_min_content() {
+                AvailableSpace::MinContent
+            } else if preferred_width.is_max_content() {
+                AvailableSpace::MaxContent
             } else {
-                inputs
+                inputs.available_space.width
             };
-            return self.compute_child_layout(child.to_taffy(), inputs);
         }
-        let AvailableSpace::Definite(available_width) = inputs.available_space.width else {
-            return self.compute_child_layout(child.to_taffy(), inputs);
-        };
 
-        let intrinsic_inputs = LayoutInput {
-            known_dimensions: Size::NONE,
-            known_dimensions_are_definite: Size {
-                width: true,
-                height: true,
-            },
-            ..inputs
-        };
-        let fit_content = self.measure_fit_content_width(
-            child,
-            intrinsic_inputs,
-            available_width - horizontal_margin,
-        );
-        let known_dimensions = Size {
-            width: Some(fit_content),
-            height: inputs.known_dimensions.height,
-        };
-        let definite_dimensions = Size {
-            width: Some(fit_content),
-            height: inputs
-                .known_dimensions
-                .height
-                .filter(|_| inputs.known_dimensions_are_definite.height),
-        };
-
-        self.compute_child_layout(
-            child.to_taffy(),
-            LayoutInput {
-                known_dimensions,
-                known_dimensions_are_definite: (known_dimensions)
-                    .zip_map(definite_dimensions, |known, definite| {
-                        known.is_none() || definite.is_some()
-                    }),
-                ..inputs
-            },
-        )
+        // A size-only result can omit the baseline. The containing line needs
+        // it to measure the box's ascent and descent on the block axis.
+        if needs_baseline
+            && !is_replaced
+            && inputs.run_mode == RunMode::ComputeSize
+            && inputs.axis != RequestedAxis::from(inputs.parent_writing_mode.inline_axis())
+        {
+            self.measure_complete_layout(child.to_taffy(), inputs)
+        } else {
+            self.compute_child_layout(child.to_taffy(), inputs)
+        }
     }
 }
 

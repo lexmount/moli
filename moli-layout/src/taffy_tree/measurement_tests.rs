@@ -74,6 +74,22 @@ fn measure(world: &mut LayoutWorld<u8>, inputs: LayoutInput, baselines: bool) ->
 }
 
 #[test]
+fn button_size_probe_does_not_hide_its_baselines() {
+    let mut world = text_world(false);
+    let root = world.root();
+    let button = &mut world.boxes[root];
+    button.inline_formatting_context = true;
+    button.style.mark_intrinsic_form_control_container();
+
+    let size_only = world.compute_child_layout(root.to_taffy(), inputs());
+    assert!(size_only.baselines.first.is_none());
+    let complete = world.measure_complete_layout(root.to_taffy(), inputs());
+    assert_eq!(complete.size, size_only.size);
+    assert!(complete.baselines.first.is_some());
+    assert!(complete.baselines.last.is_some());
+}
+
+#[test]
 fn releasing_screen_paint_preserves_retained_inline_work() {
     let mut world = text_world(true);
     world.retained_inline_fonts =

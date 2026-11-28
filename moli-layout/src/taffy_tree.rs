@@ -1863,14 +1863,17 @@ where
         if self.should_hide(node_id, inputs) {
             return compute_hidden_layout(self, node_id);
         }
-        let style = &self.boxes[LayoutBoxId::from_taffy(node_id)].style;
+        let id = LayoutBoxId::from_taffy(node_id);
+        let layout_box = &self.boxes[id];
         if inputs.run_mode == RunMode::ComputeSize
-            && style.taffy.item_is_table
-            && inputs.axis != taffy::RequestedAxis::from(style.writing_mode().inline_axis())
+            && layout_box.kind.is_table_wrapper()
+            && inputs.axis
+                != taffy::RequestedAxis::from(layout_box.style.writing_mode().inline_axis())
         {
             // The compact intrinsic-size cache drops baselines. Table
             // measurement needs the complete result, without final fragments.
-            let id = LayoutBoxId::from_taffy(node_id);
+            // Buttons also set item_is_table for sizing, and their ordinary
+            // measurements can omit baselines.
             if let Some(output) = self.boxes[id]
                 .table_measure_cache
                 .as_mut()
@@ -2196,12 +2199,7 @@ where
 
         if self.measure_baselines
             && inputs.run_mode == RunMode::ComputeSize
-            && !matches!(
-                kind,
-                LayoutBoxKind::TableWrapper
-                    | LayoutBoxKind::InlineTableWrapper
-                    | LayoutBoxKind::AnonymousTableWrapper
-            )
+            && !kind.is_table_wrapper()
         {
             let mut tree = FullMeasurementTree(self);
             let full_inputs = LayoutInput {
@@ -2227,12 +2225,7 @@ where
         if display.is_grid_container() {
             return compute_grid_layout(self, node_id, inputs);
         }
-        if matches!(
-            kind,
-            LayoutBoxKind::TableWrapper
-                | LayoutBoxKind::InlineTableWrapper
-                | LayoutBoxKind::AnonymousTableWrapper
-        ) {
+        if kind.is_table_wrapper() {
             return compute_table_layout(self, id, inputs);
         }
         if display.is_table() {
@@ -2704,10 +2697,13 @@ where
                         .taffy
                         .margin
                         .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
+                    let baseline = self.atomic_inline_baseline_kind(object.box_id);
                     let child_output = self.compute_atomic_inline_layout(
                         object.box_id,
                         child_inputs,
                         margins.left + margins.right,
+                        baseline.is_some()
+                            && object.vertical_align.kind == crate::LayoutInlineAlignment::Baseline,
                     );
                     inline_box.width =
                         (margins.left + margins.right + child_output.size.width).max(0.0);
@@ -2715,8 +2711,11 @@ where
                         (margins.top + margins.bottom + child_output.size.height).max(0.0);
                     let object_index = usize::try_from(inline_box.id)
                         .expect("Parley returned an inline object id outside usize");
-                    atomic_baseline_ascents[object_index] = self
-                        .atomic_inline_baseline(object.box_id, &child_output)
+                    atomic_baseline_ascents[object_index] = baseline
+                        .and_then(|baseline| match baseline {
+                            AtomicInlineBaseline::First => child_output.baselines.first,
+                            AtomicInlineBaseline::Last => child_output.baselines.last,
+                        })
                         .map(|baseline| margins.top + baseline);
                     atomic[object_index] = Some(AtomicMeasurement {
                         output: child_output,
@@ -3062,7 +3061,7 @@ where
         }
     }
 
-    fn atomic_inline_baseline(&self, id: LayoutBoxId, output: &LayoutOutput) -> Option<f32> {
+    fn atomic_inline_baseline_kind(&self, id: LayoutBoxId) -> Option<AtomicInlineBaseline> {
         let layout_box = &self.boxes[id];
         match layout_box.style.display() {
             // Blink's block layout marks these atomic fragments to use their
@@ -3071,15 +3070,14 @@ where
             crate::LayoutDisplay::InlineBlock | crate::LayoutDisplay::InlineListItem => {
                 (layout_box.style.taffy.overflow.x == taffy::Overflow::Visible
                     && layout_box.style.taffy.overflow.y == taffy::Overflow::Visible)
-                    .then_some(output.baselines.last)
-                    .flatten()
+                    .then_some(AtomicInlineBaseline::Last)
             }
             // Flex, grid, and table formatting contexts expose their first
             // baseline as the automatic inline-level baseline. Do not apply
             // the inline-block overflow exception to these fragment types.
             crate::LayoutDisplay::InlineFlex
             | crate::LayoutDisplay::InlineGrid
-            | crate::LayoutDisplay::InlineTable => output.baselines.first,
+            | crate::LayoutDisplay::InlineTable => Some(AtomicInlineBaseline::First),
             // Replaced and other atomic inline-level boxes synthesize their
             // baseline at the appropriate box edge in the caller.
             _ => None,
@@ -3395,6 +3393,11 @@ fn inline_percentage_basis(
     available
         .into_option()
         .or_else(|| (sizing_purpose == SizingPurpose::IntrinsicContribution).then_some(0.0))
+}
+
+enum AtomicInlineBaseline {
+    First,
+    Last,
 }
 
 #[derive(Clone)]

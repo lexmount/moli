@@ -1885,6 +1885,74 @@ fn inline_flex_and_grid_use_their_first_container_baseline() {
 }
 
 #[test]
+fn flex_cross_size_accounts_for_atomic_inline_baselines() {
+    for display in [LayoutDisplay::InlineFlex, LayoutDisplay::InlineGrid] {
+        let source = Source(vec![
+            Node::element(
+                "filters",
+                "nav",
+                LayoutElementCategory::Generic,
+                None,
+                vec![1, 2],
+            ),
+            Node::element("peer", "div", LayoutElementCategory::Generic, None, vec![]),
+            Node::element(
+                "wrapper",
+                "div",
+                LayoutElementCategory::Generic,
+                None,
+                vec![3],
+            ),
+            Node::element(
+                "filter",
+                "span",
+                LayoutElementCategory::Generic,
+                None,
+                vec![4],
+            ),
+            Node::element(
+                "label",
+                "span",
+                LayoutElementCategory::Generic,
+                None,
+                vec![],
+            ),
+        ]);
+        let mut styles = Styles::default();
+        styles.primary.insert(
+            0,
+            style(LayoutDisplay::Flex, PaintColor::TRANSPARENT)
+                .tap_taffy(|taffy| taffy.align_items = taffy::AlignItems::CENTER),
+        );
+        styles
+            .primary
+            .insert(1, sized(LayoutDisplay::Block, 20.0, 32.0, RED));
+        styles.primary.insert(
+            2,
+            style(LayoutDisplay::Block, GREEN).with_text_metrics(0.0, 12.0),
+        );
+        styles.primary.insert(
+            3,
+            style(display, YELLOW).tap_taffy(|taffy| {
+                taffy.size.height = Dimension::length(32.0);
+                taffy.align_items = taffy::AlignItems::CENTER;
+            }),
+        );
+        styles
+            .primary
+            .insert(4, sized(LayoutDisplay::Block, 30.0, 10.0, BLUE));
+
+        let snapshot = render(&source, &mut styles, 100, 60);
+        let peer = rect(&snapshot, RED);
+        let wrapper = rect(&snapshot, GREEN);
+        let filter = rect(&snapshot, YELLOW);
+        assert_close(wrapper.height, 32.0);
+        assert_close(peer.y, filter.y);
+        assert_close(rect(&snapshot, BLUE).y, filter.y + 11.0);
+    }
+}
+
+#[test]
 fn negative_atomic_block_margin_uses_signed_baseline_metrics() {
     let source = Source(vec![
         Node::element(
