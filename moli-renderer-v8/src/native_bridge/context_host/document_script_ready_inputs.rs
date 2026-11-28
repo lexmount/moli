@@ -649,6 +649,7 @@ impl PageScriptHost {
         &mut self,
         work: FrameDocumentScriptReadyTaskWork,
     ) {
+        self.unblock_rendering_on(work.route().script_handle());
         let FrameDocumentScriptReadyTaskWork::DocumentScriptExecution(work) = work else {
             // Scheduler-owned parser/module state is retired together with its
             // exact Document. It must not be reinserted into another queue.

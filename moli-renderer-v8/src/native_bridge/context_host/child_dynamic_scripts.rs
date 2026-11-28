@@ -146,6 +146,7 @@ impl PageScriptHost {
             host.child_document_script_ready_tasks
                 .register_dynamic_script(owner, node, position, mode, kind);
         } else {
+            host.unblock_rendering_on(node);
             tracing::debug!(
                 ?child,
                 ?document,

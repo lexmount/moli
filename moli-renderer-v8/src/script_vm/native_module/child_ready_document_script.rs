@@ -46,7 +46,8 @@ impl<'vm> ChildReadyDocumentScriptOwner<'vm> {
         work: FrameDocumentScriptReadyTaskWork,
     ) -> ChildReadyDocumentScriptOwnerOutput<'_> {
         Box::pin(async move {
-            match work {
+            let script_handle = work.route().script_handle();
+            let outcome = match work {
                 FrameDocumentScriptReadyTaskWork::Scheduler(work) => {
                     self.run_ready_work(work).await
                 }
@@ -63,7 +64,12 @@ impl<'vm> ChildReadyDocumentScriptOwner<'vm> {
                         .run_ready_work(work)
                         .await
                 }
-            }
+            };
+            self.vm
+                ._context_host
+                .borrow_mut()
+                .unblock_rendering_on(script_handle);
+            outcome
         })
     }
 
