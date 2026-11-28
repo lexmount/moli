@@ -4,6 +4,8 @@
 //! same owner operation that admitted it. Only the resulting element event and
 //! genuinely asynchronous dependent resources cross a Page task boundary.
 
+use indexmap::IndexSet;
+
 use super::*;
 use crate::css_resource_urls::{
     StylesheetLoadBlockingResource, StylesheetLoadBlockingResourceKind,
@@ -141,9 +143,12 @@ impl DocumentRuntime {
             return;
         }
         let resources = resources.web_fonts().to_vec();
-        host.retain_document_web_font_slots(document, resources.iter());
+        let retired = host.retain_document_web_font_slots(document, resources.iter());
         host.queue_realtime_font_readiness(document);
         if resources.is_empty() {
+            if retired {
+                host.update_document_font_metrics(document);
+            }
             host.publish_document_web_font_resource_generation(document, generation);
             return;
         }
@@ -157,6 +162,9 @@ impl DocumentRuntime {
             .collect::<Vec<_>>();
         if bound.len() == resource_count {
             host.publish_document_web_font_resource_generation(document, generation);
+        }
+        if retired && bound.is_empty() {
+            host.update_document_font_metrics(document);
         }
         Self::start_stylesheet_subresource_fetches_in_current_scope(scope, host_ptr, bound);
         crate::context_bootstrap::sync_realtime_document_font_face_set(scope, host_ptr, document);
@@ -369,12 +377,14 @@ impl DocumentRuntime {
         let host = unsafe { &mut *host_ptr };
         let retain_css_images = host.layout_policy().uses_real_layout();
         let mut admitted = Vec::with_capacity(resources.len());
+        let mut font_documents = IndexSet::new();
         for (binding, resource) in resources {
             match resource {
                 resource @ StylesheetLoadBlockingResource::Font { .. } => {
                     let Some(document) = host.stylesheet_web_font_document(binding) else {
                         continue;
                     };
+                    font_documents.insert(document);
                     match host.admit_document_web_font(document, resource) {
                         Some(request) => admitted.push((binding, request)),
                         None => {
@@ -400,6 +410,12 @@ impl DocumentRuntime {
                     admitted.push((binding, StylesheetSubresourceRequest::image(url, identity)));
                 }
             }
+        }
+        // Resource retirement and ready-source reuse can change the physical
+        // registry in several steps while the active font selection stays the
+        // same. Publish metrics after every synchronous admission in the batch.
+        for document in font_documents {
+            host.update_document_font_metrics(document);
         }
         Self::start_stylesheet_subresource_requests_in_current_scope(scope, host_ptr, admitted);
         tracing::debug!(

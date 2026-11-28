@@ -113,13 +113,6 @@ pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'stati
         .resolve(Length::new(font_size))
         .px();
 
-    let families = font
-        .font_family
-        .families
-        .list
-        .iter()
-        .map(font_family_name)
-        .collect::<Vec<_>>();
     let optical_size =
         (computed.clone_font_optical_sizing() == FontOpticalSizing::Auto).then_some(font_size);
     let variations = font_variations(&font.font_variation_settings, optical_size);
@@ -194,7 +187,7 @@ pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'stati
                 parley::WhiteSpaceCollapse::BreakSpaces
             }
         },
-        font_family: FontFamily::List(Cow::Owned(families)),
+        font_family: font_family(font),
         font_size,
         font_width: font_width(font.font_width),
         font_style: font_style(font.font_style),
@@ -239,6 +232,11 @@ pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'stati
     }
 }
 
+pub(crate) fn font_family(font: &style::properties::style_structs::Font) -> FontFamily<'static> {
+    let families = font.font_family.families.list.iter().map(font_family_name);
+    FontFamily::List(Cow::Owned(families.collect()))
+}
+
 fn font_family_name(family: &SingleFontFamily) -> FontFamilyName<'static> {
     match family {
         SingleFontFamily::FamilyName(name) => {
@@ -278,11 +276,11 @@ fn generic_font_family(family: GenericFontFamily) -> GenericFamily {
     }
 }
 
-fn font_width(stretch: StyloFontWidth) -> FontWidth {
+pub(crate) fn font_width(stretch: StyloFontWidth) -> FontWidth {
     FontWidth::from_percentage(stretch.0.to_float())
 }
 
-fn font_style(style: StyloFontStyle) -> FontStyle {
+pub(crate) fn font_style(style: StyloFontStyle) -> FontStyle {
     match style {
         StyloFontStyle::NORMAL => FontStyle::Normal,
         StyloFontStyle::ITALIC => FontStyle::Italic,
@@ -293,7 +291,7 @@ fn font_style(style: StyloFontStyle) -> FontStyle {
 /// Automatic optical sizing supplies the font size in CSS pixels as `opsz`.
 /// Explicit `font-variation-settings` take priority; missing axes are ignored.
 /// Per-face `size-adjust` is not yet propagated to shaping.
-fn font_variations(
+pub(crate) fn font_variations(
     settings: &FontVariationSettings,
     optical_size: Option<f32>,
 ) -> Vec<FontVariation> {

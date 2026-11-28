@@ -477,7 +477,7 @@ fn sync_font_face_set_matching_order<'s>(
     if host.with_font_services(document, |services| {
         services.set_web_font_order(&slots(&connected), &slots(&manual))
     }) {
-        host.invalidate_document_font_layout(document);
+        host.document_fonts_changed(document);
     }
     let manual_start = connected.len();
     let ordered = connected.into_iter().chain(manual).collect();
@@ -548,7 +548,7 @@ fn sync_font_face_set_owners<'s>(
         if host.with_font_services(document, |services| {
             services.remove_font_face_set_web_fonts(removed_slots.iter().map(String::as_str))
         }) {
-            host.invalidate_document_font_layout(document);
+            host.document_fonts_changed(document);
         }
     }
     for face in removed_faces {

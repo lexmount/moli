@@ -167,6 +167,14 @@ impl StylesheetWebFont {
     pub(crate) fn face(&self) -> &Arc<WebFontFace> {
         &self.face
     }
+
+    pub(crate) fn declaration(&self) -> moli_layout::WebFontDeclaration<'_> {
+        moli_layout::WebFontDeclaration {
+            slot: self.registration_slot(),
+            source_key: self.resource_key(),
+            face: self.face(),
+        }
+    }
 }
 
 /// Declaration metadata tied to one exact pending request in its Document.
