@@ -134,6 +134,10 @@ impl BitmapParameters {
         self,
         image: super::super::svg_source::SvgSource,
     ) -> Result<BitmapTaskResult, BitmapRejection> {
+        let (source_width, source_height) = image.dimensions();
+        if source_width == 0.0 || source_height == 0.0 {
+            return Err(BitmapRejection::InvalidState);
+        }
         let image = if image.has_natural_dimensions() {
             image.with_default_size(300.0, 150.0)
         } else {
