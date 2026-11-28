@@ -201,6 +201,10 @@ impl ChildPerformanceTimeOrigin {
     pub(super) fn now() -> Self {
         Self(DocumentTiming::default())
     }
+
+    pub(super) fn started_at(&self) -> std::time::Instant {
+        self.0.started_at()
+    }
 }
 
 pub(crate) struct ChildBrowsingContextNavigationSeedSnapshot {

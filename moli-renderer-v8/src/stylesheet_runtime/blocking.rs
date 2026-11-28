@@ -217,7 +217,7 @@ impl DocumentRuntime {
     ) -> Vec<super::StylesheetLinkClientTerminal> {
         let mut completed_clients = Vec::new();
         for (node_id, signature) in blockers {
-            let DocumentBlockingStylesheetSignature::Link { url, .. } = signature else {
+            let DocumentBlockingStylesheetSignature::Link { url, options } = signature else {
                 continue;
             };
             let Some(fetch) = self
@@ -241,6 +241,7 @@ impl DocumentRuntime {
             self.install_stylesheet_link_state(
                 owner,
                 super::LinkStyleState::new(Arc::clone(&load), import_completion),
+                options.render_blocking(),
             );
             // A speculative resource may already be terminal when the parser
             // creates its first real owner. No future terminal will revisit it.
@@ -319,17 +320,25 @@ impl DocumentRuntime {
         &self,
         signatures: &HashSet<DocumentBlockingStylesheetSignature>,
     ) -> bool {
+        self.has_pending_parser_stylesheet_signatures_for_document(self.document_handle(), signatures)
+    }
+
+    pub(crate) fn has_pending_parser_stylesheet_signatures_for_document(
+        &self,
+        document: DomHandle,
+        signatures: &HashSet<DocumentBlockingStylesheetSignature>,
+    ) -> bool {
         if signatures.is_empty() {
             return false;
         }
-        self.pending_stylesheet_operations_for_document(self.document_handle())
+        self.pending_stylesheet_operations_for_document(document)
             .any(|operation| signatures.contains(operation.signature()))
             || self
                 .stylesheet_lifecycle
                 .owner_states
                 .link_states()
                 .any(|(owner, state)| {
-                    self.dom_host.owner_document_handle(owner) == Some(self.document_handle())
+                    self.dom_host.owner_document_handle(owner) == Some(document)
                         && state.blocks_parser_scripts()
                         && self
                             .stylesheet_lifecycle

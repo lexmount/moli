@@ -707,6 +707,9 @@ fn complete_page_owned_prepared_script_execution_failure_body(
     failure_classification: PageOwnedScriptFailureClassification,
     prepared_script_activity: crate::script_vm::PreparedScriptBodyActivity,
 ) -> PageOwnedScriptExecutionOutcome {
+    if !completion_owner.is_runtime_owned() {
+        vm.document_runtime.unblock_rendering_on(script.node_id);
+    }
     let terminal_activity = if completion_owner.is_runtime_owned() {
         let (dynamic_kind, module_failure_policy, error_value) = match failure_classification {
             PageOwnedScriptFailureClassification::Typed {
@@ -3631,6 +3634,9 @@ impl PageVm {
         execution_context: ParserOwnedClassicScriptExecutionContext,
         script: Box<PreparedScript>,
     ) -> parser_deferred_classic::MainParserDeferredClassicBodyExecution {
+        self.vm_mut()
+            .document_runtime
+            .unblock_rendering_on(script.node_id);
         let _ = self
             .vm_mut()
             .document_runtime

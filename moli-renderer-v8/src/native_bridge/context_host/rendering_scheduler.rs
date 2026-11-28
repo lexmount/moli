@@ -450,7 +450,17 @@ impl PageScriptHost {
         if sample_all_intersections && pending.is_some_and(|frame| frame.sample_all_intersections) {
             return;
         }
-        let deadline = if sample_all_intersections {
+        let deadline = if self.rendering_update_is_blocked(target) {
+            (sample_all_intersections
+                || realtime
+                    && crate::observer_runtime::next_realtime_intersection_deadline(self).is_some())
+            .then(|| {
+                pending.map_or_else(
+                    || frame.sampled_now() + Duration::from_millis(16),
+                    |pending| pending.deadline,
+                )
+            })
+        } else if sample_all_intersections {
             let tick = if !realtime
                 && frame.last_deadline.is_none()
                 && (environment_pending || events_pending)
@@ -580,11 +590,17 @@ impl PageScriptHost {
             frame.clear_cadence();
             return Ok(false);
         }
-        let documents = self.rendering_documents_in_order();
+        if self.rendering_update_is_blocked(target) {
+            drop(frame);
+            self.refresh_rendering_opportunity();
+            return Ok(false);
+        }
+        let mut documents = self.rendering_documents_in_order();
         if documents.first() != Some(&target) {
             frame.clear_cadence();
             anyhow::bail!("rendering root changed before its batch");
         }
+        documents.retain(|&document| !self.rendering_update_is_blocked(document));
         if scheduled.sample_all_intersections {
             frame.last_opportunity = Some(frame.sampled_now());
         }

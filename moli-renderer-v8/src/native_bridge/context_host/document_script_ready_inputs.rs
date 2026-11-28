@@ -400,6 +400,7 @@ impl PageScriptHost {
         owner: FrameDocumentTaskOwner,
         script_handle: crate::document_runtime::DomHandle,
     ) {
+        self.unblock_rendering_on(script_handle);
         if let Some((realm_id, work)) = self.child_runtime_script_order.finish(owner, script_handle)
         {
             let _ = self.queue_child_document_script_ready_task_for_realm(work, realm_id);

@@ -281,6 +281,9 @@ impl DocumentRuntime {
         new_value: Option<&str>,
         reaction_policy: AttributeChangedReactionPolicy,
     ) {
+        if namespace.is_none_or(str::is_empty) && local_name == "blocking" {
+            self.remove_explicit_render_blocker_if_token_removed(handle);
+        }
         self.handle_details_attribute_change(
             scope,
             host_ptr,
@@ -2693,9 +2696,12 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
     dom_host: &mut DomHost,
-    effects: DomMutationEffects,
+    mut effects: DomMutationEffects,
     options: RuntimeMutationOptions,
 ) -> RuntimeMutationApplyResult {
+    if options.state_preserving_move {
+        effects.preserve_stylesheet_owner_state_on_move(dom_host);
+    }
     let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);

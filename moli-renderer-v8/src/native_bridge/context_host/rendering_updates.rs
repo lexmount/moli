@@ -631,6 +631,25 @@ impl PageScriptHost {
         self.document_is_fully_active(document).then_some(document)
     }
 
+    pub(super) fn rendering_update_is_blocked(&self, target: WindowDocumentTaskTarget) -> bool {
+        let Some(document) = self.current_rendering_update_document(target) else {
+            return false;
+        };
+        let started_at = match target.dispatch_scope() {
+            OwnerDispatchScope::Top => Some(self.main_document_render_blocking_start()),
+            OwnerDispatchScope::Child(frame) => self
+                .child_browsing_contexts
+                .get(&frame)
+                .map(|entry| entry.performance_time_origin().started_at()),
+            OwnerDispatchScope::LightweightPopup(id) => {
+                self.lightweight_popup_document_started_at(id)
+            }
+        };
+        started_at.is_some_and(|started_at| {
+            self.document_has_active_render_blockers(document, started_at)
+        })
+    }
+
     fn document_needs_reveal(&self, document: crate::document_runtime::DomHandle) -> bool {
         !super::super::document::document_is_hidden(self, document)
             && self
