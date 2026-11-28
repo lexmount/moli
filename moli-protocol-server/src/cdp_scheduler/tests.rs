@@ -30,7 +30,7 @@ use serde_json::json;
 
 use super::{
     CdpScheduler, ForegroundNavigationNetworkBarrier, ProtocolOutputSequence,
-    ProtocolSchedulerResidence, ProtocolSchedulerStep, SchedulerQueues,
+    ProtocolSchedulerStep, ReadyProtocolTurn, SchedulerQueues, WorkQueue,
     devtools_navigation_lifecycle_milestone, drain_pending_background_events,
     page_screencast_interval,
 };
@@ -1160,12 +1160,9 @@ fn delayed_command_wake_cannot_hold_or_reorder_published_work() {
     scheduler.apply_scheduler_events(later_wake);
     let sequences = scheduler
         .queues
-        .protocol_residences
+        .work_queue(WorkQueue::BrowserOutput)
         .iter()
-        .map(|residence| match residence {
-            ProtocolSchedulerResidence::ProtocolWork { work, .. } => work.publish_sequence().get(),
-            _ => panic!("only concrete work was published"),
-        })
+        .map(|work| work.publish_sequence().get())
         .collect::<Vec<_>>();
     assert_eq!(sequences, [1, 2]);
     assert_eq!(context.state(), CommandResponseFlushState::Pending);
@@ -1238,8 +1235,8 @@ fn lifecycle_work_observes_only_its_existing_command_output_permit() {
     assert_eq!(first.state(), CommandResponseFlushState::Pending);
     assert_eq!(second.state(), CommandResponseFlushState::Flushed);
     assert_eq!(
-        scheduler.next_ungated_protocol_residence_index(),
-        Some(1),
+        ready_work(&scheduler),
+        Some((WorkQueue::OwnerAction, 2)),
         "an independent target need not wait for an earlier command"
     );
 
@@ -1331,8 +1328,8 @@ fn command_dependent_retirement_does_not_block_its_targets_output() {
         let (mut scheduler, _receivers) = CdpScheduler::new(conn);
         scheduler.apply_scheduler_events(wake);
         assert_eq!(
-            scheduler.next_ungated_protocol_residence_index(),
-            Some(1),
+            ready_work(&scheduler),
+            Some((WorkQueue::BrowserOutput, 2)),
             "a pending owner action cannot turn its command dependency into an output barrier"
         );
         if bounded_drain {
@@ -1346,7 +1343,11 @@ fn command_dependent_retirement_does_not_block_its_targets_output() {
         );
         assert_eq!(scheduler.queues.protocol_residence_len(), 1);
         assert!(
-            matches!(scheduler.queues.protocol_residences.front(), Some(ProtocolSchedulerResidence::ProtocolWork { work, .. }) if work.publish_sequence().get() == 1)
+            scheduler
+                .queues
+                .work_queue(WorkQueue::OwnerAction)
+                .front()
+                .is_some_and(|work| work.publish_sequence().get() == 1)
         );
         let _ = scheduler.finish_command_dispatch_output_flush(Some(
             super::CommandOutputReleasePermit::new(permit, None),
@@ -1452,7 +1453,7 @@ fn pending_renderer_projection_keeps_its_position_while_peer_work_advances() {
     scheduler
         .queues
         .enqueue_protocol_work(observable_protocol_work(1));
-    assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(1));
+    assert_eq!(ready_work(&scheduler), Some((WorkQueue::BrowserOutput, 1)));
     let _ = scheduler.complete_next_protocol_residence();
     assert_eq!(scheduler.queues.protocol_residence_len(), 1);
     assert!(scheduler.try_deliver_renderer_output(cursor).is_none());
@@ -1481,7 +1482,7 @@ fn renderer_owner_work_waits_for_its_original_projection() {
             .complete_ready_protocol_residences_after_command()
             .is_empty()
     );
-    assert_eq!(scheduler.next_ungated_protocol_residence_index(), None);
+    assert_eq!(scheduler.next_ready_turn(), None);
     assert!(
         scheduler
             .queues
@@ -1492,6 +1493,104 @@ fn renderer_owner_work_waits_for_its_original_projection() {
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::CompleteReadyResidence
     );
+}
+
+#[tokio::test]
+async fn location_navigation_preserves_its_source_facts_behind_a_native_predecessor() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            use moli_core::{
+                LayoutPolicy, OptionalResourceFetchMask, runtime::NavigationRuntimeConfig,
+            };
+
+            let (mut scheduler, mut receivers) =
+                CdpScheduler::new_with_initial_state_runtime_config(
+                    moli_protocol::CdpInitialStoragePartition::memory(),
+                    NavigationRuntimeConfig::new(
+                        moli_fetch::FetchConfig::default(),
+                        OptionalResourceFetchMask::NONE,
+                        true,
+                        LayoutPolicy::Lazy,
+                    ),
+                );
+            let target_id = moli_protocol::DEFAULT_CDP_PAGE_TARGET_ID;
+            let initial = scheduler
+                .execute_automation_command_with_protocol_messages(
+                    &mut receivers,
+                    AutomationCommand::Navigate(
+                        moli_protocol::automation::DevToolsNavigateCommand {
+                            context: AutomationContext {
+                                target_id: Some(target_id.into()),
+                                protocol: FrontendProtocol::WebDriverClassic,
+                                session_id: None,
+                                browser_context_id: None,
+                            },
+                            url: "data:text/html,<title>original</title>".into(),
+                            referrer: None,
+                            wait: DevToolsNavigationWait::Load,
+                        },
+                    ),
+                )
+                .await;
+            initial.result.expect("initial Page");
+            let observation =
+                json!({"method": "Page.frameStoppedLoading", "params": {"frameId": target_id}});
+            let (source, frozen) = scheduler
+                .state
+                .with_state(|state| {
+                    state.queue_location_navigation_with_a_document_fact_for_test(
+                        target_id,
+                        observation.clone(),
+                    )
+                })
+                .unwrap();
+            scheduler.queues.enqueue_renderer_output_publication(
+                source,
+                ProtocolOutputSequence::from_background_events(vec![frozen.clone()]),
+            );
+            let native_predecessor = hold_delivery(&mut scheduler, source);
+            scheduler.apply_protocol_state_events();
+            assert!(scheduler.try_deliver_renderer_output(source).is_none());
+
+            // If the same-source location action was allowed through this gap,
+            // let the real replacement revoke its predecessor Document's route.
+            if let Some((WorkQueue::OwnerAction, _)) = ready_work(&scheduler) {
+                let _ = scheduler.complete_next_protocol_residence();
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    while scheduler
+                        .state
+                        .with_state(|state| state.background_event_is_current(&frozen))
+                        .unwrap()
+                    {
+                        let input = receivers.recv_interleaved_input().await.unwrap();
+                        scheduler
+                            .complete_interleaved_scheduler_input(&mut receivers, input)
+                            .await
+                            .unwrap_or_else(|failure| {
+                                panic!("navigation progress: {:?}", failure.into_parts().1)
+                            });
+                    }
+                })
+                .await
+                .expect("a wrongly admitted navigation replaces the source Document");
+            }
+
+            release_delivery(&mut scheduler, native_predecessor);
+            assert_eq!(
+                scheduler
+                    .complete_renderer_output_predecessor_before_runtime_response(
+                        &RendererOutputFence::new_for_test(source)
+                    )
+                    .into_messages(),
+                [observation],
+                "the original Document's accepted fact must reach the client before replacement"
+            );
+            assert!(matches!(
+                ready_work(&scheduler),
+                Some((WorkQueue::OwnerAction, _))
+            ));
+        })
+        .await;
 }
 
 #[test]
@@ -1530,8 +1629,7 @@ fn complete_creation_delivery_blocks_child_across_specialized_drains() {
             .is_empty()
     );
     assert_eq!(scheduler.queues.protocol_residence_len(), 2);
-    let parent_work = scheduler.queues.protocol_residences.pop_front().unwrap();
-    let mut output = scheduler.complete_protocol_residence(parent_work);
+    let mut output = scheduler.try_deliver_renderer_output(parent).unwrap();
     output.append(scheduler.try_deliver_renderer_output(child).unwrap());
     assert_eq!(
         output.into_messages(),
@@ -1606,8 +1704,8 @@ fn fenced_creation_stays_in_the_complete_source_publication() {
     let state = moli_protocol::ProtocolStateOwner::new(CdpConnection::new());
     assert!(
         !state
-            .with_state(|state| scheduler.queues.residence_is_ready_to_complete(
-                scheduler.queues.protocol_residences.front().unwrap(),
+            .with_state(|state| scheduler.queues.renderer_output_is_ready(
+                scheduler.queues.renderer_output(creation).unwrap(),
                 &state
             ))
             .unwrap(),
@@ -1738,6 +1836,13 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
         .await;
 }
 
+fn ready_work(scheduler: &CdpScheduler) -> Option<(WorkQueue, u64)> {
+    match scheduler.next_ready_turn()? {
+        ReadyProtocolTurn::Work(queue, sequence) => Some((queue, sequence.get())),
+        ReadyProtocolTurn::RendererOutput(_) => None,
+    }
+}
+
 fn observable_protocol_work(sequence: u64) -> ProtocolSchedulerWork {
     moli_protocol::test_support::renderer_fenced_output_work(
         sequence,
@@ -1841,16 +1946,16 @@ fn concrete_renderer_output_precedes_work_published_by_the_same_ingress() {
     );
     queues.enqueue_protocol_work(root_frame_stopped_loading_work(1, "FRAME-1"));
 
-    assert!(matches!(
-        queues.protocol_residences.front(),
-        Some(ProtocolSchedulerResidence::RendererOutputPublication(work))
-            if work.renderer_output_cursor == cursor
-    ));
-    assert!(matches!(
-        queues.protocol_residences.get(1),
-        Some(ProtocolSchedulerResidence::ProtocolWork { work, .. })
-            if work.publish_sequence().get() == 1
-    ));
+    assert!(queues.renderer_output(cursor).is_some());
+    assert_eq!(
+        queues
+            .work_queue(WorkQueue::BrowserOutput)
+            .front()
+            .unwrap()
+            .publish_sequence()
+            .get(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -2128,11 +2233,12 @@ fn ordinary_protocol_work_is_ready_without_a_permission_turn() {
         ProtocolSchedulerStep::CompleteReadyResidence
     );
 
-    let Some(ProtocolSchedulerResidence::ProtocolWork { work, .. }) =
-        scheduler.queues.pop_next_protocol_residence()
+    let Some(ReadyProtocolTurn::Work(queue @ WorkQueue::BrowserOutput, sequence)) =
+        scheduler.next_ready_turn()
     else {
-        panic!("ready output must remain the same concrete work");
+        panic!("expected frozen output");
     };
+    let work = scheduler.queues.take_work(queue, sequence);
     assert_eq!(work.publish_sequence().get(), 1);
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
@@ -2150,12 +2256,9 @@ fn concrete_protocol_output_preserves_protocol_publish_order() {
 
     let sequences = scheduler
         .queues
-        .protocol_residences
+        .work_queue(WorkQueue::BrowserOutput)
         .iter()
-        .map(|residence| match residence {
-            ProtocolSchedulerResidence::ProtocolWork { work, .. } => work.publish_sequence().get(),
-            _ => panic!("test enqueued only concrete protocol output"),
-        })
+        .map(|work| work.publish_sequence().get())
         .collect::<Vec<_>>();
     assert_eq!(sequences, [1, 2]);
 }
@@ -2288,12 +2391,9 @@ async fn background_navigation_blocks_only_its_target_protocol_residences() {
     assert!(scheduler.complete_next_protocol_residence().is_empty());
     let remaining_sequences = scheduler
         .queues
-        .protocol_residences
+        .work_queue(WorkQueue::BrowserOutput)
         .iter()
-        .map(|residence| match residence {
-            ProtocolSchedulerResidence::ProtocolWork { work, .. } => work.publish_sequence().get(),
-            _ => panic!("test enqueued protocol work only"),
-        })
+        .map(|work| work.publish_sequence().get())
         .collect::<Vec<_>>();
     assert_eq!(remaining_sequences, [1]);
     assert_eq!(
@@ -2336,12 +2436,9 @@ async fn bounded_drain_skips_another_targets_navigation_gate() {
     );
     let remaining_sequences = scheduler
         .queues
-        .protocol_residences
+        .work_queue(WorkQueue::BrowserOutput)
         .iter()
-        .map(|residence| match residence {
-            ProtocolSchedulerResidence::ProtocolWork { work, .. } => work.publish_sequence().get(),
-            _ => panic!("test enqueued protocol work only"),
-        })
+        .map(|work| work.publish_sequence().get())
         .collect::<Vec<_>>();
     assert_eq!(remaining_sequences, [1]);
 }
@@ -2397,12 +2494,16 @@ fn unattributed_fence_wait_does_not_block_an_independent_target() {
                     .is_empty()
             );
         } else {
-            assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(1));
+            assert_eq!(ready_work(&scheduler), Some((WorkQueue::BrowserOutput, 2)));
             assert!(scheduler.complete_next_protocol_residence().is_empty());
         }
         assert_eq!(scheduler.queues.protocol_residence_len(), 1);
         assert!(
-            matches!(scheduler.queues.protocol_residences.front(), Some(ProtocolSchedulerResidence::ProtocolWork { work, .. }) if work.publish_sequence().get()==1)
+            scheduler
+                .queues
+                .work_queue(WorkQueue::BrowserOutput)
+                .front()
+                .is_some_and(|work| work.publish_sequence().get() == 1)
         );
     }
 }
@@ -2423,7 +2524,7 @@ fn channel_cleanup_does_not_wait_for_its_targets_navigation() {
                     .is_empty()
             );
         } else {
-            assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(0));
+            assert_eq!(ready_work(&scheduler), Some((WorkQueue::OwnerAction, 1)));
             assert!(scheduler.complete_next_protocol_residence().is_empty());
         }
         assert_eq!(scheduler.queues.protocol_residence_len(), 0);
@@ -2459,20 +2560,18 @@ async fn target_retirement_waits_for_its_command_but_not_the_load_it_cancels() {
         let wake = conn.take_scheduler_events();
         let (mut scheduler, _tasks) = CdpScheduler::new(conn);
         scheduler.apply_scheduler_events(wake);
-        assert_eq!(scheduler.next_ungated_protocol_residence_index(), None);
+        assert_eq!(scheduler.next_ready_turn(), None);
         let _ = scheduler.finish_command_dispatch_output_flush(Some(
             super::CommandOutputReleasePermit::new(permit, None),
         ));
         if bounded_drain {
             let _ = scheduler.complete_bounded_protocol_work(|_| true, true);
         } else {
-            assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(1));
+            assert_eq!(ready_work(&scheduler), Some((WorkQueue::OwnerAction, 2)));
             let _ = scheduler.complete_next_protocol_residence();
         }
         assert_eq!(scheduler.queues.protocol_residence_len(), 1);
-        assert!(matches!(scheduler.queues.protocol_residences.front(),
-            Some(ProtocolSchedulerResidence::ProtocolWork { work, .. })
-                if work.is_root_frame_stopped_loading()));
+        assert!(scheduler.queues.work_queue(WorkQueue::BrowserOutput).front().is_some_and(|work| work.is_root_frame_stopped_loading()));
     }
     }).await;
 }
@@ -2528,7 +2627,7 @@ fn replacement_navigation_cannot_bypass_its_explicit_delivery_predecessor() {
             );
         } else {
             assert_eq!(
-                scheduler.next_ungated_protocol_residence_index(),
+                scheduler.next_ready_turn(),
                 None,
                 "replacing a load does not satisfy an unrelated Renderer fence"
             );
@@ -2594,8 +2693,8 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
             scheduler.apply_protocol_work_publications(publications);
         }
         assert_eq!(
-            scheduler.next_ungated_protocol_residence_index(),
-            Some(if source_is_held { 3 } else { 1 }),
+            ready_work(&scheduler),
+            Some((WorkQueue::OwnerAction, 2)),
             "replacement must reach its owner even behind a load-blocked observation"
         );
         if bounded_drain {
@@ -2608,7 +2707,7 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
             assert!(scheduler.complete_next_protocol_residence().is_empty());
         }
         assert_eq!(
-            scheduler.queues.protocol_residences.len(),
+            scheduler.queues.protocol_residence_len(),
             if source_is_held { 3 } else { 1 },
             "the held observation remains, while the replacement action is consumed"
         );
@@ -2631,7 +2730,10 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
         if let Some(receipt) = receipt {
             release_delivery(&mut scheduler, receipt);
         }
-        assert_eq!(scheduler.next_ungated_protocol_residence_index(), Some(0));
+        assert_eq!(
+            scheduler.next_protocol_scheduler_step(),
+            ProtocolSchedulerStep::CompleteReadyResidence
+        );
     }
 }
 
@@ -3172,7 +3274,7 @@ fn later_same_stream_publication_waits_for_earlier_resident_output() {
         scheduler.try_deliver_renderer_output(fourth).is_none(),
         "a later same-stream batch cannot release while an earlier projection is still pending"
     );
-    assert_eq!(scheduler.next_ungated_protocol_residence_index(), None);
+    assert_eq!(scheduler.next_ready_turn(), None);
     assert!(scheduler.queues.complete_renderer_output_projection(
         third,
         ProtocolOutputSequence::from_messages(vec![json!({"method": "Runtime.consoleAPICalled"})]),

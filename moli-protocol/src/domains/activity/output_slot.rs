@@ -219,11 +219,16 @@ impl ProtocolOutputSlot {
         owner: &crate::conn::CommandOwnerScope,
         payloads: &mut ProtocolOutputPayloads,
         context: &mut CommandWorkflowContext,
+        source: Option<moli_core::RendererOutputCursor>,
     ) -> Option<PreparedProtocolOutputWait> {
         match self {
             Self::CloseAuxiliaryWindow => {
-                crate::domains::page::PreparedPageOutputClose::take(payloads)
-                    .map(PreparedProtocolOutputWait::Close)
+                let closes = crate::domains::page::PreparedPageOutputClose::take(payloads)?;
+                let pending = match source {
+                    Some(source) => closes.project_available(conn, context, source)?,
+                    None => closes,
+                };
+                Some(PreparedProtocolOutputWait::Close(pending))
             }
             Self::PendingSubresourceContinueEvents => {
                 crate::domains::network::PreparedSubresourceProjection::take(
@@ -232,10 +237,15 @@ impl ProtocolOutputSlot {
                 .map(PreparedProtocolOutputWait::Subresource)
             }
             Self::RuntimeInspectorMessages | Self::RuntimeInspectorPostResponseMessages => {
-                crate::domains::runtime::PreparedRuntimeInspectorProjection::take(
+                let projection = crate::domains::runtime::PreparedRuntimeInspectorProjection::take(
                     conn, context, self, payloads,
-                )
-                .map(PreparedProtocolOutputWait::Runtime)
+                )?;
+                if let Some(source) = source {
+                    projection.publish_preload_listeners(conn, owner, source);
+                    None
+                } else {
+                    Some(PreparedProtocolOutputWait::Runtime(projection))
+                }
             }
             Self::Download | Self::FileChooser => {
                 crate::domains::input::PreparedInputOutputProjection::take(

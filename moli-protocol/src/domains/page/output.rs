@@ -918,7 +918,12 @@ pub(in crate::domains) fn project_page_output_finite(
             }
         }
         ProtocolOutputSlot::TopLevelLocationNavigation => {
-            publish_prepared_top_level_navigation_owner_action(conn, &owner, prepared_outputs);
+            publish_prepared_top_level_navigation_owner_action(
+                conn,
+                &owner,
+                prepared_outputs,
+                context.renderer_source,
+            );
         }
         ProtocolOutputSlot::SameDocumentNavigation => {
             let mut events = Vec::new();
@@ -931,19 +936,49 @@ pub(in crate::domains) fn project_page_output_finite(
             context.command.protocol_events_mut().extend(events);
         }
         ProtocolOutputSlot::TopLevelHistoryTraversal => {
-            publish_prepared_top_level_history_traversal_owner_action(conn, prepared_outputs);
+            publish_prepared_top_level_history_traversal_owner_action(
+                conn,
+                prepared_outputs,
+                context.renderer_source,
+            );
         }
         _ => return Err(output),
     }
     Ok(())
 }
 
-pub(crate) struct PreparedPageOutputClose(Vec<(String, moli_core::page::RendererAuxiliaryWindow)>);
+pub(crate) struct PreparedPageOutputClose {
+    closes: std::vec::IntoIter<(String, moli_core::page::RendererAuxiliaryWindow)>,
+    pending: Option<Box<super::PreparedPageTargetTermination>>,
+}
 
 impl PreparedPageOutputClose {
     pub(in crate::domains) fn take(payloads: &mut ProtocolOutputPayloads) -> Option<Self> {
         let closes = std::mem::take(&mut payloads.page_mut()?.outputs.auxiliary_window_closes);
-        (!closes.is_empty()).then_some(Self(closes))
+        (!closes.is_empty()).then_some(Self {
+            closes: closes.into_iter(),
+            pending: None,
+        })
+    }
+
+    pub(crate) fn project_available(
+        mut self,
+        conn: &mut CdpConnection,
+        context: &mut crate::conn::CommandWorkflowContext,
+        source: moli_core::RendererOutputCursor,
+    ) -> Option<Self> {
+        for (browser_context_id, window) in self.closes.by_ref() {
+            let Some(close) =
+                super::prepare_page_output_close(conn, &browser_context_id, window, context)
+            else {
+                continue;
+            };
+            if let Some(pending) = close.finish_without_native_cleanup(conn, context, source) {
+                self.pending = Some(Box::new(pending));
+                return Some(self);
+            }
+        }
+        None
     }
 
     pub(crate) async fn run(
@@ -951,7 +986,10 @@ impl PreparedPageOutputClose {
         driver: &mut crate::conn::ProtocolWorkflowDriver,
         context: &mut crate::conn::CommandWorkflowContext,
     ) -> Result<()> {
-        for (browser_context_id, window) in self.0 {
+        if let Some(pending) = self.pending {
+            pending.run(driver, context).await?;
+        }
+        for (browser_context_id, window) in self.closes {
             let pending = context.with_state(driver, move |state, context| {
                 state.prepare_page_output_close(browser_context_id, window, context)
             })?;

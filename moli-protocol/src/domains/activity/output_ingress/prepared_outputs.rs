@@ -164,7 +164,7 @@ impl PreparedProtocolOutputs {
             {
                 None
             } else {
-                slot.prepare_wait(conn, &owner, &mut self.payloads, context)
+                slot.prepare_wait(conn, &owner, &mut self.payloads, context, source)
             };
             context.materialize_projection_output();
             if pending.is_some() {

@@ -179,7 +179,7 @@ pub(super) fn stop_loading(
             Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
         }
     });
-    crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, target_id);
+    crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, target_id, None);
     events
 }
 
@@ -456,6 +456,26 @@ impl PreparedPageTargetTermination {
         Self { cleanup, action }
     }
 
+    pub(super) fn finish_without_native_cleanup(
+        self,
+        conn: &mut CdpConnection,
+        context: &mut crate::conn::CommandWorkflowContext,
+        source: moli_core::RendererOutputCursor,
+    ) -> Option<Self> {
+        // Keep the cursor and any Fetch output it still owes in the same
+        // projection when Native cleanup is required.
+        if !self.cleanup.is_empty() {
+            return Some(self);
+        }
+        let output = context.context_mut().response_flush().clone();
+        conn.publish_page_target_termination_after_command_output(
+            self.action,
+            output,
+            Some(source),
+        );
+        None
+    }
+
     pub(crate) async fn run(
         self,
         driver: &mut crate::conn::ProtocolWorkflowDriver,
@@ -475,7 +495,8 @@ impl PreparedPageTargetTermination {
             tracing::warn!(%error, "Page close cleanup failed; retaining target retirement");
         }
         let output = context.context_mut().response_flush().clone();
-        driver.with_state(move |state| state.publish_page_output_close(self.action, output))
+        let source = driver.renderer_output_source();
+        driver.with_state(move |state| state.publish_page_output_close(self.action, output, source))
     }
 }
 

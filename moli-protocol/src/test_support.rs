@@ -58,7 +58,7 @@ pub fn publish_retired_target_termination_after_command_output(
         crate::conn::CommandOwnerScope::capture(conn, None),
         target_id.to_owned(),
     );
-    conn.publish_page_target_termination_after_command_output(action, output);
+    conn.publish_page_target_termination_after_command_output(action, output, None);
 }
 
 /// Publishes real, Page-owned channel cleanup without installing a V8 proxy.

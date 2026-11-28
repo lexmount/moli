@@ -24,6 +24,49 @@ impl ProtocolWorkflowState<'_> {
     }
 
     #[cfg(feature = "test-support")]
+    pub fn queue_location_navigation_with_a_document_fact_for_test(
+        self,
+        target_id: &str,
+        message: serde_json::Value,
+    ) -> (moli_core::RendererOutputCursor, BackgroundProtocolEvent) {
+        let conn = self.connection;
+        let owner = CommandOwnerScope::for_route(
+            conn.target_session_route_for_target_id(target_id).unwrap(),
+        );
+        let document = conn
+            .target_root_document_lifecycle_identity_for_owner(&owner)
+            .unwrap();
+        let page = conn
+            .target_page_residence_identity_for_owner(&owner)
+            .unwrap();
+        let route = conn
+            .target_root_document_output_identity_for_owner(&owner, document)
+            .unwrap();
+        let event = BackgroundProtocolEvent::inspector_message(message, None)
+            .bind_to_root_document_route(conn, &route)
+            .unwrap();
+        let cursor = moli_core::RendererOutputCursor::new_for_test(
+            moli_core::RendererOutputStreamIdentity::new_page_for_protocol_test(
+                document.frame.page_id,
+            ),
+            1,
+        );
+        let start = conn.scheduler_state.protocol_work_publication_mark();
+        conn.publish_prepared_top_level_navigation_owner_action(
+            &owner,
+            page,
+            moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation::new(
+                document,
+                "data:text/html,<title>replacement</title>".to_owned(),
+            ),
+            Some(cursor),
+        );
+        conn.scheduler_state
+            .bind_renderer_output_source_since(start, cursor);
+        (cursor, event)
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn hold_renderer_for_test(
         self,
         context: &crate::automation::AutomationContext,

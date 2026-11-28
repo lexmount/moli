@@ -196,6 +196,32 @@ impl PreparedRuntimeInspectorProjection {
         (!preloads.is_empty()).then_some(Self { preloads })
     }
 
+    pub(crate) fn publish_preload_listeners(
+        self,
+        conn: &mut CdpConnection,
+        owner: &CommandOwnerScope,
+        source: moli_core::RendererOutputCursor,
+    ) {
+        let access = conn.protocol_state_access();
+        let target = conn
+            .target_owner_identity_for_owner(owner)
+            .and_then(|(_, target)| target);
+        let workflow = crate::conn::PreparedCommandWorkflow::new(move |mut context| async move {
+            let mut driver = ProtocolWorkflowDriver::new(access);
+            driver.replace_renderer_output_source(Some(source));
+            match self.run(&mut driver, &mut context).await {
+                Ok(()) => context.complete(CommandOutputPlan::default()),
+                Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
+            }
+        });
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(
+            conn,
+            workflow,
+            target,
+            Some(source),
+        );
+    }
+
     pub(crate) async fn run(
         self,
         driver: &mut ProtocolWorkflowDriver,

@@ -40,10 +40,11 @@ impl ProtocolWorkflowState<'_> {
         self,
         action: crate::domains::page::PageTargetTerminationOwnerAction,
         output: crate::conn::CommandResponseFlushContext,
+        source: Option<moli_core::RendererOutputCursor>,
     ) {
         if action.is_current_host(self.connection) {
             self.connection
-                .publish_page_target_termination_after_command_output(action, output);
+                .publish_page_target_termination_after_command_output(action, output, source);
         }
     }
     pub(crate) fn fail_popup_initial_document(self, failed: FailedInitialDocumentPageBuild) {

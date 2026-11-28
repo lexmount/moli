@@ -38,6 +38,7 @@ impl ProtocolWorkflowState<'_> {
             self.connection,
             workflow,
             None,
+            None,
         );
     }
 
