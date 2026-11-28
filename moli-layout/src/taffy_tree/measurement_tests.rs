@@ -378,6 +378,138 @@ fn inline_measurement_fixed_width_survives_unused_parent_width_changes() {
 }
 
 #[test]
+fn inline_measurement_reuse_matches_the_complete_uncached_output() {
+    use crate::{LayoutDisplay, PaintColor};
+    use taffy::{Dimension, RequestedAxis, Style};
+
+    let cases = [
+        ("auto height", Style::default(), true),
+        (
+            "aspect ratio",
+            Style {
+                aspect_ratio: Some(1.5),
+                ..Style::default()
+            },
+            true,
+        ),
+        (
+            "intrinsic height",
+            Style {
+                size: Size {
+                    width: Dimension::auto(),
+                    height: Dimension::min_content(),
+                },
+                ..Style::default()
+            },
+            false,
+        ),
+        (
+            "percentage height",
+            Style {
+                size: Size {
+                    width: Dimension::auto(),
+                    height: Dimension::percent(0.5),
+                },
+                ..Style::default()
+            },
+            false,
+        ),
+    ];
+    let mut retained = text_world(true);
+    let mut cold = text_world(false);
+
+    for (name, mut style, share_height) in cases {
+        style.padding.top = taffy::style_helpers::percent(0.1);
+        let style =
+            ResolvedLayoutStyle::synthetic(LayoutDisplay::Block, style, PaintColor::TRANSPARENT);
+        retained.boxes[0].style = style.clone();
+        cold.boxes[0].style = style;
+
+        for sizing_mode in [SizingMode::ContentSize, SizingMode::InherentSize] {
+            for sizing_purpose in [SizingPurpose::Layout, SizingPurpose::IntrinsicContribution] {
+                for baselines in [false, true] {
+                    retained.inline_numeric_reuse =
+                        Some(Box::new(crate::inline::InlineNumericReuse::new()));
+                    let first = LayoutInput {
+                        sizing_mode,
+                        sizing_purpose,
+                        parent_size: Size {
+                            height: Some(80.0),
+                            ..inputs().parent_size
+                        },
+                        known_dimensions: Size {
+                            height: None,
+                            ..inputs().known_dimensions
+                        },
+                        available_space: Size {
+                            height: AvailableSpace::Definite(80.0),
+                            ..inputs().available_space
+                        },
+                        ..inputs()
+                    };
+                    assert_eq!(
+                        measure(&mut retained, first, baselines),
+                        measure(&mut cold, first, baselines)
+                    );
+                    let measurement_stored = retained
+                        .inline_numeric_reuse
+                        .as_ref()
+                        .unwrap()
+                        .has_measurement_storage_for_test();
+                    if baselines {
+                        assert!(measurement_stored);
+                    }
+
+                    for axis in [RequestedAxis::Horizontal, RequestedAxis::Vertical] {
+                        // Start every lookup from the first probe. A missed equivalent
+                        // axis must not be hidden by a measurement from the other probe.
+                        retained.inline_numeric_reuse =
+                            Some(Box::new(crate::inline::InlineNumericReuse::new()));
+                        measure(&mut retained, first, baselines);
+                        let second = LayoutInput {
+                            axis,
+                            parent_size: Size {
+                                height: Some(240.0),
+                                ..first.parent_size
+                            },
+                            available_space: Size {
+                                height: AvailableSpace::Definite(12.0),
+                                ..first.available_space
+                            },
+                            known_dimensions_are_definite: Size {
+                                width: false,
+                                height: false,
+                            },
+                            vertical_margins_are_collapsible: taffy::Line {
+                                start: true,
+                                end: true,
+                            },
+                            ..first
+                        };
+                        let expected = measure(&mut cold, second, baselines);
+                        retained.inline_numeric_reuse.as_mut().unwrap().reset_hits();
+                        assert_eq!(
+                            measure(&mut retained, second, baselines),
+                            expected,
+                            "{name}, {sizing_mode:?}, {sizing_purpose:?}, {axis:?}, baselines={baselines}"
+                        );
+                        assert_eq!(
+                            retained
+                                .inline_numeric_reuse
+                                .as_ref()
+                                .unwrap()
+                                .measurement_hits(),
+                            usize::from(share_height && measurement_stored),
+                            "{name}, {sizing_mode:?}, {sizing_purpose:?}, {axis:?}, baselines={baselines}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn inline_measurement_width_dependencies_remain_in_the_key() {
     for dependency in 0..3 {
         let mut world = text_world(true);
