@@ -27,7 +27,7 @@ use style_traits::{ParsingMode, ToCss};
 use crate::dom::{
     NodeId,
     forms::parse_html_integer_prefix,
-    native::{DomHost, Element, Node},
+    native::{DomHost, Element, Node, parse_html_legacy_font_size},
 };
 
 use super::{
@@ -516,24 +516,6 @@ fn is_html_space(byte: u8) -> bool {
 /// This follows Blink's `ParseColorWithLegacyRules`: standard three/six digit
 /// hex and named colors win, while other non-empty values use HTML's historical
 /// replacement-and-component algorithm.
-/// Parse the integer prefix of an HTML `font` element's legacy size.
-fn parse_html_legacy_font_size(value: &str) -> Option<u8> {
-    let value = value.trim_ascii_start();
-    let (base, sign, digits) = if let Some(rest) = value.strip_prefix('+') {
-        (3, 1, rest)
-    } else if let Some(rest) = value.strip_prefix('-') {
-        (3, -1, rest)
-    } else {
-        (0, 1, value)
-    };
-    let mut digits = digits.bytes().take_while(u8::is_ascii_digit);
-    let first = digits.next()? - b'0';
-    let size = digits.fold(first, |size, digit| {
-        size.saturating_mul(10).saturating_add(digit - b'0')
-    });
-    Some((base + sign * i32::from(size)).clamp(1, 7) as u8)
-}
-
 fn parse_html_legacy_color(value: &str) -> Option<String> {
     if value.is_empty() {
         return None;
