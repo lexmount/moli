@@ -1,11 +1,236 @@
 use super::deletion::{editing_block, is_editing_block_display};
+use super::inline_style::{
+    block_decoration_for_join, create_block_style_wrapper, write_editing_style,
+};
 use super::line_break::{allows_inline_editing_content, create_break, table};
-use super::{create_editing_element, is_paragraph_or_heading, is_prohibited_paragraph_child};
+use super::{is_paragraph_or_heading, is_prohibited_paragraph_child, move_editing_nodes};
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, Node};
-use crate::native_bridge::element::{ComputedStyleRead, StyleMode, style_property_value};
+use crate::native_bridge::element::{
+    ComputedStyleRead, StyleMode, raw_inline_style_property_value, style_property_value,
+};
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
+
+struct BlockStyle {
+    property: &'static str,
+    value: String,
+    declaration: Option<String>,
+}
+
+pub(super) fn preserve_sibling_block_formatting(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    left: DomHandle,
+    right: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    if [left, right]
+        .into_iter()
+        .all(|block| dom.get_attribute_ns(block, None, "style").is_none())
+    {
+        return Some(());
+    }
+    let can_transfer_left_style = block_style_can_follow_content(runtime, left, is_editable);
+    let mut left_styles = Vec::new();
+    let mut right_styles = Vec::new();
+    for property in [
+        "color",
+        "font-family",
+        "font-size",
+        "font-style",
+        "font-weight",
+        "text-decoration",
+    ] {
+        let decoration = property == "text-decoration";
+        let declared = |block| {
+            if decoration {
+                block_decoration_for_join(runtime, block)
+            } else {
+                raw_inline_style_property_value(runtime, block, property).map(|value| (value, None))
+            }
+        };
+        let left_declared = declared(left);
+        let right_declared = declared(right);
+        if left_declared.is_none() && right_declared.is_none() {
+            continue;
+        }
+        let computed = |block| {
+            if decoration {
+                String::new()
+            } else {
+                style_property_value(runtime, block, StyleMode::Computed, property)
+            }
+        };
+        let left_value = computed(left);
+        let right_value = computed(right);
+        if (!left_value.is_empty() && left_value == right_value)
+            || (decoration && left_declared == right_declared)
+        {
+            continue;
+        }
+        // Removing the source block must not extend its neighbor's explicit
+        // formatting over the joined text. Decorations cannot be canceled
+        // by a declaration on a descendant.
+        let transfer_left = left_declared.is_some() && (right_declared.is_none() || decoration);
+        if let Some((value, declaration)) = left_declared
+            && transfer_left
+            && can_transfer_left_style
+        {
+            left_styles.push(BlockStyle {
+                property,
+                value: if left_value.is_empty() {
+                    value
+                } else {
+                    left_value
+                },
+                declaration,
+            });
+        }
+        if let Some((value, declaration)) = right_declared {
+            right_styles.push(BlockStyle {
+                property,
+                value: if right_value.is_empty() {
+                    value
+                } else {
+                    right_value
+                },
+                declaration,
+            });
+        } else if transfer_left
+            && !can_transfer_left_style
+            && !decoration
+            && !right_value.is_empty()
+        {
+            // Leave the inherited formatting of protected blocks in place.
+            // Restore the moved text's original value under that declaration.
+            right_styles.push(BlockStyle {
+                property,
+                value: right_value,
+                declaration: None,
+            });
+        }
+    }
+    if left_styles.is_empty() && right_styles.is_empty() {
+        return Some(());
+    }
+    with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        for style in left_styles {
+            wrap_block_style(scope, runtime_ptr, document, left, &style, is_editable)?;
+            write_editing_style(scope, runtime_ptr, left, style.property, "", false)?;
+        }
+        for style in right_styles {
+            wrap_block_style(scope, runtime_ptr, document, right, &style, is_editable)?;
+        }
+        Some(())
+    })
+}
+
+fn block_style_can_follow_content(
+    runtime: &PageScriptHost,
+    block: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> bool {
+    let dom = runtime.dom_host();
+    let mut containers = vec![block];
+    while let Some(container) = containers.pop() {
+        if !is_editable(runtime, container) {
+            return false;
+        }
+        containers.extend(dom.child_handles(container).filter(|&child| {
+            dom.node(child).is_some_and(|node| {
+                node.is_element() && !can_wrap_inline_style(runtime, child, node)
+            })
+        }));
+    }
+    true
+}
+
+fn can_wrap_inline_style(runtime: &PageScriptHost, handle: DomHandle, node: &Node) -> bool {
+    !is_prohibited_paragraph_child(node) && is_inline(runtime, handle)
+}
+
+fn wrap_block_style(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    block: DomHandle,
+    style: &BlockStyle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    let mut pending = vec![block];
+    while let Some(parent) = pending.pop() {
+        let runtime = unsafe { &*runtime_ptr };
+        let dom = runtime.dom_host();
+        if !is_editable(runtime, parent) {
+            continue;
+        }
+        let nested_value = (parent != block && style.property != "text-decoration")
+            .then(|| style_property_value(runtime, parent, StyleMode::Computed, style.property));
+        let value = nested_value
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&style.value);
+        let mut runs = Vec::new();
+        let mut run = Vec::new();
+        for child in dom.child_handles(parent) {
+            let node = dom.node(child)?;
+            if can_wrap_inline_style(runtime, child, node) {
+                run.push(child);
+            } else {
+                if node.is_element() {
+                    pending.push(child);
+                }
+                if !run.is_empty() {
+                    runs.push(std::mem::take(&mut run));
+                }
+            }
+        }
+        if !run.is_empty() {
+            runs.push(run);
+        }
+        for run in runs {
+            let runtime = unsafe { &mut *runtime_ptr };
+            let dom = runtime.dom_host();
+            if !run.iter().copied().any(|node| {
+                !dom.is_html_element_named(node, "br")
+                    && dom.node(node).is_some_and(|data| {
+                        super::block_selection::visible_content(runtime, node, data)
+                    })
+            }) {
+                continue;
+            }
+            let wrapper = create_block_style_wrapper(
+                runtime,
+                document,
+                style.property,
+                value,
+                style.declaration.as_deref(),
+            );
+            runtime
+                .insert_before_appending_to_current_reaction_queue(
+                    scope,
+                    runtime_ptr,
+                    parent,
+                    wrapper,
+                    run.first().copied(),
+                )
+                .then_some(())?;
+            PageScriptHost::preserve_ranges_in_editing_wrapper(
+                scope,
+                runtime_ptr,
+                parent,
+                wrapper,
+                &run,
+                |scope| move_editing_nodes(scope, runtime_ptr, run.iter().copied(), wrapper, None),
+            )?;
+        }
+    }
+    Some(())
+}
 
 pub(super) fn blocks_to_join(
     runtime: &PageScriptHost,
@@ -205,19 +430,7 @@ fn inherited_color_wrapper(
     {
         return None;
     }
-    let css_styling = runtime
-        .dom_host()
-        .node(document)
-        .and_then(Node::as_document)
-        .is_some_and(|document| document.css_styling_enabled());
-    let (tag, name, value) = if !css_styling
-        && let Some([red, green, blue, 255]) = moli_css_parse::parse_css_color_to_srgb_bytes(&color)
-    {
-        ("font", "color", format!("#{red:02x}{green:02x}{blue:02x}"))
-    } else {
-        ("span", "style", format!("color: {color};"))
-    };
-    let wrapper = create_editing_element(runtime, document, tag);
-    runtime.dom_host_mut().set_attribute(wrapper, name, &value);
-    Some(wrapper)
+    Some(create_block_style_wrapper(
+        runtime, document, "color", &color, None,
+    ))
 }
