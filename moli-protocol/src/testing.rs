@@ -2462,6 +2462,12 @@ impl TestContext {
     ) {
         for event in scheduler_events {
             match event {
+                CdpSchedulerEvent::RendererOutputProjected { cursor, output, .. } => {
+                    let events = self.retain_renderer_insertion_output(Some(cursor), output);
+                    if !events.is_empty() {
+                        work.push_back(TestSchedulerWork::ProtocolEvents(events));
+                    }
+                }
                 CdpSchedulerEvent::ProtocolTaskPrepared { pending } => {
                     self.pending_owned_protocol_work
                         .push(pending.wait().boxed_local());
@@ -2887,6 +2893,9 @@ pub(crate) async fn collect_ready_scheduler_output(
         .collect::<VecDeque<_>>();
     while let Some(event) = queue.pop_front() {
         let outcome = match event {
+            Input::Event(CdpSchedulerEvent::RendererOutputProjected { output, .. }) => {
+                crate::conn::CdpTurnOutcome::new_with_protocol_events(output, Vec::new())
+            }
             Input::Event(CdpSchedulerEvent::ProtocolTaskPrepared { pending }) => {
                 let completed = pending.wait().await;
                 state

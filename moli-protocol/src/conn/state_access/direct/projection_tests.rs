@@ -298,15 +298,11 @@ async fn natural_worker_inspector_observation_after_session_retirement_settles_w
                 )),
             )],
         ));
-    let pending = handle
-        .with_state(|state| {
-            let outcome = state.connection.admit_renderer_output(publication);
-            take_work(outcome).pop().unwrap()
-        })
+    let events = handle
+        .with_state(|state| state.connection.admit_renderer_output(publication))
         .unwrap();
-    let completed = pending.wait().await;
-    assert!(!is_projected(&handle, streams[0], 1));
-    let (events, next) = finish(&handle, completed);
-    assert!(events.is_empty() && next.is_empty());
+    assert!(matches!(events.as_slice(),
+        [CdpSchedulerEvent::RendererOutputProjected { cursor, output, .. }]
+            if cursor.stream() == streams[0] && cursor.sequence() == 1 && output.is_empty()));
     assert!(is_projected(&handle, streams[0], 1));
 }

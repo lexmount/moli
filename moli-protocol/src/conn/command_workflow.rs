@@ -129,9 +129,18 @@ impl PreparedCommandWorkflow {
         command_id: Option<u64>,
         session_id: Option<String>,
     ) -> PendingCommandWorkflowRecovery {
-        let wait_lifetime = self.wait_lifetime.clone();
-        let (mut context, mut scope) =
+        let (context, scope) =
             CommandWorkflowContext::take_from(actor_context, command_id, session_id);
+        self.start_in(actor_context, context, scope)
+    }
+
+    pub(crate) fn start_in(
+        self,
+        actor_context: &mut CommandDispatchContext,
+        mut context: CommandWorkflowContext,
+        mut scope: CommandWorkflowContextReturn,
+    ) -> PendingCommandWorkflowRecovery {
+        let wait_lifetime = self.wait_lifetime.clone();
         if let Some(response) = self.start_terminal {
             context.retain_terminal(response);
         }

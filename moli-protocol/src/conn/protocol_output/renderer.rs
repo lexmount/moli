@@ -1,7 +1,7 @@
 use super::workflow::{PendingProtocolWorkflow, SharedProtocolWorkflowResult};
 use crate::conn::{
-    CdpConnection, CdpSchedulerEvent, CdpTurnOutcome, PreparedCommandWorkflow, ProtocolStateHandle,
-    ProtocolWorkflowDriver,
+    CdpConnection, CdpSchedulerEvent, CdpTurnOutcome, CommandDispatchContext,
+    CommandWorkflowContext, PreparedCommandWorkflow, ProtocolStateHandle, ProtocolWorkflowDriver,
 };
 use crate::domains::{
     activity::{
@@ -21,11 +21,13 @@ pub(super) struct PendingRendererOutputProjection {
 }
 
 impl PendingRendererOutputProjection {
-    fn prepare(
+    /// Complete a finite batch in the owning protocol turn. Only an actual
+    /// external wait transfers its remaining records and context to the supervisor.
+    fn project(
         conn: &mut CdpConnection,
         admitted: AdmittedRendererOutputPublication,
         access: ProtocolStateHandle,
-    ) -> Self {
+    ) -> RendererOutputIngressAdmission {
         let (publication, owner) = admitted.into_parts();
         let cursor = publication.cursor();
         let target_id = match &owner {
@@ -38,20 +40,46 @@ impl PendingRendererOutputProjection {
             .as_deref()
             .and_then(|id| conn.target_creation_output_predecessor(id));
         let projection = RendererOutputProjection::new(conn, publication, owner);
+        let mut dispatch = CommandDispatchContext::default();
+        let (mut context, scope) = CommandWorkflowContext::take_from(&mut dispatch, None, None);
+        let start = conn.scheduler_state.protocol_work_publication_mark();
+        let (remaining, wait) = projection.prepare_batch(conn, access.clone(), &mut context);
+        let Some(wait) = wait else {
+            context.finish_projection(conn, &mut dispatch);
+            let output = conn.finish_protocol_output_projection(dispatch, target_id);
+            conn.scheduler_state
+                .bind_renderer_output_source_since(start, cursor);
+            conn.scheduler_state
+                .push_scheduler_event(CdpSchedulerEvent::RendererOutputProjected {
+                    cursor,
+                    delivery_predecessor,
+                    output,
+                });
+            return conn.complete_renderer_output_projection(cursor);
+        };
+        conn.scheduler_state
+            .bind_renderer_output_source_since(start, cursor);
+        let workflow_access = access.clone();
         let workflow = PreparedCommandWorkflow::new(move |mut context| async move {
-            let mut driver = ProtocolWorkflowDriver::new(access);
+            let mut driver = ProtocolWorkflowDriver::new(workflow_access);
             driver.replace_renderer_output_source(Some(cursor));
-            if let Err(error) = projection.run(&mut driver, &mut context).await {
+            if let Err(error) = remaining.run(wait, &mut driver, &mut context).await {
                 tracing::warn!(error = ?error, ?cursor, "renderer output projection completed with cleanup failure");
             }
             context.complete(CommandOutputPlan::default())
         });
-        Self {
-            workflow: PendingProtocolWorkflow::prepare(workflow, target_id)
+        let pending = workflow.start_in(&mut dispatch, context, scope);
+        let projection = Self {
+            workflow: PendingProtocolWorkflow::from_pending(pending, dispatch, target_id)
                 .with_renderer_source(Some(cursor)),
             cursor,
             delivery_predecessor,
-        }
+        };
+        let pending =
+            super::PendingProtocolSchedulerWork::for_renderer_output_projection(projection, access);
+        conn.scheduler_state
+            .push_scheduler_event(CdpSchedulerEvent::ProtocolTaskPrepared { pending });
+        RendererOutputIngressAdmission::Buffered
     }
 
     pub(super) fn delivery_predecessor(&self) -> Option<RendererOutputCursor> {
@@ -98,8 +126,7 @@ impl PendingRendererOutputProjection {
 }
 
 impl CdpConnection {
-    /// All concrete renderer publications leave the actor before Native waits.
-    /// Stream controls and leases remain finite owner operations.
+    /// Ingress sequences facts per stream and projects each ready finite batch.
     pub fn admit_renderer_output(
         &mut self,
         message: RendererOutputTransportMessage,
@@ -134,15 +161,16 @@ impl CdpConnection {
     }
 
     fn publish_admitted_renderer_projections(&mut self, ready: RendererOutputIngressAdmission) {
-        if let RendererOutputIngressAdmission::Ready(ready) = ready {
-            let access = self.protocol_state_access();
-            for admitted in ready {
-                let pending = super::PendingProtocolSchedulerWork::for_renderer_output_projection(
-                    PendingRendererOutputProjection::prepare(self, admitted, access.clone()),
-                    access.clone(),
-                );
-                self.scheduler_state
-                    .push_scheduler_event(CdpSchedulerEvent::ProtocolTaskPrepared { pending });
+        let RendererOutputIngressAdmission::Ready(ready) = ready else {
+            return;
+        };
+        let access = self.protocol_state_access();
+        let mut ready = std::collections::VecDeque::from(ready);
+        while let Some(admitted) = ready.pop_front() {
+            if let RendererOutputIngressAdmission::Ready(next) =
+                PendingRendererOutputProjection::project(self, admitted, access.clone())
+            {
+                ready.extend(next);
             }
         }
     }
