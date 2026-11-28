@@ -3,20 +3,8 @@ use tokio::sync::mpsc;
 
 use super::{CdpScheduler, ProtocolOutputSequence, protocol_residence::ProtocolSchedulerStep};
 
-/// Connection-local scheduling state shared by CDP, BiDi and Classic adapters.
-///
-/// The protocol scheduler owns concrete output and browser-owner work. This
-/// driver owns only the asynchronous adapter boundary needed to select that
-/// work in a later adapter turn:
-///
-/// - one coalesced self-turn signal.
-///
-/// Exact load interests stay with the scheduler queue until their shared
-/// owner workflow hands off its output.
-///
-/// It never stores a renderer publication, Page task capability or protocol
-/// transport route. Independent Pages may therefore wait for load in parallel,
-/// and switching a Classic connection to BiDi keeps the observations alive.
+/// Coalesces ready output and owner actions into a later adapter turn.
+/// CDP, BiDi and Classic share the same per-connection queues.
 pub(crate) struct ProtocolAdapterScheduler {
     turn_tx: mpsc::UnboundedSender<()>,
     turn_rx: mpsc::UnboundedReceiver<()>,
@@ -28,7 +16,6 @@ pub(crate) enum ProtocolAdapterSchedulerInput {
 }
 
 /// Result of consuming one shared adapter-scheduler input.
-///
 pub(crate) enum ProtocolAdapterSchedulerAdvance {
     Idle,
     ProtocolResidenceCompleted(ProtocolOutputSequence),
@@ -55,11 +42,11 @@ impl ProtocolAdapterScheduler {
         scheduler: &CdpScheduler,
         exclusive_owner_turn: bool,
     ) {
-        if exclusive_owner_turn {
+        if exclusive_owner_turn || self.turn_scheduled {
             return;
         }
         let step = self.next_scheduler_step(scheduler);
-        if self.turn_scheduled || step == ProtocolSchedulerStep::Wait {
+        if step == ProtocolSchedulerStep::Wait {
             return;
         }
         if moli_trace::cdp_runtime_trace_enabled() {
@@ -76,8 +63,7 @@ impl ProtocolAdapterScheduler {
         });
     }
 
-    /// Waits for the coalesced adapter turn. Owner work and load terminals
-    /// arrive through the shared protocol task supervisor.
+    /// Waits for the coalesced adapter turn.
     pub(crate) async fn recv_input(&mut self) -> ProtocolAdapterSchedulerInput {
         if !self.turn_scheduled {
             return std::future::pending().await;
@@ -94,12 +80,10 @@ impl ProtocolAdapterScheduler {
         scheduler: &mut CdpScheduler,
         publication: RendererOutputTransportMessage,
     ) -> ProtocolOutputSequence {
-        scheduler.ingest_renderer_publication_for_scheduler(publication)
+        scheduler.ingest_renderer_publication(publication)
     }
 
-    /// Consumes one input and advances at most one concrete scheduler
-    /// residence.
-    ///
+    /// Advances at most one ready output or owner action.
     pub(crate) fn advance_input(
         &mut self,
         scheduler: &mut CdpScheduler,
@@ -114,19 +98,12 @@ impl ProtocolAdapterScheduler {
     }
 
     fn advance_turn(&mut self, scheduler: &mut CdpScheduler) -> ProtocolAdapterSchedulerAdvance {
-        match self.next_scheduler_step(scheduler) {
-            ProtocolSchedulerStep::CompleteReadyResidence => {
-                ProtocolAdapterSchedulerAdvance::ProtocolResidenceCompleted(
-                    scheduler.complete_next_protocol_residence(),
-                )
-            }
-            ProtocolSchedulerStep::Wait => ProtocolAdapterSchedulerAdvance::Idle,
+        match scheduler.try_advance_ready_turn() {
+            Some(output) => ProtocolAdapterSchedulerAdvance::ProtocolResidenceCompleted(output),
+            None => ProtocolAdapterSchedulerAdvance::Idle,
         }
     }
 
-    /// Returns the next concrete-residence transition this adapter may drive.
-    /// Exact `load_predecessors` in `CdpScheduler` provide the target-local
-    /// ordering; the adapter must not add a connection-wide capacity gate.
     fn next_scheduler_step(&self, scheduler: &CdpScheduler) -> ProtocolSchedulerStep {
         scheduler.next_protocol_scheduler_step()
     }

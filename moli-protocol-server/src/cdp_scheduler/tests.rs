@@ -1701,14 +1701,8 @@ fn fenced_creation_stays_in_the_complete_source_publication() {
         ]),
     );
     assert!(scheduler.try_deliver_renderer_output(child).is_none());
-    let state = moli_protocol::ProtocolStateOwner::new(CdpConnection::new());
     assert!(
-        !state
-            .with_state(|state| scheduler.queues.renderer_output_is_ready(
-                scheduler.queues.renderer_output(creation).unwrap(),
-                &state
-            ))
-            .unwrap(),
+        scheduler.try_deliver_renderer_output(creation).is_none(),
         "a real independent Native fence still holds creation"
     );
 }
@@ -1791,7 +1785,7 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                     let receipt = hold_delivery(&mut scheduler, native);
                     assert!(
                         scheduler
-                            .ingest_renderer_publication_now(native_publication)
+                            .ingest_renderer_publication(native_publication)
                             .is_empty()
                     );
                     assert!(
@@ -2173,7 +2167,7 @@ async fn renderer_stream_control_is_consumed_without_protocol_residence() {
     }
     .into();
     let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
-    let output = scheduler.ingest_renderer_publication_now(control);
+    let output = scheduler.ingest_renderer_publication(control);
 
     assert!(output.is_empty());
     assert_eq!(scheduler.queues.protocol_residence_len(), 0);
@@ -3195,6 +3189,32 @@ async fn attachment_churn_needs_no_browser_readiness_waiter_and_reclaims_native_
             }
         })
         .await;
+}
+
+#[test]
+fn ready_stream_heads_rotate_and_close_a_gap_without_reordering_output() {
+    let (mut scheduler, _) = CdpScheduler::new(CdpConnection::new());
+    let a = publication_cursor(&renderer_publication(PageId::new_for_testing(71), 1));
+    let b = publication_cursor(&renderer_publication(PageId::new_for_testing(72), 1));
+    let second = RendererOutputCursor::new_for_test(a.stream(), a.sequence() + 1);
+    let third = RendererOutputCursor::new_for_test(a.stream(), a.sequence() + 2);
+    for (cursor, value) in [(third, 3), (a, 1), (b, 4), (second, 2)] {
+        scheduler.queues.enqueue_renderer_output_publication(
+            cursor,
+            ProtocolOutputSequence::from_messages(vec![json!({"id":value})]),
+        );
+    }
+    assert!(scheduler.try_deliver_renderer_output(third).is_none());
+    for expected in [1, 4, 2, 3] {
+        assert_eq!(
+            scheduler.complete_next_protocol_residence().into_messages(),
+            [json!({"id":expected})]
+        );
+    }
+    assert_eq!(
+        scheduler.next_protocol_scheduler_step(),
+        ProtocolSchedulerStep::Wait
+    );
 }
 
 #[test]
