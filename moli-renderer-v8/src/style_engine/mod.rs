@@ -37,6 +37,7 @@ mod native_invalidation;
 mod property_metadata;
 mod registered_properties;
 mod retained;
+mod shadow_property_registrations;
 mod style_paths;
 pub(crate) use stylesheet::{
     NativeStylesheetFontFaceProjection, NativeStylesheetFontFaceRuleProjection,
