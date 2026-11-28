@@ -514,7 +514,7 @@ impl RendererOwnerHandle {
                         .checked_add(sleep_for)
                         .unwrap_or(deadline)
                         .min(deadline);
-                    RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
+                    RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
                         turn: Box::new(RenderRuntimeTurn::WaitLivePageIdle {
                             token,
                             state,
@@ -523,6 +523,7 @@ impl RendererOwnerHandle {
                         }),
                         wake_token: token,
                         ready_at,
+                        condition: RenderRuntimeParkCondition::PageActivity,
                     }
                 }
             }
@@ -595,7 +596,7 @@ impl RendererOwnerHandle {
                         .checked_add(sleep_for)
                         .unwrap_or(deadline)
                         .min(deadline);
-                    RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
+                    RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
                         turn: Box::new(RenderRuntimeTurn::WaitLivePageDomStable {
                             token,
                             state,
@@ -604,6 +605,7 @@ impl RendererOwnerHandle {
                         }),
                         wake_token: token,
                         ready_at,
+                        condition: RenderRuntimeParkCondition::PageActivity,
                     }
                 }
             }
@@ -672,7 +674,7 @@ impl RendererOwnerHandle {
                         .checked_add(sleep_for)
                         .unwrap_or(deadline)
                         .min(deadline);
-                    RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
+                    RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
                         turn: Box::new(RenderRuntimeTurn::WaitLivePageSelector {
                             token,
                             selector,
@@ -682,6 +684,7 @@ impl RendererOwnerHandle {
                         }),
                         wake_token: token,
                         ready_at,
+                        condition: RenderRuntimeParkCondition::PageActivity,
                     }
                 }
             }
@@ -724,7 +727,7 @@ impl RendererOwnerHandle {
                 .await;
         }
         self.restore_live_page_entry(token, entry);
-        RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
+        RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
             turn: Box::new(RenderRuntimeTurn::WaitLivePageChildFrameLifecycle {
                 token,
                 deadline,
@@ -732,6 +735,7 @@ impl RendererOwnerHandle {
             }),
             wake_token: token,
             ready_at: deadline,
+            condition: RenderRuntimeParkCondition::PageActivity,
         }
     }
 
@@ -744,15 +748,13 @@ impl RendererOwnerHandle {
         loader: ResourceRequestClient,
         capture_policy: super::RendererPageStateCapturePolicy,
     ) -> RenderRuntimeDispatchOutcome {
-        let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
+        let entry = match take_entry_for_command_on_bound_owner_local_store(token) {
             Ok(entry) => entry,
             Err(error) => return Err(error).into(),
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            entry
-                .page_vm_mut()
-                .cancel_pending_runtime_evaluate(pending_call);
+        // A pending response can already be ready when the deadline turn runs.
+        if remaining.is_zero() && pending_call.is_none() {
             self.restore_live_page_entry(token, entry);
             return Err(anyhow!("timed out waiting for script to become truthy")).into();
         }
@@ -778,46 +780,51 @@ impl RendererOwnerHandle {
                 )
                 .await
             }
-            Ok(PageVmScriptTruthyWaitAdvance::Progressed { pending_call }) => {
-                self.restore_live_page_entry(token, entry);
-                RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
-                    RenderRuntimeTurn::WaitLivePageScriptTruthy {
-                        token,
-                        expression,
-                        pending_call,
-                        deadline,
-                        loader,
-                        capture_policy,
-                    },
-                ))
-            }
-            Ok(PageVmScriptTruthyWaitAdvance::Waiting {
-                sleep_for,
-                pending_call,
-            }) => {
+            Ok(PageVmScriptTruthyWaitAdvance::Pending(pending_call)) => {
                 if Instant::now() >= deadline {
                     entry
                         .page_vm_mut()
-                        .cancel_pending_runtime_evaluate(pending_call);
+                        .cancel_pending_runtime_evaluate(Some(pending_call));
                     self.restore_live_page_entry(token, entry);
-                    Err(anyhow!("timed out waiting for script to become truthy")).into()
+                    return Err(anyhow!("timed out waiting for script to become truthy")).into();
+                }
+                self.restore_live_page_entry(token, entry);
+                RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
+                    turn: Box::new(RenderRuntimeTurn::WaitLivePageScriptTruthy {
+                        token,
+                        expression,
+                        pending_call: Some(pending_call),
+                        deadline,
+                        loader,
+                        capture_policy,
+                    }),
+                    wake_token: token,
+                    ready_at: deadline,
+                    condition: RenderRuntimeParkCondition::RuntimeEvaluate { pending_call },
+                }
+            }
+            Ok(PageVmScriptTruthyWaitAdvance::Falsy { sleep_for }) => {
+                self.restore_live_page_entry(token, entry);
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(anyhow!("timed out waiting for script to become truthy")).into();
+                }
+                let turn = Box::new(RenderRuntimeTurn::WaitLivePageScriptTruthy {
+                    token,
+                    expression,
+                    pending_call: None,
+                    deadline,
+                    loader,
+                    capture_policy,
+                });
+                if sleep_for.is_zero() {
+                    RenderRuntimeDispatchOutcome::ContinueNextTurn(turn)
                 } else {
-                    self.restore_live_page_entry(token, entry);
-                    let ready_at = Instant::now()
-                        .checked_add(sleep_for)
-                        .unwrap_or(deadline)
-                        .min(deadline);
-                    RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
-                        turn: Box::new(RenderRuntimeTurn::WaitLivePageScriptTruthy {
-                            token,
-                            expression,
-                            pending_call,
-                            deadline,
-                            loader,
-                            capture_policy,
-                        }),
+                    RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
+                        turn,
                         wake_token: token,
-                        ready_at,
+                        ready_at: now.checked_add(sleep_for).unwrap_or(deadline).min(deadline),
+                        condition: RenderRuntimeParkCondition::PageActivity,
                     }
                 }
             }
@@ -842,15 +849,11 @@ impl RendererOwnerHandle {
         navigation_policy: RuntimeEvaluationNavigationPolicy,
         capture_policy: super::RendererPageStateCapturePolicy,
     ) -> RenderRuntimeDispatchOutcome {
-        let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
+        let entry = match take_entry_for_command_on_bound_owner_local_store(token) {
             Ok(entry) => entry,
             Err(error) => return Err(error).into(),
         };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            entry
-                .page_vm_mut()
-                .cancel_pending_runtime_evaluate(pending_call);
+        if Instant::now() >= deadline && pending_call.is_none() {
             self.restore_live_page_entry(token, entry);
             return Err(anyhow!(
                 "timed out waiting for runtime expression awaitPromise"
@@ -865,7 +868,6 @@ impl RendererOwnerHandle {
                 execution_context_id,
                 expression.clone(),
                 pending_call,
-                remaining,
                 result_mode,
             )
             .await;
@@ -897,54 +899,32 @@ impl RendererOwnerHandle {
                     .await
                 }
             }
-            Ok(PageVmRuntimeExpressionAwaitAdvance::Progressed { pending_call }) => {
+            Ok(PageVmRuntimeExpressionAwaitAdvance::Pending(pending_call)) => {
+                if Instant::now() >= deadline {
+                    entry
+                        .page_vm_mut()
+                        .cancel_pending_runtime_evaluate(Some(pending_call));
+                    self.restore_live_page_entry(token, entry);
+                    return Err(anyhow!(
+                        "timed out waiting for runtime expression awaitPromise"
+                    ))
+                    .into();
+                }
                 self.restore_live_page_entry(token, entry);
-                RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
-                    RenderRuntimeTurn::WaitLivePageRuntimeExpressionAwait {
+                RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
+                    turn: Box::new(RenderRuntimeTurn::WaitLivePageRuntimeExpressionAwait {
                         token,
                         execution_context_id,
                         expression,
-                        pending_call,
+                        pending_call: Some(pending_call),
                         deadline,
                         result_mode,
                         navigation_policy,
                         capture_policy,
-                    },
-                ))
-            }
-            Ok(PageVmRuntimeExpressionAwaitAdvance::Waiting {
-                sleep_for,
-                pending_call,
-            }) => {
-                if Instant::now() >= deadline {
-                    entry
-                        .page_vm_mut()
-                        .cancel_pending_runtime_evaluate(pending_call);
-                    self.restore_live_page_entry(token, entry);
-                    Err(anyhow!(
-                        "timed out waiting for runtime expression awaitPromise"
-                    ))
-                    .into()
-                } else {
-                    self.restore_live_page_entry(token, entry);
-                    let ready_at = Instant::now()
-                        .checked_add(sleep_for)
-                        .unwrap_or(deadline)
-                        .min(deadline);
-                    RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
-                        turn: Box::new(RenderRuntimeTurn::WaitLivePageRuntimeExpressionAwait {
-                            token,
-                            execution_context_id,
-                            expression,
-                            pending_call,
-                            deadline,
-                            result_mode,
-                            navigation_policy,
-                            capture_policy,
-                        }),
-                        wake_token: token,
-                        ready_at,
-                    }
+                    }),
+                    wake_token: token,
+                    ready_at: deadline,
+                    condition: RenderRuntimeParkCondition::RuntimeEvaluate { pending_call },
                 }
             }
             Err(error) => {
@@ -1028,7 +1008,7 @@ impl RendererOwnerHandle {
                         .checked_add(sleep_for)
                         .unwrap_or(deadline)
                         .min(deadline);
-                    RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
+                    RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
                         turn: Box::new(RenderRuntimeTurn::WaitLivePageSubresourceResponse {
                             token,
                             criteria,
@@ -1038,6 +1018,7 @@ impl RendererOwnerHandle {
                         }),
                         wake_token: token,
                         ready_at,
+                        condition: RenderRuntimeParkCondition::PageActivity,
                     }
                 }
             }

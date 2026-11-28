@@ -720,7 +720,7 @@ impl PageVm {
         }
     }
 
-    pub(in crate::runtime) async fn advance_script_truthy_wait_turn(
+    pub(in crate::runtime) fn advance_script_truthy_wait_turn(
         &mut self,
         expression: &str,
         pending_call: Option<PendingRuntimeEvaluateCall>,
@@ -740,9 +740,7 @@ impl PageVm {
         )?;
         let evaluation = match evaluation {
             RuntimeEvaluateOutcome::Pending(pending_call) => {
-                return self
-                    .advance_pending_script_truthy_wait(Some(pending_call), remaining)
-                    .await;
+                return Ok(PageVmScriptTruthyWaitAdvance::Pending(pending_call));
             }
             RuntimeEvaluateOutcome::Complete(evaluation) => evaluation,
         };
@@ -756,34 +754,16 @@ impl PageVm {
             return Ok(PageVmScriptTruthyWaitAdvance::Completed);
         }
 
-        self.advance_pending_script_truthy_wait(None, remaining)
-            .await
+        Ok(PageVmScriptTruthyWaitAdvance::Falsy {
+            sleep_for: script_truthy_sleep_for(self.vm().ms_to_next_timeout(), remaining),
+        })
     }
 
-    async fn advance_pending_script_truthy_wait(
-        &mut self,
-        pending_call: Option<PendingRuntimeEvaluateCall>,
-        remaining: std::time::Duration,
-    ) -> Result<PageVmScriptTruthyWaitAdvance> {
-        let ms_to_next = self.vm().ms_to_next_timeout();
-
-        let sleep_for = script_truthy_sleep_for(ms_to_next, remaining);
-        if sleep_for.is_zero() {
-            Ok(PageVmScriptTruthyWaitAdvance::Progressed { pending_call })
-        } else {
-            Ok(PageVmScriptTruthyWaitAdvance::Waiting {
-                sleep_for,
-                pending_call,
-            })
-        }
-    }
-
-    pub(in crate::runtime) async fn advance_runtime_expression_await_turn(
+    pub(in crate::runtime) fn advance_runtime_expression_await_turn(
         &mut self,
         execution_context_id: Option<i64>,
         expression: &str,
         pending_call: Option<PendingRuntimeEvaluateCall>,
-        remaining: std::time::Duration,
         result_mode: RuntimeEvaluateResultMode,
     ) -> Result<PageVmRuntimeExpressionAwaitAdvance> {
         match self.advance_runtime_evaluate(
@@ -798,8 +778,7 @@ impl PageVm {
                 })
             }
             RuntimeEvaluateOutcome::Pending(pending_call) => {
-                self.advance_pending_runtime_expression_await(Some(pending_call), remaining)
-                    .await
+                Ok(PageVmRuntimeExpressionAwaitAdvance::Pending(pending_call))
             }
         }
     }
@@ -810,24 +789,6 @@ impl PageVm {
     ) {
         if let Some(pending_call) = pending_call {
             self.vm_mut().cancel_pending_runtime_evaluate(pending_call);
-        }
-    }
-
-    async fn advance_pending_runtime_expression_await(
-        &mut self,
-        pending_call: Option<PendingRuntimeEvaluateCall>,
-        remaining: std::time::Duration,
-    ) -> Result<PageVmRuntimeExpressionAwaitAdvance> {
-        let ms_to_next = self.vm().ms_to_next_timeout();
-
-        let sleep_for = script_truthy_sleep_for(ms_to_next, remaining);
-        if sleep_for.is_zero() {
-            Ok(PageVmRuntimeExpressionAwaitAdvance::Progressed { pending_call })
-        } else {
-            Ok(PageVmRuntimeExpressionAwaitAdvance::Waiting {
-                sleep_for,
-                pending_call,
-            })
         }
     }
 

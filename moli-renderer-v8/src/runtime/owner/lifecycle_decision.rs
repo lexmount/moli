@@ -6,8 +6,8 @@
 
 use super::{
     LivePagePendingNavigationCompletion, NavigationReplyPolicy, RenderRuntimeDispatchOutcome,
-    RenderRuntimeTurn, RendererOwnerHandle, RendererOwnerWakeSource, RendererPageToken,
-    RendererPendingPageCreation, checked_live_page_wait_deadline,
+    RenderRuntimeParkCondition, RenderRuntimeTurn, RendererOwnerHandle, RendererOwnerWakeSource,
+    RendererPageToken, RendererPendingPageCreation, checked_live_page_wait_deadline,
     release_lifecycle_gate_on_bound_owner_local_store,
     take_entry_for_command_on_bound_owner_local_store,
 };
@@ -280,7 +280,7 @@ impl RendererOwnerHandle {
                 RendererOwnerWakeSource::SchedulerContinuation,
             );
         }
-        RenderRuntimeDispatchOutcome::ContinueAfterPageWakeOrDeadline {
+        RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
             turn: Box::new(RenderRuntimeTurn::WaitLifecycleNavigation(
                 PendingLifecycleNavigation {
                     pending,
@@ -293,6 +293,7 @@ impl RendererOwnerHandle {
             )),
             wake_token: token,
             ready_at: navigation_deadline,
+            condition: RenderRuntimeParkCondition::PageActivity,
         }
     }
 }

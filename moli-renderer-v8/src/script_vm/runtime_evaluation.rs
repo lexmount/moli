@@ -1,4 +1,23 @@
 use super::*;
+use crate::page_task_queue::RendererOwnerWakeSender;
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    task::{Context as TaskContext, Poll, Wake, Waker},
+};
+use tokio::sync::oneshot::error::TryRecvError;
+
+struct RuntimeEvaluateWake {
+    owner: RendererOwnerWakeSender,
+    pending_call: PendingRuntimeEvaluateCall,
+}
+
+impl Wake for RuntimeEvaluateWake {
+    fn wake(self: Arc<Self>) {
+        self.owner.signal_runtime_evaluate_ready(self.pending_call);
+    }
+}
 
 impl ScriptVm {
     pub(crate) fn evaluate_expression_payload_with_await(
@@ -93,6 +112,7 @@ impl ScriptVm {
         }
         self.validate_runtime_evaluate_context(execution_context_id)?;
         let call_id = self.next_internal_runtime_evaluate_call_id()?;
+        let pending_call = PendingRuntimeEvaluateCall::new(self.resource_owner_id, call_id);
         let mut params = serde_json::Map::new();
         params.insert("expression".to_owned(), json!(expression));
         params.insert("awaitPromise".to_owned(), json!(await_promise));
@@ -127,25 +147,50 @@ impl ScriptVm {
             &raw_request,
             RendererRuntimeInspectorResponseSender::new(call_id, response_tx),
         )?;
-        match response_rx.try_recv() {
+        let response = response_rx.try_recv();
+        let response = if await_promise
+            && matches!(response, Err(TryRecvError::Empty))
+            && let Some((_, owner)) = self
+                ._context_host
+                .borrow()
+                .page_script_environment()
+                .and_then(|environment| {
+                    environment
+                        .page_runtime_task_source()
+                        .owner_attached_page_source_wakes()
+                }) {
+            // The waiting Page can differ from the Page that settles the
+            // response. This bounded poll registers the exact call's wake
+            // even when the owner turn has used its Tokio task budget.
+            let waker = Waker::from(Arc::new(RuntimeEvaluateWake {
+                owner,
+                pending_call,
+            }));
+            let mut receiver = tokio::task::unconstrained(&mut response_rx);
+            match Pin::new(&mut receiver).poll(&mut TaskContext::from_waker(&waker)) {
+                Poll::Ready(response) => response.map_err(|_| TryRecvError::Closed),
+                Poll::Pending => Err(TryRecvError::Empty),
+            }
+        } else {
+            response
+        };
+        match response {
             Ok(completion) => self
                 .runtime_evaluate_payload_from_completion(completion)
                 .map(RuntimeEvaluateOutcome::Complete),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) if await_promise => {
+            Err(TryRecvError::Empty) if await_promise => {
                 self.pending_internal_runtime_evaluates
                     .insert(call_id, response_rx);
-                Ok(RuntimeEvaluateOutcome::Pending(
-                    PendingRuntimeEvaluateCall { call_id },
-                ))
+                Ok(RuntimeEvaluateOutcome::Pending(pending_call))
             }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+            Err(TryRecvError::Empty) => {
                 self.page_inspector
                     .cancel_internal_runtime_evaluate_response(call_id);
                 Err(anyhow!(
                     "internal Runtime.evaluate `{call_id}` produced no synchronous response"
                 ))
             }
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => Err(anyhow!(
+            Err(TryRecvError::Closed) => Err(anyhow!(
                 "internal Runtime.evaluate `{call_id}` response channel closed"
             )),
         }
@@ -155,6 +200,12 @@ impl ScriptVm {
         &mut self,
         pending: PendingRuntimeEvaluateCall,
     ) -> Result<RuntimeEvaluateOutcome> {
+        if pending.resource_owner_id != self.resource_owner_id {
+            return Err(anyhow!(
+                "internal Runtime.evaluate `{}` belongs to a replaced ScriptVm",
+                pending.call_id
+            ));
+        }
         let Some(response_rx) = self
             .pending_internal_runtime_evaluates
             .get_mut(&pending.call_id)
@@ -186,10 +237,11 @@ impl ScriptVm {
     }
 
     pub(crate) fn cancel_pending_runtime_evaluate(&mut self, pending: PendingRuntimeEvaluateCall) {
-        if self
-            .pending_internal_runtime_evaluates
-            .remove(&pending.call_id)
-            .is_some()
+        if pending.resource_owner_id == self.resource_owner_id
+            && self
+                .pending_internal_runtime_evaluates
+                .remove(&pending.call_id)
+                .is_some()
         {
             self.page_inspector
                 .cancel_internal_runtime_evaluate_response(pending.call_id);

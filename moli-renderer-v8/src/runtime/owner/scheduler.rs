@@ -330,6 +330,15 @@ impl RendererOwnerHandle {
                 );
                 self.enqueue_parked_turns_for_wake(token, parked_turns, pending_turns);
             }
+            RendererOwnerWake::RuntimeEvaluateReady {
+                token,
+                pending_call,
+            } => {
+                if let Some(turn) = take_parked_runtime_evaluate(parked_turns, token, pending_call)
+                {
+                    self.enqueue_parked_turn(turn, pending_turns);
+                }
+            }
             RendererOwnerWake::PostResponseDocumentLifecycle { token, document } => {
                 if !release_post_response_document_lifecycle_on_bound_owner_local_store(
                     token, document,

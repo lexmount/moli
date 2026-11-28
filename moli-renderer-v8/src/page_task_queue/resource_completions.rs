@@ -11,6 +11,7 @@ use crate::runtime::{
     RendererDocumentLifecycleIdentity, RendererDocumentToken, RendererOwnerRuntimeActivitySource,
     RendererPageToken,
 };
+use crate::script_vm::PendingRuntimeEvaluateCall;
 use crate::types::{
     AsyncSubresourceFetchCompletion, AsyncSubresourceFetchEvent,
     ChildBlockingStylesheetLoadCompletion, ChildClassicScriptLoadCompletion,
@@ -46,6 +47,10 @@ pub(crate) enum RendererOwnerWake {
     Page {
         token: RendererPageToken,
         source: RendererOwnerWakeSource,
+    },
+    RuntimeEvaluateReady {
+        token: RendererPageToken,
+        pending_call: PendingRuntimeEvaluateCall,
     },
     PostResponseDocumentLifecycle {
         token: RendererPageToken,
@@ -135,6 +140,7 @@ impl RendererOwnerWake {
             #[cfg(feature = "devtools")]
             Self::RuntimeInspectorResponsePublication { token, .. } => token.page_id(),
             Self::Page { token, .. }
+            | Self::RuntimeEvaluateReady { token, .. }
             | Self::PostResponseDocumentLifecycle { token, .. }
             | Self::CommittedDocumentParserUnblocked { token, .. }
             | Self::TopLevelNavigationHandoff { token, .. }
@@ -146,6 +152,9 @@ impl RendererOwnerWake {
     pub(crate) fn source_for_test(&self) -> RendererOwnerWakeSource {
         match self {
             Self::Page { source, .. } => *source,
+            Self::RuntimeEvaluateReady { .. } => {
+                panic!("a Runtime.evaluate response is an owner continuation wake")
+            }
             Self::PostResponseDocumentLifecycle { .. } => RendererOwnerWakeSource::Runtime(
                 RendererOwnerRuntimeActivitySource::DocumentLifecycleTurn,
             ),
@@ -335,6 +344,13 @@ impl RendererOwnerWakeSender {
                 publication.commit(None).map(|_| ())
             }
         }
+    }
+
+    pub(crate) fn signal_runtime_evaluate_ready(&self, pending_call: PendingRuntimeEvaluateCall) {
+        let _ = self.tx.send(RendererOwnerWake::RuntimeEvaluateReady {
+            token: self.token,
+            pending_call,
+        });
     }
 
     pub(super) fn signal_source(&self, source: RendererOwnerWakeSource) {

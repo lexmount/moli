@@ -609,10 +609,11 @@ pub(in crate::runtime) async fn advance_script_truthy_wait_turn_on_entry_via_loc
             if expression == PANIC_WAIT_FOR_SCRIPT_TRUTHY_FOR_TESTING {
                 panic!("wait-for-script-truthy local task panicked for testing")
             }
-            entry
-                .page_vm_mut()
-                .advance_script_truthy_wait_turn(&expression, pending_call, remaining)
-                .await
+            entry.page_vm_mut().advance_script_truthy_wait_turn(
+                &expression,
+                pending_call,
+                remaining,
+            )
         })
     })
     .await
@@ -624,21 +625,16 @@ pub(in crate::runtime) async fn advance_runtime_expression_await_turn_on_entry_v
     execution_context_id: Option<i64>,
     expression: String,
     pending_call: Option<PendingRuntimeEvaluateCall>,
-    remaining: std::time::Duration,
     result_mode: RuntimeEvaluateResultMode,
 ) -> (LivePageEntry, Result<PageVmRuntimeExpressionAwaitAdvance>) {
     run_entry_on_bound_owner_local_store_local_task(local_executor, entry, move |entry| {
         Box::pin(async move {
-            entry
-                .page_vm_mut()
-                .advance_runtime_expression_await_turn(
-                    execution_context_id,
-                    &expression,
-                    pending_call,
-                    remaining,
-                    result_mode,
-                )
-                .await
+            entry.page_vm_mut().advance_runtime_expression_await_turn(
+                execution_context_id,
+                &expression,
+                pending_call,
+                result_mode,
+            )
         })
     })
     .await

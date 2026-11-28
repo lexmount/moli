@@ -1,5 +1,40 @@
 use super::*;
 
+#[test]
+fn retired_runtime_evaluate_handle_cannot_poll_or_cancel_a_replacement_call() {
+    fn begin(vm: &mut ScriptVm) -> PendingRuntimeEvaluateCall {
+        let RuntimeEvaluateOutcome::Pending(call) = vm
+            .begin_runtime_evaluate(
+                None,
+                "new Promise(() => {})",
+                true,
+                false,
+                None,
+                RuntimeEvaluateCodeGenerationPolicy::from_cdp(None),
+                RuntimeEvaluateResultMode::RemoteObject,
+            )
+            .unwrap()
+        else {
+            panic!("the expression should leave a pending call");
+        };
+        call
+    }
+
+    let mut retired = new_parsed_test_vm("https://eval.test/old", "<!doctype html>");
+    let mut replacement = new_parsed_test_vm("https://eval.test/new", "<!doctype html>");
+    let old = begin(&mut retired);
+    let current = begin(&mut replacement);
+
+    assert_eq!(old.call_id, current.call_id);
+    assert_ne!(old, current);
+    assert!(replacement.poll_pending_runtime_evaluate(old).is_err());
+    replacement.cancel_pending_runtime_evaluate(old);
+    assert!(matches!(
+        replacement.poll_pending_runtime_evaluate(current).unwrap(),
+        RuntimeEvaluateOutcome::Pending(call) if call == current
+    ));
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn connected_modulepreload_csp_hash_admission_preserves_integrity_metadata() {
     use std::sync::{
