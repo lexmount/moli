@@ -70,9 +70,9 @@ pub(super) struct RangeRecord {
     end: RangeBoundaryPoint,
 }
 
-enum WrappedRangeBoundary {
+enum MovedRangeBoundary {
     Inside(RangeBoundaryPoint),
-    BetweenChildren(u32),
+    ChildOffset(u32),
 }
 
 // Shared by all realms in this PageScriptHost. Creating another Window must not
@@ -832,21 +832,27 @@ impl PageScriptHost {
         );
     }
 
-    pub(crate) fn preserve_ranges_in_editing_wrapper<'s, 'p>(
+    pub(crate) fn preserve_ranges_when_moving_editing_children<'s, 'p>(
         scope: &mut v8::PinScope<'s, 'p>,
         runtime_ptr: *mut Self,
-        parent: DomHandle,
-        wrapper: DomHandle,
+        source: DomHandle,
+        destination: DomHandle,
         children: &[DomHandle],
-        wrap: impl FnOnce(&mut v8::PinScope<'s, 'p>) -> Option<()>,
+        move_outer_edges: bool,
+        move_children: impl FnOnce(&mut v8::PinScope<'s, 'p>) -> Option<()>,
     ) -> Option<()> {
         let runtime = unsafe { &mut *runtime_ptr };
         let dom = unsafe { &*runtime.document_runtime }.dom_host();
-        let first = dom.child_index(parent, *children.first()?)? as u32;
-        let end = first + children.len() as u32;
+        let first = if let Some(&child) = children.first() {
+            dom.child_index(source, child)? as u32
+        } else {
+            0
+        };
+        let count = children.len() as u32;
+        let destination_offset = dom.child_handles(destination).count() as u32;
         let ranges = &mut runtime.range_record_registry;
         let mut ids = ranges
-            .live_record_ids_for_boundary_container(scope, parent)
+            .live_record_ids_for_boundary_container(scope, source)
             .into_iter()
             .collect::<HashSet<_>>();
         for &child in children {
@@ -858,17 +864,18 @@ impl PageScriptHost {
                 let record = ranges.records.get(&id)?;
                 let boundaries = [record.start, record.end].map(|mut point| {
                     let container = point.container();
-                    if container == parent {
-                        let offset = point.offset(dom)?;
-                        // The outer edges remain valid in the old parent,
-                        // while positions between wrapped children move inside.
-                        return (first < offset && offset < end)
-                            .then(|| WrappedRangeBoundary::BetweenChildren(offset - first));
+                    if container == source {
+                        let offset = point.offset(dom)?.checked_sub(first)?;
+                        // Keep the edges of a wrapped run in its parent.
+                        // A container that will be removed has no such edges.
+                        return (offset <= count
+                            && (move_outer_edges || (offset != 0 && offset != count)))
+                            .then_some(MovedRangeBoundary::ChildOffset(offset));
                     }
                     children
                         .iter()
                         .any(|&child| is_descendant_of(dom, container, child))
-                        .then_some(WrappedRangeBoundary::Inside(point))
+                        .then_some(MovedRangeBoundary::Inside(point))
                 });
                 boundaries
                     .iter()
@@ -877,7 +884,7 @@ impl PageScriptHost {
             })
             .collect::<Vec<_>>();
 
-        let result = wrap(scope);
+        let result = move_children(scope);
         let runtime = unsafe { &mut *runtime_ptr };
         let dom = unsafe { &*runtime.document_runtime }.dom_host();
         let selection_links = runtime
@@ -894,13 +901,13 @@ impl PageScriptHost {
                 .zip(boundaries)
             {
                 let restored = match saved {
-                    Some(WrappedRangeBoundary::Inside(point))
-                        if is_descendant_of(dom, point.container(), wrapper) =>
+                    Some(MovedRangeBoundary::Inside(point))
+                        if is_descendant_of(dom, point.container(), destination) =>
                     {
                         Some(point)
                     }
-                    Some(WrappedRangeBoundary::BetweenChildren(offset)) if result.is_some() => {
-                        RangeBoundaryPoint::new(dom, wrapper, offset)
+                    Some(MovedRangeBoundary::ChildOffset(offset)) if result.is_some() => {
+                        RangeBoundaryPoint::new(dom, destination, destination_offset + offset)
                     }
                     _ => None,
                 };
