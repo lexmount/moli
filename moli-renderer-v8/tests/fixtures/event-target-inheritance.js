@@ -30,11 +30,15 @@
       target.addEventListener('order-probe', () => order.push('late'), {once: true});
     }, {capture: true, once: true});
     target.addEventListener('order-probe', () => order.push('last'), {once: true});
+    // The document Window uses the host's registration-order dispatch.
+    const documentWindow = typeof window !== 'undefined' && target === window;
     target.dispatchEvent(new Event('order-probe'));
-    check(order.join(',') === 'normal,capture,last', label + ': registration order and stopPropagation');
+    check(order.join(',') === (documentWindow ? 'normal,capture,last' : 'capture'),
+      label + ': stopPropagation in the capture phase');
     order.length = 0;
     target.dispatchEvent(new Event('order-probe'));
-    check(order.join(',') === 'late', label + ': list snapshot and stop flag cleanup');
+    check(order.join(',') === (documentWindow ? 'late' : 'normal,last,late'),
+      label + ': listener snapshot and stop flag cleanup');
     const original = EventTarget.prototype.addEventListener;
     let inheritedCalls = 0;
     try {

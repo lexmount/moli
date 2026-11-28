@@ -6,8 +6,9 @@ use crate::context_bootstrap::shared_event_targets::{ResolvedEventTarget, resolv
 use crate::{
     callback_invocation::{CallbackInvocation, CallbackInvocationOutcome, CallbackInvoker},
     context_bootstrap::events::{
-        EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, error_event_handler_arguments,
-        event_internal_bool_flag, set_event_default_prevented, set_event_internal_flag,
+        EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, EVENT_STOP_PROPAGATION_SLOT,
+        error_event_handler_arguments, event_internal_bool_flag, set_event_default_prevented,
+        set_event_internal_flag,
     },
     exception_reporting::CallbackExceptionLogLevel,
     host::report_event_callback_exception,
@@ -139,25 +140,33 @@ fn dispatch_resolved_event<'s>(
     registry: SimpleEventListenerRegistry<'s>,
     event_type: &str,
     event: v8::Local<'s, v8::Object>,
-    callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
+    mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
     checkpoint: Option<fn(&mut v8::PinScope<'s, '_>)>,
 ) -> SimpleEventDispatchResult {
     let target = target.dispatch_target;
     let can_invoke =
         crate::context_bootstrap::event_target_dispatch::begin_dispatch(scope, target, event);
-    let mut result = if can_invoke {
-        invoke_simple_event_listeners(
-            scope,
-            target,
-            registry,
-            event_type,
-            event,
-            None,
-            callback_errors,
-        )
-    } else {
-        SimpleEventDispatchResult::default()
-    };
+    let mut result = SimpleEventDispatchResult::default();
+    if can_invoke {
+        // A standalone target also gets separate capture and bubble
+        // invocations. Each invocation takes its own listener snapshot.
+        for capture in [true, false] {
+            let phase = invoke_simple_event_listeners(
+                scope,
+                target,
+                registry,
+                event_type,
+                event,
+                Some(capture),
+                callback_errors.as_deref_mut(),
+            );
+            result.dispatched |= phase.dispatched;
+            result.did_listeners_throw |= phase.did_listeners_throw;
+            if event_internal_bool_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT) {
+                break;
+            }
+        }
+    }
     result.uncanceled = finish_event_dispatch(scope, event, checkpoint);
     result
 }

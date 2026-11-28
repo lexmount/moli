@@ -1798,3 +1798,28 @@ fn selection_syncs_all_associations_after_shadow_host_adoption() {
         assert_eq!(result["failures"], serde_json::json!([]), "{result}");
     }
 }
+
+#[test]
+fn standalone_event_targets_invoke_capture_before_bubble() {
+    let mut vm = new_storage_test_vm("https://simple-target-capture.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = new EventTarget();
+  const calls = [];
+  target.addEventListener('event', () => calls.push('bubble'));
+  target.addEventListener('event', event => {
+    calls.push('capture:' + event.eventPhase);
+    if (event.cancelable) event.stopPropagation();
+  }, true);
+  target.addEventListener('event', event => calls.push('capture2:' + event.eventPhase), true);
+  target.dispatchEvent(new Event('event'));
+  target.dispatchEvent(new Event('event', {cancelable: true}));
+  return calls.join(',');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "capture:2,capture2:2,bubble,capture:2,capture2:2");
+}
