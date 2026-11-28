@@ -1,14 +1,13 @@
-use super::deletion::editing_block;
-use super::line_break::{allows_inline_editing_content, create_break, is_inline_container, table};
+use super::deletion::{editing_block, is_editing_block_display};
+use super::line_break::{allows_inline_editing_content, create_break, table};
 use super::{create_editing_element, is_paragraph_or_heading, is_prohibited_paragraph_child};
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, Node};
 use crate::native_bridge::element::{ComputedStyleRead, StyleMode, style_property_value};
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
-use crate::style_engine::ComputedDisplayKind;
 
-pub(super) fn replacement_blocks(
+pub(super) fn blocks_to_join(
     runtime: &PageScriptHost,
     host: DomHandle,
     [start, end]: [SelectionBoundarySnapshot; 2],
@@ -23,7 +22,7 @@ pub(super) fn replacement_blocks(
         .then_some([left, right])
 }
 
-pub(super) fn join_replacement_blocks(
+pub(super) fn join_blocks(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
@@ -134,7 +133,7 @@ pub(super) fn join_replacement_blocks(
             let runtime = unsafe { &mut *runtime_ptr };
             let dom = runtime.dom_host();
             if dom.first_child(empty).is_some()
-                || !can_join(dom, empty)
+                || !can_remove_empty_block(dom, empty)
                 || !is_editable(runtime, empty)
             {
                 break;
@@ -171,7 +170,18 @@ fn can_join(dom: &DomHost, node: DomHandle) -> bool {
         })
 }
 
-fn child_within(dom: &DomHost, ancestor: DomHandle, node: DomHandle) -> Option<DomHandle> {
+fn can_remove_empty_block(dom: &DomHost, node: DomHandle) -> bool {
+    can_join(dom, node)
+        || ["ol", "ul", "dl"]
+            .into_iter()
+            .any(|name| dom.is_html_element_named(node, name))
+}
+
+pub(super) fn child_within(
+    dom: &DomHost,
+    ancestor: DomHandle,
+    node: DomHandle,
+) -> Option<DomHandle> {
     std::iter::successors(Some(node), |&node| dom.parent_node(node))
         .find(|&node| dom.parent_node(node) == Some(ancestor))
 }
@@ -180,9 +190,7 @@ fn is_inline(runtime: &PageScriptHost, node: DomHandle) -> bool {
     !runtime.dom_host().node(node).is_some_and(Node::is_element)
         || ComputedStyleRead::new(runtime, node)
             .rendered_style_facts()
-            .is_some_and(|style| {
-                is_inline_container(style.display) || style.display == ComputedDisplayKind::None
-            })
+            .is_some_and(|style| !is_editing_block_display(style.display))
 }
 
 fn inherited_color_wrapper(
