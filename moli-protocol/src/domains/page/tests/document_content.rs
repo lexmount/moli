@@ -38,7 +38,6 @@ async fn install_document_content_test_page(ctx: &mut TestContext, url: &str) {
         // renderer; this fixture bypasses the production Page.navigate path.
         browser_context
             .active_page_target_mut()
-            .owner_state
             .record_loaded_page_navigation_history((url.to_owned(), String::new()));
         browser_context
             .active_page_target_mut()

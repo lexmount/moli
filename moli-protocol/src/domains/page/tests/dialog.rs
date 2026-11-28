@@ -1239,7 +1239,10 @@ async fn pending_javascript_dialogs_are_preserved_per_background_target() {
                 "TID-B".to_owned(),
                 Some("SID-B".to_owned()),
                 "about:blank".to_owned(),
-                crate::conn::TargetIdentityState::new(URL_BASE.to_owned(), "Secure".to_owned()),
+                crate::conn::TargetDocumentSecurityContext::new(
+                    URL_BASE.to_owned(),
+                    "Secure".to_owned(),
+                ),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ));
             assert!(

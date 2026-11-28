@@ -1210,7 +1210,7 @@ async fn set_auto_attach_true_attaches_existing_background_targets() {
                 "TID-000000000F".into(),
                 None,
                 "about:blank#bg".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ))
     });
@@ -1266,7 +1266,7 @@ async fn set_auto_attach_activates_existing_background_target_when_active_target
                 "TID-000000000F".into(),
                 None,
                 "about:blank#bg".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ))
     });
@@ -1351,14 +1351,20 @@ async fn set_auto_attach_sweep_chain_activates_multiple_existing_background_targ
             "TID-000000000F".into(),
             None,
             "about:blank#second".into(),
-            crate::conn::TargetIdentityState::new(crate::conn::URL_BASE.into(), "Secure".into()),
+            crate::conn::TargetDocumentSecurityContext::new(
+                crate::conn::URL_BASE.into(),
+                "Secure".into(),
+            ),
             crate::conn::TargetPageSlot::empty_for_test_fixture(),
         ));
         bc.insert_page_target_host(crate::conn::PageTargetHost::new(
             "TID-0000000010".into(),
             None,
             "about:blank#third".into(),
-            crate::conn::TargetIdentityState::new(crate::conn::URL_BASE.into(), "Secure".into()),
+            crate::conn::TargetDocumentSecurityContext::new(
+                crate::conn::URL_BASE.into(),
+                "Secure".into(),
+            ),
             crate::conn::TargetPageSlot::empty_for_test_fixture(),
         ));
     });
@@ -1481,7 +1487,7 @@ async fn set_auto_attach_prefers_existing_background_target_with_background_load
                 "TID-000000000F".into(),
                 None,
                 "about:blank#metadata-only".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ));
             bc.stage_foreground_target(
@@ -1585,7 +1591,7 @@ async fn activate_target_activates_set_auto_attach_background_session_into_page_
                 "TID-000000000F".into(),
                 None,
                 "about:blank#bg".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ))
     });
@@ -1665,14 +1671,20 @@ async fn activate_target_chain_switches_between_multiple_attached_background_tar
             "TID-000000000F".into(),
             Some("SID-second".into()),
             "about:blank#second".into(),
-            crate::conn::TargetIdentityState::new(crate::conn::URL_BASE.into(), "Secure".into()),
+            crate::conn::TargetDocumentSecurityContext::new(
+                crate::conn::URL_BASE.into(),
+                "Secure".into(),
+            ),
             crate::conn::TargetPageSlot::empty_for_test_fixture(),
         ));
         bc.insert_page_target_host(crate::conn::PageTargetHost::new(
             "TID-0000000010".into(),
             Some("SID-third".into()),
             "about:blank#third".into(),
-            crate::conn::TargetIdentityState::new(crate::conn::URL_BASE.into(), "Secure".into()),
+            crate::conn::TargetDocumentSecurityContext::new(
+                crate::conn::URL_BASE.into(),
+                "Secure".into(),
+            ),
             crate::conn::TargetPageSlot::empty_for_test_fixture(),
         ));
     });
@@ -1764,7 +1776,7 @@ async fn set_auto_attach_false_detaches_existing_background_targets() {
                 "TID-000000000F".into(),
                 Some("SID-bg".into()),
                 "about:blank#bg".into(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ))
     });

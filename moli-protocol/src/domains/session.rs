@@ -630,9 +630,10 @@ mod tests {
         context.with_fixture(|conn| {
             assert!(conn.has_attached_devtools_session("SID-handler-disposal"));
             assert!(
-                conn.target_owner_state_for_session(Some("SID-handler-disposal"))
+                conn.target_host_for_session(Some("SID-handler-disposal"))
                     .unwrap()
-                    .document_start_scripts
+                    .preload_scripts
+                    .entries
                     .is_empty()
             );
         });
@@ -670,9 +671,10 @@ mod tests {
                     assert!(connection.has_attached_devtools_session("SID-handler-disposal"));
                     assert!(
                         connection
-                            .target_owner_state_for_session(Some("SID-handler-disposal"))
+                            .target_host_for_session(Some("SID-handler-disposal"))
                             .unwrap()
-                            .document_start_scripts
+                            .preload_scripts
+                            .entries
                             .is_empty()
                     );
                     connection

@@ -225,7 +225,7 @@ pub(crate) fn prepare_popup_target(
                     .is_some_and(|page| page.final_url().as_str() == url)
                     && same_origin_with_target.unwrap_or_else(|| {
                         moli_url::WebOrigin::from_serialized(
-                            target.target_identity().security_origin(),
+                            target.document.security.security_origin(),
                         )
                         .same_origin(&initiator.origin())
                     })
@@ -242,15 +242,14 @@ pub(crate) fn prepare_popup_target(
             let target = conn
                 .browser_context_by_id_mut(&browser_context_id)?
                 .page_target_mut(&existing_target_id)?;
-            target.owner_state.pending_initial_navigation =
-                Some(crate::conn::PendingInitialNavigation {
-                    url,
-                    auxiliary: Some(crate::conn::InitialAuxiliaryNavigation {
-                        response: document_response,
-                        environment: initial_document_environment,
-                        initiator: navigation_initiator,
-                    }),
-                });
+            target.set_pending_initial_navigation(Some(crate::conn::PendingInitialNavigation {
+                url,
+                auxiliary: Some(crate::conn::InitialAuxiliaryNavigation {
+                    response: document_response,
+                    environment: initial_document_environment,
+                    initiator: navigation_initiator,
+                }),
+            }));
             emit_target_info_changed_for_target_background_event(
                 conn,
                 out,
@@ -361,8 +360,7 @@ pub(crate) fn prepare_popup_target(
         let history = &mut browser_context
             .page_target_mut(&target_id)
             .expect("staged popup target")
-            .owner_state
-            .navigation_history_state;
+            .navigation_history;
         history.mark_auxiliary_document_entry(initial_empty);
         if requested_url != "about:blank" {
             history.mark_replace_initial_empty_document("link");
@@ -378,16 +376,16 @@ pub(crate) fn prepare_popup_target(
         browser_context.remember_target_popup_id(popup_id, &target_id);
         browser_context
             .page_target_mut(&target_id)?
-            .owner_state
-            .pending_initial_navigation =
-            (requested_url != "about:blank").then_some(crate::conn::PendingInitialNavigation {
-                url: requested_url,
-                auxiliary: Some(crate::conn::InitialAuxiliaryNavigation {
-                    response: document_response,
-                    environment: initial_document_environment,
-                    initiator: navigation_initiator,
-                }),
-            });
+            .set_pending_initial_navigation((requested_url != "about:blank").then_some(
+                crate::conn::PendingInitialNavigation {
+                    url: requested_url,
+                    auxiliary: Some(crate::conn::InitialAuxiliaryNavigation {
+                        response: document_response,
+                        environment: initial_document_environment,
+                        initiator: navigation_initiator,
+                    }),
+                },
+            ));
     }
 
     let tab_target_id = conn.register_top_level_page_target(&target_id);
@@ -653,9 +651,9 @@ impl PreparedPopupNavigation {
             ),
             None => {
                 let pending = conn
-                    .target_owner_state_for_owner(&owner_scope)?
-                    .pending_initial_navigation
-                    .clone()?;
+                    .target_host_for_owner(&owner_scope)?
+                    .pending_initial_navigation()
+                    .cloned()?;
                 let (response, environment, initiator) = pending
                     .auxiliary
                     .map(|auxiliary| {
@@ -825,12 +823,9 @@ mod initialization_tests {
                 .unwrap()
                 .page_target_mut("TID-initial-navigation")
                 .unwrap();
-            target
-                .owner_state
-                .pending_initial_navigation
-                .as_mut()
-                .unwrap()
-                .url = expected_url.to_owned();
+            let mut pending = target.pending_initial_navigation().unwrap().clone();
+            pending.url = expected_url.to_owned();
+            target.set_pending_initial_navigation(Some(pending));
             PreparedPopupNavigation::prepare(conn, action).unwrap()
         });
         let mut command = crate::conn::CommandDispatchContext::default();
@@ -948,9 +943,7 @@ mod initialization_tests {
                                 .unwrap()
                                 .page_target("TID-held-popup")
                                 .unwrap()
-                                .owner_state
-                                .pending_initial_navigation
-                                .as_ref()
+                                .pending_initial_navigation()
                                 .unwrap()
                                 .url,
                             "https://example.test/latest"

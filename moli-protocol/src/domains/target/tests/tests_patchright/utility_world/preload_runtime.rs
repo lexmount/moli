@@ -196,8 +196,8 @@ async fn patchright_over_cdp_utility_world_binding_and_preload_stay_isolated_per
         assert_eq!(
             first_context
                 .active_page_target()
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .len(),
             1
         );
@@ -962,8 +962,8 @@ async fn patchright_over_cdp_pre_document_remove_utility_world_preload_prevents_
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .is_empty(),
             "removed utility preload should not remain persisted on the browser context"
         )
@@ -1360,8 +1360,8 @@ async fn patchright_over_cdp_existing_utility_world_preload_remove_keeps_current
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .is_empty(),
             "removed runImmediately utility preload should not remain persisted"
         )

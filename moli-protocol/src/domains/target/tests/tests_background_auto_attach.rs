@@ -112,7 +112,7 @@ async fn set_auto_attach_true_still_reports_transient_no_page_target_like_chromi
                 "TID-background-in-transit".to_owned(),
                 None,
                 "https://example.test/in-transit".to_owned(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ));
         });

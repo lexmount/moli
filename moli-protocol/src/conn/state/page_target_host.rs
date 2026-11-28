@@ -6,11 +6,24 @@ use moli_core::network::SharedWebStorageStore;
 use moli_core::runtime::NavigationEngine;
 
 use super::{
-    devtools_session::DevToolsSessionRegistry, emulation::EffectiveTargetEmulationState,
-    fetch::TargetFetchOwner, identity::TargetIdentityState,
-    javascript_dialog::TargetJavaScriptDialogState, page_slot::TargetPageSlot,
-    runtime_slot::TargetRuntimeSlot, session::TargetNetworkPolicyState,
-    session_storage::TargetSessionStorageNamespace, target_state::TargetOwnerState,
+    devtools_session::DevToolsSessionRegistry,
+    document::{
+        TargetDocumentSecurityContext, TargetDocumentState, TargetInitialEmptyDocumentCreator,
+    },
+    emulation::EffectiveTargetEmulationState,
+    fetch::TargetFetchOwner,
+    javascript_dialog::TargetJavaScriptDialogState,
+    navigation::{PageNavigationHistoryEntry, TargetNavigationHistoryState},
+    page_resource::TargetPageResourceStore,
+    page_slot::PendingInitialNavigation,
+    page_slot::TargetPageSlot,
+    runtime_slot::TargetRuntimeSlot,
+    session::TargetNetworkPolicyState,
+    session_storage::TargetSessionStorageNamespace,
+    target_state::{
+        TargetCrashState, TargetDocumentStartScripts, TargetWindowSurfaceGeometry,
+        TargetWindowSurfaceState,
+    },
 };
 use crate::conn::cookie_manager_surface::BrowserContextCookieManagerSurface;
 
@@ -47,7 +60,6 @@ pub struct PageTargetHost {
     pub(crate) creation_output_predecessor: Option<moli_core::RendererOutputCursor>,
     pub(crate) window_id: u32,
     navigation_engine: Option<NavigationEngine>,
-    pub(crate) target_identity: TargetIdentityState,
     pub(crate) devtools_sessions: DevToolsSessionRegistry,
     pub(crate) javascript_dialog_state: TargetJavaScriptDialogState,
     pub(crate) network_policy: TargetNetworkPolicyState,
@@ -60,7 +72,13 @@ pub struct PageTargetHost {
     pub(crate) document_cookie_manager_surface: BrowserContextCookieManagerSurface,
     pub(crate) runtime_slot: TargetRuntimeSlot,
     pub(crate) fetch_owner: TargetFetchOwner,
-    pub(crate) owner_state: TargetOwnerState,
+    pub(crate) document: TargetDocumentState,
+    pub(crate) navigation_history: TargetNavigationHistoryState,
+    pub(crate) preload_scripts: TargetDocumentStartScripts,
+    pub(crate) page_resource_store: TargetPageResourceStore,
+    pub(crate) target_crash_state: TargetCrashState,
+    pub(crate) window_surface_state: TargetWindowSurfaceState,
+    pub(crate) window_surface_geometry: TargetWindowSurfaceGeometry,
     pub(crate) session_storage_namespace: TargetSessionStorageNamespace,
 }
 
@@ -68,7 +86,7 @@ impl PageTargetHost {
     fn from_parts(
         target_id: String,
         primary_session_id: Option<String>,
-        target_identity: TargetIdentityState,
+        security: TargetDocumentSecurityContext,
         window_identity: moli_core::page::RendererPageWindowIdentity,
         runtime_slot: TargetRuntimeSlot,
     ) -> Self {
@@ -84,7 +102,6 @@ impl PageTargetHost {
             creation_output_predecessor: None,
             window_id: 0,
             navigation_engine: None,
-            target_identity,
             devtools_sessions,
             javascript_dialog_state: TargetJavaScriptDialogState::default(),
             network_policy: TargetNetworkPolicyState::default(),
@@ -97,7 +114,13 @@ impl PageTargetHost {
             document_cookie_manager_surface: BrowserContextCookieManagerSurface::default(),
             runtime_slot,
             fetch_owner: TargetFetchOwner::default(),
-            owner_state: TargetOwnerState::default(),
+            document: TargetDocumentState::with_security(security),
+            navigation_history: TargetNavigationHistoryState::default(),
+            preload_scripts: TargetDocumentStartScripts::default(),
+            page_resource_store: TargetPageResourceStore::default(),
+            target_crash_state: TargetCrashState::default(),
+            window_surface_state: TargetWindowSurfaceState::default(),
+            window_surface_geometry: TargetWindowSurfaceGeometry::default(),
             session_storage_namespace: TargetSessionStorageNamespace::default(),
         }
     }
@@ -106,11 +129,11 @@ impl PageTargetHost {
         let mut host = Self::from_parts(
             target_id,
             None,
-            TargetIdentityState::new_tab(),
+            TargetDocumentSecurityContext::new_tab(),
             Default::default(),
             TargetRuntimeSlot::default(),
         );
-        host.owner_state.commit_document_url(
+        host.document.commit_url(
             url::Url::parse("about:blank").expect("valid initial URL"),
             false,
         );
@@ -122,13 +145,13 @@ impl PageTargetHost {
         target_id: String,
         primary_session_id: Option<String>,
         committed_url: String,
-        target_identity: TargetIdentityState,
+        security: TargetDocumentSecurityContext,
         target_page_slot: TargetPageSlot,
     ) -> Self {
         let mut host = Self::from_parts(
             target_id,
             primary_session_id,
-            target_identity,
+            security,
             Default::default(),
             TargetRuntimeSlot::from_page_slot(target_page_slot),
         );
@@ -145,31 +168,244 @@ impl PageTargetHost {
         let mut host = Self::from_parts(
             target_id,
             primary_session_id,
-            TargetIdentityState::default(),
+            TargetDocumentSecurityContext::default(),
             Default::default(),
             TargetRuntimeSlot::from_page_slot(TargetPageSlot::empty_for_test_fixture()),
         );
         let url = url::Url::parse(&url).expect("valid fixture document URL");
-        host.target_identity = TargetIdentityState::for_document_url(&url);
-        host.owner_state.commit_document_url(url, false);
+        host.document.security = TargetDocumentSecurityContext::for_document_url(&url);
+        host.document.commit_url(url, false);
         host
     }
 
-    pub(crate) fn with_identity(
+    pub(crate) fn with_document_security(
         target_id: String,
         primary_session_id: Option<String>,
-        target_identity: TargetIdentityState,
+        security: TargetDocumentSecurityContext,
         window_identity: moli_core::page::RendererPageWindowIdentity,
     ) -> Self {
         Self::from_parts(
             target_id,
             primary_session_id,
-            target_identity,
+            security,
             window_identity,
             TargetRuntimeSlot::from_page_slot(
                 TargetPageSlot::empty_for_initial_document_page_build(),
             ),
         )
+    }
+
+    pub(crate) fn begin_initial_empty_document(
+        &mut self,
+        initial_url: String,
+        creator: Option<TargetInitialEmptyDocumentCreator>,
+        storage_key: Option<moli_storage_key::MoliStorageKey>,
+    ) {
+        let Some(url) = url::Url::parse(&initial_url)
+            .ok()
+            .filter(moli_url::is_about_blank)
+        else {
+            self.document.initial_empty_document = None;
+            return;
+        };
+        self.document.commit_url(url, false);
+        if self.navigation_history.is_empty() {
+            let entry = PageNavigationHistoryEntry {
+                id: self.navigation_history.allocate_entry_id(),
+                url: initial_url.clone(),
+                user_typed_url: initial_url.clone(),
+                title: String::new(),
+                transition_type: "auto_toplevel".to_owned(),
+                document_sequence_number: None,
+                browsing_context_group: None,
+            };
+            self.navigation_history.seed_entry(entry);
+        }
+        self.document
+            .begin_initial_empty_document(self.target_id.clone(), creator, storage_key);
+    }
+
+    pub(crate) fn pending_initial_navigation(&self) -> Option<&PendingInitialNavigation> {
+        self.runtime_slot
+            .page_slot()
+            .pending_initial_navigation
+            .as_ref()
+    }
+
+    pub(crate) fn set_pending_initial_navigation(
+        &mut self,
+        pending: Option<PendingInitialNavigation>,
+    ) {
+        self.runtime_slot.page_slot_mut().pending_initial_navigation = pending;
+    }
+
+    pub(crate) fn pending_initial_navigation_url(&self) -> Option<&str> {
+        if self.document.is_on_initial_empty_document() != Some(true) {
+            return None;
+        }
+        self.pending_initial_navigation()
+            .map(|navigation| navigation.url.as_str())
+    }
+
+    pub(crate) fn mark_initial_empty_document_exited(&mut self) {
+        self.set_pending_initial_navigation(None);
+        self.document.mark_initial_empty_document_exited();
+    }
+
+    pub(crate) fn commit_document_title(&mut self, title: String) -> bool {
+        self.navigation_history
+            .refresh_current_entry_title(title.clone());
+        self.document.commit_title(title)
+    }
+
+    pub(crate) fn document_and_target_diagnostics(&self) -> serde_json::Value {
+        let initial_empty_document = self.document.initial_empty_document_state().map(|state| {
+            let creator = state.creator().map(|creator| {
+                serde_json::json!({
+                    "targetId": creator.target_id(),
+                    "securityOrigin": creator.security_origin(),
+                    "secureContextType": creator.secure_context_type(),
+                })
+            });
+            serde_json::json!({
+                "targetId": state.target_id(),
+                "initialUrl": self.document.initial_empty_document_url_if_current().map(url::Url::as_str),
+                "creator": creator,
+                "materialized": state.materialized(),
+                "exited": state.exited(),
+                "pendingCrossDocumentNavigation": !state.exited() && self.runtime_slot.has_pending_document_navigation(),
+                "isOnInitialEmptyDocument": state.is_on_initial_empty_document(),
+            })
+        });
+        serde_json::json!({
+            "initialEmptyDocument": initial_empty_document,
+            "documentStartScriptCount": self.preload_scripts.entries.len(),
+            "sessionOwnedDocumentStartScriptCount": self
+                .preload_scripts.entries
+                .iter()
+                .filter(|(_, script)| script.devtools_session.is_some())
+                .count(),
+            "retainedPageResourceBodyBytes": self.page_resource_store.retained_body_bytes(),
+            "windowSurfaceState": self.window_surface_state.label(),
+            "attachedChildFrameIdCount": self.document.frame_index.len(),
+            "targetCrashed": self.target_crash_state.is_crashed(),
+            "isDefault": self.has_default_document_and_target_state(),
+        })
+    }
+
+    pub(in crate::conn) fn has_default_document_and_target_state(&self) -> bool {
+        self.document.is_default()
+            && self.preload_scripts.next_id == 0
+            && self.preload_scripts.entries.is_empty()
+            && self.navigation_history == TargetNavigationHistoryState::default()
+            && self.page_resource_store.is_empty()
+            && !self.target_crash_state.is_crashed()
+            && self.window_surface_state == TargetWindowSurfaceState::default()
+            && self.window_surface_geometry == TargetWindowSurfaceGeometry::default()
+    }
+
+    pub(crate) fn navigation_history_entry_url(
+        &mut self,
+        page_snapshot: Option<(String, String)>,
+        entry_id: i32,
+    ) -> Option<String> {
+        self.navigation_history
+            .reconcile_page_snapshot(page_snapshot, self.document.title());
+        self.navigation_history.entry_url(entry_id)
+    }
+
+    pub(crate) fn navigation_history_snapshot(
+        &mut self,
+        page_snapshot: Option<(String, String)>,
+    ) -> (usize, Vec<PageNavigationHistoryEntry>) {
+        self.navigation_history
+            .reconcile_page_snapshot(page_snapshot, self.document.title());
+        self.navigation_history.snapshot()
+    }
+
+    pub(crate) fn can_reset_navigation_history(
+        &mut self,
+        page_snapshot: Option<(String, String)>,
+    ) -> bool {
+        self.navigation_history
+            .reconcile_page_snapshot(page_snapshot, self.document.title());
+        self.navigation_history.can_prune_all_but_current()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_loaded_page_navigation_history(
+        &mut self,
+        page_snapshot: (String, String),
+    ) {
+        self.record_loaded_page_navigation_history_with_group(page_snapshot, None);
+    }
+
+    pub(crate) fn record_loaded_page_navigation_history_with_group(
+        &mut self,
+        page_snapshot: (String, String),
+        group: Option<moli_core::page::RendererBrowsingContextGroup>,
+    ) {
+        let mut entry = self
+            .navigation_history
+            .entry_for_page_snapshot(page_snapshot);
+        entry.browsing_context_group = group;
+        if !self.navigation_history.is_pending_reload() {
+            self.document.clear_display_title();
+        }
+        self.navigation_history.record_loaded_entry(entry);
+    }
+
+    pub(crate) fn record_session_history_update(
+        &mut self,
+        page_snapshot: Option<(String, String)>,
+        url: &url::Url,
+        mut title: String,
+        history_update: moli_core::page::SessionHistoryUpdateKind,
+    ) {
+        self.navigation_history
+            .reconcile_page_snapshot(page_snapshot, self.document.title());
+        if let Some(committed_title) = self.document.title() {
+            title = committed_title.to_owned();
+        }
+        if self.navigation_history.record_session_history_update(
+            url.to_string(),
+            title,
+            history_update,
+        ) && !matches!(
+            history_update,
+            moli_core::page::SessionHistoryUpdateKind::PruneAllButCurrent
+        ) {
+            self.document.record_same_document_url(url);
+        }
+    }
+
+    pub(crate) fn set_window_surface_state(&mut self, state: TargetWindowSurfaceState) {
+        self.window_surface_state = state;
+    }
+
+    pub(crate) fn set_window_surface_geometry(
+        &mut self,
+        width: Option<u32>,
+        height: Option<u32>,
+        x: Option<i32>,
+        y: Option<i32>,
+    ) {
+        if let Some(width) = width {
+            self.window_surface_geometry.width = width;
+        }
+        if let Some(height) = height {
+            self.window_surface_geometry.height = height;
+        }
+        if let Some(x) = x {
+            self.window_surface_geometry.x = x;
+        }
+        if let Some(y) = y {
+            self.window_surface_geometry.y = y;
+        }
+    }
+
+    pub(crate) fn window_document_hidden(&self) -> bool {
+        self.window_surface_state.document_hidden()
     }
 
     pub(crate) fn window_identity(&self) -> &moli_core::page::RendererPageWindowIdentity {

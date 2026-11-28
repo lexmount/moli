@@ -575,8 +575,8 @@ async fn document_open_exits_initial_empty_document_record() {
     ctx.expect_result(131, json!({}), None);
     ctx.with_fixture(|conn| {
         let before = {
-            conn.target_owner_state_for_session(None)
-                .and_then(|owner_state| owner_state.initial_empty_document_state())
+            conn.target_host_for_session(None)
+                .and_then(|target| target.document.initial_empty_document_state())
                 .expect("initial empty document record should survive materialization")
         };
         assert!(before.materialized());
@@ -595,8 +595,8 @@ async fn document_open_exits_initial_empty_document_record() {
 
     ctx.with_fixture(|conn| {
         let after = {
-            conn.target_owner_state_for_session(None)
-                .and_then(|owner_state| owner_state.initial_empty_document_state())
+            conn.target_host_for_session(None)
+                .and_then(|target| target.document.initial_empty_document_state())
                 .expect("initial empty document record should remain for diagnostics")
         };
         assert!(after.exited());
@@ -620,11 +620,10 @@ async fn enable_non_blank_initial_url_loads_through_pending_navigation_path() {
             .as_mut()
             .unwrap()
             .active_page_target_mut()
-            .owner_state
-            .pending_initial_navigation = Some(crate::conn::PendingInitialNavigation {
-            url: page_url.to_owned(),
-            auxiliary: None,
-        });
+            .set_pending_initial_navigation(Some(crate::conn::PendingInitialNavigation {
+                url: page_url.to_owned(),
+                auxiliary: None,
+            }));
     });
     ensure_initial_document_for_session(&mut ctx, Some("SID-PAGE-ENABLE-DATA")).await;
 
@@ -2362,9 +2361,10 @@ async fn document_start_script_run_immediately_targets_loaded_background_owner_w
 
     ctx.with_fixture(|conn| {
         assert!(
-            conn.target_owner_state_for_session(Some("SID-background"))
-                .expect("background owner state should be readable")
-                .document_start_scripts
+            conn.target_host_for_session(Some("SID-background"))
+                .expect("background target should be readable")
+                .preload_scripts
+                .entries
                 .iter()
                 .any(|(identifier, script)| identifier == "1"
                     && script.source == "globalThis.__backgroundPreload = 'ready-now';"),
@@ -2664,12 +2664,7 @@ async fn crash_notifies_all_attached_sessions_and_marks_browser_context_crashed(
 
     ctx.with_fixture(|conn| {
         let bc = conn.browser_context.as_ref().unwrap();
-        assert!(
-            bc.active_page_target()
-                .owner_state
-                .target_crash_state
-                .is_crashed()
-        );
+        assert!(bc.active_page_target().target_crash_state.is_crashed());
         assert!(
             bc.active_page_target().devtools_sessions[moli_page_types::DevToolsSessionKey::Primary]
                 .runtime_session_state
@@ -2718,7 +2713,6 @@ async fn crash_notifies_all_attached_sessions_and_marks_browser_context_crashed(
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })
@@ -2795,7 +2789,6 @@ async fn crash_targets_background_owner_without_activation() {
         assert!(
             bc.background_target("TID-background")
                 .expect("background target must exist")
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         );
@@ -3086,7 +3079,6 @@ async fn close_clears_loaded_page_state_and_emits_detached_events() {
             }],
         );
         bc.active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed();
         let _ = bc

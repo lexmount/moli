@@ -1658,7 +1658,7 @@ async fn runtime_discard_console_entries_advances_background_owner_without_activ
             browser_context
                 .background_target("TID-background")
                 .expect("background target must exist")
-                .owner_state
+                .document
                 .runtime_observable_state
                 .emitted_console_entries(),
             queue_console_entries,

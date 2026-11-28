@@ -757,11 +757,11 @@ pub(crate) use state::{
     RendererCommandCorrelation, RendererCommandDescriptor, RendererCommandReplay,
     RendererMainDocumentCommitSeed, RendererPageResidenceIdentity,
     ServiceWorkerRuntimeExceptionSnapshot, ServiceWorkerTargetState, SharedWorkerTargetState,
-    SiteDataClearOptions, TargetIdentityState, TargetInitialEmptyDocumentCreator,
-    TargetJavaScriptDialog, TargetJavaScriptDialogState, TargetOwnerState, TargetPageAttachmentId,
-    TargetPageProtocolAttachmentIdentity, TargetPageResidenceIdentity,
-    TargetPageResidenceObservation, TargetPageResidenceToken, TargetPageSessionState,
-    TargetPreparedJavaScriptDialog, TargetPreparedJavaScriptDialogRoute,
+    SiteDataClearOptions, TargetDocumentSecurityContext, TargetDocumentStartScripts,
+    TargetDocumentState, TargetInitialEmptyDocumentCreator, TargetJavaScriptDialog,
+    TargetJavaScriptDialogState, TargetPageAttachmentId, TargetPageProtocolAttachmentIdentity,
+    TargetPageResidenceIdentity, TargetPageResidenceObservation, TargetPageResidenceToken,
+    TargetPageSessionState, TargetPreparedJavaScriptDialog, TargetPreparedJavaScriptDialogRoute,
     TargetRootDocumentProtocolAttachmentIdentity, TargetRuntimeSlot,
     TargetServiceWorkerProtocolAttachmentIdentity, TargetServiceWorkerProtocolAttachmentRetirement,
     TargetServiceWorkerRunIdentity, TargetServiceWorkerRunRetirement,
@@ -2038,7 +2038,7 @@ impl CdpConnection {
             return Some(false);
         };
         if self
-            .commit_loaded_navigation_target_identity_for_owner(owner, commit, &target_url)
+            .commit_loaded_navigation_document_state_for_owner(owner, commit, &target_url)
             .is_none()
         {
             return Some(false);
@@ -2273,7 +2273,7 @@ impl CdpConnection {
             // not defer this state transition to a later diagnostics snapshot:
             // that would make a later owner turn rediscover and settle output
             // produced by this renderer turn.
-            self.with_target_owner_state_for_owner_mut(owner, |owner_state| {
+            self.with_target_host_for_owner_mut(owner, |owner_state| {
                 owner_state.mark_initial_empty_document_exited()
             });
         }

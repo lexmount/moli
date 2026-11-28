@@ -58,7 +58,7 @@ impl CdpConnection {
         let accepts_without_target =
             self.accepts_unmaterialized_page_command_for_session(session_id);
         let target_crashed = self
-            .target_owner_state_for_session(session_id)
+            .target_host_for_session(session_id)
             .is_some_and(|owner_state| owner_state.target_crash_state.is_crashed());
         let primary_session_id = self.runtime_session_owner_primary_session_id(session_id);
         if self

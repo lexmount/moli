@@ -1124,7 +1124,7 @@ fn start_device_metrics_override_command(
         .and_then(|context| context.default_emulated_device_metrics.as_ref())
         .map(EmulatedDeviceMetrics::viewport_surface)
         .unwrap_or_default();
-    if let Some(state) = conn.target_owner_state_for_owner(&owner) {
+    if let Some(state) = conn.target_host_for_owner(&owner) {
         let geometry = state.window_surface_geometry;
         if geometry.width != 0 {
             base.inner_width = geometry.width;
@@ -1426,7 +1426,7 @@ impl CompletedEmulationAutomationCommand {
                 "NoSuchTarget",
             ));
         }
-        conn.with_target_owner_state_for_owner_mut(scope.owner(), |state| {
+        conn.with_target_host_for_owner_mut(scope.owner(), |state| {
             state.set_window_surface_geometry(command.width, command.height, command.x, command.y);
         });
         super::target::devtools_client_window_info_for_target(conn, &command.client_window)
@@ -2378,7 +2378,7 @@ fn prepare_devtools_set_window_state_for_owner(
 ) -> Result<PreparedEmulationAutomationCommand, DevToolsError> {
     let state = target_window_surface_state_from_devtools(command.state);
     if conn
-        .with_target_owner_state_for_owner_mut(&owner, |owner_state| {
+        .with_target_host_for_owner_mut(&owner, |owner_state| {
             owner_state.set_window_surface_state(state);
         })
         .is_none()

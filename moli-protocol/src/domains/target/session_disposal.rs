@@ -351,8 +351,10 @@ impl SessionDisposalIdentity {
         if let SessionDisposalTarget::PageTarget { session_key, .. } = self.plan.target() {
             // Retire only this session's metadata. Native removal belongs to
             // the original Page, never to a replacement installed during close.
-            let _ = conn.with_target_owner_state_for_owner_mut(self.cleanup_owner(), |state| {
-                state.remove_document_start_scripts_for_session(session_key)
+            let _ = conn.with_target_host_for_owner_mut(self.cleanup_owner(), |state| {
+                state
+                    .preload_scripts
+                    .remove_document_start_scripts_for_session(session_key)
             });
         }
         let owner = self.cleanup_owner().clone();

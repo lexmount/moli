@@ -376,18 +376,18 @@ fn execute_devtools_create_target_command_in_window(
         if claims_default_placeholder && bc.page_targets.rekey_active(target_id.clone(), window_id)
         {
             bc.begin_active_target_initial_empty_document(initial_empty_document_url.clone());
-            let state = &mut bc
+            let target = bc
                 .page_target_mut(&target_id)
-                .expect("newly selected target must exist")
-                .owner_state;
-            state.target_crash_state.clear();
-            state.pending_initial_navigation =
+                .expect("newly selected target must exist");
+            target.target_crash_state.clear();
+            target.set_pending_initial_navigation(
                 (command.url != initial_empty_document_url).then(|| {
                     crate::conn::PendingInitialNavigation {
                         url: command.url.clone(),
                         auxiliary: None,
                     }
-                });
+                }),
+            );
         } else {
             bc.stage_background_target_in_window(
                 target_id.clone(),

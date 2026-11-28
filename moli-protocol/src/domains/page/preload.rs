@@ -478,20 +478,16 @@ fn find_preload_script_route(
             continue;
         };
         let owner = CommandOwnerScope::for_route(route.clone());
-        let has_script = conn
-            .target_owner_state_for_owner(&owner)
-            .is_some_and(|owner_state| {
-                owner_state
-                    .document_start_scripts
-                    .iter()
-                    .any(|(identifier, _)| identifier == script_id.as_str())
-            })
-            || route
-                .browser_context_id()
-                .and_then(|browser_context_id| conn.browser_context_by_id(browser_context_id))
-                .is_some_and(|browser_context| {
-                    browser_context.has_context_preload_script(script_id)
-                });
+        let has_script = conn.target_host_for_owner(&owner).is_some_and(|target| {
+            target
+                .preload_scripts
+                .entries
+                .iter()
+                .any(|(identifier, _)| identifier == script_id.as_str())
+        }) || route
+            .browser_context_id()
+            .and_then(|browser_context_id| conn.browser_context_by_id(browser_context_id))
+            .is_some_and(|browser_context| browser_context.has_context_preload_script(script_id));
         if has_script {
             return Some(route);
         }
@@ -590,15 +586,14 @@ fn remove_preload_script_registration(
             script_id.as_str(),
         )
     });
-    let remove_result =
-        conn.with_target_owner_state_for_session_mut(command_session_id, |owner_state| {
-            remove_stored_document_start_script_registry_key(
-                owner_state,
-                script_owner_session.as_ref(),
-                script_id.as_str(),
-                target_registry_key.clone(),
-            )
-        });
+    let remove_result = conn.with_target_host_for_session_mut(command_session_id, |owner_state| {
+        remove_stored_document_start_script_registry_key(
+            &mut owner_state.preload_scripts,
+            script_owner_session.as_ref(),
+            script_id.as_str(),
+            target_registry_key.clone(),
+        )
+    });
     let Some((mut removed, mut registry_key)) = remove_result else {
         if conn.browser_context.is_none() {
             return Err(CommandOutputPlan::error(-31998, "BrowserContextNotLoaded"));
@@ -625,21 +620,17 @@ fn remove_preload_script_registration(
 }
 
 fn remove_stored_document_start_script_registry_key(
-    owner_state: &mut crate::conn::TargetOwnerState,
+    scripts: &mut crate::conn::TargetDocumentStartScripts,
     owner_session: Option<&DevToolsSessionKey>,
     script_id: &str,
     fallback_registry_key: Option<String>,
 ) -> (bool, Option<String>) {
-    let Some(index) = owner_state
-        .document_start_scripts
-        .iter()
-        .position(|(identifier, script)| {
-            identifier == script_id && script.devtools_session.as_ref() == owner_session
-        })
-    else {
+    let Some(index) = scripts.entries.iter().position(|(identifier, script)| {
+        identifier == script_id && script.devtools_session.as_ref() == owner_session
+    }) else {
         return (false, None);
     };
-    let (_, script) = owner_state.document_start_scripts.remove(index);
+    let (_, script) = scripts.entries.remove(index);
     (true, script.registry_key.or(fallback_registry_key))
 }
 
@@ -752,16 +743,12 @@ fn prepare_create_isolated_world_task(
     target_id: String,
     params: CreateIsolatedWorldParams,
 ) -> Option<CreateIsolatedWorldCommandTask> {
-    let has_bidi_channel_argument =
-        conn.with_target_owner_state_for_session_mut(session_id, |owner_state| {
-            owner_state
-                .document_start_scripts
-                .iter()
-                .any(|(_, script)| {
-                    script.world_name.as_deref() == Some(params.world_name.as_str())
-                        && script.has_bidi_channel_argument
-                })
-        })?;
+    let has_bidi_channel_argument = conn.target_host_for_session(session_id).map(|target| {
+        target.preload_scripts.entries.iter().any(|(_, script)| {
+            script.world_name.as_deref() == Some(params.world_name.as_str())
+                && script.has_bidi_channel_argument
+        })
+    })?;
     Some(CreateIsolatedWorldCommandTask {
         target_id,
         params,
@@ -930,14 +917,14 @@ fn restart_create_isolated_world_after_stale_renderer_completion(
 }
 
 fn record_document_start_script(
-    owner_state: &mut crate::conn::TargetOwnerState,
+    scripts: &mut crate::conn::TargetDocumentStartScripts,
     target_id: Option<&str>,
     owner_session: Option<&DevToolsSessionKey>,
     script: &DocumentStartScript,
 ) -> RecordedDocumentStartScript {
     if let Some(owner_session) = owner_session {
-        let identifier = owner_state
-            .document_start_scripts
+        let identifier = scripts
+            .entries
             .iter()
             .filter(|(_, script)| script.devtools_session.as_ref() == Some(owner_session))
             .filter_map(|(identifier, _)| identifier.parse::<u32>().ok())
@@ -952,36 +939,27 @@ fn record_document_start_script(
                 Some(owner_session),
                 &identifier,
             ));
-        owner_state
-            .document_start_scripts
-            .push((identifier.clone(), script.clone()));
+        scripts.entries.push((identifier.clone(), script.clone()));
         return RecordedDocumentStartScript {
             identifier,
             script,
             inserted: true,
         };
     }
-    if owner_state.next_document_start_script_id == 0
-        && !owner_state.document_start_scripts.is_empty()
-    {
-        let max_existing_id = owner_state
-            .document_start_scripts
+    if scripts.next_id == 0 && !scripts.entries.is_empty() {
+        let max_existing_id = scripts
+            .entries
             .iter()
             .filter(|(_, script)| script.devtools_session.is_none())
             .filter_map(|(identifier, _)| identifier.parse::<u32>().ok())
             .max()
             .unwrap_or(0);
-        owner_state.next_document_start_script_id = max_existing_id;
-        if let Some((identifier, existing)) =
-            owner_state
-                .document_start_scripts
-                .iter_mut()
-                .find(|(_, existing)| {
-                    existing.devtools_session.is_none()
-                        && existing.source == script.source
-                        && existing.world_name == script.world_name
-                })
-        {
+        scripts.next_id = max_existing_id;
+        if let Some((identifier, existing)) = scripts.entries.iter_mut().find(|(_, existing)| {
+            existing.devtools_session.is_none()
+                && existing.source == script.source
+                && existing.world_name == script.world_name
+        }) {
             let registry_key = existing.registry_key.clone().unwrap_or_else(|| {
                 BrowserContext::target_document_start_script_registry_key(target_id, identifier)
             });
@@ -996,9 +974,8 @@ fn record_document_start_script(
             };
         }
     }
-    owner_state.next_document_start_script_id =
-        owner_state.next_document_start_script_id.wrapping_add(1);
-    let identifier = owner_state.next_document_start_script_id.to_string();
+    scripts.next_id = scripts.next_id.wrapping_add(1);
+    let identifier = scripts.next_id.to_string();
     let script = owner_session
         .map(|owner| script.with_devtools_session(owner.clone()))
         .unwrap_or_else(|| script.clone())
@@ -1007,9 +984,7 @@ fn record_document_start_script(
             owner_session,
             &identifier,
         ));
-    owner_state
-        .document_start_scripts
-        .push((identifier.clone(), script.clone()));
+    scripts.entries.push((identifier.clone(), script.clone()));
     RecordedDocumentStartScript {
         identifier,
         script,
@@ -1194,9 +1169,9 @@ impl PreparedPageAddPreload {
             .target_owner_identity_for_owner(&owner)
             .and_then(|(_, target)| target);
         let recorded = conn
-            .with_target_owner_state_for_owner_mut(&owner, |state| {
+            .with_target_host_for_owner_mut(&owner, |state| {
                 record_document_start_script(
-                    state,
+                    &mut state.preload_scripts,
                     target.as_deref(),
                     script_owner.as_ref(),
                     &script,
@@ -1281,7 +1256,7 @@ mod protocol_neutral_tests {
     };
     use serde_json::json;
 
-    use crate::conn::{CdpConnection, Cmd, DocumentStartScript, TargetOwnerState};
+    use crate::conn::{CdpConnection, Cmd, DocumentStartScript, TargetDocumentStartScripts};
 
     use super::{
         PageCommandTaskStep, build_cdp_add_preload_script_command,
@@ -1386,8 +1361,8 @@ mod protocol_neutral_tests {
 
     #[test]
     fn target_preload_remove_prefers_stored_registry_key() {
-        let mut owner_state = TargetOwnerState {
-            document_start_scripts: vec![(
+        let mut owner_state = TargetDocumentStartScripts {
+            entries: vec![(
                 "1".to_owned(),
                 DocumentStartScript {
                     registry_key: Some("target:legacy-active:1".to_owned()),
@@ -1410,13 +1385,13 @@ mod protocol_neutral_tests {
 
         assert!(removed);
         assert_eq!(registry_key.as_deref(), Some("target:legacy-active:1"));
-        assert!(owner_state.document_start_scripts.is_empty());
+        assert!(owner_state.entries.is_empty());
     }
 
     #[test]
     fn target_preload_remove_falls_back_for_legacy_unkeyed_script() {
-        let mut owner_state = TargetOwnerState {
-            document_start_scripts: vec![(
+        let mut owner_state = TargetDocumentStartScripts {
+            entries: vec![(
                 "1".to_owned(),
                 DocumentStartScript {
                     registry_key: None,
@@ -1439,13 +1414,13 @@ mod protocol_neutral_tests {
 
         assert!(removed);
         assert_eq!(registry_key.as_deref(), Some("target:TID-current:1"));
-        assert!(owner_state.document_start_scripts.is_empty());
+        assert!(owner_state.entries.is_empty());
     }
 
     #[test]
     fn target_preload_duplicate_records_key_for_legacy_unkeyed_script() {
-        let mut owner_state = TargetOwnerState::default();
-        owner_state.document_start_scripts.push((
+        let mut owner_state = TargetDocumentStartScripts::default();
+        owner_state.entries.push((
             "1".to_owned(),
             DocumentStartScript {
                 registry_key: None,
@@ -1479,18 +1454,15 @@ mod protocol_neutral_tests {
             Some("target:TID-current:1")
         );
         assert_eq!(
-            owner_state.document_start_scripts[0]
-                .1
-                .registry_key
-                .as_deref(),
+            owner_state.entries[0].1.registry_key.as_deref(),
             Some("target:TID-current:1")
         );
     }
 
     #[test]
     fn target_preload_duplicate_preserves_existing_stored_key() {
-        let mut owner_state = TargetOwnerState::default();
-        owner_state.document_start_scripts.push((
+        let mut owner_state = TargetDocumentStartScripts::default();
+        owner_state.entries.push((
             "1".to_owned(),
             DocumentStartScript {
                 registry_key: Some("target:legacy-active:1".to_owned()),
@@ -1523,10 +1495,7 @@ mod protocol_neutral_tests {
             Some("target:legacy-active:1")
         );
         assert_eq!(
-            owner_state.document_start_scripts[0]
-                .1
-                .registry_key
-                .as_deref(),
+            owner_state.entries[0].1.registry_key.as_deref(),
             Some("target:legacy-active:1")
         );
     }
@@ -1614,7 +1583,7 @@ mod protocol_neutral_tests {
 
     #[test]
     fn primary_cdp_preload_retains_typed_session_ownership() {
-        let mut owner_state = TargetOwnerState::default();
+        let mut owner_state = TargetDocumentStartScripts::default();
         let script = DocumentStartScript {
             registry_key: None,
             devtools_session: None,
@@ -1634,13 +1603,8 @@ mod protocol_neutral_tests {
 
         assert!(recorded.inserted);
         assert_eq!(recorded.script.devtools_session.as_ref(), Some(&primary));
-        assert!(
-            owner_state
-                .document_start_scripts
-                .iter()
-                .any(|(identifier, script)| {
-                    identifier == "1" && script.devtools_session.as_ref() == Some(&primary)
-                })
-        );
+        assert!(owner_state.entries.iter().any(|(identifier, script)| {
+            identifier == "1" && script.devtools_session.as_ref() == Some(&primary)
+        }));
     }
 }

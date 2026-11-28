@@ -6013,14 +6013,7 @@ async fn playwright_over_cdp_target_document_start_script_does_not_leak_to_new_t
         assert_eq!(active.id, browser_context_id);
         assert_eq!(active.active_target_id(), Some(second_target_id.as_str()));
         assert_eq!(active.active_session_id(), Some(second_session_id.as_str()));
-        assert_eq!(
-            active
-                .active_page_target()
-                .owner_state
-                .document_start_scripts
-                .len(),
-            0
-        );
+        assert_eq!(active.active_page_target().preload_scripts.entries.len(), 0);
     });
 
     server.abort();

@@ -380,7 +380,7 @@ mod tests {
             super::pending_console_activity_snapshot(super::ConsoleActivitySource {
                 observable: bc
                     .active_page_target()
-                    .owner_state
+                    .document
                     .console_output_state
                     .console_domain_emission_snapshot(
                         script_execution.console_messages(),
@@ -394,7 +394,7 @@ mod tests {
                 .as_mut()
                 .expect("browser context should be loaded")
                 .active_page_target_mut()
-                .owner_state
+                .document
                 .console_output_state
                 .advance_console_domain_to_current(
                     snapshot.observable().console_end(),

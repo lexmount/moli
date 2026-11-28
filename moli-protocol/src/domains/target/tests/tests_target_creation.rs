@@ -150,7 +150,6 @@ async fn create_target_clears_stale_crash_state() {
             .as_mut()
             .unwrap()
             .active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed()
     });
@@ -173,7 +172,6 @@ async fn create_target_clears_stale_crash_state() {
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })
@@ -1694,7 +1692,7 @@ async fn popup_initial_empty_document_record_captures_creator_identity() {
                 browser_context
                     .page_target(popup_target_id)
                     .expect("popup target must exist")
-                    .owner_state
+                    .document
                     .initial_empty_document_state()
                     .expect("popup target should record initial empty document")
             };
@@ -1789,7 +1787,7 @@ async fn popup_initial_empty_document_frame_tree_inherits_opener_origin() {
             browser_context
                 .page_target(&popup_target_id)
                 .expect("popup target must exist")
-                .owner_state
+                .document
                 .initial_empty_document_state()
                 .expect("popup target should still record initial empty document")
         };

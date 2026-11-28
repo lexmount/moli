@@ -5,6 +5,7 @@ mod browser_identity;
 mod dedicated_worker_target;
 mod devtools_renderer_channel;
 mod devtools_session;
+mod document;
 mod emulation;
 mod fetch;
 mod identity;
@@ -38,8 +39,12 @@ pub use identity::TargetPageResidenceIdentity as DevToolsPageResidenceIdentity;
 pub use identity::URL_BASE;
 pub use identity::WebDriverNodeReference;
 pub(crate) use identity::{
-    RendererPageResidenceIdentity, TargetIdentityState, TargetPageProtocolAttachmentIdentity,
+    RendererPageResidenceIdentity, TargetPageProtocolAttachmentIdentity,
     TargetPageResidenceIdentity, TargetRootDocumentProtocolAttachmentIdentity,
+};
+
+pub(crate) use document::{
+    TargetDocumentSecurityContext, TargetDocumentState, TargetInitialEmptyDocumentCreator,
 };
 
 pub(crate) use devtools_renderer_channel::{
@@ -65,8 +70,8 @@ pub(crate) use page_resource::MainDocumentResourceSnapshot;
 pub(crate) use page_slot::TargetPageSlot;
 pub(crate) use page_slot::{
     BackgroundNavigationClaimError, CommittedRendererDocumentBinding, DocumentNavigationToken,
-    InitialDocumentPageBuildWaiter, LoadPublicationState, RendererDocumentLifecycleWaiterId,
-    TargetPageAbsenceReason,
+    InitialAuxiliaryNavigation, InitialDocumentPageBuildWaiter, LoadPublicationState,
+    PendingInitialNavigation, RendererDocumentLifecycleWaiterId, TargetPageAbsenceReason,
 };
 pub use page_slot::{DocumentStartScript, IsolatedWorldDefinition, RuntimeBindingDefinition};
 
@@ -131,8 +136,7 @@ pub use emulation::{
 pub use page_target_host::PageTargetHost;
 pub(crate) use page_target_host::PageTargetHostIdentity;
 pub(crate) use target_state::{
-    InitialAuxiliaryNavigation, PendingBidiChannelListener, PendingInitialNavigation,
-    PendingInspectorAwait, TargetInitialEmptyDocumentCreator, TargetOwnerState,
+    PendingBidiChannelListener, PendingInspectorAwait, TargetDocumentStartScripts,
     TargetWindowSurfaceState,
 };
 

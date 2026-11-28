@@ -459,9 +459,10 @@ mod tests {
                     );
                     assert!(
                         connection
-                            .target_owner_state_for_session(Some("SID-rebound-disposal"))
+                            .target_host_for_session(Some("SID-rebound-disposal"))
                             .unwrap()
-                            .document_start_scripts
+                            .preload_scripts
+                            .entries
                             .iter()
                             .any(|(id, _)| id == &identifier),
                         "old cleanup cannot remove the successor's script"

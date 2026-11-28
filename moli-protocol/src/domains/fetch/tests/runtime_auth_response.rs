@@ -5948,12 +5948,7 @@ async fn crash_aborts_paused_runtime_fetch_subresource() {
 
     ctx.with_fixture(|conn| {
         let bc = conn.browser_context.as_ref().expect("browser context");
-        assert!(
-            bc.active_page_target()
-                .owner_state
-                .target_crash_state
-                .is_crashed()
-        );
+        assert!(bc.active_page_target().target_crash_state.is_crashed());
         assert!(!bc.has_loaded_page());
     });
 
@@ -6099,12 +6094,7 @@ async fn crash_aborts_paused_response_stage_runtime_xhr_subresource() {
 
     ctx.with_fixture(|conn| {
         let bc = conn.browser_context.as_ref().expect("browser context");
-        assert!(
-            bc.active_page_target()
-                .owner_state
-                .target_crash_state
-                .is_crashed()
-        );
+        assert!(bc.active_page_target().target_crash_state.is_crashed());
         assert!(!bc.has_loaded_page());
     });
 
@@ -6283,12 +6273,7 @@ async fn crash_aborts_paused_runtime_xhr_auth_subresource() {
 
     ctx.with_fixture(|conn| {
         let bc = conn.browser_context.as_ref().expect("browser context");
-        assert!(
-            bc.active_page_target()
-                .owner_state
-                .target_crash_state
-                .is_crashed()
-        );
+        assert!(bc.active_page_target().target_crash_state.is_crashed());
         assert!(!bc.has_loaded_page());
     });
 

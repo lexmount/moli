@@ -7,8 +7,7 @@ use super::super::state::{
 };
 use super::super::{
     BrowserContext, DedicatedWorkerTargetState, PageTargetHost, ServiceWorkerTargetState,
-    SharedWorkerTargetState, TargetIdentityState, TargetInitialEmptyDocumentCreator,
-    TargetOwnerState,
+    SharedWorkerTargetState, TargetDocumentSecurityContext, TargetInitialEmptyDocumentCreator,
 };
 use crate::automation::{
     DevToolsBrowserContextId, DevToolsTargetId, DevToolsTargetInfo, DevToolsTargetKind,
@@ -170,28 +169,28 @@ impl BrowserContext {
             .as_ref()
             .map(|url| background_target_identity_for_initial_url(url, creator.as_ref()))
             .unwrap_or_default();
-        let mut target =
-            PageTargetHost::with_identity(target_id, session_id, target_identity, window_identity);
-        let target_id = target.target_id().to_owned();
-        target.owner_state.begin_initial_empty_document(
+        let mut target = PageTargetHost::with_document_security(
             target_id,
+            session_id,
+            target_identity,
+            window_identity,
+        );
+        target.begin_initial_empty_document(
             initial_url,
             creator,
             initial_empty_document_storage_key,
         );
-        if target.owner_state.committed_document.is_none()
+        if target.committed_url().is_none()
             && let Some(url) = parsed_initial_url
         {
-            target.owner_state.commit_document_url(url, false);
+            target.document.commit_url(url, false);
         }
-        if needs_initial_navigation
-            && target.owner_state.is_on_initial_empty_document() == Some(true)
+        if needs_initial_navigation && target.document.is_on_initial_empty_document() == Some(true)
         {
-            target.owner_state.pending_initial_navigation =
-                Some(crate::conn::PendingInitialNavigation {
-                    url,
-                    auxiliary: None,
-                });
+            target.set_pending_initial_navigation(Some(crate::conn::PendingInitialNavigation {
+                url,
+                auxiliary: None,
+            }));
         }
         if let Some(namespace) = session_storage_namespace {
             target.replace_session_storage_namespace(namespace);
@@ -262,7 +261,7 @@ impl BrowserContext {
     pub(crate) fn has_attached_child_frame_id(&self, frame_id: &str) -> bool {
         self.page_targets
             .iter()
-            .any(|target| target.owner_state.has_attached_child_frame_id(frame_id))
+            .any(|target| target.document.has_attached_child_frame_id(frame_id))
     }
 
     #[cfg(test)]
@@ -640,8 +639,8 @@ impl BrowserContext {
         let target = self.page_target(target_id)?;
         Some(TargetInitialEmptyDocumentCreator::new(
             target.target_id().to_owned(),
-            target.target_identity().security_origin().to_owned(),
-            target.target_identity().secure_context_type().to_owned(),
+            target.document.security.security_origin().to_owned(),
+            target.document.security.secure_context_type().to_owned(),
         ))
     }
 
@@ -754,42 +753,34 @@ impl BrowserContext {
         initial_url: String,
         storage_key: Option<moli_storage_key::MoliStorageKey>,
     ) {
-        let Some(target_id) = self.active_target_id_owned() else {
+        let Some(target) = self.page_targets.active_mut() else {
             return;
         };
-        self.active_page_target_mut()
+        target
             .runtime_slot
             .mark_loaded_page_absent(TargetPageAbsenceReason::InitialDocumentPageBuildPending);
-        self.active_page_target_mut()
-            .owner_state
-            .begin_initial_empty_document(target_id, initial_url, None, storage_key);
+        target.begin_initial_empty_document(initial_url, None, storage_key);
     }
 
     #[cfg(test)]
     pub(crate) fn mark_target_initial_empty_document_materialized(&mut self, target_id: &str) {
-        self.mutate_target_owner_state_by_target_id(target_id, |owner_state| {
-            owner_state.mark_initial_empty_document_materialized();
-        });
+        if let Some(target) = self.page_target_mut(target_id) {
+            target.document.mark_initial_empty_document_materialized();
+        }
     }
 
     pub(crate) fn mark_target_initial_url_replaces_empty_document(&mut self, target_id: &str) {
-        self.mutate_target_owner_state_by_target_id(target_id, |owner_state| {
-            owner_state.mark_next_navigation_history_replace_initial_empty_document();
-        });
+        if let Some(target) = self.page_target_mut(target_id) {
+            target
+                .navigation_history
+                .mark_replace_initial_empty_document("auto_toplevel");
+        }
     }
 
     pub(crate) fn mark_target_initial_empty_document_exited(&mut self, target_id: &str) {
-        self.mutate_target_owner_state_by_target_id(target_id, |owner_state| {
-            owner_state.mark_initial_empty_document_exited();
-        });
-    }
-
-    fn mutate_target_owner_state_by_target_id<T>(
-        &mut self,
-        target_id: &str,
-        mutate: impl FnOnce(&mut TargetOwnerState) -> T,
-    ) -> Option<T> {
-        Some(mutate(&mut self.page_target_mut(target_id)?.owner_state))
+        if let Some(target) = self.page_target_mut(target_id) {
+            target.mark_initial_empty_document_exited();
+        }
     }
 
     #[cfg(test)]
@@ -806,10 +797,10 @@ impl BrowserContext {
             return Some(DevToolsTargetInfo {
                 target_id: Some(DevToolsTargetId::from(target_id)),
                 kind: DevToolsTargetKind::Page,
-                title: target.owner_state.document_display_title(
+                title: target.document.display_title(
                     target
-                        .owner_state
-                        .committed_document_title()
+                        .document
+                        .title()
                         .map(str::to_owned)
                         .or_else(|| target.loaded_page().map(|page| page.document_title()))
                         .unwrap_or_default(),
@@ -1339,16 +1330,16 @@ impl BrowserContext {
 fn background_target_identity_for_initial_url(
     url: &url::Url,
     creator: Option<&TargetInitialEmptyDocumentCreator>,
-) -> TargetIdentityState {
+) -> TargetDocumentSecurityContext {
     if let Some(creator) = creator
         && moli_url::is_about_blank(url)
     {
-        return TargetIdentityState::new(
+        return TargetDocumentSecurityContext::new(
             creator.security_origin().to_owned(),
             creator.secure_context_type().to_owned(),
         );
     }
-    TargetIdentityState::for_document_url(url)
+    TargetDocumentSecurityContext::for_document_url(url)
 }
 
 #[cfg(test)]
@@ -1544,7 +1535,7 @@ mod tests {
             let state = context
                 .background_target_mut("TID-bg")
                 .expect("background target must exist");
-            state.owner_state.next_document_start_script_id = 7;
+            state.preload_scripts.next_id = 7;
             state.devtools_sessions[moli_page_types::DevToolsSessionKey::Primary] =
                 DevToolsSessionState {
                     runtime_session_state: TargetRuntimeSessionState {
@@ -1560,7 +1551,7 @@ mod tests {
             .expect("page target host should remain registered");
 
         assert_eq!(host.target_id(), "TID-bg");
-        assert_eq!(host.owner_state.next_document_start_script_id, 7);
+        assert_eq!(host.preload_scripts.next_id, 7);
         assert!(
             host.devtools_sessions[moli_page_types::DevToolsSessionKey::Primary]
                 .runtime_session_state
@@ -1580,7 +1571,7 @@ mod tests {
                     .runtime_session_state
                     .runtime_frontend_enabled)
         );
-        assert_eq!(host.owner_state.next_document_start_script_id, 7);
+        assert_eq!(host.preload_scripts.next_id, 7);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1634,14 +1625,11 @@ mod tests {
             .active_page_target_mut()
             .runtime_slot
             .set_primary_network_events_enabled(true);
+        context.active_page_target_mut().preload_scripts.next_id = 9;
         context
             .active_page_target_mut()
-            .owner_state
-            .next_document_start_script_id = 9;
-        context
-            .active_page_target_mut()
-            .owner_state
-            .document_start_scripts
+            .preload_scripts
+            .entries
             .push((
                 "script-deactivate".to_owned(),
                 DocumentStartScript {
@@ -1798,8 +1786,8 @@ mod tests {
             context
                 .background_target("TID-deactivate")
                 .expect("previous target must remain registered")
-                .owner_state
-                .next_document_start_script_id,
+                .preload_scripts
+                .next_id,
             9,
             "owner state must remain target-owned"
         );
@@ -1807,8 +1795,8 @@ mod tests {
             context
                 .background_target("TID-deactivate")
                 .expect("background target should retain owner state")
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .len(),
             1,
             "document-start scripts must remain target-owned"

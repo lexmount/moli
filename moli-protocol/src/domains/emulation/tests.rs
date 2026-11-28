@@ -6,7 +6,7 @@ use crate::automation::{
 use crate::conn::{
     BrowserContext, CdpCommandTaskStep, EmulatedGeolocationOverride,
     EmulatedGeolocationOverrideState, PageTargetHost, PendingCdpCommandDispatch,
-    TargetIdentityState, TargetPageSlot,
+    TargetDocumentSecurityContext, TargetPageSlot,
 };
 use crate::testing::{TestContext, wait_until_message};
 use axum::{Router, extract::State, http::HeaderMap, response::IntoResponse, routing::get};
@@ -3434,7 +3434,7 @@ async fn context_emulated_media_applies_to_loaded_background_page_without_activa
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     );
 
@@ -3554,7 +3554,7 @@ async fn context_locale_override_applies_to_loaded_background_page_without_activ
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     );
 
@@ -3648,7 +3648,7 @@ async fn session_emulation_routes_to_loaded_background_owner_without_activation(
         "TID-background".to_owned(),
         Some("SID-background".to_owned()),
         "about:blank".into(),
-        TargetIdentityState::new_tab(),
+        TargetDocumentSecurityContext::new_tab(),
         TargetPageSlot::empty_for_test_fixture(),
     );
 

@@ -988,7 +988,7 @@ impl TestContext {
             "lifecycle-target fixture must not retain a DocumentCommit response gate"
         );
         let _ = self.with_fixture(|conn| {
-            conn.commit_loaded_navigation_target_identity_for_owner(
+            conn.commit_loaded_navigation_document_state_for_owner(
                 &owner,
                 &main_document_commit,
                 &final_url,

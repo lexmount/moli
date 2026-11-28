@@ -96,7 +96,7 @@ pub(super) fn push_background_target(
                 target_id.to_owned(),
                 session_id.map(str::to_owned),
                 url.to_owned(),
-                crate::conn::TargetIdentityState::new_tab(),
+                crate::conn::TargetDocumentSecurityContext::new_tab(),
                 crate::conn::TargetPageSlot::empty_for_test_fixture(),
             ));
         }

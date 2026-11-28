@@ -6,9 +6,10 @@ use crate::automation::{
 };
 use crate::conn::state::{
     BrowserContextPageStorageHandles, BrowserContextResourceStorageHandles, DevToolsSessionState,
-    PageNavigationHistoryEntry, PageTargetHost, RendererMainDocumentCommitSeed, TargetFetchConfig,
-    TargetNetworkPolicyState, TargetOwnerState, TargetPageAbsenceReason,
-    TargetPageResidenceIdentity, TargetRuntimeSessionState, TargetRuntimeSlot,
+    PageNavigationHistoryEntry, PageTargetHost, RendererMainDocumentCommitSeed,
+    TargetDocumentSecurityContext, TargetFetchConfig, TargetNetworkPolicyState,
+    TargetPageAbsenceReason, TargetPageResidenceIdentity, TargetRuntimeSessionState,
+    TargetRuntimeSlot,
 };
 use crate::conn::{
     BackgroundProtocolEvent, CommandOwnerScope, ConnectionNetworkRequestIdAllocator,
@@ -288,8 +289,8 @@ impl TargetNavigationLoadInputs {
         document_start_scripts.extend(browser_context.context_document_start_script_descriptors());
         document_start_scripts.extend(
             target
-                .owner_state
-                .document_start_scripts
+                .preload_scripts
+                .entries
                 .iter()
                 .filter(|(_, script)| {
                     !script.devtools_session.as_ref().is_some_and(|key| {
@@ -390,12 +391,7 @@ impl TargetNavigationLoadInputs {
                 .subresource_interception_config(),
             permission_overrides: Vec::new(),
             main_document_commit_seed: None,
-            session_history_position: Some(
-                target
-                    .owner_state
-                    .navigation_history_state
-                    .position_after_navigation(),
-            ),
+            session_history_position: Some(target.navigation_history.position_after_navigation()),
             document_replacement: None,
         }
     }
@@ -531,8 +527,7 @@ impl<'a> TargetSessionOwnerRef<'a> {
         let group = self.target().window_identity().name().group();
         let target = self.target();
         target
-            .owner_state
-            .navigation_history_state
+            .navigation_history
             .browsing_context_group_for_navigation(group, target.committed_url(), browser_initiated)
     }
 
@@ -581,20 +576,17 @@ impl<'a> TargetSessionOwnerRef<'a> {
             .runtime_bindings_for_renderer()
     }
 
-    pub(super) fn target_owner_state(&self) -> &'a TargetOwnerState {
-        &self.target().owner_state
-    }
-
     pub(super) fn initial_empty_document_storage_key_if_current(
         &self,
     ) -> Option<moli_storage_key::MoliStorageKey> {
-        self.target_owner_state()
+        self.target()
+            .document
             .initial_empty_document_storage_key_if_current()
             .cloned()
     }
 
     pub(super) fn is_on_initial_empty_document(&self) -> Option<bool> {
-        self.target_owner_state().is_on_initial_empty_document()
+        self.target().document.is_on_initial_empty_document()
     }
 
     pub(super) fn runtime_slot(&self) -> &'a TargetRuntimeSlot {
@@ -618,8 +610,8 @@ impl<'a> TargetSessionOwnerRef<'a> {
         (
             target.target_id().to_owned(),
             document_url,
-            target.target_identity().security_origin().to_owned(),
-            target.target_identity().secure_context_type().to_owned(),
+            target.document.security.security_origin().to_owned(),
+            target.document.security.secure_context_type().to_owned(),
         )
     }
 
@@ -628,7 +620,8 @@ impl<'a> TargetSessionOwnerRef<'a> {
             .frame_tree_document_loader_id()
             .map(str::to_owned)
             .or_else(|| {
-                self.target_owner_state()
+                self.target()
+                    .document
                     .initial_empty_document_loader_id_if_current()
                     .map(str::to_owned)
             })
@@ -741,19 +734,11 @@ impl<'a> TargetSessionOwnerMut<'a> {
         self.mutate_session_state_ref(f)
     }
 
-    pub(super) fn mutate_target_owner_state<T>(
-        &mut self,
-        f: impl FnOnce(&mut TargetOwnerState) -> T,
-    ) -> T {
-        f(&mut self.target_mut().owner_state)
-    }
-
     fn take_crashed_page(&mut self) -> Option<Page> {
         let target = self.target_mut();
-        target.owner_state.target_crash_state.mark_crashed();
-        target.owner_state.navigation_history_state.clear();
-        target.owner_state.navigation_history_document = None;
-        target.owner_state.clear_loaded_document_context_state();
+        target.target_crash_state.mark_crashed();
+        target.navigation_history.clear();
+        target.document.clear_attached_child_frame_ids();
         clear_page_loaded_document_session_state(target);
         target.fetch_owner.clear_pending();
         target.runtime_slot.clear_document_navigation_state();
@@ -769,10 +754,8 @@ impl<'a> TargetSessionOwnerMut<'a> {
 
     fn take_loaded_page_after_failed_navigation(&mut self) -> Option<Page> {
         let target = self.target_mut();
-        target.owner_state.mark_initial_empty_document_exited();
-        target
-            .owner_state
-            .clear_committed_document_navigation_state();
+        target.mark_initial_empty_document_exited();
+        target.document.reset_for_document(None);
         clear_page_loaded_document_session_state(target);
         target.runtime_slot.clear_document_navigation_state();
         let previous = target
@@ -791,21 +774,16 @@ impl<'a> TargetSessionOwnerMut<'a> {
         &mut self,
     ) -> Option<(usize, Vec<PageNavigationHistoryEntry>)> {
         let page_snapshot = self.page_snapshot();
-        Some(
-            self.target_mut()
-                .owner_state
-                .navigation_history_snapshot(page_snapshot),
-        )
+        Some(self.target_mut().navigation_history_snapshot(page_snapshot))
     }
 
     pub(super) fn apply_renderer_document_title(&mut self, title: String) -> Option<bool> {
-        Some(self.target_mut().owner_state.commit_document_title(title))
+        Some(self.target_mut().commit_document_title(title))
     }
 
     pub(super) fn navigation_history_entry_url(&mut self, entry_id: i32) -> Option<String> {
         let page_snapshot = self.page_snapshot();
         self.target_mut()
-            .owner_state
             .navigation_history_entry_url(page_snapshot, entry_id)
     }
 
@@ -813,15 +791,12 @@ impl<'a> TargetSessionOwnerMut<'a> {
         let page_snapshot = self.page_snapshot();
         Some(
             self.target_mut()
-                .owner_state
                 .can_reset_navigation_history(page_snapshot),
         )
     }
 
     pub(super) fn mark_next_navigation_history_replace_current(&mut self) -> Option<()> {
-        self.target_mut()
-            .owner_state
-            .mark_next_navigation_history_replace_current();
+        self.target_mut().navigation_history.mark_replace_current();
         Some(())
     }
 
@@ -830,8 +805,8 @@ impl<'a> TargetSessionOwnerMut<'a> {
         entry_id: i32,
     ) -> Option<()> {
         self.target_mut()
-            .owner_state
-            .mark_next_navigation_history_traverse_to_entry(entry_id);
+            .navigation_history
+            .mark_traverse_to_entry(entry_id);
         Some(())
     }
 
@@ -846,9 +821,7 @@ impl<'a> TargetSessionOwnerMut<'a> {
             .map(|(_, title)| title.clone())
             .unwrap_or_default();
         let target = self.target_mut();
-        target
-            .owner_state
-            .record_session_history_update(page_snapshot, url, title, history_update);
+        target.record_session_history_update(page_snapshot, url, title, history_update);
         Some(target.target_id().to_owned())
     }
 
@@ -872,9 +845,9 @@ impl<'a> TargetSessionOwnerMut<'a> {
             let target = self.target();
             let frame_id = self.target_id.clone();
             let target_session_id = target.session_id().map(str::to_owned);
-            let inherited_security_origin = target.target_identity().security_origin().to_owned();
+            let inherited_security_origin = target.document.security.security_origin().to_owned();
             let inherited_secure_context_type =
-                target.target_identity().secure_context_type().to_owned();
+                target.document.security.secure_context_type().to_owned();
             let target_has_network_event_listeners =
                 target.runtime_slot().has_network_event_listeners();
             let effective_policy = target.effective_policy();
@@ -979,13 +952,11 @@ impl<'a> TargetSessionOwnerMut<'a> {
         }
     }
 
-    pub(super) fn commit_loaded_navigation_target_identity(
+    pub(super) fn commit_loaded_navigation_document_state(
         &mut self,
         main_document_commit: &RendererMainDocumentCommit,
         target_url: &Url,
     ) -> Option<()> {
-        let security_origin = main_document_commit.security_origin.clone();
-        let secure_context_type = main_document_commit.secure_context_type.clone();
         let target = self.target_mut();
         let native_source = target
             .runtime_slot
@@ -1004,17 +975,17 @@ impl<'a> TargetSessionOwnerMut<'a> {
                         .renderer_document,
                 ))
             });
-        if native_source.is_none()
-            || target.owner_state.navigation_history_document != native_source
-        {
-            target.owner_state.commit_document_url(
+        if native_source.is_none() || target.navigation_history.recorded_document != native_source {
+            target.document.commit_url(
                 target_url.clone(),
                 main_document_commit.unreachable_url.is_some(),
             );
         }
-        target.set_target_security_origin(security_origin);
-        target.set_target_secure_context_type(secure_context_type);
-        target.owner_state.mark_initial_empty_document_exited();
+        target.document.security = TargetDocumentSecurityContext::new(
+            main_document_commit.security_origin.clone(),
+            main_document_commit.secure_context_type.clone(),
+        );
+        target.mark_initial_empty_document_exited();
         Some(())
     }
 
@@ -1026,29 +997,23 @@ impl<'a> TargetSessionOwnerMut<'a> {
     ) {
         let group = self.target().window_identity().name().group();
         let target = self.target_mut();
-        if target.owner_state.navigation_history_document
-            == Some((renderer_page, document.document))
-        {
+        if target.navigation_history.recorded_document == Some((renderer_page, document.document)) {
             return;
         }
-        if let Some(previous_title) = target.owner_state.committed_document_title.take() {
+        if let Some(previous_title) = target.document.title.take() {
             target
-                .owner_state
-                .refresh_current_navigation_history_title(previous_title);
+                .navigation_history
+                .refresh_current_entry_title(previous_title);
         }
-        target
-            .owner_state
-            .record_loaded_page_navigation_history_with_group(
-                (url.to_string(), String::new()),
-                Some(group),
-            );
-        target.owner_state.navigation_history_document = Some((renderer_page, document.document));
+        target.record_loaded_page_navigation_history_with_group(
+            (url.to_string(), String::new()),
+            Some(group),
+        );
+        target.navigation_history.recorded_document = Some((renderer_page, document.document));
     }
 
     pub(super) fn clear_pending_navigation_history_update(&mut self) -> Option<()> {
-        self.target_mut()
-            .owner_state
-            .clear_pending_navigation_history_update();
+        self.target_mut().navigation_history.clear_pending_update();
         Some(())
     }
 
@@ -1247,7 +1212,7 @@ impl CdpConnection {
         Some(())
     }
 
-    pub(crate) fn commit_loaded_navigation_target_identity_for_owner(
+    pub(crate) fn commit_loaded_navigation_document_state_for_owner(
         &mut self,
         owner: &crate::conn::CommandOwnerScope,
         main_document_commit: &RendererMainDocumentCommit,
@@ -1259,7 +1224,7 @@ impl CdpConnection {
             .prepared_document_output_binding()
             .map(|(page, binding)| (page, binding.renderer_document_identity()));
         let mut target = self.target_session_owner_mut_for_owner(owner)?;
-        target.commit_loaded_navigation_target_identity(main_document_commit, target_url)?;
+        target.commit_loaded_navigation_document_state(main_document_commit, target_url)?;
         if let Some((page, document)) = prepared_source {
             target.record_native_navigation_history(page, document, target_url);
         }
@@ -1340,19 +1305,13 @@ impl CdpConnection {
             return (Err(crate::conn::NoDocumentLoaded.into()), Some(page));
         };
         let loader_id = target
-            .owner_state
+            .document
             .initial_empty_document_loader_id_if_current()
             .map(str::to_owned);
-        target
-            .owner_state
-            .mark_initial_empty_document_materialized();
-        target
-            .owner_state
-            .clear_committed_document_navigation_state();
-        if target.owner_state.committed_document.is_none() {
-            target
-                .owner_state
-                .commit_document_url(page.final_url().clone(), false);
+        target.document.mark_initial_empty_document_materialized();
+        target.document.reset_for_document(None);
+        if target.committed_url().is_none() {
+            target.document.commit_url(page.final_url().clone(), false);
         }
         clear_page_loaded_document_session_state(target);
         let previous = target.replace_loaded_page(Some(page));
@@ -1636,24 +1595,18 @@ impl CdpConnection {
             .and_then(|owner| owner.renderer_runtime_inspector_session_id())
     }
 
-    pub(crate) fn target_owner_state_for_session(
+    pub(crate) fn target_host_for_session(
         &self,
         session_id: Option<&str>,
-    ) -> Option<&TargetOwnerState> {
-        Some(
-            self.target_session_owner_ref(session_id)?
-                .target_owner_state(),
-        )
+    ) -> Option<&PageTargetHost> {
+        Some(self.target_session_owner_ref(session_id)?.target())
     }
 
-    pub(crate) fn target_owner_state_for_owner(
+    pub(crate) fn target_host_for_owner(
         &self,
         owner: &CommandOwnerScope,
-    ) -> Option<&TargetOwnerState> {
-        Some(
-            self.target_session_owner_ref_for_owner(owner)?
-                .target_owner_state(),
-        )
+    ) -> Option<&PageTargetHost> {
+        Some(self.target_session_owner_ref_for_owner(owner)?.target())
     }
 
     pub(crate) fn target_owner_has_bidi_channel_preload_script_for_owner(
@@ -1661,8 +1614,8 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
     ) -> bool {
         let target_owner_has_script = self
-            .target_owner_state_for_owner(owner)
-            .is_some_and(TargetOwnerState::has_bidi_channel_preload_script);
+            .target_host_for_owner(owner)
+            .is_some_and(|target| target.preload_scripts.has_bidi_channel_preload_script());
         if target_owner_has_script {
             return true;
         }
@@ -1678,10 +1631,11 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
     ) -> Vec<BidiPreloadChannelHandoff> {
         let mut handoffs = Vec::new();
-        if let Some(owner_state) = self.target_owner_state_for_owner(owner) {
+        if let Some(target) = self.target_host_for_owner(owner) {
             handoffs.extend(
-                owner_state
-                    .document_start_scripts
+                target
+                    .preload_scripts
+                    .entries
                     .iter()
                     .flat_map(|(_, script)| script.bidi_channel_handoffs.clone()),
             );
@@ -1700,24 +1654,23 @@ impl CdpConnection {
         handoffs
     }
 
-    pub(crate) fn with_target_owner_state_for_session_mut<R>(
+    pub(crate) fn with_target_host_for_session_mut<R>(
         &mut self,
         session_id: Option<&str>,
-        f: impl FnOnce(&mut TargetOwnerState) -> R,
+        f: impl FnOnce(&mut PageTargetHost) -> R,
     ) -> Option<R> {
         let owner = CommandOwnerScope::capture(self, session_id);
-        self.with_target_owner_state_for_owner_mut(&owner, f)
+        self.with_target_host_for_owner_mut(&owner, f)
     }
 
-    pub(crate) fn with_target_owner_state_for_owner_mut<R>(
+    pub(crate) fn with_target_host_for_owner_mut<R>(
         &mut self,
         owner: &CommandOwnerScope,
-        f: impl FnOnce(&mut TargetOwnerState) -> R,
+        f: impl FnOnce(&mut PageTargetHost) -> R,
     ) -> Option<R> {
-        Some(
-            self.target_session_owner_mut_for_owner(owner)?
-                .mutate_target_owner_state(f),
-        )
+        Some(f(self
+            .target_session_owner_mut_for_owner(owner)?
+            .target_mut()))
     }
 
     pub(crate) fn with_target_devtools_session_state_for_session_mut<R>(
@@ -2501,26 +2454,24 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
     ) -> Option<&Url> {
         let target = self.target_session_owner_ref_for_owner(owner)?.target();
-        if target.owner_state.target_crash_state.is_crashed()
+        if target.target_crash_state.is_crashed()
             || target
                 .runtime_slot()
                 .page_slot()
                 .has_pending_cross_document_commit()
             || (!target.has_loaded_page()
-                && target.owner_state.is_on_initial_empty_document() != Some(true))
+                && target.document.is_on_initial_empty_document() != Some(true))
         {
             return None;
         }
-        let document = target.owner_state.committed_document.as_ref()?;
-        (!document.is_error_document).then_some(&document.url)
+        target.document.fragment_source_url()
     }
 
     pub(crate) fn runtime_session_owner_pending_initial_navigation_url_for_owner(
         &self,
         owner: &CommandOwnerScope,
     ) -> Option<&str> {
-        self.target_session_owner_ref_for_owner(owner)?
-            .target_owner_state()
+        self.target_host_for_owner(owner)?
             .pending_initial_navigation_url()
     }
 
@@ -2532,9 +2483,7 @@ impl CdpConnection {
     ) -> (T, crate::conn::TargetEventPlan) {
         let previous = self
             .target_session_owner_ref_for_owner(owner)
-            .filter(|target| {
-                target.target_owner_state().is_on_initial_empty_document() == Some(true)
-            })
+            .filter(|target| target.target().document.is_on_initial_empty_document() == Some(true))
             .map(|target| target.target().visible_url().to_owned());
         let result = update(self);
         let events = if previous.is_some_and(|previous| {
@@ -2571,7 +2520,7 @@ impl CdpConnection {
         self.with_initial_navigation_url_change(owner, |conn| {
             if let Some(mut owner) = conn.target_session_owner_mut_for_owner(owner) {
                 let target = owner.target_mut();
-                target.owner_state.pending_initial_navigation = None;
+                target.set_pending_initial_navigation(None);
                 target
                     .runtime_slot
                     .page_slot_mut()
@@ -2592,8 +2541,8 @@ impl CdpConnection {
             return crate::conn::TargetEventPlan::default();
         }
         self.with_initial_navigation_url_change(owner, |conn| {
-            let _ = conn.with_target_owner_state_for_owner_mut(owner, |state| {
-                state.pending_initial_navigation = None;
+            let _ = conn.with_target_host_for_owner_mut(owner, |state| {
+                state.set_pending_initial_navigation(None);
             });
         })
         .1
@@ -2604,7 +2553,8 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
     ) -> Option<&Url> {
         self.target_session_owner_ref_for_owner(owner)?
-            .target_owner_state()
+            .target()
+            .document
             .initial_empty_document_url_if_current()
     }
 
@@ -2745,22 +2695,21 @@ impl CdpConnection {
         kind: moli_core::page::RendererAuxiliaryNavigationKind,
     ) -> Option<()> {
         let mut target = self.target_session_owner_mut_for_owner(owner)?;
-        let state = &mut target.target_mut().owner_state;
+        let state = target.target_mut();
         if kind == moli_core::page::RendererAuxiliaryNavigationKind::Assign
             && (state
+                .document
                 .initial_empty_document_state()
                 .is_some_and(|document| document.is_on_initial_empty_document())
                 || state
-                    .navigation_history_state
+                    .navigation_history
                     .has_initial_auxiliary_document_entry())
         {
             state
-                .navigation_history_state
+                .navigation_history
                 .mark_replace_initial_empty_document("link");
         } else {
-            state
-                .navigation_history_state
-                .mark_auxiliary_navigation(kind);
+            state.navigation_history.mark_auxiliary_navigation(kind);
         }
         Some(())
     }
@@ -2772,16 +2721,16 @@ impl CdpConnection {
         let Some(mut target) = self.target_session_owner_mut_for_owner(owner) else {
             return;
         };
-        let state = &mut target.target_mut().owner_state;
+        let state = target.target_mut();
         if state
-            .navigation_history_state
+            .navigation_history
             .has_initial_auxiliary_document_entry()
         {
             // Fragment and History API changes leave the initial Document in
             // place. Its placeholder must still be replaced by the first real
             // navigation, including one initiated through DevTools.
             state
-                .navigation_history_state
+                .navigation_history
                 .mark_replace_initial_empty_document("typed");
         }
     }
@@ -2823,14 +2772,9 @@ impl CdpConnection {
         target_owner.record_session_history_update(&url, update.update);
         target_owner
             .target_mut()
-            .owner_state
-            .navigation_history_state
+            .navigation_history
             .synchronize_root_entry_url(&update.root_entry_steps, &update.root_url);
-        let (index, entries) = target_owner
-            .target_mut()
-            .owner_state
-            .navigation_history_state
-            .snapshot();
+        let (index, entries) = target_owner.target_mut().navigation_history.snapshot();
         if (index, entries.len()) != (update.position.index(), update.position.length()) {
             tracing::error!(
                 browser_index = index,
@@ -2991,9 +2935,11 @@ mod tests {
         assert_eq!(visible(&conn), "about:blank");
 
         let committed = "https://example.test/committed";
-        conn.with_target_owner_state_for_owner_mut(&owner, |state| {
+        conn.with_target_host_for_owner_mut(&owner, |state| {
             state.mark_initial_empty_document_exited();
-            state.commit_document_url(Url::parse(committed).unwrap(), false);
+            state
+                .document
+                .commit_url(Url::parse(committed).unwrap(), false);
         })
         .unwrap();
         let request = conn
@@ -3086,8 +3032,8 @@ mod tests {
             conn.target_session_owner_mut_for_owner(&owner)
                 .unwrap()
                 .target_mut()
-                .owner_state
-                .navigation_history_document = None;
+                .navigation_history
+                .recorded_document = None;
             let before = conn
                 .target_session_owner_navigation_history_snapshot_for_owner(&owner)
                 .unwrap();
@@ -3175,17 +3121,11 @@ mod tests {
                 target_id: "TID-active".to_owned(),
                 session_key: DevToolsSessionKey::Primary,
             };
-            owner.mutate_target_owner_state(|owner_state| {
-                owner_state.target_crash_state.mark_crashed();
+            owner.mutate_page_state(|target, _| {
+                target.target_crash_state.mark_crashed();
             });
         }
-        assert!(
-            active
-                .active_page_target()
-                .owner_state
-                .target_crash_state
-                .is_crashed()
-        );
+        assert!(active.active_page_target().target_crash_state.is_crashed());
 
         let mut background = background_target_context();
         {
@@ -3194,15 +3134,14 @@ mod tests {
                 target_id: "TID-background".to_owned(),
                 session_key: DevToolsSessionKey::Primary,
             };
-            owner.mutate_target_owner_state(|owner_state| {
-                owner_state.target_crash_state.mark_crashed();
+            owner.mutate_page_state(|target, _| {
+                target.target_crash_state.mark_crashed();
             });
         }
         assert!(
             background
                 .background_target("TID-background")
                 .expect("background target must exist")
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         );
@@ -3434,7 +3373,6 @@ mod tests {
         let mut active = BrowserContext::new_with_page_for_test("BID-active", "TID-active");
         active
             .active_page_target_mut()
-            .owner_state
             .record_loaded_page_navigation_history((
                 "https://active.example/".to_owned(),
                 "active".to_owned(),
@@ -3457,7 +3395,6 @@ mod tests {
         background
             .background_target_mut("TID-background")
             .expect("background target must exist")
-            .owner_state
             .record_loaded_page_navigation_history((
                 "https://background.example/".to_owned(),
                 "background".to_owned(),
@@ -3777,8 +3714,8 @@ mod tests {
         background
             .background_target_mut("TID-background")
             .expect("background target must exist")
-            .owner_state
-            .document_start_scripts
+            .preload_scripts
+            .entries
             .push((
                 "1".to_owned(),
                 DocumentStartScript {
@@ -3926,7 +3863,9 @@ mod tests {
         background
             .background_target_mut("TID-background")
             .expect("background target")
-            .set_target_secure_context_type("InsecureScheme".to_owned());
+            .document
+            .security
+            .set_secure_context_type("InsecureScheme".to_owned());
         let main_document_commit = RendererMainDocumentCommit {
             frame_id: "TID-background".to_owned(),
             loader_id: "LOADER-nav".to_owned(),
@@ -3946,7 +3885,7 @@ mod tests {
                 session_key: DevToolsSessionKey::Primary,
             };
             owner
-                .commit_loaded_navigation_target_identity(&main_document_commit, &navigation_url)
+                .commit_loaded_navigation_document_state(&main_document_commit, &navigation_url)
                 .expect("background navigation identity should commit")
         };
         assert_eq!(
@@ -3960,7 +3899,8 @@ mod tests {
             background
                 .background_target("TID-background")
                 .expect("background target")
-                .target_identity()
+                .document
+                .security
                 .secure_context_type(),
             "Secure"
         );
@@ -3980,15 +3920,14 @@ mod tests {
             "about:blank".to_owned(),
         ));
         {
-            let owner_state = &mut background
+            let target = background
                 .background_target_mut("TID-background")
-                .expect("background target must exist")
-                .owner_state;
-            owner_state.record_loaded_page_navigation_history((
+                .expect("background target must exist");
+            target.record_loaded_page_navigation_history((
                 "https://old.example/".to_owned(),
                 "old".to_owned(),
             ));
-            owner_state.mark_next_navigation_history_replace_current();
+            target.navigation_history.mark_replace_current();
         }
         {
             let mut owner = TargetSessionOwnerMut {
@@ -4003,7 +3942,6 @@ mod tests {
         background
             .background_target_mut("TID-background")
             .expect("background target must exist")
-            .owner_state
             .record_loaded_page_navigation_history((
                 "https://new.example/".to_owned(),
                 "new".to_owned(),
@@ -4011,7 +3949,6 @@ mod tests {
         let (_, entries) = background
             .background_target_mut("TID-background")
             .expect("background target must exist")
-            .owner_state
             .navigation_history_snapshot(None);
         assert_eq!(
             entries
@@ -4074,7 +4011,6 @@ mod tests {
         let (_, entries) = background
             .background_target_mut("TID-background")
             .expect("background target must exist")
-            .owner_state
             .navigation_history_snapshot(None);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title, "background commit");
@@ -4307,7 +4243,7 @@ mod tests {
             .inspector_enabled = true;
         conn.install_browser_context_fixture_for_test(browser_context);
 
-        conn.with_target_owner_state_for_session_mut(Some("SID-active"), |owner_state| {
+        conn.with_target_host_for_session_mut(Some("SID-active"), |owner_state| {
             owner_state.target_crash_state.mark_crashed();
         })
         .expect("active target owner state should be mutable");
@@ -4326,14 +4262,14 @@ mod tests {
         assert!(background_runtime_state.inspector_enabled);
         assert!(background_runtime_state.runtime_frontend_enabled);
         assert!(
-            conn.target_owner_state_for_session(Some("SID-active"))
+            conn.target_host_for_session(Some("SID-active"))
                 .expect("active owner state should be readable")
                 .target_crash_state
                 .is_crashed()
         );
 
         assert!(
-            conn.with_target_owner_state_for_session_mut(Some("SID-missing"), |_| ())
+            conn.with_target_host_for_session_mut(Some("SID-missing"), |_| ())
                 .is_none()
         );
     }

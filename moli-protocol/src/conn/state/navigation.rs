@@ -52,6 +52,11 @@ pub struct TargetNavigationHistoryState {
     next_document_sequence_number: u64,
     pending_update: Option<PendingNavigationHistoryUpdate>,
     initial_auxiliary_document_entry: bool,
+    /// The Document whose commit has already been recorded in history.
+    pub(crate) recorded_document: Option<(
+        super::identity::RendererPageResidenceIdentity,
+        moli_core::page::RendererDocumentToken,
+    )>,
 }
 
 impl Default for TargetNavigationHistoryState {
@@ -63,11 +68,48 @@ impl Default for TargetNavigationHistoryState {
             next_document_sequence_number: 1,
             pending_update: None,
             initial_auxiliary_document_entry: false,
+            recorded_document: None,
         }
     }
 }
 
 impl TargetNavigationHistoryState {
+    pub(super) fn entry_for_page_snapshot(
+        &mut self,
+        page_snapshot: (String, String),
+    ) -> PageNavigationHistoryEntry {
+        let (url, title) = page_snapshot;
+        PageNavigationHistoryEntry {
+            id: self.allocate_entry_id(),
+            user_typed_url: url.clone(),
+            url,
+            title,
+            transition_type: "typed".to_owned(),
+            document_sequence_number: None,
+            browsing_context_group: None,
+        }
+    }
+
+    pub(super) fn reconcile_page_snapshot(
+        &mut self,
+        page_snapshot: Option<(String, String)>,
+        committed_title: Option<&str>,
+    ) {
+        let Some(mut page_snapshot) = page_snapshot else {
+            return;
+        };
+        if let Some(title) = committed_title {
+            page_snapshot.1 = title.to_owned();
+        }
+        if !self.is_empty() {
+            let (_, title) = page_snapshot;
+            self.refresh_current_entry_title(title);
+            return;
+        }
+        let entry = self.entry_for_page_snapshot(page_snapshot);
+        self.seed_entry(entry);
+    }
+
     pub(crate) fn browsing_context_group_for_navigation(
         &self,
         current: moli_core::page::RendererBrowsingContextGroup,

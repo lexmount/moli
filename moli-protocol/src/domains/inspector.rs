@@ -120,7 +120,6 @@ mod tests {
         let mut bc = BrowserContext::new_with_page_for_test("BID-1", "TID-1");
         bc.attach_active_session("SID-1");
         bc.active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed();
         ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
@@ -148,7 +147,6 @@ mod tests {
         bc.attach_active_session("SID-primary");
         assert!(bc.assign_attached_session_to_target("TID-1", "SID-attached".into()));
         bc.active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed();
         ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
@@ -192,7 +190,6 @@ mod tests {
         ));
         bc.background_target_mut("TID-background")
             .expect("background target must exist")
-            .owner_state
             .target_crash_state
             .mark_crashed();
         ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
@@ -281,11 +278,10 @@ mod tests {
             "TID-B".into(),
             Some("SID-B".into()),
             "about:blank#background".into(),
-            crate::conn::TargetIdentityState::new("null".into(), "InsecureScheme".into()),
+            crate::conn::TargetDocumentSecurityContext::new("null".into(), "InsecureScheme".into()),
             crate::conn::TargetPageSlot::empty_for_test_fixture(),
         ));
         bc.active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed();
         ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));

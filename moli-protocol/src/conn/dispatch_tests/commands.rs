@@ -366,7 +366,6 @@ async fn automation_command_applies_window_state_to_document_surface() {
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .window_document_hidden(),
             "SetWindowState must update the target owner state before applying document surfaces"
         )
@@ -400,7 +399,6 @@ async fn automation_command_applies_window_state_to_document_surface() {
             .as_ref()
             .expect("browser context")
             .active_page_target()
-            .owner_state
             .window_surface_state,
         TargetWindowSurfaceState::Fullscreen,
         "SetWindowState fullscreen must update the target owner before applying document surfaces",

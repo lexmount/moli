@@ -278,9 +278,9 @@ impl PreparedAutomationPreload {
             )
         });
         let (mut removed, mut key) = conn
-            .with_target_owner_state_for_owner_mut(&owner, |state| {
+            .with_target_host_for_owner_mut(&owner, |state| {
                 remove_stored_document_start_script_registry_key(
-                    state,
+                    &mut state.preload_scripts,
                     None,
                     script_id.as_str(),
                     fallback,

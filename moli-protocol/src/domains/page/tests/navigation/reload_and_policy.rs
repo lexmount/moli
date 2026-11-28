@@ -447,7 +447,6 @@ async fn reload_after_crash_emits_target_reloaded_after_crash() {
             .runtime_session_state
             .record_inspector_target_crashed();
         bc.active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed();
     });
@@ -476,7 +475,6 @@ async fn reload_after_crash_emits_target_reloaded_after_crash() {
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })
@@ -499,7 +497,6 @@ async fn navigate_after_crash_emits_target_reloaded_after_crash() {
             .runtime_session_state
             .record_inspector_target_crashed();
         bc.active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed();
     });
@@ -531,7 +528,6 @@ async fn navigate_after_crash_emits_target_reloaded_after_crash() {
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })
@@ -557,7 +553,6 @@ async fn navigate_after_crash_without_inspector_enabled_clears_crash_without_eve
             .as_mut()
             .unwrap()
             .active_page_target_mut()
-            .owner_state
             .target_crash_state
             .mark_crashed()
     });
@@ -590,7 +585,6 @@ async fn navigate_after_crash_without_inspector_enabled_clears_crash_without_eve
                 .as_ref()
                 .expect("browser context")
                 .active_page_target()
-                .owner_state
                 .target_crash_state
                 .is_crashed()
         })

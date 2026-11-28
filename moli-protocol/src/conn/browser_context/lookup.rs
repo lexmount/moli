@@ -96,7 +96,7 @@ impl CdpConnection {
                 .iter()
                 .find(|page| {
                     page.target_id() == context_id
-                        || page.owner_state.frame_index.get(context_id).is_some()
+                        || page.document.frame_index.get(context_id).is_some()
                 })
                 .map(|page| (context, page))
         })
@@ -107,7 +107,7 @@ impl CdpConnection {
         context_id: &str,
     ) -> Option<crate::frame_index::FrameRecord> {
         let (context, page) = self.page_for_browsing_context(context_id)?;
-        if let Some(record) = page.owner_state.frame_index.get(context_id) {
+        if let Some(record) = page.document.frame_index.get(context_id) {
             return Some(record.clone());
         }
         Some(page_frame_record(context, page))
@@ -118,7 +118,7 @@ impl CdpConnection {
         for context in self.browser_contexts() {
             for page in context.page_targets.iter() {
                 index.insert(page_frame_record(context, page));
-                for record in page.owner_state.frame_index.iter() {
+                for record in page.document.frame_index.iter() {
                     index.insert(record.clone());
                 }
             }
@@ -198,16 +198,14 @@ mod tests {
     fn browsing_context_owner_lookup_resolves_attached_frames_without_selecting_their_page() {
         let mut conn = CdpConnection::new();
         let mut active = BrowserContext::new_with_page_for_test("BID-active", "TID-active");
-        active
-            .active_page_target_mut()
-            .owner_state
-            .frame_index
-            .insert(crate::frame_index::FrameRecord::new(
+        active.active_page_target_mut().document.frame_index.insert(
+            crate::frame_index::FrameRecord::new(
                 "FRAME-active",
                 Some("TID-active".into()),
                 "TID-active",
                 Some("BID-active".into()),
-            ));
+            ),
+        );
         let background = BrowserContext::new_with_page_for_test("BID-background", "TID-background");
         conn.browser_context = Some(active);
         conn.inactive_browser_contexts.push(background);
