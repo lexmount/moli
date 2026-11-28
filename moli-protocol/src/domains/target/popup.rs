@@ -354,6 +354,7 @@ pub(crate) fn prepare_popup_target(
         .first()
         .map(|(_, session_id)| session_id.clone());
     let requested_url = url.clone();
+    let needs_initial_navigation = requested_url != initial_document_url;
 
     {
         let browser_context = conn.browser_context_by_id_mut(&browser_context_id)?;
@@ -400,7 +401,7 @@ pub(crate) fn prepare_popup_target(
             .expect("staged popup target")
             .navigation_history;
         history.mark_auxiliary_document_entry(initial_empty);
-        if requested_url != initial_document_url {
+        if needs_initial_navigation {
             history.mark_replace_initial_empty_document("link");
         }
         if let Some(opener) = opener {
@@ -414,7 +415,7 @@ pub(crate) fn prepare_popup_target(
         browser_context.remember_target_popup_id(popup_id, &target_id);
         browser_context
             .page_target_mut(&target_id)?
-            .set_pending_initial_navigation((requested_url != "about:blank").then_some(
+            .set_pending_initial_navigation(needs_initial_navigation.then_some(
                 crate::conn::PendingInitialNavigation {
                     url: requested_url,
                     auxiliary: Some(crate::conn::InitialAuxiliaryNavigation {
@@ -681,8 +682,13 @@ impl PreparedPopupNavigation {
             | PopupTargetNavigationKind::WindowReference(_) => {}
         }
         let staged = url.is_none();
-        let (url, document_response, initial_document_environment, navigation_initiator, blob_resource) =
-            match url {
+        let (
+            url,
+            document_response,
+            initial_document_environment,
+            navigation_initiator,
+            blob_resource,
+        ) = match url {
             Some(url) => (
                 url,
                 document_response,
