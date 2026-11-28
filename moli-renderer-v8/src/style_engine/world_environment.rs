@@ -230,6 +230,10 @@ impl StyloStyleEnvironment {
         f32::from(self.preferred_text_scale_percent.unwrap_or(100)) / 100.0
     }
 
+    pub(crate) fn medium_font_size_px(self) -> f32 {
+        (super::stylesheet::initial_font_size_px() as f32 * self.preferred_text_scale()).round()
+    }
+
     pub(crate) fn with_page_color_schemes(mut self, color_schemes: ColorSchemeFlags) -> Self {
         self.page_color_scheme_bits = color_schemes.bits();
         self

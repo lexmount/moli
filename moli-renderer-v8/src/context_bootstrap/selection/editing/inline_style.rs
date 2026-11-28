@@ -14,7 +14,7 @@ use super::{
 use crate::context_bootstrap::{selection::selection_range, selection_value_for_window};
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{DomHost, DomStringValue, Node};
+use crate::dom::native::{DomHost, DomStringValue, Node, parse_html_legacy_font_size};
 use crate::native_bridge::document::{XHTML_NS, node_has_rich_editing_host};
 use crate::native_bridge::element::{
     StyleObservation, raw_inline_style_property_value, set_style_property_from_object,
@@ -26,7 +26,8 @@ use crate::util::node_wrapper_from_handle;
 use style::color::{ColorFlags, ColorSpace};
 use style::properties::{ComputedValues, LonghandId, PropertyDeclaration, PropertyDeclarationId};
 use style::servo_arc::Arc as ServoArc;
-use style::values::computed::{Image, font::FontStyle, text::TextDecorationLine};
+use style::values::computed::{Image, Length, font::FontStyle, text::TextDecorationLine};
+use style::values::specified::font::{FontSize, FontSizeKeyword};
 use style_traits::ToCss;
 
 const TEXT_DECORATION: &str = "text-decoration";
@@ -203,16 +204,23 @@ impl DeclaredDecoration {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditingInlineProperty {
     FontFamily,
+    FontSize,
     Color,
     BackgroundColor,
 }
 
 impl EditingInlineProperty {
-    const ALL: [Self; 3] = [Self::FontFamily, Self::Color, Self::BackgroundColor];
+    const ALL: [Self; 4] = [
+        Self::FontFamily,
+        Self::FontSize,
+        Self::Color,
+        Self::BackgroundColor,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::FontFamily => "font-family",
+            Self::FontSize => "font-size",
             Self::Color => "color",
             Self::BackgroundColor => "background-color",
         }
@@ -221,12 +229,28 @@ impl EditingInlineProperty {
     fn font_attribute(self) -> Option<&'static str> {
         match self {
             Self::FontFamily => Some("face"),
+            Self::FontSize => Some("size"),
             Self::Color => Some("color"),
             Self::BackgroundColor => None,
         }
     }
 
     fn parse(self, input: &str) -> Option<EditingPropertyValue> {
+        if self == Self::FontSize {
+            let input = input.trim_ascii();
+            // The command requires a number before interpreting its integer prefix.
+            input.parse::<f64>().ok()?;
+            if input.split(['e', 'E']).next()?.ends_with('.') {
+                return None;
+            }
+            let size = parse_html_legacy_font_size(input)?;
+            return Some(EditingPropertyValue {
+                css_value: Arc::from(FontSize::from_html_size(size).to_css_string()),
+                attribute_value: Some(Arc::from(size.to_string())),
+                compare_specified: false,
+                clears_background: false,
+            });
+        }
         let parse = |input: &str| {
             moli_css_parse::parse_cssom_property_without_document(self.name(), input, false)
         };
@@ -290,21 +314,49 @@ impl EditingInlineProperty {
         }
     }
 
+    fn query_value(
+        self,
+        observation: &mut StyleObservation<'_>,
+        node: DomHandle,
+        value: String,
+    ) -> String {
+        if self != Self::FontSize {
+            return value;
+        }
+        let Some(pixels) = value
+            .strip_suffix("px")
+            .and_then(|value| value.parse::<f32>().ok())
+        else {
+            return String::new();
+        };
+        let Some(element) = inline_style_element(observation.runtime(), node) else {
+            return String::new();
+        };
+        let read = observation.read(element);
+        let mut lower = read.font_size_keyword_px(font_size_keyword(1));
+        for size in 1..7 {
+            let upper = read.font_size_keyword_px(font_size_keyword(size + 1));
+            if pixels.floor() < f32::midpoint(lower, upper) {
+                return size.to_string();
+            }
+            lower = upper;
+        }
+        String::from("7")
+    }
+
     fn effective_value(
         self,
         observation: &mut StyleObservation<'_>,
         node: DomHandle,
     ) -> Option<String> {
-        let runtime = observation.runtime();
-        let dom = runtime.dom_host();
-        let element = if is_text(runtime, node) {
-            dom.parent_node(node)?
-        } else {
-            node
-        };
+        let element = inline_style_element(observation.runtime(), node)?;
         let style = observation.read(element).computed_values()?;
         match self {
             Self::FontFamily => Some(style.clone_font_family().to_css_string()),
+            Self::FontSize => {
+                let pixels = style.clone_font_size().computed_size().px();
+                Some(Length::new(style.effective_zoom.unzoom(pixels)).to_css_string())
+            }
             Self::Color => Some(style.clone_color().to_css_string()),
             Self::BackgroundColor => effective_background_color(observation, element, style, false),
         }
@@ -347,6 +399,21 @@ fn has_background_image(style: &ComputedValues) -> bool {
         .0
         .iter()
         .any(|image| !matches!(image, Image::None))
+}
+
+fn inline_style_element(runtime: &PageScriptHost, node: DomHandle) -> Option<DomHandle> {
+    if is_text(runtime, node) {
+        runtime.dom_host().parent_node(node)
+    } else {
+        Some(node)
+    }
+}
+
+fn font_size_keyword(size: u8) -> FontSizeKeyword {
+    let FontSize::Keyword(info) = FontSize::from_html_size(size) else {
+        unreachable!("legacy font size must map to a keyword");
+    };
+    info.kw
 }
 
 #[derive(Clone)]
@@ -396,6 +463,12 @@ impl<'a> InlineStyleChange<'a> {
     }
 
     fn legacy_tag(self, css: bool) -> Option<&'static str> {
+        // The legacy editing algorithm uses a font element for size 7 in
+        // both modes.
+        if matches!(self, Self::Value(EditingInlineProperty::FontSize, value) if &*value.css_value == "xxx-large")
+        {
+            return Some("font");
+        }
         if css {
             return None;
         }
@@ -425,6 +498,22 @@ impl<'a> InlineStyleChange<'a> {
     fn matches(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
         match self {
             Self::Toggle(font, enabled) => font.is_active(observation, node) == enabled,
+            Self::Value(EditingInlineProperty::FontSize, value) => {
+                let Some(element) = inline_style_element(observation.runtime(), node) else {
+                    return false;
+                };
+                let read = observation.read(element);
+                let size = value
+                    .attribute_value
+                    .as_deref()
+                    .and_then(|value| value.parse::<u8>().ok())
+                    .expect("font size value must have a legacy size");
+                let reference = read.font_size_keyword_px(font_size_keyword(size));
+                read.computed_values().is_some_and(|style| {
+                    style.clone_font_size().computed_size().px()
+                        == style.effective_zoom.zoom(reference)
+                })
+            }
             Self::Value(property, value) => {
                 if value.compare_specified {
                     // CSS-wide and context-dependent values cannot be compared
@@ -628,10 +717,12 @@ pub(crate) fn set_editable_selection_inline_value(
     let runtime = unsafe { &*runtime_ptr };
     let bounds = ordered_selection(runtime, document)?;
     let Some(value) = property.parse(input) else {
-        return Some((false, String::new()));
+        return (property != EditingInlineProperty::FontSize).then(|| (false, String::new()));
     };
-    if property != EditingInlineProperty::FontFamily
-        && value.css_value.eq_ignore_ascii_case("currentcolor")
+    if matches!(
+        property,
+        EditingInlineProperty::Color | EditingInlineProperty::BackgroundColor
+    ) && value.css_value.eq_ignore_ascii_case("currentcolor")
     {
         return None;
     }
@@ -667,11 +758,11 @@ pub(crate) fn editable_selection_inline_value_state(
     let mut values = selection
         .leaves
         .iter()
-        .filter_map(|&node| property.effective_value(&mut observation, node));
-    if let Some(value) = values.next() {
-        let indeterminate = values.any(|other| !property.equivalent(&other, &value));
+        .filter_map(|&node| Some((node, property.effective_value(&mut observation, node)?)));
+    if let Some((node, value)) = values.next() {
+        let indeterminate = values.any(|(_, other)| !property.equivalent(&other, &value));
         return Some(EditingInlineValueState {
-            value,
+            value: property.query_value(&mut observation, node, value),
             indeterminate,
         });
     }
@@ -679,11 +770,20 @@ pub(crate) fn editable_selection_inline_value_state(
         .document_editing_style_overrides(document)
         .filter(|overrides| Some(overrides.host) == host)
         .and_then(|overrides| {
-            overrides.values[property as usize]
-                .as_ref()
-                .map(|value| value.css_value.to_string())
+            overrides.values[property as usize].as_ref().map(|value| {
+                if property == EditingInlineProperty::FontSize {
+                    value.attribute_value.as_deref().unwrap_or_default()
+                } else {
+                    &value.css_value
+                }
+                .to_owned()
+            })
         })
-        .or_else(|| property.effective_value(&mut observation, bounds[0].container))
+        .or_else(|| {
+            let node = bounds[0].container;
+            let value = property.effective_value(&mut observation, node)?;
+            Some(property.query_value(&mut observation, node, value))
+        })
         .unwrap_or_default();
     Some(EditingInlineValueState {
         value,
@@ -910,7 +1010,8 @@ impl InlineStyleEdit<'_, '_, '_> {
             }
             if is_text(self.runtime(), leaf) {
                 if self.can_wrap(leaf) {
-                    self.wrap(leaf, self.change, true, None)?;
+                    let declaration = self.change.declaration();
+                    self.wrap(leaf, self.change, true, Some(&declaration))?;
                     changed = true;
                 }
             } else {
@@ -1121,13 +1222,13 @@ impl InlineStyleEdit<'_, '_, '_> {
         let element = self.dom().node(node)?.as_element()?;
         let has_property =
             raw_inline_style_property_value(self.runtime(), node, self.change.property()).is_some();
-        if !self.css
+        if self.change.legacy_tag(self.css) == Some("font")
             && element.is_html_element("font")
-            && let Some(("color", value)) = self.change.font_attribute()
+            && let Some((name @ ("color" | "size"), value)) = self.change.font_attribute()
             && self.subtree_is_editable(node)
         {
             let replace_attribute =
-                self.dom().get_attribute_ns(node, None, "color").as_deref() != Some(value);
+                self.dom().get_attribute_ns(node, None, name).as_deref() != Some(value);
             if has_property {
                 self.write_property(node, "")?;
             }
@@ -1139,8 +1240,8 @@ impl InlineStyleEdit<'_, '_, '_> {
                         node,
                         None,
                         None,
-                        "color",
-                        "color",
+                        name,
+                        name,
                         value,
                     )
                     .then_some(())?;
@@ -1371,7 +1472,11 @@ impl InlineStyleEdit<'_, '_, '_> {
         let Some(element) = self.dom().node(node).and_then(Node::as_element) else {
             return false;
         };
-        let matches = match (change.legacy_tag(css || declaration.is_some()), change) {
+        let legacy_tag = declaration
+            .is_none()
+            .then(|| change.legacy_tag(css))
+            .flatten();
+        let matches = match (legacy_tag, change) {
             (Some(_), InlineStyleChange::Toggle(font, _)) => {
                 element.attributes().is_empty()
                     && self
@@ -1538,7 +1643,9 @@ fn create_inline_style_wrapper(
     css: bool,
     declaration: Option<&str>,
 ) -> DomHandle {
-    if let Some(tag) = change.legacy_tag(css || declaration.is_some()) {
+    if declaration.is_none()
+        && let Some(tag) = change.legacy_tag(css)
+    {
         let wrapper = create_editing_element(runtime, document, tag);
         if let Some((name, value)) = change.font_attribute() {
             runtime
