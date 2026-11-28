@@ -221,7 +221,7 @@ impl DocumentRuntime {
     ) -> Vec<super::StylesheetLinkClientTerminal> {
         let mut completed_clients = Vec::new();
         for (node_id, signature) in blockers {
-            let DocumentBlockingStylesheetSignature::Link { url, .. } = signature else {
+            let DocumentBlockingStylesheetSignature::Link { url, options } = signature else {
                 continue;
             };
             let Some(fetch) = self
@@ -245,6 +245,7 @@ impl DocumentRuntime {
             self.install_stylesheet_link_state(
                 owner,
                 super::LinkStyleState::new(Arc::clone(&load), import_completion),
+                options.render_blocking(),
             );
             // A speculative resource may already be terminal when the parser
             // creates its first real owner. No future terminal will revisit it.

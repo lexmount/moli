@@ -392,7 +392,7 @@ impl StylesheetOwnerRuntimeStates {
     pub(in crate::document_runtime) fn consume_operation_event(
         &mut self,
         operation: &Arc<ConnectedLoadOperation>,
-    ) {
+    ) -> bool {
         let owner = operation.owner;
         let Some(ConnectedLoadState {
             operation: current,
@@ -402,13 +402,14 @@ impl StylesheetOwnerRuntimeStates {
             .get_mut(&owner)
             .and_then(|state| state.connected_load.as_mut())
         else {
-            return;
+            return false;
         };
         if !ConnectedLoadOperation::ptr_eq(current, operation) {
-            return;
+            return false;
         }
         *event_pending = false;
         self.remove_completed_operation_if_finished(owner);
+        true
     }
 
     pub(in crate::document_runtime) fn consume_link_event(

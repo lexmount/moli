@@ -1285,6 +1285,9 @@ impl PageScriptHost {
 
     pub(crate) fn apply_stylesheet_owner_changes(&mut self, changes: &[DomStylesheetOwnerChange]) {
         for change in changes {
+            if change.preserves_owner_state() {
+                continue;
+            }
             let reprocesses = match change.kind() {
                 DomStylesheetOwnerChangeKind::Attribute {
                     namespace,
@@ -1309,6 +1312,9 @@ impl PageScriptHost {
         let mut attribute_owners = Vec::new();
         let mut linked_attribute_owners = Vec::new();
         for change in changes {
+            if change.preserves_owner_state() {
+                continue;
+            }
             let owner = change.owner();
             if unsafe { &*dom_host }.is_inline_style_sheet_owner(owner) && !owners.contains(&owner)
             {

@@ -29,6 +29,7 @@ mod mobile_viewport;
 mod parser_blocking;
 mod parser_modulepreload;
 mod query_facade;
+mod render_blocking;
 mod runtime_core;
 mod script_lifecycle;
 mod script_scheduling;
@@ -815,6 +816,7 @@ pub(super) struct DocumentRuntime {
     root_document_parser: Option<DocumentParserSession>,
     windowless_document_parsers: HashMap<DomHandle, document_write::WindowlessDocumentParserState>,
     post_parse_schedule_invalidated: bool,
+    render_blocking_elements: HashMap<DomHandle, render_blocking::RenderBlockingElement>,
     stylesheet_lifecycle: StylesheetLifecycleState,
     main_parser_continuation: main_parser_continuation::MainParserContinuationState,
     pending_stylesheet_source_css_projection_owners: Vec<DomHandle>,

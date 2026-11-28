@@ -129,6 +129,18 @@ impl FrameDocumentStylesheetStore {
         })
     }
 
+    pub(crate) fn has_subscriber(
+        &self,
+        owner: FrameDocumentOwner,
+        signature: &DocumentBlockingStylesheetSignature,
+        node: NodeId,
+    ) -> bool {
+        self.documents
+            .get(&owner)
+            .and_then(|entries| entries.get(signature))
+            .is_some_and(|entry| entry.node_ids.contains_key(&node))
+    }
+
     pub(crate) fn blocks_signatures<'a>(
         &self,
         owner: FrameDocumentOwner,

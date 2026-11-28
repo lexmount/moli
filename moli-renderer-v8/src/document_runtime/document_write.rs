@@ -1709,6 +1709,11 @@ impl DocumentRuntime {
             start.script.url.clone(),
         );
         let script_for_load = start.script.clone();
+        if script_for_load.fetch_metadata.render_blocking
+            && self.element_can_block_rendering(script_for_load.node_id)
+        {
+            self.block_rendering_on(script_for_load.node_id, true);
+        }
         let source_ready = ready_completion.is_some();
         self.install_pending_parser_insertion(PendingParserInsertion {
             insertion,
@@ -2025,6 +2030,7 @@ impl DocumentRuntime {
         else {
             unreachable!("only a ready external source can be executed")
         };
+        self.unblock_rendering_on(start.script.node_id);
         let completion_target = completion.target();
         if !Self::resume_document_write_insertion_permit(&mut insertion) {
             tracing::debug!(
@@ -2471,6 +2477,9 @@ impl DocumentRuntime {
         }
         let _ = self.dom_host_mut().set_script_already_started(node, true);
 
+        let render_blocking =
+            script.fetch_metadata.render_blocking && self.element_can_block_rendering(node);
+
         if matches!(script.mode, ScriptMode::Defer | ScriptMode::ModuleDefer) {
             let script_node_id = script.node_id;
             let script_url = script.url.clone();
@@ -2515,6 +2524,9 @@ impl DocumentRuntime {
                 return;
             };
             self.enqueue_main_parser_deferred_script_start(start);
+            if render_blocking {
+                self.block_rendering_on(node, false);
+            }
             tracing::debug!(
                 ?task_owner,
                 ?load_delay_token,
@@ -2558,6 +2570,9 @@ impl DocumentRuntime {
         let load_delay_binding = (unsafe { &mut *host_ptr })
             .acquire_current_main_document_script_load_delay(task_owner, load_delay_kind)
             .expect("document.write async script requires exact lifecycle ownership");
+        if render_blocking {
+            self.block_rendering_on(node, false);
+        }
 
         if script.kind == ScriptKind::Module {
             let admission = MainParserAsyncModuleAdmission::new(script, load_delay_binding);

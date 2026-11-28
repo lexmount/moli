@@ -173,6 +173,9 @@ impl ScriptVm {
                 PreparedScriptBodyActivity::NotEntered,
             ));
         };
+        if script.kind == crate::types::ScriptKind::Classic {
+            self.document_runtime.unblock_rendering_on(script.node_id);
+        }
         self.document_runtime
             .set_current_script_context(CurrentScriptContextSpec {
                 handle: run_input.current_script,

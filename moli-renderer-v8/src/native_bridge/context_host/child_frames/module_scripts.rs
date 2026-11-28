@@ -302,6 +302,8 @@ impl PageScriptHost {
             order_registered,
             "child parser module PendingScript registered at parser handoff"
         );
+        let render_blocking = script.fetch_metadata.render_blocking
+            && self.element_can_block_rendering(script_handle);
         let root_start = FrameDocumentParserModuleRootStartTask::from_parser_script_parts(
             handle,
             owner,
@@ -341,6 +343,9 @@ impl PageScriptHost {
             );
             return false;
         }
+        if render_blocking {
+            self.block_rendering_on(script_handle, false);
+        }
         true
     }
 
@@ -349,6 +354,7 @@ impl PageScriptHost {
         task: &FrameDocumentParserModuleRootStartTask,
     ) {
         let owner = task.owner();
+        self.unblock_rendering_on(task.script().node_id);
         let pending_script_id = task.pending_script_id();
         let parser_ordered = task.script().mode == ScriptMode::ModuleDefer;
         if parser_ordered {

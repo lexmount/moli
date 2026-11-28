@@ -86,14 +86,23 @@ impl PageScriptHost {
             };
             let stylesheet_store = &mut self.frame_document_stylesheets;
             let frame_owner_store = &mut self.frame_owner_store;
-            let load_delay_token =
-                match stylesheet_store.discover(owner.document_owner(), &input, import_root, || {
+            let admission =
+                stylesheet_store.discover(owner.document_owner(), &input, import_root, || {
                     frame_owner_store
                         .acquire_current_child_blocking_stylesheet_load_delay(child_handle, owner)
-                }) {
-                    FrameDocumentStylesheetAdmission::Start(token) => token,
-                    FrameDocumentStylesheetAdmission::Joined => continue,
-                };
+                });
+            if input.render_blocking()
+                && stylesheet_store.has_subscriber(
+                    owner.document_owner(),
+                    &signature,
+                    input.node_id(),
+                )
+            {
+                self.block_rendering_on_stylesheet(DomHandle::new(input.node_id().index()));
+            }
+            let FrameDocumentStylesheetAdmission::Start(load_delay_token) = admission else {
+                continue;
+            };
             accepted += 1;
             let Some(fetcher) = fetcher.clone().and_then(|fetcher| {
                 self.stylesheet_fetch_csp_context_for_owner(
@@ -101,9 +110,13 @@ impl PageScriptHost {
                 )
                 .map(|context| fetcher.with_csp_context(context))
             }) else {
-                self.frame_document_stylesheets
+                let subscribers = self
+                    .frame_document_stylesheets
                     .take_completion(owner.document_owner(), &signature, load_delay_token)
                     .expect("accepted child stylesheet must own a load-delay token");
+                for node in subscribers.node_ids {
+                    self.unblock_rendering_on(DomHandle::new(node.index()));
+                }
                 let released = self
                     .frame_owner_store
                     .release_blocking_stylesheet_load_delay(owner, load_delay_token);
@@ -252,6 +265,9 @@ impl PageScriptHost {
             &subscribers.node_ids,
             &subscribers.import_roots,
         );
+        for node in &subscribers.node_ids {
+            self.unblock_rendering_on(DomHandle::new(node.index()));
+        }
         let mut stylesheet_subresources = Vec::new();
         let optional_resource_fetch_mask = self
             .document_resource_loader_for_owner(completion.owner)
