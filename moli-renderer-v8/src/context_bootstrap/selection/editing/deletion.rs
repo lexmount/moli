@@ -215,7 +215,15 @@ pub(crate) fn delete_editable_selection(
             || has_inline_before_child_block(runtime, host, right)
     });
     if let Some((left, right, parent)) = siblings {
-        join_sibling_blocks(scope, runtime_ptr, left, right, parent, &is_editable);
+        join_sibling_blocks(
+            scope,
+            runtime_ptr,
+            document,
+            left,
+            right,
+            parent,
+            &is_editable,
+        );
     } else if let Some([left, right]) = other_blocks {
         let runtime = unsafe { &*runtime_ptr };
         if let Some(line_break) =
@@ -732,6 +740,7 @@ pub(super) fn prune_empty_boundary(
 fn join_sibling_blocks(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     left: DomHandle,
     right: DomHandle,
     parent: DomHandle,
@@ -756,7 +765,15 @@ fn join_sibling_blocks(
     if let Some(line_break) = redundant_break {
         remove_joining_break(scope, runtime_ptr, block, line_break, is_editable);
     }
-    let _ = merge_sibling_blocks(scope, runtime_ptr, left, right, parent, is_editable);
+    let _ = merge_sibling_blocks(
+        scope,
+        runtime_ptr,
+        document,
+        left,
+        right,
+        parent,
+        is_editable,
+    );
 }
 
 fn remove_joining_break(
