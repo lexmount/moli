@@ -26,6 +26,7 @@ mod list;
 mod paragraph_break;
 mod paragraphs;
 mod remove_format;
+mod whitespace;
 pub(crate) use alignment::{
     EditingAlignment, EditingAlignmentState, align_editable_selection,
     editable_selection_alignment_state,
@@ -59,6 +60,7 @@ pub(crate) fn replace_editable_selection_text(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
+    typing_host: Option<DomHandle>,
     replacement: &str,
     insertion_point_is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
@@ -76,12 +78,27 @@ pub(crate) fn replace_editable_selection_text(
     if order.is_eq() && replacement.is_empty() {
         return Some(false);
     }
-    let (start, end) = if order.is_gt() {
-        (end, start)
+    let [start, end] = if order.is_gt() {
+        [end, start]
     } else {
-        (start, end)
+        [start, end]
+    };
+    let [start, end] = if let Some(host) = typing_host.filter(|_| !replacement.is_empty()) {
+        whitespace::prepare_boundaries(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            [start, end],
+            &insertion_point_is_editable,
+        )?
+        .0
+    } else {
+        [start, end]
     };
 
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
     let replacement_data = DomStringValue::from(replacement);
     let units = replacement_data.utf16_units();
     let styles = (!units.is_empty() && order.is_eq())
@@ -90,7 +107,10 @@ pub(crate) fn replace_editable_selection_text(
     let window = scope.get_current_context().global(scope);
     let selection = selection_value_for_window(scope, window)?;
 
-    let text_span = if styles.is_some() {
+    let at_placeholder = order.is_eq()
+        && !units.is_empty()
+        && typing_host.is_some_and(|host| typing_placeholder(runtime, host, start).is_some());
+    let text_span = if styles.is_some() || at_placeholder {
         None
     } else if start.container == end.container && is_text(runtime, start.container) {
         Some((start.container, start.offset..end.offset))
@@ -116,17 +136,31 @@ pub(crate) fn replace_editable_selection_text(
             return None;
         }
         let dom = runtime.dom_host();
-        if replacement.chars().any(|ch| !ch.is_ascii_whitespace())
-            && let Some(placeholder) = lone_editor_break_with(dom, start.container, |_| false)
-            && dom
-                .child_index(start.container, placeholder)
-                .is_some_and(|index| start.offset as usize <= index)
+        let placeholder = if let Some(host) = typing_host.filter(|_| !units.is_empty()) {
+            typing_placeholder(
+                runtime,
+                host,
+                SelectionBoundarySnapshot {
+                    container: start.container,
+                    offset: start.offset,
+                },
+            )
+        } else if replacement.chars().any(|ch| !ch.is_ascii_whitespace()) {
+            lone_editor_break_with(dom, start.container, |_| false).filter(|&node| {
+                dom.child_index(start.container, node)
+                    .is_some_and(|index| start.offset as usize <= index)
+            })
+        } else {
+            None
+        };
+        if let Some(placeholder) = placeholder
+            && let Some(parent) = dom.parent_node(placeholder)
             && insertion_point_is_editable(runtime, placeholder)
         {
             // An empty paragraph uses a lone break to hold its line open.
             // Once text fills the line, keeping the break adds a second line.
             unsafe { &mut *runtime_ptr }
-                .remove_child(scope, runtime_ptr, start.container, placeholder)
+                .remove_child(scope, runtime_ptr, parent, placeholder)
                 .then_some(())?;
             start = range::native_range_boundary_handles(scope, range)?.start;
             if !insertion_point_is_editable(unsafe { &*runtime_ptr }, start.container) {
@@ -163,8 +197,45 @@ pub(crate) fn replace_editable_selection_text(
             (text, units.len() as u32)
         }
     };
+    if let Some(host) = typing_host.filter(|_| !units.is_empty()) {
+        whitespace::preserve_inserted_text(
+            scope,
+            runtime_ptr,
+            host,
+            SelectionBoundarySnapshot {
+                container: caret,
+                offset,
+            },
+            &units,
+            &insertion_point_is_editable,
+        );
+    }
     collapse_editing_selection(scope, selection, caret, offset)?;
     Some(true)
+}
+
+fn typing_placeholder(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: SelectionBoundarySnapshot,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let block = deletion::editing_block(runtime, host, point.container);
+    // At the end of a line, a terminal BR can be on either side of the
+    // caret. Prefer the following placeholder if the previous BR opens
+    // the line where the caret actually sits.
+    [true, false]
+        .into_iter()
+        .find_map(|forward| {
+            let edge = lift_editing_boundary(dom, block, point, forward);
+            let node = adjacent_child(dom, edge, forward)?;
+            let element = dom.node(node)?.as_element()?;
+            (element.is_html_element("br")
+                && element.attributes().is_empty()
+                && deletion::terminal_break(runtime, host, node))
+            .then_some(node)
+        })
+        .or_else(|| lone_editor_break_with(dom, point.container, |_| false))
 }
 
 pub(crate) fn replace_editable_selection_fragment(
@@ -473,6 +544,29 @@ fn boundary_order(
         right.container,
         right.offset,
     )
+}
+
+fn adjacent_child(
+    dom: &DomHost,
+    point: SelectionBoundarySnapshot,
+    forward: bool,
+) -> Option<DomHandle> {
+    let index = if forward {
+        point.offset
+    } else {
+        point.offset.checked_sub(1)?
+    };
+    dom.child_handles(point.container).nth(index as usize)
+}
+
+fn boundary_of_node(
+    dom: &DomHost,
+    node: DomHandle,
+    after: bool,
+) -> Option<SelectionBoundarySnapshot> {
+    let container = dom.parent_node(node)?;
+    let offset = dom.child_index(container, node)? as u32 + u32::from(after);
+    Some(SelectionBoundarySnapshot { container, offset })
 }
 
 fn lift_editing_boundary(
