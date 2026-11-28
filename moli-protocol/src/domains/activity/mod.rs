@@ -3,6 +3,7 @@ mod main_document;
 mod output_ingress;
 mod output_payloads;
 mod output_slot;
+#[cfg(feature = "test-support")]
 mod output_work;
 mod publication_route;
 mod runtime_command_barrier;
@@ -12,7 +13,7 @@ mod subresource;
 pub(in crate::domains) use contextual_projection::ProtocolOutputProjectionContext;
 pub(crate) use main_document::{
     MainDocumentFailedNavigationActivity, MainDocumentLoadPublication,
-    MainDocumentNavigationActivity, MainDocumentPostLoadAction,
+    MainDocumentNavigationActivity,
 };
 pub(crate) use output_ingress::{
     AdmittedRendererOutputPublication, OrderedRendererOutputIngress, PreparedProtocolOutputs,
@@ -22,9 +23,6 @@ pub(crate) use output_ingress::{
 pub(in crate::domains) use output_payloads::ProtocolOutputPayloads;
 pub(crate) use output_slot::PreparedProtocolOutputWait;
 pub(in crate::domains) use output_slot::{ProtocolOutputSink, ProtocolOutputSlot};
-pub(crate) use output_work::{
-    ProtocolOutputWork, RootFrameStoppedLoadingSettlement, RootFrameStoppedLoadingSettlementError,
-};
 pub(crate) use publication_route::{RendererPublicationOwner, renderer_publication_owners};
 pub use runtime_command_barrier::{
     RuntimeCommandOutputBarrierCompletion, RuntimeCommandOutputBarrierPermit,

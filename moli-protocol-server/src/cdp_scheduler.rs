@@ -12,11 +12,9 @@ use moli_protocol::{
     BackgroundNavigationCompletion, BackgroundProtocolEvent, CdpCommandTaskStep, CdpConnection,
     CdpInitialStoragePartition, CdpRendererCommandAccess, CdpSchedulerEvent,
     CdpTargetHostLifecycleObserver, CommandDispatchContext, CompletedCdpCommandDispatch,
-    DeferredMainDocumentLoadCompletionOutputAction, DeferredMainDocumentLoadObservationId,
-    DeferredMainDocumentLoadPredecessorCandidate, DevToolsDocumentResidenceIdentity,
-    PageScreencastCaptureCompletion, PageScreencastCaptureStart, PageScreencastRegistration,
-    PageScreencastSubscriptionStatus, ParsedCdpCommand, PendingCdpCommandDispatch,
-    PendingPageScreencastCapture, ProtocolSchedulerWork, ProtocolSchedulerWorkKind,
+    DevToolsDocumentResidenceIdentity, PageScreencastCaptureCompletion, PageScreencastCaptureStart,
+    PageScreencastRegistration, PageScreencastSubscriptionStatus, ParsedCdpCommand,
+    PendingCdpCommandDispatch, PendingPageScreencastCapture, ProtocolSchedulerWork,
     automation::{
         AutomationCommand, AutomationResult, DevToolsError, DevToolsNavigationWait,
         FrontendProtocol,
@@ -404,22 +402,6 @@ impl ProtocolOutputSequence {
             }
         }
         target_ids
-    }
-
-    fn split_network_observations(self) -> (Self, Self) {
-        let mut network = Vec::new();
-        let mut remaining = Vec::new();
-        for event in self.events {
-            if event.is_network_protocol_observation() {
-                network.push(event);
-            } else {
-                remaining.push(event);
-            }
-        }
-        (
-            Self::from_background_events(network),
-            Self::from_background_events(remaining),
-        )
     }
 
     pub(crate) fn take_protocol_events_with_id(
@@ -1331,11 +1313,7 @@ impl CdpScheduler {
         if dialog {
             return Some(Ok(()));
         }
-        if state == moli_protocol::DevToolsDocumentLifecycleWaitState::Pending
-            || (state == moli_protocol::DevToolsDocumentLifecycleWaitState::Reached
-                && key.milestone() == RendererDocumentLifecycleMilestone::Load
-                && self.has_main_document_post_load_work_for_devtools_context(context))
-        {
+        if state == moli_protocol::DevToolsDocumentLifecycleWaitState::Pending {
             return None;
         }
         Some(devtools_document_lifecycle_wait_error(state, key.milestone()).map_or(Ok(()), Err))
@@ -1526,20 +1504,6 @@ impl CdpScheduler {
         }
         if execution.result.is_ok() && matches!(navigation_wait, Some(DevToolsNavigationWait::Load))
         {
-            let output = self
-                .drain_main_document_post_load_work_until_complete(receivers, &navigation_context)
-                .await;
-            let output = match output {
-                Ok(output) => output,
-                Err(failure) => {
-                    let (output, error) = failure.into_parts();
-                    execution.result = Err(error);
-                    output
-                }
-            };
-            execution
-                .protocol_output
-                .append(foreground_navigation_network_barrier.route_output(output));
             let output = self.complete_ready_protocol_residences_after_command();
             execution
                 .protocol_output
@@ -2026,108 +1990,12 @@ impl CdpScheduler {
             .await
     }
 
-    fn drain_main_document_post_load_work_for_wait(
-        &mut self,
-        context: &moli_protocol::automation::AutomationContext,
-    ) -> ProtocolOutputSequence {
-        let mut out = ProtocolOutputSequence::empty();
-        loop {
-            if self
-                .state
-                .with_state(|state| {
-                    state.has_inflight_background_navigation_for_devtools_context(context)
-                })
-                .expect("live protocol actor state")
-                || !self.front_protocol_residence_is_post_load_action_for_context(context)
-            {
-                return out;
-            }
-            if self.queues.front_has_open_load_binding_window() {
-                self.queues.close_front_load_binding_window();
-                continue;
-            }
-            if !self
-                .state
-                .with_state(|state| self.queues.should_complete_next_residence(&state))
-                .expect("live protocol actor state")
-                || !self
-                    .queues
-                    .protocol_residences
-                    .front()
-                    .is_some_and(|residence| {
-                        matches!(
-                            residence,
-                            ProtocolSchedulerResidence::ProtocolWork { work, .. }
-                                if work.kind()
-                                    == ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction
-                        )
-                    })
-            {
-                return out;
-            }
-            let Some(residence) = self.queues.pop_next_protocol_residence() else {
-                return out;
-            };
-            out.append(self.complete_protocol_residence(residence));
-        }
-    }
-
-    async fn drain_main_document_post_load_work_until_complete(
-        &mut self,
-        receivers: &mut CdpSchedulerEventReceivers,
-        context: &moli_protocol::automation::AutomationContext,
-    ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
-        let mut out = ProtocolOutputSequence::empty();
-        loop {
-            out.append(self.drain_background_events_around_inflight_navigation(
-                &mut receivers.background_event_rx,
-            ));
-            out.append(self.drain_main_document_post_load_work_for_wait(context));
-            out.append(self.drain_background_events_around_inflight_navigation(
-                &mut receivers.background_event_rx,
-            ));
-            if !self.has_main_document_post_load_work_for_devtools_context(context) {
-                return Ok(out);
-            }
-            out.append(self.complete_ready_protocol_residences_for_external_load_wait());
-            if !self.has_main_document_post_load_work_for_devtools_context(context) {
-                return Ok(out);
-            }
-            if self
-                .state
-                .with_state(|state| {
-                    state.has_pending_javascript_dialog_for_devtools_context(context)
-                })
-                .expect("live protocol actor state")
-            {
-                return Ok(out);
-            }
-            let Some(input) = receivers.recv_interleaved_input().await else {
-                return Err(RendererOutputTransportFailure::new(
-                    out,
-                    renderer_output_transport_terminal_error(
-                        &receivers.renderer_publication_rx,
-                        "the deferred document load completed",
-                    ),
-                ));
-            };
-            out.append(
-                self.complete_interleaved_scheduler_input(receivers, input)
-                    .await?,
-            );
-            if !self.has_main_document_post_load_work_for_devtools_context(context) {
-                return Ok(out);
-            }
-        }
-    }
-
     pub(crate) fn complete_ready_protocol_residences_for_external_load_wait(
         &mut self,
     ) -> ProtocolOutputSequence {
         self.complete_bounded_protocol_work(
             |work| {
                 work.is_root_frame_stopped_loading()
-                    || work.kind() == ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction
                     || work.navigation_dependency()
                         == moli_protocol::ProtocolNavigationDependency::ReplacesPendingLoad
             },
@@ -2148,7 +2016,7 @@ impl CdpScheduler {
         predecessor: &moli_core::RendererOutputFence,
     ) -> ProtocolOutputSequence {
         let cursor = predecessor.cursor();
-        self.queues.close_future_load_predecessor_window();
+
         let mut output = ProtocolOutputSequence::empty();
         while let Some(head) = self.queues.renderer_stream_head(cursor.stream())
             && head.sequence() <= cursor.sequence()
@@ -2239,14 +2107,7 @@ impl CdpScheduler {
             .protocol_residences
             .iter()
             .filter_map(|residence| match residence {
-                ProtocolSchedulerResidence::ProtocolWork {
-                    work,
-                    load_predecessors,
-                    future_load_predecessor,
-                } if load_predecessors.is_empty()
-                    && future_load_predecessor.is_none()
-                    && include(work) =>
-                {
+                ProtocolSchedulerResidence::ProtocolWork { work } if include(work) => {
                     Some(work.publish_sequence())
                 }
                 _ => None,
@@ -2280,7 +2141,7 @@ impl CdpScheduler {
                 append_unique_target_ids(&mut blocked_target_ids, target_ids);
                 continue;
             }
-            self.queues.close_future_load_predecessor_window();
+
             let residence = &self.queues.protocol_residences[index];
             if !self
                 .state
@@ -2433,17 +2294,11 @@ impl CdpScheduler {
         work: moli_protocol::ProtocolSchedulerWork,
     ) -> Result<(), Box<moli_protocol::ProtocolSchedulerWork>> {
         let tasks = &mut self.protocol_tasks;
-        let load = work
-            .main_document_load_observation_id()
-            .zip(work.main_document_load_output_interest());
         if let Some(pending) = self
             .state
             .with_state(|state| state.try_start_owned_protocol_scheduler_work(work))
             .expect("live protocol actor state")?
         {
-            if let Some((observation, interest)) = load {
-                self.queues.start_main_document_load(observation, interest);
-            }
             tasks.start(pending);
         }
         Ok(())
@@ -2462,21 +2317,13 @@ impl CdpScheduler {
         };
         let source = completed.renderer_output_source();
         let projection = completed.renderer_projection_cursor();
-        let load = completed.main_document_load_observation_id();
         let outcome = self
             .state
             .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
             .expect("live protocol actor state");
-        if let Some(observation) = load {
-            self.queues.finish_main_document_load(observation);
-        }
         let Some(source) = source else {
             return Ok(self.apply_protocol_only_turn_outcome(outcome));
         };
-        let (load_predecessors, future_load_predecessor) = self
-            .queues
-            .renderer_output_order(source)
-            .unwrap_or_default();
         let (mut events, after_renderer, boundary, after_response, scheduler) =
             outcome.into_command_turn_parts();
         assert!(
@@ -2486,14 +2333,8 @@ impl CdpScheduler {
         events.extend(after_renderer);
         events.extend(after_response);
         let output = ProtocolOutputSequence::from_background_events(events);
-        let (mut immediate, resident) = if (!load_predecessors.is_empty()
-            || future_load_predecessor.is_some())
-            && !self.queues.renderer_delivery_is_pending(source)
-        {
-            output.split_network_observations()
-        } else {
-            (ProtocolOutputSequence::empty(), output)
-        };
+        let mut immediate = ProtocolOutputSequence::empty();
+        let resident = output;
         if projection.is_some() {
             assert!(
                 self.queues
@@ -2506,13 +2347,7 @@ impl CdpScheduler {
         {
             immediate.append(resident);
         }
-        // Load publication closes its own provisional load window when its
-        // post-load action is admitted. Apply that before releasing the batch.
-        self.apply_scheduler_events_with_load_predecessors(
-            scheduler,
-            &load_predecessors,
-            future_load_predecessor,
-        );
+        self.apply_scheduler_events(scheduler);
         let mut output = self
             .route_background_events_around_inflight_navigation(immediate.into_background_events());
         if let Some(delivery) = self.try_deliver_renderer_output(source) {
@@ -2531,40 +2366,6 @@ impl CdpScheduler {
             .with_state(|state| state.take_scheduler_events())
             .expect("live protocol actor state");
         self.apply_scheduler_events(events);
-    }
-
-    fn front_protocol_residence_is_post_load_action_for_context(
-        &self,
-        context: &moli_protocol::automation::AutomationContext,
-    ) -> bool {
-        matches!(
-            self.queues.protocol_residences.front(),
-            Some(ProtocolSchedulerResidence::ProtocolWork { work, .. })
-                if work.kind() == ProtocolSchedulerWorkKind::MainDocumentLoadOwnerAction
-                    && self.state.with_state(|state| state.protocol_work_observes_main_document_load(work, context)).expect("live protocol actor state")
-        )
-    }
-
-    fn has_main_document_post_load_work_for_devtools_context(
-        &self,
-        context: &moli_protocol::automation::AutomationContext,
-    ) -> bool {
-        self.queues.pending_loads.iter().any(|pending| {
-            self.state
-                .with_state(|state| {
-                    state.main_document_load_completion_observes_context(
-                        &pending.output_interest,
-                        context,
-                    )
-                })
-                .expect("live protocol actor state")
-        }) || self.queues.protocol_residences.iter().any(|residence| {
-            matches!(
-                residence,
-                ProtocolSchedulerResidence::ProtocolWork { work, .. }
-                    if self.state.with_state(|state| state.protocol_work_observes_main_document_load(work, context)).expect("live protocol actor state")
-            )
-        })
     }
 
     pub(crate) fn has_inflight_background_navigation(&self) -> bool {
@@ -2715,15 +2516,6 @@ impl CdpScheduler {
     }
 
     fn apply_scheduler_events(&mut self, events: Vec<CdpSchedulerEvent>) {
-        self.apply_scheduler_events_with_load_predecessors(events, &[], None);
-    }
-
-    fn apply_scheduler_events_with_load_predecessors(
-        &mut self,
-        events: Vec<CdpSchedulerEvent>,
-        load_predecessors: &[DeferredMainDocumentLoadObservationId],
-        future_load_predecessor: Option<DeferredMainDocumentLoadPredecessorCandidate>,
-    ) {
         for event in events {
             if moli_trace::cdp_runtime_trace_enabled() {
                 tracing::info!(
@@ -2736,11 +2528,8 @@ impl CdpScheduler {
             match event {
                 CdpSchedulerEvent::ProtocolTaskPrepared { pending } => {
                     if let Some(cursor) = pending.renderer_projection_cursor() {
-                        self.queues.enqueue_pending_renderer_output_projection(
-                            cursor,
-                            load_predecessors.to_vec(),
-                            future_load_predecessor,
-                        );
+                        self.queues
+                            .enqueue_pending_renderer_output_projection(cursor);
                     }
                     if let Some(cursor) = pending.renderer_projection_cursor() {
                         self.queues.bind_renderer_delivery_predecessor(
@@ -2948,8 +2737,6 @@ impl CdpScheduler {
     fn ingest_renderer_publication(
         &mut self,
         publication: RendererOutputTransportMessage,
-        mut load_predecessors: Vec<DeferredMainDocumentLoadObservationId>,
-        mut future_load_predecessor: Option<DeferredMainDocumentLoadPredecessorCandidate>,
     ) -> ProtocolOutputSequence {
         let pending_scheduler_events = self
             .state
@@ -2963,23 +2750,11 @@ impl CdpScheduler {
             | RendererOutputTransportMessage::CursorLeaseDeclared { .. }
             | RendererOutputTransportMessage::CursorLeaseReleased { .. } => None,
         };
-        for predecessor in self.queued_load_predecessors_for_renderer_output(&publication) {
-            if !load_predecessors.contains(&predecessor) {
-                load_predecessors.push(predecessor);
-            }
-        }
-        if !load_predecessors.is_empty() {
-            // An exact observation supersedes the short command-completion
-            // binding window. One residence must never wait on both forms of
-            // the same causal boundary.
-            future_load_predecessor = None;
-        }
         if moli_trace::cdp_runtime_trace_enabled() {
             tracing::info!(
                 target: "moli_cdp_runtime",
                 stage = "renderer_output_ingress_start",
                 residence = ?publication.residence(),
-                load_predecessors = load_predecessors.len(),
                 protocol_residence_len = self.queues.protocol_residence_len(),
             );
         }
@@ -2994,17 +2769,10 @@ impl CdpScheduler {
                 .with_state(|state| state.renderer_output_cursor_is_outstanding(cursor))
                 .expect("live protocol actor state")
         {
-            self.queues.enqueue_pending_renderer_output_projection(
-                cursor,
-                load_predecessors.clone(),
-                future_load_predecessor,
-            );
+            self.queues
+                .enqueue_pending_renderer_output_projection(cursor);
         }
-        self.apply_scheduler_events_with_load_predecessors(
-            scheduler_events,
-            &load_predecessors,
-            future_load_predecessor,
-        );
+        self.apply_scheduler_events(scheduler_events);
         if let Some(started) = trace_started {
             tracing::info!(
                 target: "moli_cdp_runtime",
@@ -3021,23 +2789,15 @@ impl CdpScheduler {
         &mut self,
         publication: RendererOutputTransportMessage,
     ) -> ProtocolOutputSequence {
-        self.ingest_renderer_publication(publication, Vec::new(), None)
+        self.ingest_renderer_publication(publication)
     }
 
-    /// Consumes one renderer publication now.
-    ///
-    /// Only a typed post-load candidate (currently a timer or an exact
-    /// after-load lifecycle action output) may briefly wait for the biased
-    /// command-completion turn to publish its exact load predecessor. Parser,
-    /// module, child-frame, lifecycle-prerequisite and ordinary resource
-    /// output is returned from this ingress turn.
+    /// Admit the publication at its transport cursor.
     pub(crate) fn ingest_renderer_publication_for_scheduler(
         &mut self,
         publication: RendererOutputTransportMessage,
     ) -> ProtocolOutputSequence {
-        let future_load_predecessor =
-            DeferredMainDocumentLoadPredecessorCandidate::from_renderer_publication(&publication);
-        self.ingest_renderer_publication(publication, Vec::new(), future_load_predecessor)
+        self.ingest_renderer_publication(publication)
     }
 
     pub(crate) fn finish_command_dispatch_output_flush(
@@ -3085,20 +2845,6 @@ impl CdpScheduler {
             .expect("live protocol actor state")
     }
 
-    fn close_protocol_residence_load_binding_window(&mut self) {
-        if moli_trace::cdp_runtime_trace_enabled() {
-            tracing::info!(
-                target: "moli_cdp_runtime",
-                stage = "protocol_residence_load_binding_window_closed",
-                protocol_residence_len = self.queues.protocol_residence_len(),
-            );
-        }
-        let Some(index) = self.next_ungated_protocol_residence_index() else {
-            return;
-        };
-        self.queues.close_load_binding_window_at(index);
-    }
-
     fn try_deliver_renderer_output(
         &mut self,
         cursor: moli_core::RendererOutputCursor,
@@ -3120,7 +2866,6 @@ impl CdpScheduler {
     }
 
     pub(crate) fn complete_next_protocol_residence(&mut self) -> ProtocolOutputSequence {
-        self.queues.close_future_load_predecessor_window();
         let Some(index) = self.next_ungated_protocol_residence_index() else {
             return ProtocolOutputSequence::empty();
         };
@@ -3164,10 +2909,6 @@ impl CdpScheduler {
         }
         match residence {
             ProtocolSchedulerResidence::RendererOutputPublication(work) => {
-                assert!(
-                    work.load_predecessors.is_empty(),
-                    "scheduler selected renderer output before its exact load predecessor"
-                );
                 if moli_trace::cdp_runtime_trace_enabled() {
                     tracing::info!(
                         target: "moli_cdp_runtime",
@@ -3175,26 +2916,21 @@ impl CdpScheduler {
                         renderer_output_cursor = ?work.renderer_output_cursor,
                     );
                 }
-                out.append(self.route_background_events_around_inflight_navigation(
-                    work.output.into_background_events(),
-                ));
+                let mut events = work.output.into_background_events();
+                self.state
+                    .with_state(|state| {
+                        events.retain(|event| state.background_event_is_current(event))
+                    })
+                    .expect("live protocol actor state");
+                out.append(ProtocolOutputSequence::from_background_events(events));
                 self.queues
                     .finish_renderer_output_delivery(work.renderer_output_cursor);
             }
-            ProtocolSchedulerResidence::ProtocolWork {
-                work,
-                load_predecessors,
-                ..
-            } => {
-                assert!(
-                    load_predecessors.is_empty(),
-                    "scheduler selected protocol work before its exact load predecessor"
-                );
+            ProtocolSchedulerResidence::ProtocolWork { work } => {
                 let work = match self.try_start_protocol_work(work) {
                     Ok(()) => return out,
                     Err(work) => *work,
                 };
-                let load_observation_id = work.main_document_load_observation_id();
                 let outcome = match self
                     .state
                     .with_state(|state| state.try_complete_protocol_scheduler_work_turn(work))
@@ -3206,9 +2942,6 @@ impl CdpScheduler {
                     ),
                 };
                 out.append(self.apply_protocol_only_turn_outcome(outcome));
-                if let Some(observation_id) = load_observation_id {
-                    self.queues.satisfy_load_predecessor(observation_id);
-                }
             }
         }
         if let Some(started) = probe_started {
@@ -3227,38 +2960,6 @@ impl CdpScheduler {
             );
         }
         out
-    }
-
-    /// Returns every exact load observation that must precede output projected
-    /// from this renderer publication.
-    ///
-    /// The publication itself is consumed immediately. The returned identities
-    /// are stored on the concrete event batch, so a later scheduler turn never
-    /// needs the wake source to rediscover either payload or ordering.
-    fn queued_load_predecessors_for_renderer_output(
-        &self,
-        output: &RendererOutputTransportMessage,
-    ) -> Vec<DeferredMainDocumentLoadObservationId> {
-        let mut observations: Vec<_> = self
-            .queues
-            .protocol_residences
-            .iter()
-            .filter_map(|residence| match residence {
-                ProtocolSchedulerResidence::ProtocolWork { work, .. }
-                    if work.route_renderer_output_while_main_document_load_waits(output)
-                        == Some(DeferredMainDocumentLoadCompletionOutputAction::Queue) =>
-                {
-                    work.main_document_load_observation_id()
-                }
-                _ => None,
-            })
-            .collect();
-        observations.extend(self.queues.pending_loads.iter().filter_map(|pending| {
-            (pending.output_interest.route_output_while_waiting(output)
-                == DeferredMainDocumentLoadCompletionOutputAction::Queue)
-                .then_some(pending.observation_id)
-        }));
-        observations
     }
 
     pub(crate) fn drain_background_navigation_completion(

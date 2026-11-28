@@ -20,7 +20,6 @@ pub(super) struct PendingProtocolWorkflow {
     context: Rc<RefCell<CommandDispatchContext>>,
     target_id: Option<String>,
     source_cursor: Option<moli_core::RendererOutputCursor>,
-    load_observation: Option<crate::conn::DeferredMainDocumentLoadObservationId>,
 }
 
 impl PendingProtocolWorkflow {
@@ -34,7 +33,6 @@ impl PendingProtocolWorkflow {
             context: Rc::new(RefCell::new(context)),
             target_id,
             source_cursor: None,
-            load_observation: None,
         }
     }
 
@@ -48,20 +46,6 @@ impl PendingProtocolWorkflow {
 
     pub(super) fn renderer_source(&self) -> Option<moli_core::RendererOutputCursor> {
         self.source_cursor
-    }
-
-    pub(super) fn with_load_observation(
-        mut self,
-        observation: crate::conn::DeferredMainDocumentLoadObservationId,
-    ) -> Self {
-        self.load_observation = Some(observation);
-        self
-    }
-
-    pub(super) fn load_observation(
-        &self,
-    ) -> Option<crate::conn::DeferredMainDocumentLoadObservationId> {
-        self.load_observation
     }
 
     pub(super) async fn wait(&self) -> SharedProtocolWorkflowResult {

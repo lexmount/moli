@@ -170,7 +170,7 @@ impl TargetRuntimeSlot {
     pub(crate) fn committed_renderer_document_binding(
         &self,
     ) -> Option<&CommittedRendererDocumentBinding> {
-        self.page_slot.renderer_document_lifecycle_binding()
+        self.page_slot.adopted_renderer_document_lifecycle_binding()
     }
 
     pub(crate) fn loaded_page_mut(&mut self) -> Option<&mut Page> {

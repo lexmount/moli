@@ -290,6 +290,7 @@ impl CdpConnection {
                 );
                 output.events
             }
+            #[cfg(feature = "test-support")]
             ReadyProtocolSchedulerWork::ProtocolObservation(work) => {
                 work.into_background_events(self)
             }

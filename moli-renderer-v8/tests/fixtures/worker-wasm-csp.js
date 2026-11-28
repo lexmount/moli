@@ -35,7 +35,15 @@
     }
   }
   const valid = WebAssembly.validate(bytes);
-  await new Promise(resolve => setTimeout(resolve, 30));
+  // CSP reports and message-port wakes enter the same worker message queue.
+  // Posting after compilation observes every earlier report before sampling.
+  const channel = new MessageChannel();
+  await new Promise(resolve => {
+    channel.port1.onmessage = resolve;
+    channel.port2.postMessage(null);
+  });
+  channel.port1.close();
+  channel.port2.close();
   removeEventListener('securitypolicyviolation', listener);
   return { results, synchronousEvents, valid, events };
 })()

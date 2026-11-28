@@ -2150,7 +2150,7 @@ impl CdpConnection {
             },
         };
         self.runtime_session_owner_slot_for_owner(&CommandOwnerScope::for_route(route))
-            .and_then(|slot| slot.page_slot().renderer_document_lifecycle_binding())
+            .and_then(|slot| slot.committed_renderer_document_binding())
             .map(crate::conn::CommittedRendererDocumentBinding::renderer_document_identity)
             == Some(expected.root_document())
     }
@@ -2354,37 +2354,6 @@ impl CdpConnection {
                     .is_some_and(|state| state.page_domain_enabled)
             })
             .collect()
-    }
-
-    /// Captures every exact Page attachment that should observe one Page
-    /// event produced for `session_id`'s owner.
-    ///
-    /// The returned identities freeze both the capture-time session and the
-    /// Page-slot residence. A deferred output may later authorize these
-    /// identities, but must never call `page_event_session_ids_for_session_owner`
-    /// again: doing so could route an old Page's historical event through a
-    /// replacement Page or a newly active implicit attachment.
-    pub(crate) fn page_event_protocol_attachments_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-    ) -> Option<Vec<crate::conn::TargetPageProtocolAttachmentIdentity>> {
-        let source = self.target_page_protocol_attachment_identity_for_owner(owner)?;
-        let attachments = self
-            .subscribed_page_event_session_ids_for_owner(owner)
-            .into_iter()
-            .map(|event_session_id| {
-                let event_owner = event_session_id
-                    .as_deref()
-                    .map(CommandOwnerScope::for_session)
-                    .unwrap_or_else(|| owner.clone());
-                self.target_page_protocol_attachment_identity_for_owner(&event_owner)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        (!attachments.is_empty()
-            && attachments
-                .iter()
-                .all(|attachment| attachment.page_owner() == source.page_owner()))
-        .then_some(attachments)
     }
 
     /// Captures every exact attachment that had enabled the CDP `Runtime`

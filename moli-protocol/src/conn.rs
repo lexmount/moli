@@ -24,8 +24,7 @@ use crate::automation::{
 };
 
 use moli_core::{
-    LayoutPolicy, OptionalResourceFetchMask, RendererOutputPublicationOrdering,
-    RendererOutputTransportMessage,
+    LayoutPolicy, OptionalResourceFetchMask, RendererOutputTransportMessage,
     network::{SharedWebStorageStore, new_shared_web_storage_store},
     page::{NavigationResponse, Page, SubresourceAuthCredentials},
     runtime::{
@@ -796,45 +795,6 @@ pub(crate) use top_level_navigation_work::{
     TopLevelNavigationOwnerAction, TopLevelNavigationRequest,
 };
 
-/// Stable identity of one Document's load output boundary. It orders concrete
-/// output independently of DevTools lifecycle waits and post-load workflows.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DeferredMainDocumentLoadObservationId(u64);
-
-impl DeferredMainDocumentLoadObservationId {
-    #[cfg(feature = "test-support")]
-    pub(crate) fn from_test_value(value: u64) -> Self {
-        assert_ne!(value, 0, "load observation identity starts at one");
-        Self(value)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeferredMainDocumentLoadCompletionOutputInterest {
-    owner: Option<CommandOwnerScope>,
-    renderer_page: Option<RendererPageResidenceIdentity>,
-    renderer_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
-}
-
-/// Exact scope of concrete renderer output that may still acquire a
-/// main-document load predecessor from the command turn currently completing.
-///
-/// This value is derived while consuming a one-shot renderer publication. It
-/// retains only the Page/Document identity needed for a later load action to
-/// prove causality; it carries neither a renderer source capability nor
-/// permission to rescan Page state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DeferredMainDocumentLoadPredecessorCandidate {
-    renderer_page: RendererPageResidenceIdentity,
-    renderer_document: moli_core::RendererDocumentLifecycleIdentity,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeferredMainDocumentLoadCompletionOutputAction {
-    ProcessNow,
-    Queue,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ConnectionNetworkRequestIdAllocator {
     next_sequence: u64,
@@ -880,106 +840,6 @@ impl IdleNavigationEngineReleaseResult {
             "reason": self.reason,
             "loadedBrowserContextCount": self.loaded_browser_context_count,
             "liveTargetBrowserContextCount": self.live_target_browser_context_count,
-        })
-    }
-}
-
-impl DeferredMainDocumentLoadCompletionOutputInterest {
-    pub(crate) fn new(
-        renderer_page: Option<RendererPageResidenceIdentity>,
-        renderer_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
-    ) -> Self {
-        Self {
-            owner: None,
-            renderer_page,
-            renderer_document,
-        }
-    }
-
-    pub(crate) fn with_owner(mut self, owner: CommandOwnerScope) -> Self {
-        self.owner = Some(owner);
-        self
-    }
-
-    pub fn observes_devtools_context(
-        &self,
-        conn: &CdpConnection,
-        context: &crate::automation::AutomationContext,
-    ) -> bool {
-        self.owner.as_ref().is_some_and(|owner| {
-            conn.command_owner_scope_for_devtools_context(context)
-                .as_ref()
-                == Some(owner)
-        })
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn from_test_residence(
-        renderer_page: RendererPageResidenceIdentity,
-        renderer_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
-    ) -> Self {
-        Self::new(Some(renderer_page), renderer_document)
-    }
-
-    pub fn route_output_while_waiting(
-        &self,
-        message: &RendererOutputTransportMessage,
-    ) -> DeferredMainDocumentLoadCompletionOutputAction {
-        let RendererOutputTransportMessage::Publication(publication) = message else {
-            return DeferredMainDocumentLoadCompletionOutputAction::ProcessNow;
-        };
-        let residence = publication.cursor().stream().residence();
-        if !self
-            .renderer_page
-            .is_some_and(|renderer_page| renderer_page.matches_residence(residence))
-        {
-            return DeferredMainDocumentLoadCompletionOutputAction::ProcessNow;
-        }
-        match publication.ordering() {
-            RendererOutputPublicationOrdering::AfterPendingPageLoad { source_document }
-                if self.renderer_document == Some(source_document) =>
-            {
-                DeferredMainDocumentLoadCompletionOutputAction::Queue
-            }
-            RendererOutputPublicationOrdering::Unconstrained
-            | RendererOutputPublicationOrdering::AfterPendingPageLoad { .. } => {
-                DeferredMainDocumentLoadCompletionOutputAction::ProcessNow
-            }
-        }
-    }
-
-    pub fn observes_predecessor_candidate(
-        &self,
-        candidate: DeferredMainDocumentLoadPredecessorCandidate,
-    ) -> bool {
-        self.renderer_page == Some(candidate.renderer_page)
-            && self.renderer_document == Some(candidate.renderer_document)
-    }
-}
-
-impl DeferredMainDocumentLoadPredecessorCandidate {
-    /// Selects only work whose browser-visible effects are ordered after the
-    /// exact Page's load boundary.
-    ///
-    /// Parser, module, child-frame and ordinary lifecycle output are load
-    /// prerequisites and therefore return `None`. A timer is Page-scoped;
-    /// lifecycle action output additionally carries its exact source
-    /// Document.
-    pub fn from_renderer_publication(publication: &RendererOutputTransportMessage) -> Option<Self> {
-        let RendererOutputTransportMessage::Publication(publication) = publication else {
-            return None;
-        };
-        let RendererOutputPublicationOrdering::AfterPendingPageLoad { source_document } =
-            publication.ordering()
-        else {
-            return None;
-        };
-        Some(Self {
-            renderer_page: RendererPageResidenceIdentity::from_residence(
-                publication.cursor().stream().residence(),
-            )
-            .expect("post-load publication ordering is only valid for a Page stream"),
-            renderer_document: source_document,
         })
     }
 }
@@ -2410,55 +2270,48 @@ impl CdpConnection {
             })
     }
 
-    /// Consumes the exact stopped-loading fact owned by an armed root post-load
-    /// observation and, when `Page` has subscribers, publishes its frozen
-    /// protocol output.
-    ///
-    /// Having no `Page` subscriber is a normal terminal outcome. The binding
-    /// must still be consumed so enabling `Page` later cannot replay a
-    /// historical event from an earlier navigation.
-    pub(crate) fn settle_root_frame_stopped_loading_observation_for_owner(
+    pub(crate) fn finish_root_load_observations(
         &mut self,
         owner: &CommandOwnerScope,
-    ) -> Result<
-        crate::domains::activity::RootFrameStoppedLoadingSettlement,
-        crate::domains::activity::RootFrameStoppedLoadingSettlementError,
-    > {
-        use crate::domains::activity::{
-            RootFrameStoppedLoadingSettlement as Settlement,
-            RootFrameStoppedLoadingSettlementError as SettlementError,
-        };
-
+        loader_id: &str,
+    ) -> Vec<BackgroundProtocolEvent> {
+        if !self.arm_root_post_load_observation_for_owner(owner, loader_id) {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        self.emit_root_network_idle_for_owner(owner, &mut events);
         let binding = self
             .runtime_session_owner_slot_mut_for_owner(owner)
             .and_then(|slot| {
                 slot.page_slot_mut()
                     .take_root_frame_stopped_loading_binding()
-            });
-        let Some(binding) = binding else {
-            return Err(SettlementError::MissingArmedObservation);
-        };
-        if self
-            .subscribed_page_event_session_ids_for_owner(owner)
-            .is_empty()
-        {
-            return Ok(Settlement::Unobserved);
-        }
-        let attachments = self
-            .page_event_protocol_attachments_for_owner(owner)
-            .ok_or(SettlementError::SubscribedAttachmentUnavailable)?;
-        self.publish_protocol_work(move |publish_sequence| {
-            let output = crate::domains::activity::ProtocolOutputWork::root_frame_stopped_loading(
-                attachments,
-                binding.frame_id,
-                binding.loader_id,
+            })
+            .expect("an armed root observation owns the stopped-loading fact");
+        for session in self.subscribed_page_event_session_ids_for_owner(owner) {
+            let subscriber = session
+                .as_deref()
+                .map(CommandOwnerScope::for_session)
+                .unwrap_or_else(|| owner.clone());
+            let Some(source) = self.target_root_document_output_identity_for_owner(
+                &subscriber,
+                binding.renderer_document_identity(),
+            ) else {
+                continue;
+            };
+            let mut stopped = Vec::new();
+            crate::domains::page::emit_navigation_frame_stopped_loading_background_events(
+                &mut stopped,
+                session.as_deref(),
+                &binding.frame_id,
+                &binding.loader_id,
             );
-            crate::domains::activity::ProtocolSchedulerWork::protocol_observation(
-                publish_sequence,
-                output,
-            )
-        });
-        Ok(Settlement::Published)
+            events.extend(
+                stopped
+                    .into_iter()
+                    .filter_map(|event| event.bind_to_root_document_route(self, &source)),
+            );
+        }
+        events
     }
 
     pub(crate) fn emit_root_network_idle_for_owner(
@@ -2782,15 +2635,11 @@ impl CdpConnection {
         pending_download: Option<moli_core::page::RendererPendingDownloadActivation>,
     ) -> Vec<BackgroundProtocolEvent> {
         let owner = navigation_activity.owner_scope().clone();
-        let observation_id = self
-            .scheduler_state
-            .allocate_deferred_main_document_load_observation_id();
         let renderer_page = self.renderer_page_residence_identity_for_owner(&owner);
         let publication = crate::domains::activity::MainDocumentLoadPublication::new(
             navigation_activity,
             binding,
             pending_download,
-            observation_id,
             renderer_page,
         );
         let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(&owner) else {
@@ -2823,12 +2672,7 @@ impl CdpConnection {
                 LoadPublicationState::Reached => true,
                 LoadPublicationState::Interrupted => false,
             };
-            let action = publication.publish(self, run_post_load, &mut output);
-            self.publish_protocol_work(move |sequence| {
-                crate::domains::activity::ProtocolSchedulerWork::main_document_load_owner_action(
-                    sequence, action,
-                )
-            });
+            publication.publish(self, run_post_load, &mut output);
         }
         output.into_events()
     }

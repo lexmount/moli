@@ -502,12 +502,12 @@ pub use self::protocol_output::{
 pub use self::protocol_output::{
     RendererDocumentTitleChanged, RendererOutputCursor, RendererOutputFence,
     RendererOutputFenceLeaseId, RendererOutputItem, RendererOutputPublication,
-    RendererOutputPublicationOrdering, RendererOutputRecord, RendererOutputResidenceIdentity,
-    RendererOutputStreamCloseReason, RendererOutputStreamControl, RendererOutputStreamEpoch,
-    RendererOutputStreamIdentity, RendererOutputTransportDiagnostics,
-    RendererOutputTransportMessage, RendererOutputTransportReceiver,
-    RendererOutputTransportSendError, RendererOutputTransportSender, RendererOwnerAction,
-    RendererProtocolObservation, renderer_output_transport_channel,
+    RendererOutputRecord, RendererOutputResidenceIdentity, RendererOutputStreamCloseReason,
+    RendererOutputStreamControl, RendererOutputStreamEpoch, RendererOutputStreamIdentity,
+    RendererOutputTransportDiagnostics, RendererOutputTransportMessage,
+    RendererOutputTransportReceiver, RendererOutputTransportSendError,
+    RendererOutputTransportSender, RendererOwnerAction, RendererProtocolObservation,
+    renderer_output_transport_channel,
 };
 pub use self::service_worker_run::RendererServiceWorkerRunIdentity;
 #[cfg(feature = "devtools")]
