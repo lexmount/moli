@@ -317,15 +317,20 @@ fn collapsible_space_count(
 ) -> usize {
     let collapses = white_space(runtime, parent);
     units
-        .take_while(|&unit| match collapses {
-            ComputedWhiteSpaceCollapseKind::Collapse | ComputedWhiteSpaceCollapseKind::Other => {
-                is_collapsible_space(unit)
-            }
-            ComputedWhiteSpaceCollapseKind::PreserveBreaks => matches!(unit, 0x09 | 0x0c | 0x20),
-            ComputedWhiteSpaceCollapseKind::Preserve
-            | ComputedWhiteSpaceCollapseKind::BreakSpaces => false,
-        })
+        .take_while(|&unit| collapses_white_space(collapses, unit))
         .count()
+}
+
+pub(super) fn collapses_white_space(collapse: ComputedWhiteSpaceCollapseKind, unit: u16) -> bool {
+    match collapse {
+        ComputedWhiteSpaceCollapseKind::Collapse | ComputedWhiteSpaceCollapseKind::Other => {
+            is_collapsible_space(unit)
+        }
+        ComputedWhiteSpaceCollapseKind::PreserveBreaks => matches!(unit, 0x09 | 0x0c | 0x20),
+        ComputedWhiteSpaceCollapseKind::Preserve | ComputedWhiteSpaceCollapseKind::BreakSpaces => {
+            false
+        }
+    }
 }
 
 fn following_line_content(
