@@ -223,8 +223,8 @@ async fn automation_command_executes_preload_without_cdp_response_sidecar() {
         ..context.clone()
     };
 
-    let (add_result, _scheduler_events, add_protocol_events) = ctx
-        .execute_owned_automation_command_for_test(AutomationCommand::AddPreloadScript(
+    let (add_result, add_protocol_events) = ctx
+        .execute_automation_with_captured_sidecars_for_test(AutomationCommand::AddPreloadScript(
             DevToolsAddPreloadScriptCommand {
                 context: target_context,
                 source: DevToolsPreloadScriptSource::FunctionDeclaration {
@@ -238,8 +238,7 @@ async fn automation_command_executes_preload_without_cdp_response_sidecar() {
                 include_command_line_api: false,
             },
         ))
-        .await
-        .into_parts_with_protocol_events();
+        .await;
     let AutomationResult::AddPreloadScript(add_result) =
         add_result.expect("addPreloadScript should succeed")
     else {
@@ -259,15 +258,14 @@ async fn automation_command_executes_preload_without_cdp_response_sidecar() {
         "direct preload add must not emit a CDP response sidecar: {add_protocol_events:?}"
     );
 
-    let (remove_result, _scheduler_events, remove_protocol_events) = ctx
-        .execute_owned_automation_command_for_test(AutomationCommand::RemovePreloadScript(
+    let (remove_result, remove_protocol_events) = ctx
+        .execute_automation_with_captured_sidecars_for_test(AutomationCommand::RemovePreloadScript(
             DevToolsRemovePreloadScriptCommand {
                 context,
                 script_id: add_result.script_id,
             },
         ))
-        .await
-        .into_parts_with_protocol_events();
+        .await;
     assert_eq!(
         remove_result.expect("removePreloadScript should succeed"),
         AutomationResult::Empty

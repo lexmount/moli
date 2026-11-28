@@ -870,7 +870,7 @@ fn page_diagnostics_snapshot_observes_but_does_not_drain_lifecycle_state() {
     assert_eq!(snapshot.document_lifecycle_identity(), Some(document));
     assert_eq!(
         page_vm.drain_document_lifecycle_events().len(),
-        1,
+        2,
         "the authorized projection should still own the one-shot drain"
     );
 }
@@ -1299,6 +1299,8 @@ async fn javascript_string_completion_restarts_renderer_lifecycle_on_same_docume
                 let mut page_vm = page_vm;
                 let mut pending_document_lifecycle_turn = None;
                 let initial = page_vm.take_page_creation_artifacts();
+                assert!(matches!(page_vm.drain_document_lifecycle_events().as_slice(),
+                    [event] if matches!(event.kind, RendererDocumentLifecycleEventKind::Started { .. })));
                 let retired_document = match page_vm
                     .begin_post_parse_lifecycle_on_named_owner_lane(
                         &mut pending_document_lifecycle_turn,
@@ -1952,6 +1954,8 @@ fn pending_cross_document_navigation_cancels_queued_dcl_before_dispatch() {
         let (ready_state, lifecycle_events) = local_executor
             .run(async move {
                 let _initial = page_vm.take_page_creation_artifacts();
+                assert!(matches!(page_vm.drain_document_lifecycle_events().as_slice(),
+                    [event] if matches!(event.kind, RendererDocumentLifecycleEventKind::Started { .. })));
                 page_vm
                     .vm_mut()
                     .eval("location.href = 'https://replacement.test/'; 'queued'")?;
@@ -2120,6 +2124,10 @@ fn document_open_snapshot_marks_input_stream_open_before_close() {
 fn document_open_close_restarts_renderer_lifecycle_on_same_document_token() {
     let mut page_vm = test_page_vm();
     let initial = page_vm.take_page_creation_artifacts();
+    assert!(
+        matches!(page_vm.drain_document_lifecycle_events().as_slice(),
+                    [event] if matches!(event.kind, RendererDocumentLifecycleEventKind::Started { .. }))
+    );
     let replacement_lifecycle_snapshot = page_vm.document_replacement_lifecycle_action_snapshot();
     page_vm
         .vm_mut()

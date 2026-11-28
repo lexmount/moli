@@ -250,6 +250,22 @@ impl ProtocolWorkflowState<'_> {
             .has_inflight_background_navigation_for_devtools_context(context)
     }
 
+    /// A native document can already identify its loader while its Page handle
+    /// is still returning to the target. A script must capture the adopted Page.
+    pub fn target_script_waits_for_page_adoption(&self, target: &str) -> bool {
+        let Some(route) = self.connection.target_session_route_for_target_id(target) else {
+            return false;
+        };
+        let owner = CommandOwnerScope::for_route(route);
+        self.connection
+            .runtime_session_owner_slot_for_owner(&owner)
+            .is_some_and(|slot| {
+                (slot.initial_document_page_build_waiter().is_some()
+                    || slot.navigation_page_adoption_waiter().is_some())
+                    && crate::conn::RuntimePageScope::capture(self.connection, &owner).is_err()
+            })
+    }
+
     pub fn has_inflight_background_navigation_for_target(&self, target_id: &str) -> bool {
         self.connection
             .has_inflight_background_navigation_for_target(target_id)

@@ -341,12 +341,6 @@ async fn owned_protocol_tail_stages_lifecycle_after_commit_until_its_finite_publ
                     .collect();
                     loaded
                         .page_creation_artifacts
-                        .initial_lifecycle_events
-                        .retain(|event| {
-                            !matches!(event.kind, RendererDocumentLifecycleEventKind::Milestone(_))
-                        });
-                    loaded
-                        .page_creation_artifacts
                         .lifecycle_snapshot
                         .dom_content_loaded = None;
                     loaded.page_creation_artifacts.lifecycle_snapshot.load = None;
@@ -641,9 +635,6 @@ async fn prepared_document_lifecycle_arriving_before_protocol_binding_is_replaye
             // Model the production DocumentCommit reply boundary: the frozen
             // prefix predates DCL/load, whose exact native facts arrive while
             // the actor has not yet installed the protocol lifecycle binding.
-            artifacts.initial_lifecycle_events.retain(|event| {
-                !matches!(event.kind, RendererDocumentLifecycleEventKind::Milestone(_))
-            });
             artifacts.lifecycle_snapshot.dom_content_loaded = None;
             artifacts.lifecycle_snapshot.load = None;
             let predecessor = result

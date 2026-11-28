@@ -74,14 +74,14 @@ fn bind_renderer_document_for_owner_for_test(
         load: None,
         terminated: None,
     };
-    let (binding, initial_events) = conn.bind_renderer_document_lifecycle_for_owner(
+    let (binding, initial_events) = conn.bind_and_ingest_lifecycle_for_test(
         owner,
         RendererPageCreationArtifacts {
             active_document: identity.document,
             active_epoch: identity.epoch,
             lifecycle_snapshot,
-            initial_lifecycle_events: Vec::new(),
         },
+        Vec::new(),
         None,
         frame_id.to_owned(),
         super::LOADER_ID.to_owned(),

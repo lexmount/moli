@@ -876,13 +876,13 @@ impl TargetRuntimeSlot {
             .take_prepared_document_title(token, artifacts)
     }
 
-    pub(crate) fn merge_prepared_document_lifecycle_events(
+    pub(crate) fn take_prepared_document_lifecycle_events(
         &mut self,
         token: &DocumentNavigationToken,
-        artifacts: &mut moli_core::page::RendererPageCreationArtifacts,
-    ) {
+        artifacts: &moli_core::page::RendererPageCreationArtifacts,
+    ) -> Vec<moli_core::page::RendererDocumentLifecycleEvent> {
         self.page_slot
-            .merge_prepared_document_lifecycle_events(token, artifacts);
+            .take_prepared_document_lifecycle_events(token, artifacts)
     }
 
     pub(crate) fn frame_tree_document_loader_id(&self) -> Option<&str> {

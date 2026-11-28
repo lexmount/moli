@@ -994,7 +994,7 @@ impl TestContext {
                 &final_url,
             )
         });
-        let (binding, _) = self.with_fixture(|conn| {
+        let binding = self.with_fixture(|conn| {
             conn.bind_renderer_document_lifecycle_for_owner(
                 &owner,
                 page_creation_artifacts,

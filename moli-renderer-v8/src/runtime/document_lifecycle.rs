@@ -151,7 +151,6 @@ pub struct RendererPageCreationArtifacts {
     pub active_document: RendererDocumentToken,
     pub active_epoch: RendererLifecycleEpoch,
     pub lifecycle_snapshot: RendererDocumentLifecycleSnapshot,
-    pub initial_lifecycle_events: Vec<RendererDocumentLifecycleEvent>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -296,9 +295,8 @@ pub(crate) struct RendererDocumentLifecycleJournal {
     current_snapshot: RendererDocumentLifecycleSnapshot,
     next_document_id: RendererLifecycleDocumentId,
     next_sequence: u64,
-    initial_handoff_complete: bool,
-    initial_events: VecDeque<RendererDocumentLifecycleEvent>,
-    live_events: VecDeque<RendererDocumentLifecycleEvent>,
+    /// Startup may create the lifecycle identity before the Page stream exists.
+    unbound_events: Vec<RendererDocumentLifecycleEvent>,
     active_dispatch: Option<MilestoneDispatch>,
     pending_completion: Option<MilestoneDispatch>,
     deferred_termination: Option<RendererDocumentTerminationReason>,
@@ -335,6 +333,12 @@ impl RendererDocumentLifecycleJournalHandle {
                 "one lifecycle journal cannot change renderer output streams"
             );
             return;
+        }
+        for event in journal.unbound_events.drain(..) {
+            output_journal.append(super::PendingRendererOutputRecord::observation(
+                None,
+                super::RendererProtocolObservation::DocumentLifecycle(event),
+            ));
         }
         journal.output_journal = Some(output_journal);
     }
@@ -385,7 +389,7 @@ impl RendererDocumentLifecycleJournalHandle {
     }
 
     pub(crate) fn take_page_creation_artifacts(&self) -> RendererPageCreationArtifacts {
-        self.0.borrow_mut().take_page_creation_artifacts()
+        self.0.borrow().page_creation_artifacts()
     }
 
     #[cfg(test)]
@@ -570,9 +574,7 @@ impl RendererDocumentLifecycleJournal {
             },
             next_document_id: RendererLifecycleDocumentId::INITIAL.successor(),
             next_sequence: 2,
-            initial_handoff_complete: false,
-            initial_events: VecDeque::from([event]),
-            live_events: VecDeque::new(),
+            unbound_events: vec![event],
             active_dispatch: None,
             pending_completion: None,
             deferred_termination: None,
@@ -593,19 +595,17 @@ impl RendererDocumentLifecycleJournal {
         self.identity() == identity
     }
 
-    fn take_page_creation_artifacts(&mut self) -> RendererPageCreationArtifacts {
-        self.initial_handoff_complete = true;
+    fn page_creation_artifacts(&self) -> RendererPageCreationArtifacts {
         RendererPageCreationArtifacts {
             active_document: self.current_snapshot.document,
             active_epoch: self.current_snapshot.epoch,
             lifecycle_snapshot: self.current_snapshot,
-            initial_lifecycle_events: self.initial_events.drain(..).collect(),
         }
     }
 
     #[cfg(test)]
     fn drain_live_events(&mut self) -> Vec<RendererDocumentLifecycleEvent> {
-        self.live_events.drain(..).collect()
+        std::mem::take(&mut self.unbound_events)
     }
 
     fn begin_milestone_dispatch(
@@ -1079,21 +1079,15 @@ impl RendererDocumentLifecycleJournal {
 
     fn push_event(&mut self, event: RendererDocumentLifecycleEvent) {
         trace_lifecycle_transition(&event);
-        if self.initial_handoff_complete {
-            if let Some(recorder) = &self.command_turn_output {
-                recorder.push_document_lifecycle_event(event);
-                return;
-            }
-            if let Some(output_journal) = &self.output_journal {
-                output_journal.append(super::PendingRendererOutputRecord::observation(
-                    None,
-                    super::RendererProtocolObservation::DocumentLifecycle(event),
-                ));
-                return;
-            }
-            self.live_events.push_back(event);
+        if let Some(recorder) = &self.command_turn_output {
+            recorder.push_document_lifecycle_event(event);
+        } else if let Some(output_journal) = &self.output_journal {
+            output_journal.append(super::PendingRendererOutputRecord::observation(
+                None,
+                super::RendererProtocolObservation::DocumentLifecycle(event),
+            ));
         } else {
-            self.initial_events.push_back(event);
+            self.unbound_events.push(event);
         }
     }
 }
@@ -1226,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_handoff_preserves_renderer_stamps_and_order() {
+    fn lifecycle_journal_preserves_renderer_stamps_and_order() {
         let mut journal = journal();
         finish(
             &mut journal,
@@ -1235,10 +1229,10 @@ mod tests {
         );
         finish(&mut journal, RendererDocumentLifecycleMilestone::Load, 30);
 
-        let artifacts = journal.take_page_creation_artifacts();
+        let artifacts = journal.page_creation_artifacts();
         assert_eq!(
-            artifacts
-                .initial_lifecycle_events
+            journal
+                .unbound_events
                 .iter()
                 .map(|event| (event.sequence, event.timestamp_micros, event.kind))
                 .collect::<Vec<_>>(),
@@ -1380,8 +1374,7 @@ mod tests {
 
         assert_eq!(
             journal
-                .take_page_creation_artifacts()
-                .initial_lifecycle_events
+                .drain_live_events()
                 .into_iter()
                 .map(|event| event.kind)
                 .collect::<Vec<_>>(),
@@ -1427,8 +1420,7 @@ mod tests {
 
         assert_eq!(
             journal
-                .take_page_creation_artifacts()
-                .initial_lifecycle_events
+                .drain_live_events()
                 .into_iter()
                 .map(|event| event.kind)
                 .collect::<Vec<_>>(),
@@ -1480,8 +1472,7 @@ mod tests {
         assert_eq!(restarted.epoch.0, initial.epoch.0 + 1);
         assert!(journal.pending_document_open_error.is_none());
         let kinds = journal
-            .take_page_creation_artifacts()
-            .initial_lifecycle_events
+            .drain_live_events()
             .into_iter()
             .map(|event| event.kind)
             .collect::<Vec<_>>();
@@ -1549,17 +1540,23 @@ mod tests {
     }
 
     #[test]
-    fn live_events_are_separate_from_creation_handoff() {
+    fn observing_creation_state_preserves_the_lifecycle_prefix() {
         let mut journal = journal();
-        let artifacts = journal.take_page_creation_artifacts();
-        assert_eq!(artifacts.initial_lifecycle_events.len(), 1);
+        let artifacts = journal.page_creation_artifacts();
+        assert_eq!(artifacts.lifecycle_snapshot.started.sequence, 1);
         finish(
             &mut journal,
             RendererDocumentLifecycleMilestone::DomContentLoaded,
             20,
         );
-        assert_eq!(journal.live_events.len(), 1);
-        assert_eq!(journal.drain_live_events()[0].sequence, 2);
+        assert_eq!(
+            journal
+                .drain_live_events()
+                .iter()
+                .map(|event| event.sequence)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
         assert!(journal.drain_live_events().is_empty());
     }
 
@@ -1597,7 +1594,7 @@ mod tests {
             RendererDocumentLifecycleMilestone::DomContentLoaded,
             30,
         );
-        waiter.observe(journal.initial_events.back().copied().unwrap());
+        waiter.observe(journal.unbound_events.last().copied().unwrap());
         assert_eq!(
             waiter.outcome(),
             RendererDocumentLifecycleWaitOutcome::Reached(RendererLifecycleEventStamp {

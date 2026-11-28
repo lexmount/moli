@@ -1702,7 +1702,7 @@ fn devtools_document_lifecycle_wait_key_observes_interruption_and_target_loss() 
         ),
         ..started
     };
-    let (_, accepted) = conn.bind_renderer_document_lifecycle_for_owner(
+    let (_, accepted) = conn.bind_and_ingest_lifecycle_for_test(
         &crate::conn::CommandOwnerScope::for_session("SID-lifecycle-wait"),
         moli_core::page::RendererPageCreationArtifacts {
             active_document: document,
@@ -1722,8 +1722,8 @@ fn devtools_document_lifecycle_wait_key_observes_interruption_and_target_loss() 
                 load: None,
                 terminated: None,
             },
-            initial_lifecycle_events: vec![started, dcl],
         },
+        vec![started, dcl],
         None,
         "TID-lifecycle-wait".to_owned(),
         "LID-lifecycle-wait".to_owned(),
@@ -1811,7 +1811,7 @@ fn devtools_document_lifecycle_wait_key_observes_interruption_and_target_loss() 
         .runtime_slot
         .set_page_attachment_id_for_test(902);
     conn.install_browser_context_fixture_for_test(replacement_context);
-    let (_, accepted) = conn.bind_renderer_document_lifecycle_for_owner(
+    let (_, accepted) = conn.bind_and_ingest_lifecycle_for_test(
         &crate::conn::CommandOwnerScope::for_session("SID-lifecycle-wait"),
         moli_core::page::RendererPageCreationArtifacts {
             active_document: document,
@@ -1831,8 +1831,8 @@ fn devtools_document_lifecycle_wait_key_observes_interruption_and_target_loss() 
                 load: None,
                 terminated: None,
             },
-            initial_lifecycle_events: vec![started, dcl],
         },
+        vec![started, dcl],
         None,
         "TID-other".to_owned(),
         "LID-other".to_owned(),

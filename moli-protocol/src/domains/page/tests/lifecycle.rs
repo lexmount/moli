@@ -269,7 +269,7 @@ async fn install_runtime_document_replacement_test_page(ctx: &mut TestContext) -
             .runtime_slot
             .set_loaded_page_for_test(navigation.page)
     });
-    let (binding, initial_events) = ctx.with_fixture(|conn| {
+    let binding = ctx.with_fixture(|conn| {
         conn.bind_renderer_document_lifecycle_for_owner(
             &crate::conn::CommandOwnerScope::for_session("SID-1"),
             artifacts,
@@ -279,11 +279,18 @@ async fn install_runtime_document_replacement_test_page(ctx: &mut TestContext) -
         )
     });
     assert!(binding.is_some());
-    assert_eq!(
-        initial_events.len(),
-        2,
-        "prepared data navigation commits at DOMContentLoaded; load remains renderer-owned tail work"
-    );
+    ctx.route_direct_command_renderer_predecessor_for_test(
+        navigation
+            .renderer_output_predecessor
+            .expect("initial journal fence"),
+    )
+    .await;
+    let (_, observed) = ctx
+        .with_fixture(|conn| {
+            conn.renderer_document_lifecycle_visible_state_for_session_owner(Some("SID-1"))
+        })
+        .unwrap();
+    assert!(observed.dom_content_loaded.is_some());
     ctx.enable_page_events_for_test(Some("SID-1"));
     ctx.enable_dom_events_for_test(Some("SID-1"));
 
@@ -861,7 +868,7 @@ async fn set_lifecycle_events_enabled_replays_loaded_page_events() {
             .runtime_slot
             .set_loaded_page_for_test(navigation.page)
     });
-    let (binding, initial_events) = ctx.with_fixture(|conn| {
+    let binding = ctx.with_fixture(|conn| {
         conn.bind_renderer_document_lifecycle_for_owner(
             &crate::conn::CommandOwnerScope::for_session("SID-1"),
             navigation.page_creation_artifacts,
@@ -871,7 +878,12 @@ async fn set_lifecycle_events_enabled_replays_loaded_page_events() {
         )
     });
     assert!(binding.is_some());
-    assert_eq!(initial_events.len(), 2);
+    ctx.route_direct_command_renderer_predecessor_for_test(
+        navigation
+            .renderer_output_predecessor
+            .expect("initial journal fence"),
+    )
+    .await;
     let load_timestamp = wait_for_visible_renderer_load(&mut ctx, "SID-1")
         .await
         .timestamp_micros as f64
@@ -932,7 +944,7 @@ async fn set_lifecycle_events_enabled_replays_only_protocol_visible_load_state()
             .runtime_slot
             .set_loaded_page_for_test(navigation.page)
     });
-    let (binding, initial_events) = ctx.with_fixture(|conn| {
+    let binding = ctx.with_fixture(|conn| {
         conn.bind_renderer_document_lifecycle_for_owner(
             &crate::conn::CommandOwnerScope::for_session("SID-visible"),
             artifacts,
@@ -942,7 +954,12 @@ async fn set_lifecycle_events_enabled_replays_only_protocol_visible_load_state()
         )
     });
     assert!(binding.is_some());
-    assert_eq!(initial_events.len(), 2);
+    ctx.route_direct_command_renderer_predecessor_for_test(
+        navigation
+            .renderer_output_predecessor
+            .expect("initial journal fence"),
+    )
+    .await;
     ctx.with_fixture(|conn| {
         assert!({
             conn.begin_renderer_document_load_visibility_barrier_for_owner(
@@ -1042,7 +1059,7 @@ async fn set_lifecycle_events_enabled_is_session_local_for_active_attached_sessi
         );
     });
     ctx.with_fixture(|conn| conn.commit_declared_session_fixtures_for_test());
-    let (binding, initial_events) = ctx.with_fixture(|conn| {
+    let binding = ctx.with_fixture(|conn| {
         conn.bind_renderer_document_lifecycle_for_owner(
             &crate::conn::CommandOwnerScope::for_session("SID-attached"),
             artifacts,
@@ -1052,7 +1069,12 @@ async fn set_lifecycle_events_enabled_is_session_local_for_active_attached_sessi
         )
     });
     assert!(binding.is_some());
-    assert_eq!(initial_events.len(), 2);
+    ctx.route_direct_command_renderer_predecessor_for_test(
+        navigation
+            .renderer_output_predecessor
+            .expect("initial journal fence"),
+    )
+    .await;
     let _ = wait_for_visible_renderer_load(&mut ctx, "SID-attached").await;
     ctx.sent.clear();
 

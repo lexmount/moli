@@ -45,7 +45,7 @@ async fn install_document_content_test_page(ctx: &mut TestContext, url: &str) {
             .finish_renderer_document_navigation(&committed_document)
             .expect("document-content test renderer navigation should finish");
     });
-    let (binding, _) = ctx.with_fixture(|conn| {
+    let binding = ctx.with_fixture(|conn| {
         conn.bind_renderer_document_lifecycle_for_owner(
             &crate::conn::CommandOwnerScope::for_session("SID-1"),
             artifacts,
