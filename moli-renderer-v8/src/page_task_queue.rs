@@ -217,9 +217,9 @@ pub(crate) use self::dedicated_worker_client_event::{
 #[cfg(test)]
 pub(crate) use self::dom_manipulation::RendererPageDomManipulationOwner;
 pub(crate) use self::dom_manipulation::{
-    PageDomManipulationTurnAction, PageDomManipulationTurnOutcome,
+    PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
     RendererPageDomManipulationRoute, RendererPageDomManipulationSender,
-    RendererPageDomManipulationTask,
+    RendererPageDomManipulationTask, RendererPagePromiseRejectionTask,
 };
 pub(crate) use self::dynamic_import_owner_action::{
     PageDynamicImportOwnerActionDocumentEffect, PageDynamicImportOwnerActionTurnAction,

@@ -1,73 +1,141 @@
 use crate::{
     context_bootstrap::dispatch_window_promise_rejection_event,
     exception_reporting::log_unhandled_promise_rejection,
-    native_bridge::{PageScriptHost, WindowExecutionContextBinding},
+    native_bridge::{
+        PageScriptHost, WindowExecutionContextBinding, WindowExecutionContextIdentity,
+    },
+    page_task_queue::{PagePromiseRejectionTurnAction, RendererPagePromiseRejectionTask},
     util::context_host_ptr_from_global_bridge,
 };
+use indexmap::IndexMap;
 use std::{
     cell::RefCell,
+    collections::HashMap,
     pin::pin,
     rc::{Rc, Weak},
     time::Instant,
 };
 
-const MAX_REPORTED_WINDOW_PROMISE_REJECTIONS: usize = 1024;
-
-#[derive(Clone)]
-struct PendingPromiseRejection {
-    promise: v8::Global<v8::Promise>,
-    reason: Option<v8::Global<v8::Value>>,
-    // Promise events follow the exact realm where V8 first reported the
-    // rejection. The strict binding restores both the V8 context and the
-    // registry-backed LocalWindow/access-policy identity.
+struct PendingPromiseRejections {
     realm: WindowExecutionContextBinding,
+    promises: Vec<v8::Global<v8::Promise>>,
+}
+
+enum PromiseRejectionNotification {
+    Unhandled(PendingPromiseRejections),
+    Handled {
+        realm: WindowExecutionContextBinding,
+        promise: v8::Global<v8::Promise>,
+    },
+}
+
+struct ReportedPromiseRejection {
+    promise: v8::Weak<v8::Promise>,
+    context: v8::Weak<v8::Context>,
+    execution_context: WindowExecutionContextIdentity,
+}
+
+#[derive(Default)]
+struct WindowPromiseRejections {
+    upcoming: IndexMap<WindowExecutionContextIdentity, PendingPromiseRejections>,
+    queued: HashMap<u64, PromiseRejectionNotification>,
+    next_task_id: u64,
 }
 
 #[derive(Clone)]
 pub(crate) struct PromiseRejectDispatchSlot {
     pub(super) host_weak: Weak<RefCell<PageScriptHost>>,
-    pending_unhandled_rejections: Rc<RefCell<Vec<PendingPromiseRejection>>>,
-    reported_unhandled_rejections: Rc<RefCell<Vec<PendingPromiseRejection>>>,
-}
-
-#[derive(Clone)]
-struct PromiseRejectDispatchState {
-    host: Rc<RefCell<PageScriptHost>>,
-    pending: Rc<RefCell<Vec<PendingPromiseRejection>>>,
-    reported: Rc<RefCell<Vec<PendingPromiseRejection>>>,
+    rejections: Rc<RefCell<WindowPromiseRejections>>,
 }
 
 #[derive(Default)]
-struct AgentPendingPromiseRejections(Vec<PromiseRejectDispatchState>);
+struct AgentPromiseRejections {
+    pending_slots: Vec<PromiseRejectDispatchSlot>,
+    // A handler can be attached from a different Window realm in this agent.
+    // Keep the originating context and Promise weak after notification.
+    reported: Vec<ReportedPromiseRejection>,
+}
 
 fn queue_agent_promise_rejection_state(
     scope: &mut v8::PinScope<'_, '_>,
-    state: &PromiseRejectDispatchState,
+    slot: &PromiseRejectDispatchSlot,
 ) {
-    if scope.get_slot::<AgentPendingPromiseRejections>().is_none() {
-        assert!(scope.set_slot(AgentPendingPromiseRejections::default()));
+    if scope.get_slot::<AgentPromiseRejections>().is_none() {
+        assert!(scope.set_slot(AgentPromiseRejections::default()));
     }
     let pending = &mut scope
-        .get_slot_mut::<AgentPendingPromiseRejections>()
+        .get_slot_mut::<AgentPromiseRejections>()
         .unwrap()
-        .0;
+        .pending_slots;
     if !pending
         .iter()
-        .any(|previous| Rc::ptr_eq(&previous.pending, &state.pending))
+        .any(|previous| Rc::ptr_eq(&previous.rejections, &slot.rejections))
     {
-        pending.push(state.clone());
+        pending.push(slot.clone());
     }
 }
 
-fn flush_agent_pending_promise_rejections(scope: &mut v8::PinScope<'_, '_>) -> usize {
-    let pending = scope
-        .get_slot_mut::<AgentPendingPromiseRejections>()
-        .map(|pending| std::mem::take(&mut pending.0))
-        .unwrap_or_default();
-    pending
-        .into_iter()
-        .map(|state| flush_promise_rejection_state(scope, state))
-        .sum()
+impl WindowPromiseRejections {
+    fn queue(
+        &mut self,
+        host: &PageScriptHost,
+        execution_context: WindowExecutionContextIdentity,
+        notification: PromiseRejectionNotification,
+    ) {
+        if !host.window_execution_context_identity_is_current(execution_context) {
+            return;
+        }
+        let Some(sender) = host.page_dom_manipulation_sender() else {
+            return;
+        };
+        let id = self.next_task_id;
+        self.next_task_id = id
+            .checked_add(1)
+            .expect("promise rejection task ID overflow");
+        self.queued.insert(id, notification);
+        if sender
+            .send_promise_rejection(execution_context, id)
+            .is_err()
+        {
+            self.queued.remove(&id);
+        }
+    }
+}
+
+fn queue_agent_pending_promise_rejection_tasks(scope: &mut v8::PinScope<'_, '_>) -> usize {
+    let Some(agent) = scope.get_slot_mut::<AgentPromiseRejections>() else {
+        return 0;
+    };
+    let pending = std::mem::take(&mut agent.pending_slots);
+    if !pending.is_empty() {
+        agent
+            .reported
+            .retain(|entry| !entry.promise.is_empty() && !entry.context.is_empty());
+    }
+    let mut pending_count = 0;
+    for slot in pending {
+        let mut rejections = slot.rejections.borrow_mut();
+        let upcoming = std::mem::take(&mut rejections.upcoming);
+        let Some(host) = slot.host_weak.upgrade() else {
+            continue;
+        };
+        let host = unsafe { &*host.as_ptr() };
+        for (identity, mut batch) in upcoming {
+            batch
+                .promises
+                .retain(|promise| !v8::Local::new(scope, promise).has_handler());
+            if batch.promises.is_empty() {
+                continue;
+            }
+            pending_count += batch.promises.len();
+            rejections.queue(
+                host,
+                identity,
+                PromiseRejectionNotification::Unhandled(batch),
+            );
+        }
+    }
+    pending_count
 }
 
 pub(super) fn promise_reject_dispatch_slot(
@@ -75,8 +143,7 @@ pub(super) fn promise_reject_dispatch_slot(
 ) -> PromiseRejectDispatchSlot {
     PromiseRejectDispatchSlot {
         host_weak: Rc::downgrade(&host_rc),
-        pending_unhandled_rejections: Rc::new(RefCell::new(Vec::new())),
-        reported_unhandled_rejections: Rc::new(RefCell::new(Vec::new())),
+        rejections: Rc::new(RefCell::new(WindowPromiseRejections::default())),
     }
 }
 
@@ -87,74 +154,54 @@ pub(super) fn install_promise_reject_dispatch_for_context(
     let _previous = context.set_slot(Rc::new(slot.clone()));
 }
 
-fn promise_reject_dispatch_state(
-    scope: &mut v8::PinScope<'_, '_>,
-) -> Option<PromiseRejectDispatchState> {
-    scope
-        .get_current_context()
-        .get_slot::<PromiseRejectDispatchSlot>()
-        .as_deref()
-        .and_then(|slot| {
-            Some(PromiseRejectDispatchState {
-                host: slot.host_weak.upgrade()?,
-                pending: slot.pending_unhandled_rejections.clone(),
-                reported: slot.reported_unhandled_rejections.clone(),
-            })
-        })
-}
-
 #[cfg(test)]
 pub(super) fn promise_reject_dispatch_is_available_for_test(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> bool {
-    promise_reject_dispatch_state(scope).is_some()
+    scope
+        .get_current_context()
+        .get_slot::<PromiseRejectDispatchSlot>()
+        .is_some_and(|slot| slot.host_weak.strong_count() != 0)
 }
 
 pub(super) fn clear_promise_rejection_dispatch_state(slot: &PromiseRejectDispatchSlot) {
-    slot.pending_unhandled_rejections.borrow_mut().clear();
-    slot.reported_unhandled_rejections.borrow_mut().clear();
+    let mut rejections = slot.rejections.borrow_mut();
+    rejections.upcoming.clear();
+    rejections.queued.clear();
 }
 
-fn pending_promise_rejection_matches<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rejection: &PendingPromiseRejection,
-    promise: v8::Local<'s, v8::Promise>,
-) -> bool {
-    v8::Local::new(scope, &rejection.promise).strict_equals(promise.into())
-}
-
-fn remember_reported_promise_rejection(
-    reported: &Rc<RefCell<Vec<PendingPromiseRejection>>>,
-    rejection: PendingPromiseRejection,
-) {
-    let mut reported = reported.borrow_mut();
-    if reported.len() >= MAX_REPORTED_WINDOW_PROMISE_REJECTIONS {
-        reported.remove(0);
-    }
-    reported.push(rejection);
-}
-
-fn flush_promise_rejection_state(
+fn window_rejection_binding(
     scope: &mut v8::PinScope<'_, '_>,
-    state: PromiseRejectDispatchState,
-) -> usize {
-    let pending = std::mem::take(&mut *state.pending.borrow_mut());
-    let pending_len = pending.len();
-    let host_ptr: *mut PageScriptHost = (*state.host).as_ptr();
-    state
-        .reported
-        .borrow_mut()
-        .retain(|rejection| rejection.realm.is_current(unsafe { &*host_ptr }));
+    execution_context: WindowExecutionContextIdentity,
+) -> WindowExecutionContextBinding {
+    WindowExecutionContextBinding::new(
+        execution_context.owner(),
+        execution_context.dispatch_scope(),
+        execution_context.realm_token(),
+        v8::Global::new(scope, scope.get_current_context()),
+    )
+}
 
-    for rejection in pending {
-        let _ = rejection
-            .realm
-            .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
-                let promise = v8::Local::new(scope, &rejection.promise);
-                let reason = rejection
-                    .reason
-                    .as_ref()
-                    .map(|reason| v8::Local::new(scope, reason));
+impl PendingPromiseRejections {
+    fn dispatch(
+        self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        identity: WindowExecutionContextIdentity,
+    ) -> Option<PagePromiseRejectionTurnAction> {
+        let Self { realm, promises } = self;
+        realm.with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
+            let mut action = PagePromiseRejectionTurnAction::AlreadyHandled;
+            for promise in promises {
+                let promise = v8::Local::new(scope, &promise);
+                if promise.has_handler() {
+                    continue;
+                }
+                // An earlier listener in this batch can retire the Window.
+                if !unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity) {
+                    break;
+                }
+                let reason = Some(promise.result(scope));
                 let outcome = dispatch_window_promise_rejection_event(
                     scope,
                     host_ptr,
@@ -163,12 +210,21 @@ fn flush_promise_rejection_state(
                     promise,
                     reason,
                 );
-                // A handler added by the `unhandledrejection` listener must not
-                // synchronously turn this notification into `rejectionhandled`.
-                // Only promises that remain unhandled after dispatch belong in
-                // the outstanding reported-rejection set.
-                if !promise.has_handler() {
-                    remember_reported_promise_rejection(&state.reported, rejection.clone());
+                action = PagePromiseRejectionTurnAction::Dispatched;
+                if !promise.has_handler()
+                    && unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity)
+                {
+                    let context = scope.get_current_context();
+                    let entry = ReportedPromiseRejection {
+                        promise: v8::Weak::new(scope, promise),
+                        context: v8::Weak::new(scope, context),
+                        execution_context: identity,
+                    };
+                    scope
+                        .get_slot_mut::<AgentPromiseRejections>()
+                        .expect("a queued rejection task belongs to an agent")
+                        .reported
+                        .push(entry);
                 }
                 if let Ok(allows_default) = outcome {
                     unsafe { &*host_ptr }.emit_diagnostic(|source| {
@@ -185,14 +241,66 @@ fn flush_promise_rejection_state(
                         log_unhandled_promise_rejection(scope, reason);
                     }
                 }
-            });
+            }
+            action
+        })
     }
-    pending_len
 }
 
-pub(crate) fn perform_microtask_checkpoint_and_report_pending_promise_rejections(
-    scope: &mut v8::PinScope<'_, '_>,
-) {
+impl super::ScriptVm {
+    pub(crate) fn apply_promise_rejection_task(
+        &mut self,
+        task: RendererPagePromiseRejectionTask,
+    ) -> anyhow::Result<PagePromiseRejectionTurnAction> {
+        let notification = self
+            .promise_reject_dispatch
+            .rejections
+            .borrow_mut()
+            .queued
+            .remove(&task.id);
+        let Some(notification) = notification else {
+            return Ok(PagePromiseRejectionTurnAction::Retired);
+        };
+        let identity = task.owner.execution_context;
+        self.with_default_context_scope(|scope, host_ptr| {
+            if !unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity) {
+                return Ok(PagePromiseRejectionTurnAction::Retired);
+            }
+            let action = match notification {
+                PromiseRejectionNotification::Unhandled(batch) => {
+                    batch.dispatch(scope, host_ptr, identity)
+                }
+                PromiseRejectionNotification::Handled { realm, promise } => realm
+                    .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
+                        let promise = v8::Local::new(scope, &promise);
+                        let reason = Some(promise.result(scope));
+                        let _ = dispatch_window_promise_rejection_event(
+                            scope,
+                            host_ptr,
+                            dispatch_scope,
+                            "rejectionhandled",
+                            promise,
+                            reason,
+                        );
+                        PagePromiseRejectionTurnAction::Dispatched
+                    }),
+            };
+            Ok(action.unwrap_or(PagePromiseRejectionTurnAction::Retired))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_queued_promise_rejections_for_test(&self) -> bool {
+        !self
+            .promise_reject_dispatch
+            .rejections
+            .borrow()
+            .queued
+            .is_empty()
+    }
+}
+
+pub(crate) fn perform_window_microtask_checkpoint(scope: &mut v8::PinScope<'_, '_>) {
     let trace_enabled = moli_trace::cdp_runtime_trace_enabled();
     let dom_binding_trace_enabled = trace_enabled && moli_trace::dom_binding_timing_enabled();
     let trace_started = trace_enabled.then(Instant::now);
@@ -259,21 +367,12 @@ pub(crate) fn perform_microtask_checkpoint_and_report_pending_promise_rejections
             elapsed_us = %started.elapsed().as_micros(),
         );
     }
-    let flush_started = trace_enabled.then(Instant::now);
-    let pending_rejections = flush_agent_pending_promise_rejections(scope);
+    let pending_rejections = queue_agent_pending_promise_rejection_tasks(scope);
     crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
     if let Some(host) = context_host_ptr_from_global_bridge(scope)
         && let Some(environment) = unsafe { &*host }.page_script_environment()
     {
         environment.finish_related_page_turn_completions();
-    }
-    if let Some(started) = flush_started {
-        tracing::info!(
-            target: "moli_cdp_runtime",
-            stage = "microtask_checkpoint_rejection_flush_done",
-            pending_rejections,
-            elapsed_us = %started.elapsed().as_micros(),
-        );
     }
     if let Some(started) = trace_started {
         tracing::info!(
@@ -313,79 +412,70 @@ pub(super) unsafe extern "C" fn promise_trace_hook(
 pub(super) unsafe extern "C" fn promise_reject_callback(message: v8::PromiseRejectMessage<'_>) {
     let scope = pin!(unsafe { v8::CallbackScope::new(&message) });
     let scope = &mut scope.init();
+    let promise = message.get_promise();
     let context = scope.get_current_context();
     let scope = &mut v8::ContextScope::new(scope, context);
-
-    let Some(state) = promise_reject_dispatch_state(scope) else {
-        return;
-    };
-    let host_ptr: *mut PageScriptHost = (*state.host).as_ptr();
-
     match message.get_event() {
         v8::PromiseRejectEvent::PromiseRejectWithNoHandler => {
-            let Some(realm) =
-                unsafe { &*host_ptr }.current_runtime_window_execution_context_binding(scope)
+            let Some(slot) = context.get_slot::<PromiseRejectDispatchSlot>() else {
+                return;
+            };
+            let Some(host) = slot.host_weak.upgrade() else {
+                return;
+            };
+            let host = unsafe { &*host.as_ptr() };
+            let Some(identity) = host.current_runtime_window_execution_context_identity(scope)
             else {
                 return;
             };
-            let promise = message.get_promise();
-            queue_agent_promise_rejection_state(scope, &state);
-            let mut pending = state.pending.borrow_mut();
-            if pending
-                .iter()
-                .any(|rejection| pending_promise_rejection_matches(scope, rejection, promise))
-            {
-                return;
-            }
-            pending.push(PendingPromiseRejection {
-                promise: v8::Global::new(scope, promise),
-                reason: message
-                    .get_value()
-                    .map(|reason| v8::Global::new(scope, reason)),
-                realm,
-            });
+            queue_agent_promise_rejection_state(scope, &slot);
+            let mut rejections = slot.rejections.borrow_mut();
+            let batch =
+                rejections
+                    .upcoming
+                    .entry(identity)
+                    .or_insert_with(|| PendingPromiseRejections {
+                        realm: window_rejection_binding(scope, identity),
+                        promises: Vec::new(),
+                    });
+            batch.promises.push(v8::Global::new(scope, promise));
         }
         v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => {
-            let promise = message.get_promise();
-            let mut pending = state.pending.borrow_mut();
-            if let Some(index) = pending
-                .iter()
-                .position(|rejection| pending_promise_rejection_matches(scope, rejection, promise))
-            {
-                pending.swap_remove(index);
-                return;
-            }
-            drop(pending);
-
-            let reported = {
-                let mut reported = state.reported.borrow_mut();
-                reported
-                    .iter()
-                    .position(|rejection| {
-                        pending_promise_rejection_matches(scope, rejection, promise)
-                    })
-                    .map(|index| reported.swap_remove(index))
-            };
-            let Some(rejection) = reported else {
+            let Some(reported) = scope
+                .get_slot_mut::<AgentPromiseRejections>()
+                .map(|agent| &mut agent.reported)
+            else {
                 return;
             };
-            let _ = rejection
-                .realm
-                .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
-                    let promise = v8::Local::new(scope, &rejection.promise);
-                    let reason = rejection
-                        .reason
-                        .as_ref()
-                        .map(|reason| v8::Local::new(scope, reason));
-                    let _ = dispatch_window_promise_rejection_event(
-                        scope,
-                        host_ptr,
-                        dispatch_scope,
-                        "rejectionhandled",
-                        promise,
-                        reason,
-                    );
-                });
+            let Some(index) = reported.iter().position(|entry| entry.promise == promise) else {
+                return;
+            };
+            let entry = reported.swap_remove(index);
+            let Some(context) = entry.context.to_global(scope) else {
+                return;
+            };
+            let local_context = v8::Local::new(scope, &context);
+            let Some(slot) = local_context.get_slot::<PromiseRejectDispatchSlot>() else {
+                return;
+            };
+            let Some(host) = slot.host_weak.upgrade() else {
+                return;
+            };
+            let host = unsafe { &*host.as_ptr() };
+            let identity = entry.execution_context;
+            let realm = WindowExecutionContextBinding::new(
+                identity.owner(),
+                identity.dispatch_scope(),
+                identity.realm_token(),
+                context,
+            );
+            let notification = PromiseRejectionNotification::Handled {
+                realm,
+                promise: v8::Global::new(scope, promise),
+            };
+            slot.rejections
+                .borrow_mut()
+                .queue(host, identity, notification);
         }
         _ => {}
     }

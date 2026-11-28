@@ -1,8 +1,8 @@
 use super::*;
 
-#[test]
-fn unobserved_font_face_errors_do_not_report_unhandled_rejections() {
-    let mut vm = new_storage_test_vm("https://font-promises.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn unobserved_font_face_errors_do_not_report_unhandled_rejections() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://font-promises.test/");
     vm.eval(
         r#"
 globalThis.rejections = [];
@@ -19,7 +19,7 @@ globalThis.event = new FontFaceSetLoadEvent('loadingerror', {fontfaces: faces});
 "#,
     )
     .unwrap();
-    vm.eval("0").unwrap();
+    assert!(!run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
     assert_eq!(
         vm.eval(
             "JSON.stringify([faces.map(face => face.status), event.fontfaces.length, rejections])"
@@ -37,9 +37,9 @@ globalThis.event = new FontFaceSetLoadEvent('loadingerror', {fontfaces: faces});
     );
 }
 
-#[test]
-fn observed_font_face_errors_keep_promise_identity_and_rejection_notifications() {
-    let mut vm = new_storage_test_vm("https://font-promises.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn observed_font_face_errors_keep_promise_identity_and_rejection_notifications() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://font-promises.test/");
     vm.eval(
         r#"
 globalThis.events = [];
@@ -55,7 +55,7 @@ addEventListener('rejectionhandled', event => {
 "#,
     )
     .unwrap();
-    vm.eval("0").unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
     assert_eq!(
         vm.eval("JSON.stringify(events)").unwrap(),
         r#"[["unhandledrejection",0,"SyntaxError"],["unhandledrejection",1,"SyntaxError"]]"#
@@ -69,7 +69,8 @@ addEventListener('rejectionhandled', event => {
     );
     vm.eval("promises.forEach(promise => promise.catch(() => {}))")
         .unwrap();
-    vm.eval("0").unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
     assert_eq!(
         vm.eval("JSON.stringify(events.slice(2))").unwrap(),
         r#"[["rejectionhandled",0,"SyntaxError"],["rejectionhandled",1,"SyntaxError"]]"#

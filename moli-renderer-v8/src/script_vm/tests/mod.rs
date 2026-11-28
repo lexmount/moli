@@ -659,6 +659,32 @@ fn new_storage_test_vm_without_page_residence(url: &str) -> StandaloneScriptVmHa
     )
 }
 
+fn new_promise_rejection_test_page(
+    url: &str,
+) -> (
+    crate::runtime::PageVmTaskExecutorTestHarness,
+    crate::network::ResourceRequestClientOwner,
+) {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+        .expect("promise rejection test loader");
+    let page = new_page_task_executor_test_vm_with_loader(url, &loader);
+    (page, loader)
+}
+
+async fn run_window_promise_rejection_task_for_test(
+    page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+) -> bool {
+    page.run_selected_task_executor_turn(
+        crate::runtime::PageSelectedTaskTestSelector::DomManipulation(
+            PageDomManipulationTestFamily::PromiseRejection,
+        ),
+        loader,
+    )
+    .await
+    .expect("selected promise rejection task should complete")
+}
+
 fn new_broadcast_channel_page_test_vm(url: &str) -> crate::runtime::PageVmTaskExecutorTestHarness {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     new_broadcast_channel_page_test_vm_with_loader(url, &loader)

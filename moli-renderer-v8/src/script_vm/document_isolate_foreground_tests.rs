@@ -126,25 +126,31 @@ async fn complete_wasm(
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some((_, task)) = source.pop_front() {
-                isolate.with_entered_renderer_document_isolate(|_| {
-                    assert!(task.into_task().run());
-                    Ok(())
-                }).unwrap();
-                isolate.with_entered_renderer_document_isolate(|isolate| {
-                    let scope = pin!(v8::HandleScope::new(isolate));
-                    let scope = &mut scope.init();
-                    let context = v8::Local::new(scope, context);
-                    let scope = &mut v8::ContextScope::new(scope, context);
-                    crate::script_vm::perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-                    Ok(())
-                }).unwrap();
+                isolate
+                    .with_entered_renderer_document_isolate(|_| {
+                        assert!(task.into_task().run());
+                        Ok(())
+                    })
+                    .unwrap();
+                isolate
+                    .with_entered_renderer_document_isolate(|isolate| {
+                        let scope = pin!(v8::HandleScope::new(isolate));
+                        let scope = &mut scope.init();
+                        let context = v8::Local::new(scope, context);
+                        let scope = &mut v8::ContextScope::new(scope, context);
+                        crate::script_vm::perform_window_microtask_checkpoint(scope);
+                        Ok(())
+                    })
+                    .unwrap();
             }
             if evaluate(isolate, context, "completed.length") == expected_count {
                 break;
             }
             tokio::task::yield_now().await;
         }
-    }).await.expect("both old and newly posted V8 work must complete through the surviving Page");
+    })
+    .await
+    .expect("both old and newly posted V8 work must complete through the surviving Page");
 }
 
 #[tokio::test]

@@ -1279,6 +1279,7 @@ fn readable_stream_default_reader_release_lock_suppresses_internal_closed_reject
             .expect("ReadableStreamDefaultReader.releaseLock suppress promises should drain");
     }
 
+    assert!(!vm.has_queued_promise_rejections_for_test());
     let unhandled = vm
         .eval("JSON.stringify(globalThis.__readerReleaseUnhandled)")
         .expect("ReadableStreamDefaultReader.releaseLock suppress events should evaluate");

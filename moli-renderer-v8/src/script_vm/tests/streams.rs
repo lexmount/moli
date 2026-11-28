@@ -4341,6 +4341,7 @@ fn readable_stream_pipe_abort_actions_own_all_rejections() {
             .expect("pipe abort rejection ownership checkpoint should evaluate");
     }
 
+    assert!(!vm.has_queued_promise_rejections_for_test());
     let events = vm
         .eval("JSON.stringify(globalThis.__pipeAbortRejectionEvents.sort())")
         .expect("pipe abort rejection ownership events should evaluate");

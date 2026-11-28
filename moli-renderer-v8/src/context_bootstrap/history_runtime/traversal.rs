@@ -201,14 +201,14 @@ pub(in crate::context_bootstrap) fn finish_history_participant<'s>(
         return;
     }
     if !outcome.intercepted {
-        crate::script_vm::perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        crate::script_vm::perform_window_microtask_checkpoint(scope);
         if !navigation_document_has_opaque_origin(scope, applied.owner)
             && let Some(navigation) = window_navigation_for_holder(scope, applied.owner)
         {
             dispatch_navigation_success(scope, navigation);
         }
         resolve_resolver_array(scope, finished_resolvers, applied.resolved_entry);
-        crate::script_vm::perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        crate::script_vm::perform_window_microtask_checkpoint(scope);
         dispatch_history_entry_post_commit_events(scope, applied, true, true);
         return;
     }

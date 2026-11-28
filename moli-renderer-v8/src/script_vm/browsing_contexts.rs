@@ -93,7 +93,7 @@ impl ScriptVm {
                 host_ptr,
                 document_handle,
             );
-            perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+            perform_window_microtask_checkpoint(scope);
             Ok(())
         })
         .map(|_| ())

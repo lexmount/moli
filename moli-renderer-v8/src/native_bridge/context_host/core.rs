@@ -893,6 +893,14 @@ impl PageScriptHost {
             .dynamic_import_owner_action()
     }
 
+    pub(crate) fn page_dom_manipulation_sender(
+        &self,
+    ) -> Option<&crate::page_task_queue::RendererPageDomManipulationSender> {
+        self.page_task_capabilities
+            .get()
+            .map(|capabilities| capabilities.dom_manipulation())
+    }
+
     pub(crate) fn page_broadcast_channel_delivery_sender(
         &self,
     ) -> crate::page_task_queue::RendererPageBroadcastChannelDeliverySender {

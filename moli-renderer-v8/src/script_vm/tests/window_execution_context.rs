@@ -490,9 +490,10 @@ fn chromium_discarded_window_fetch_rejects_in_the_detached_function_realm() {
     );
 }
 
-#[test]
-fn borrowed_fetch_uses_receiver_realm_and_keeps_reaction_realm_independent() {
-    let mut vm = new_storage_test_vm("https://borrowed-fetch-context.test/top/");
+#[tokio::test(flavor = "current_thread")]
+async fn borrowed_fetch_uses_receiver_realm_and_keeps_reaction_realm_independent() {
+    let (mut vm, loader) =
+        new_promise_rejection_test_page("https://borrowed-fetch-context.test/top/");
     vm.set_fetch_subresource_interception(
         crate::types::SubresourceInterceptionClasses::for_resource_type(
             crate::types::SubresourceResourceType::Fetch,
@@ -508,8 +509,20 @@ fn borrowed_fetch_uses_receiver_realm_and_keeps_reaction_realm_independent() {
         "#,
     )
     .expect("borrowed Fetch child should be exposed");
-    let child_context_id =
-        materialize_single_child_default_realm_for_test(&mut vm, "borrowed Fetch target");
+    assert!(
+        vm.run_selected_task_executor_turn(
+            crate::runtime::PageSelectedTaskTestSelector::ChildRealmMaterialization,
+            &loader,
+        )
+        .await
+        .expect("borrowed Fetch child realm materialization should run")
+    );
+    let child_context_id = vm
+        .live_child_default_runtime_realm_inventory()
+        .into_iter()
+        .next()
+        .expect("the only child should have a live default realm")
+        .context_id;
     let child_handle = vm
         .child_frame_realm_store
         .get(&child_context_id)
@@ -660,8 +673,8 @@ fn borrowed_fetch_uses_receiver_realm_and_keeps_reaction_realm_independent() {
         .into(),
     })
     .expect("borrowed Fetch completion should enter the receiver Promise realm");
-    vm.eval("0")
-        .expect("borrowed Fetch rejection checkpoint should evaluate");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
     assert_eq!(
         vm.eval("__borrowedFetchResult")
             .expect("borrowed Fetch result should evaluate"),

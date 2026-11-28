@@ -1,8 +1,8 @@
 use super::*;
 
-#[test]
-fn main_window_unhandled_rejection_dispatches_to_main_window() {
-    let mut vm = new_storage_test_vm("https://main-promise-rejection.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn main_window_unhandled_rejection_dispatches_to_main_window() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://main-promise-rejection.test/");
 
     vm.eval(
         r#"
@@ -15,8 +15,7 @@ Promise.reject("main-owned");
 "#,
     )
     .expect("main Window rejection setup should evaluate");
-    vm.eval("0")
-        .expect("main Window rejection checkpoint should evaluate");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
 
     assert_eq!(
         vm.eval("JSON.stringify(__mainPromiseRejections)")
@@ -25,9 +24,10 @@ Promise.reject("main-owned");
     );
 }
 
-#[test]
-fn handler_added_during_unhandled_rejection_does_not_dispatch_rejectionhandled() {
-    let mut vm = new_storage_test_vm("https://handled-during-notification.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn handler_added_during_unhandled_rejection_does_not_dispatch_rejectionhandled() {
+    let (mut vm, loader) =
+        new_promise_rejection_test_page("https://handled-during-notification.test/");
 
     vm.eval(
         r#"
@@ -47,10 +47,7 @@ onrejectionhandled = event => {
 "#,
     )
     .expect("rejection handled during notification setup should evaluate");
-    vm.eval("0")
-        .expect("unhandled rejection notification checkpoint should evaluate");
-    vm.eval("0")
-        .expect("rejection handler reaction checkpoint should evaluate");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
 
     assert_eq!(
         vm.eval("JSON.stringify(__handledDuringNotificationEvents)")
@@ -59,9 +56,10 @@ onrejectionhandled = event => {
     );
 }
 
-#[test]
-fn universal_isolated_world_rejection_uses_its_registry_backed_realm() {
-    let mut vm = new_storage_test_vm("https://isolated-promise-rejection.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn universal_isolated_world_rejection_uses_its_registry_backed_realm() {
+    let (mut vm, loader) =
+        new_promise_rejection_test_page("https://isolated-promise-rejection.test/");
     let context_id = vm
         .create_isolated_world("promise-rejection-universal", true)
         .expect("universal isolated world should be created");
@@ -79,8 +77,7 @@ Promise.reject("isolated-owned");
 "#,
     )
     .expect("isolated rejection setup should evaluate");
-    vm.eval_in_isolated_context(context_id, "0")
-        .expect("isolated rejection checkpoint should evaluate");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
 
     assert_eq!(
         vm.eval_in_isolated_context(context_id, "JSON.stringify(__isolatedPromiseRejections)",)
@@ -90,9 +87,9 @@ Promise.reject("isolated-owned");
     );
 }
 
-#[test]
-fn live_child_unhandled_rejection_dispatches_only_to_child_window() {
-    let mut vm = new_storage_test_vm("https://child-promise-rejection.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn live_child_unhandled_rejection_dispatches_only_to_child_window() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://child-promise-rejection.test/");
 
     vm.eval(
         r#"
@@ -119,8 +116,7 @@ __promiseRejectionChild.eval(`
 "#,
     )
     .expect("live child rejection setup should evaluate");
-    vm.eval("0")
-        .expect("live child rejection checkpoint should evaluate");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
 
     assert_eq!(
         vm.eval(
@@ -134,9 +130,9 @@ __promiseRejectionChild.eval(`
     );
 }
 
-#[test]
-fn live_child_rejectionhandled_dispatches_only_to_child_window() {
-    let mut vm = new_storage_test_vm("https://child-rejection-handled.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn live_child_rejectionhandled_dispatches_only_to_child_window() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://child-rejection-handled.test/");
 
     vm.eval(
         r#"
@@ -167,10 +163,10 @@ __promiseHandledChild.eval(`
 "#,
     )
     .expect("live child late-handler setup should evaluate");
-    vm.eval("0")
-        .expect("live child unhandled rejection checkpoint should evaluate");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
     vm.eval(r#"__promiseHandledChild.__lateHandledPromise.catch(() => {})"#)
         .expect("parent realm should be able to attach the live child rejection handler");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
 
     assert_eq!(
         vm.eval(
@@ -184,9 +180,10 @@ __promiseHandledChild.eval(`
     );
 }
 
-#[test]
-fn detached_child_late_handler_does_not_dispatch_rejectionhandled_to_parent_window() {
-    let mut vm = new_storage_test_vm("https://detached-rejection-handled.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn detached_child_late_handler_does_not_dispatch_rejectionhandled_to_parent_window() {
+    let (mut vm, loader) =
+        new_promise_rejection_test_page("https://detached-rejection-handled.test/");
 
     vm.eval(
         r#"
@@ -213,16 +210,20 @@ __lateHandlerChild.eval(`
     });
   }
   globalThis.__lateHandledPromise = Promise.reject("detached-late-child");
+  globalThis.__queuedHandledPromise = Promise.reject("queued-late-child");
 `);
 "#,
     )
     .expect("detached child late-handler setup should evaluate");
-    vm.eval("0")
-        .expect("child unhandled rejection checkpoint should evaluate");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    vm.eval("__lateHandlerChild.__queuedHandledPromise.catch(() => {})")
+        .expect("live child handler should queue a rejectionhandled task");
     vm.eval("__lateHandlerFrame.remove()")
         .expect("child frame removal should evaluate");
     vm.eval("__lateHandlerChild.__lateHandledPromise.catch(() => {})")
         .expect("parent realm should be able to attach the detached child rejection handler");
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert!(!run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
 
     assert_eq!(
         vm.eval(
@@ -232,13 +233,14 @@ __lateHandlerChild.eval(`
 })"#,
         )
         .expect("detached child rejectionhandled result should evaluate"),
-        r#"{"parent":[],"child":["unhandledrejection"]}"#
+        r#"{"parent":[],"child":["unhandledrejection","unhandledrejection"]}"#
     );
 }
 
-#[test]
-fn detached_child_dynamic_import_rejection_is_not_reported_to_parent_window() {
-    let mut vm = new_storage_test_vm("https://inactive-import-rejection.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn detached_child_dynamic_import_rejection_is_not_reported_to_parent_window() {
+    let (mut vm, loader) =
+        new_promise_rejection_test_page("https://inactive-import-rejection.test/");
 
     let promise_shape = vm
         .eval(
@@ -277,10 +279,7 @@ fn detached_child_dynamic_import_rejection_is_not_reported_to_parent_window() {
         .expect("detached child dynamic import should return without throwing");
     assert_eq!(promise_shape, "true");
 
-    for _ in 0..3 {
-        vm.eval("0")
-            .expect("detached child rejection checkpoint should evaluate");
-    }
+    assert!(!run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
 
     assert_eq!(
         vm.eval(
@@ -291,5 +290,103 @@ fn detached_child_dynamic_import_rejection_is_not_reported_to_parent_window() {
         )
         .expect("detached child rejection result should evaluate"),
         r#"{"parent":[],"child":[]}"#
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn promise_rejections_share_dom_fifo_and_checkpoint_at_task_end() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://rejection-task-order.test/");
+    vm.eval(
+        r#"
+globalThis.rejectionOrder = [];
+globalThis.receiver = new BroadcastChannel("rejection-task-order");
+globalThis.sender = new BroadcastChannel("rejection-task-order");
+receiver.onmessage = event => rejectionOrder.push(event.data);
+onunhandledrejection = event => {
+  rejectionOrder.push("unhandled:" + event.reason);
+  queueMicrotask(() => rejectionOrder.push("listener-microtask"));
+  event.preventDefault();
+};
+onrejectionhandled = event => {
+  rejectionOrder.push("handled:" + event.reason);
+};
+sender.postMessage("before");
+globalThis.late = Promise.reject("late");
+globalThis.beforeDispatch = Promise.reject("before-dispatch");
+const beforeCheckpoint = Promise.reject("before-checkpoint");
+queueMicrotask(() => beforeCheckpoint.catch(() => {}));
+"#,
+    )
+    .unwrap();
+
+    vm.eval("beforeDispatch.catch(() => {}); sender.postMessage('after')")
+        .unwrap();
+    assert_eq!(vm.eval("rejectionOrder.join('|')").unwrap(), "");
+    assert!(!run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    vm.apply_pending_broadcast_channel_delivery_tasks(&loader, 1)
+        .await
+        .unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert_eq!(
+        vm.eval("rejectionOrder.join('|')").unwrap(),
+        "before|unhandled:late|listener-microtask"
+    );
+
+    vm.eval("late.catch(() => rejectionOrder.push('catch'))")
+        .unwrap();
+    assert_eq!(vm.eval("rejectionOrder.at(-1)").unwrap(), "catch");
+    assert!(!run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    vm.apply_pending_broadcast_channel_delivery_tasks(&loader, 1)
+        .await
+        .unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert_eq!(
+        vm.eval("rejectionOrder.join('|')").unwrap(),
+        "before|unhandled:late|listener-microtask|catch|after|handled:late"
+    );
+    assert!(!run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queued_rejection_notifications_follow_the_window_across_document_open() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://rejection-document-open.test/");
+    vm.eval(
+        r#"
+globalThis.rejected = Promise.reject(new Error("preserved"));
+globalThis.events = [];
+"#,
+    )
+    .unwrap();
+    vm.eval(
+        r#"
+document.open();
+document.write("<p>first reset</p>");
+document.close();
+onunhandledrejection = event => {
+  events.push([event.type, event.promise === rejected, event.reason.message]);
+  event.preventDefault();
+};
+"#,
+    )
+    .unwrap();
+
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    vm.eval("rejected.catch(() => {})").unwrap();
+    vm.eval(
+        r#"
+document.open();
+document.write("<p>second reset</p>");
+document.close();
+onrejectionhandled = event => {
+  events.push([event.type, event.promise === rejected, event.reason.message]);
+};
+"#,
+    )
+    .unwrap();
+
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["unhandledrejection",true,"preserved"],["rejectionhandled",true,"preserved"]]"#
     );
 }

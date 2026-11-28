@@ -1,7 +1,7 @@
 use super::reactions::enter_custom_element_reaction;
 
 use super::super::native_bridge::PageScriptHost;
-use crate::script_vm::perform_microtask_checkpoint_and_report_pending_promise_rejections;
+use crate::script_vm::perform_window_microtask_checkpoint;
 
 pub(super) enum CustomElementConstructorInvocation {
     Created(v8::Global<v8::Object>),
@@ -42,7 +42,7 @@ pub(super) fn invoke_custom_element_constructor(
     // validation, while createElement() and document.write() called from script
     // must leave the queued microtasks for that outer script's completion.
     if can_perform_custom_element_microtask_checkpoint(scope) {
-        perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        perform_window_microtask_checkpoint(scope);
     }
     invocation
 }

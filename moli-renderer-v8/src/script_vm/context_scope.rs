@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use super::ScriptVm;
 #[cfg(test)]
-use super::perform_microtask_checkpoint_and_report_pending_promise_rejections;
+use super::perform_window_microtask_checkpoint;
 use crate::document_runtime::DocumentRuntime;
 use crate::{frame_owner_model::FrameRealmId, native_bridge::PageScriptHost};
 
@@ -210,7 +210,7 @@ impl ScriptVm {
     ) -> Result<T> {
         self.with_context_scope_by_ptr(context_ptr, |scope, runtime_ptr| {
             let result = op(scope, runtime_ptr);
-            perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+            perform_window_microtask_checkpoint(scope);
             result
         })
     }
@@ -222,7 +222,7 @@ impl ScriptVm {
     ) -> Result<T> {
         self.with_default_context_scope(|scope, runtime_ptr| {
             let result = op(scope, runtime_ptr);
-            perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+            perform_window_microtask_checkpoint(scope);
             result
         })
     }
@@ -235,7 +235,7 @@ impl ScriptVm {
     ) -> Result<T> {
         self.with_frame_realm_scope(realm_id, |scope, runtime_ptr| {
             let result = op(scope, runtime_ptr);
-            perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+            perform_window_microtask_checkpoint(scope);
             result
         })
     }

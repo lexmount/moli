@@ -18,7 +18,7 @@ use super::super::navigation_window::{
 };
 use super::super::*;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
-use crate::script_vm::perform_microtask_checkpoint_and_report_pending_promise_rejections;
+use crate::script_vm::perform_window_microtask_checkpoint;
 
 pub(in crate::context_bootstrap) struct AppliedHistoryEntry<'s> {
     pub(in crate::context_bootstrap) owner: v8::Local<'s, v8::Object>,
@@ -139,7 +139,7 @@ pub(in crate::context_bootstrap) fn dispatch_history_entry_post_commit_events<'s
         }
         if dispatch_popstate {
             dispatch_popstate_event(scope, host_ptr, None, applied.state);
-            perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+            perform_window_microtask_checkpoint(scope);
             if restore_scroll {
                 restore_traversal_scroll(scope, applied);
             }
@@ -158,7 +158,7 @@ pub(in crate::context_bootstrap) fn dispatch_history_entry_post_commit_events<'s
                 applied.owner,
             );
         dispatch_popstate_event(scope, host_ptr, child_handle, applied.state);
-        perform_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        perform_window_microtask_checkpoint(scope);
         if restore_scroll {
             restore_traversal_scroll(scope, applied);
         }
