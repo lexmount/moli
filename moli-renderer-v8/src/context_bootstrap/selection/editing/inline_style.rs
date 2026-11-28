@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use super::{
 use crate::context_bootstrap::{selection::selection_range, selection_value_for_window};
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{DomHost, DomStringValue, Node, parse_html_legacy_font_size};
+use crate::dom::native::{DomHost, DomStringValue, Element, Node, parse_html_legacy_font_size};
 use crate::native_bridge::document::{XHTML_NS, node_has_rich_editing_host};
 use crate::native_bridge::element::{
     StyleObservation, raw_inline_style_property_value, set_style_property_from_object,
@@ -508,6 +508,16 @@ enum InlineStyleChange<'a> {
 }
 
 impl<'a> InlineStyleChange<'a> {
+    fn font_toggle(self) -> Option<(EditingInlineStyle, bool)> {
+        match self {
+            Self::Toggle(
+                style @ (EditingInlineStyle::Bold | EditingInlineStyle::Italic),
+                enabled,
+            ) => Some((style, enabled)),
+            _ => None,
+        }
+    }
+
     fn script_position(self) -> Option<ScriptPosition> {
         let Self::Toggle(style, enabled) = self else {
             return None;
@@ -710,14 +720,32 @@ impl<'a> InlineStyleChange<'a> {
     }
 
     fn can_inherit_through(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
-        let Self::Value(property, _) = self else {
-            return true;
-        };
         let dom = observation.runtime().dom_host();
         let Some(parent) = dom.parent_node(node) else {
             return false;
         };
-        property.effective_value(observation, node) == property.effective_value(observation, parent)
+        match self {
+            Self::Value(property, _) => {
+                property.effective_value(observation, node)
+                    == property.effective_value(observation, parent)
+            }
+            Self::Toggle(style @ (EditingInlineStyle::Bold | EditingInlineStyle::Italic), _) => {
+                let Some(font) = observation.read(node).computed_values() else {
+                    return false;
+                };
+                let Some(inherited_font) = observation.read(parent).computed_values() else {
+                    return false;
+                };
+                let font = font.get_font();
+                let inherited_font = inherited_font.get_font();
+                if style == EditingInlineStyle::Bold {
+                    font.font_weight == inherited_font.font_weight
+                } else {
+                    font.font_style == inherited_font.font_style
+                }
+            }
+            _ => true,
+        }
     }
 }
 
@@ -1209,13 +1237,15 @@ impl InlineStyleEdit<'_, '_, '_> {
         let selection = self.selection()?;
         let targets = self.wrapping_targets(&selection);
         let single_target = targets.len() == 1;
-        for target in targets {
-            if single_target && self.can_paint_existing_wrapper(target) {
-                self.write_property(target, self.change.css_value())?;
+        for (target, reuse_only) in targets {
+            if reuse_only {
+                changed |= self.reuse_sibling_wrapper(target, self.change, self.css, None)?;
             } else {
-                self.wrap(target, self.change, self.css, None)?;
+                if !single_target || !self.apply_to_existing_wrapper(target)? {
+                    self.wrap(target, self.change, self.css, None)?;
+                }
+                changed = true;
             }
-            changed = true;
         }
         if script_position.is_some() {
             return Some(changed);
@@ -1261,8 +1291,11 @@ impl InlineStyleEdit<'_, '_, '_> {
             point =
                 split_bookmarked_text(self.scope, self.runtime_ptr, point, end, self.bookmarks)?;
         }
-        // Removing a line pushes it out of the selection in one operation.
-        if self.change.removed_decoration().is_some() {
+        // Enabling a font style can override a partially selected ancestor
+        // inside its existing wrapper. Decoration removal edits its sources.
+        if self.change.removed_decoration().is_some()
+            || matches!(self.change.font_toggle(), Some((_, true)))
+        {
             return Some(split_text);
         }
         if !split_text {
@@ -1487,6 +1520,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         if self.change.legacy_tag(self.css) == Some("font")
             && element.is_html_element("font")
             && let Some((name @ ("color" | "size"), value)) = self.change.font_attribute()
+            && (name != "color" || !self.parent_supplies_foreground(node))
             && self.subtree_is_editable(node)
         {
             let replace_attribute =
@@ -1495,25 +1529,16 @@ impl InlineStyleEdit<'_, '_, '_> {
                 self.write_property(node, "")?;
             }
             if replace_attribute {
-                unsafe { &mut *self.runtime_ptr }
-                    .set_attribute_ns_appending_to_current_reaction_queue(
-                        self.scope,
-                        self.runtime_ptr,
-                        node,
-                        None,
-                        None,
-                        name,
-                        name,
-                        value,
-                    )
-                    .then_some(())?;
+                self.write_font_attribute(node, name, value)?;
             }
             return Some(has_property || replace_attribute);
         }
         let value_command = matches!(self.change, InlineStyleChange::Value(_, _));
         let script_command = self.change.script_position().is_some();
+        let replace_font_wrapper =
+            self.should_replace_font_wrapper(dom_node) && is_inline_node(self.runtime(), node);
         if !self.change.specified(self.runtime(), node)
-            || (!value_command && !script_command && self.matches(node))
+            || (!value_command && !script_command && !replace_font_wrapper && self.matches(node))
             || !self.subtree_is_editable(node)
         {
             return Some(false);
@@ -1521,7 +1546,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         let remove_tag = (if script_command {
             ScriptPosition::specified(dom_node).is_some()
         } else {
-            matches!(self.change, InlineStyleChange::Toggle(font, false) if font.is_semantic(dom_node))
+            matches!(self.change, InlineStyleChange::Toggle(font, enabled) if (!enabled || replace_font_wrapper) && font.is_semantic(dom_node))
         }) && !element.has_attribute("is");
         if has_property && self.change.paints_background() {
             if self.matches(node) {
@@ -1562,6 +1587,14 @@ impl InlineStyleEdit<'_, '_, '_> {
             self.replace_with_span(node)?;
         }
         Some(has_property || remove_tag || remove_font_attribute.is_some())
+    }
+
+    fn parent_supplies_foreground(&self, node: DomHandle) -> bool {
+        matches!(self.change, InlineStyleChange::Value(EditingInlineProperty::Color, value) if !value.compare_specified)
+            && self
+                .dom()
+                .parent_node(node)
+                .is_some_and(|parent| self.matches(parent))
     }
 
     fn parent_supplies_background(&self, node: DomHandle) -> bool {
@@ -1606,6 +1639,33 @@ impl InlineStyleEdit<'_, '_, '_> {
                 .is_some_and(|style| style.display == ComputedDisplayKind::Inline)
     }
 
+    fn apply_to_existing_wrapper(&mut self, node: DomHandle) -> Option<bool> {
+        if self.can_paint_existing_wrapper(node) {
+            self.write_property(node, self.change.css_value())?;
+        } else if self.change.legacy_tag(self.css) == Some("font")
+            && self.dom().is_html_element_named(node, "font")
+            && let Some((name, value)) = self.change.font_attribute()
+        {
+            self.write_font_attribute(node, name, value)?;
+        } else {
+            return Some(false);
+        }
+        Some(true)
+    }
+
+    fn should_replace_font_wrapper(&self, node: &Node) -> bool {
+        let Some((style, true)) = self.change.font_toggle() else {
+            return false;
+        };
+        let Some(element) = node.as_element() else {
+            return false;
+        };
+        if element.attributes().is_empty() && style.is_semantic(node) {
+            return self.css || !node.is_html_element_named(style.tag());
+        }
+        !self.css && Self::is_css_font_wrapper(element, self.change)
+    }
+
     fn replace_with_span(&mut self, node: DomHandle) -> Option<DomHandle> {
         let (before, _) = node_edges(self.dom(), node)?;
         let children = self.dom().child_handles(node).collect::<Vec<_>>();
@@ -1635,11 +1695,13 @@ impl InlineStyleEdit<'_, '_, '_> {
         Some(span)
     }
 
-    fn wrapping_targets(&self, selection: &InlineStyleSelection) -> Vec<DomHandle> {
+    fn wrapping_targets(&self, selection: &InlineStyleSelection) -> Vec<(DomHandle, bool)> {
         let contained: HashSet<_> = selection.elements.iter().copied().collect();
         let mut observation = StyleObservation::new(self.runtime());
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
         let mut targets = Vec::new();
+        let bounds = self.bounds();
+        let reuse_existing_style = matches!(self.change.font_toggle(), Some((_, true)));
         let keeps_existing_wrapper = |node| {
             self.dom()
                 .node(node)
@@ -1652,9 +1714,19 @@ impl InlineStyleEdit<'_, '_, '_> {
                         let dom = self.dom().dom();
                         dom.is_ancestor(node, first) && dom.is_ancestor(node, last)
                     })
+                && (self.change.font_toggle().is_none()
+                    || !bounds.is_some_and(|bounds| {
+                        matches!(
+                            selection_overlap(self.dom(), node, bounds),
+                            Some(Some([None, None]))
+                        )
+                    }))
         };
         for &leaf in &selection.leaves {
-            if self.change.matches(&mut observation, leaf) {
+            // Visit already styled content in document order too. It may
+            // join a wrapper that exists when this part of the range is edited.
+            let reuse_only = self.change.matches(&mut observation, leaf);
+            if reuse_only && !reuse_existing_style {
                 continue;
             }
             let target = std::iter::successors(Some(leaf), |&node| self.dom().parent_node(node))
@@ -1666,22 +1738,29 @@ impl InlineStyleEdit<'_, '_, '_> {
                                 && !keeps_existing_wrapper(node)
                                 && is_inline_node(self.runtime(), node)
                                 && self.subtree_is_editable(node)
-                                && !self.change.matches(&mut observation, node)
-                                && self.change.can_inherit_through(&mut observation, node)))
+                                && self.change.matches(&mut observation, node) == reuse_only
+                                && (reuse_only
+                                    || self.change.can_inherit_through(&mut observation, node))))
                 })
                 .last();
             if let Some(target) = target
-                && seen.insert(target)
+                && seen.insert(target, reuse_only).is_none()
             {
-                targets.push(target);
+                targets.push((target, reuse_only));
             }
         }
-        targets.retain(|&target| {
+        targets.retain(|&(target, reuse_only)| {
             std::iter::successors(self.dom().parent_node(target), |&parent| {
                 self.dom().parent_node(parent)
             })
             .take_while(|&parent| parent != self.host)
-            .all(|parent| !seen.contains(&parent))
+            // A neighbor reuse can move an ancestor without changing a
+            // descendant that still needs its own formatting.
+            .all(|parent| {
+                !seen
+                    .get(&parent)
+                    .is_some_and(|&parent_reuse_only| reuse_only || !parent_reuse_only)
+            })
         });
         targets
     }
@@ -1693,7 +1772,31 @@ impl InlineStyleEdit<'_, '_, '_> {
         css: bool,
         declaration: Option<&str>,
     ) -> Option<()> {
+        if self.reuse_sibling_wrapper(node, change, css, declaration)? {
+            return Some(());
+        }
         let parent = self.dom().parent_node(node)?;
+        let runtime = unsafe { &mut *self.runtime_ptr };
+        let wrapper = create_inline_style_wrapper(runtime, self.document, change, css, declaration);
+        runtime
+            .insert_before_appending_to_current_reaction_queue(
+                self.scope,
+                self.runtime_ptr,
+                parent,
+                wrapper,
+                Some(node),
+            )
+            .then_some(())?;
+        move_editing_nodes(self.scope, self.runtime_ptr, [node], wrapper, None)
+    }
+
+    fn reuse_sibling_wrapper(
+        &mut self,
+        node: DomHandle,
+        change: InlineStyleChange<'_>,
+        css: bool,
+        declaration: Option<&str>,
+    ) -> Option<bool> {
         let previous = self
             .dom()
             .previous_sibling(node)
@@ -1711,21 +1814,33 @@ impl InlineStyleEdit<'_, '_, '_> {
             let first_child = self.dom().first_child(next);
             move_editing_nodes(self.scope, self.runtime_ptr, [node], next, first_child)?;
         } else {
-            let runtime = unsafe { &mut *self.runtime_ptr };
-            let wrapper =
-                create_inline_style_wrapper(runtime, self.document, change, css, declaration);
-            runtime
-                .insert_before_appending_to_current_reaction_queue(
-                    self.scope,
-                    self.runtime_ptr,
-                    parent,
-                    wrapper,
-                    Some(node),
-                )
-                .then_some(())?;
-            move_editing_nodes(self.scope, self.runtime_ptr, [node], wrapper, None)?;
+            return Some(false);
         }
-        Some(())
+        Some(true)
+    }
+
+    fn is_css_font_wrapper(element: &Element, change: InlineStyleChange<'_>) -> bool {
+        if change.font_toggle().is_none()
+            || !element.is_html_element("span")
+            || element.attributes().len() != 1
+        {
+            return false;
+        }
+        let Some(value) = element.attribute_ns("", "style") else {
+            return false;
+        };
+        let property = change.property();
+        let block = moli_css_parse::parse_declaration_block(value);
+        block.len() == 1
+            && !block.property_priority(property)
+            && block.property_value(property).is_some_and(|value| {
+                value == change.css_value()
+                    || matches!(
+                        (change.font_toggle(), value.as_str()),
+                        (Some((EditingInlineStyle::Bold, true)), "700")
+                            | (Some((EditingInlineStyle::Bold, false)), "400")
+                    )
+            })
     }
 
     fn compatible_wrapper(
@@ -1743,12 +1858,8 @@ impl InlineStyleEdit<'_, '_, '_> {
             .then(|| change.legacy_tag(css))
             .flatten();
         let matches = match (legacy_tag, change) {
-            (Some(_), InlineStyleChange::Toggle(font, _)) => {
-                element.attributes().is_empty()
-                    && self
-                        .dom()
-                        .node(node)
-                        .is_some_and(|node| font.is_semantic(node))
+            (Some(tag), InlineStyleChange::Toggle(_, _)) => {
+                element.attributes().is_empty() && element.is_html_element(tag)
             }
             (Some("font"), InlineStyleChange::Value(_, _)) => {
                 element.is_html_element("font")
@@ -1756,6 +1867,9 @@ impl InlineStyleEdit<'_, '_, '_> {
                     && change.font_attribute().is_some_and(|(name, value)| {
                         self.dom().get_attribute_ns(node, None, name).as_deref() == Some(value)
                     })
+            }
+            _ if declaration.is_none() && change.font_toggle().is_some() => {
+                Self::is_css_font_wrapper(element, change)
             }
             _ => {
                 element.is_html_element("span")
@@ -1769,6 +1883,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         matches
             && self.is_editable(node)
             && self.subtree_is_editable(node)
+            && (change.font_toggle().is_none() || is_inline_node(self.runtime(), node))
             && change.matches(&mut StyleObservation::new(self.runtime()), node)
     }
 
@@ -1804,6 +1919,21 @@ impl InlineStyleEdit<'_, '_, '_> {
 
     fn write_property(&mut self, node: DomHandle, value: &str) -> Option<()> {
         self.write_style(node, self.change.property(), value, false)
+    }
+
+    fn write_font_attribute(&mut self, node: DomHandle, name: &str, value: &str) -> Option<()> {
+        unsafe { &mut *self.runtime_ptr }
+            .set_attribute_ns_appending_to_current_reaction_queue(
+                self.scope,
+                self.runtime_ptr,
+                node,
+                None,
+                None,
+                name,
+                name,
+                value,
+            )
+            .then_some(())
     }
 
     fn write_style(
