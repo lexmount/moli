@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(in crate::native_bridge::context_host) const MAX_QUEUED_DECODE_JOBS: usize = 64;
 pub(in crate::native_bridge::context_host) const MAX_QUEUED_ENCODED_BYTES: usize =
@@ -8,16 +9,31 @@ pub(in crate::native_bridge::context_host) const MAX_QUEUED_ENCODED_BYTES: usize
 pub(in crate::native_bridge::context_host) const MAX_RETAINED_DECODED_BYTES: usize =
     256 * 1024 * 1024;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(in crate::native_bridge::context_host) struct SharedDecodeBudget {
-    state: Arc<Mutex<DecodeBudgetState>>,
+    inner: Arc<DecodeBudgetInner>,
+}
+
+struct DecodeBudgetInner {
+    slots: Arc<Semaphore>,
+    bytes: Mutex<DecodeByteBudget>,
 }
 
 #[derive(Default)]
-struct DecodeBudgetState {
-    jobs: usize,
+struct DecodeByteBudget {
     encoded_bytes: usize,
     decoded_bytes: usize,
+}
+
+impl Default for SharedDecodeBudget {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(DecodeBudgetInner {
+                slots: Arc::new(Semaphore::new(MAX_QUEUED_DECODE_JOBS)),
+                bytes: Mutex::new(DecodeByteBudget::default()),
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,10 +48,24 @@ impl SharedDecodeBudget {
         &self,
         encoded_bytes: usize,
     ) -> Result<DecodeJobPermit, DecodeBudgetError> {
-        let mut state = self.state.lock();
-        if state.jobs >= MAX_QUEUED_DECODE_JOBS {
-            return Err(DecodeBudgetError::JobLimit);
-        }
+        let slot = self
+            .inner
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| DecodeBudgetError::JobLimit)?;
+        let encoded = self.reserve_encoded_bytes(encoded_bytes)?;
+        Ok(DecodeJobPermit {
+            encoded: Some(encoded),
+            _slot: slot,
+        })
+    }
+
+    pub(in crate::native_bridge::context_host) fn reserve_encoded_bytes(
+        &self,
+        encoded_bytes: usize,
+    ) -> Result<EncodedBytesPermit, DecodeBudgetError> {
+        let mut state = self.inner.bytes.lock();
         let next_encoded = state
             .encoded_bytes
             .checked_add(encoded_bytes)
@@ -43,19 +73,22 @@ impl SharedDecodeBudget {
         if next_encoded > MAX_QUEUED_ENCODED_BYTES {
             return Err(DecodeBudgetError::EncodedByteLimit);
         }
-        state.jobs += 1;
         state.encoded_bytes = next_encoded;
-        Ok(DecodeJobPermit {
+        Ok(EncodedBytesPermit {
             budget: self.clone(),
             encoded_bytes,
         })
+    }
+
+    pub(in crate::native_bridge::context_host) fn close_jobs(&self) {
+        self.inner.slots.close();
     }
 
     pub(in crate::native_bridge::context_host) fn reserve_decoded(
         &self,
         decoded_bytes: usize,
     ) -> Result<DecodedBytesPermit, DecodeBudgetError> {
-        let mut state = self.state.lock();
+        let mut state = self.inner.bytes.lock();
         let next_decoded = state
             .decoded_bytes
             .checked_add(decoded_bytes)
@@ -72,32 +105,47 @@ impl SharedDecodeBudget {
 
     #[cfg(test)]
     pub(in crate::native_bridge::context_host) fn counters(&self) -> (usize, usize, usize) {
-        let state = self.state.lock();
-        (state.jobs, state.encoded_bytes, state.decoded_bytes)
+        let state = self.inner.bytes.lock();
+        (
+            MAX_QUEUED_DECODE_JOBS - self.inner.slots.available_permits(),
+            state.encoded_bytes,
+            state.decoded_bytes,
+        )
     }
 }
 
-pub(in crate::native_bridge::context_host) struct DecodeJobPermit {
+pub(in crate::native_bridge::context_host) struct EncodedBytesPermit {
     budget: SharedDecodeBudget,
     encoded_bytes: usize,
 }
 
-impl DecodeJobPermit {
-    pub(in crate::native_bridge::context_host) fn release_encoded_bytes(&mut self) {
-        if self.encoded_bytes == 0 {
-            return;
-        }
-        let mut state = self.budget.state.lock();
-        state.encoded_bytes = state.encoded_bytes.saturating_sub(self.encoded_bytes);
-        self.encoded_bytes = 0;
+impl EncodedBytesPermit {
+    pub(in crate::native_bridge::context_host) async fn wait_for_slot(
+        self,
+    ) -> Option<DecodeJobPermit> {
+        let slot = self.budget.inner.slots.clone().acquire_owned().await.ok()?;
+        Some(DecodeJobPermit {
+            encoded: Some(self),
+            _slot: slot,
+        })
     }
 }
 
-impl Drop for DecodeJobPermit {
+impl Drop for EncodedBytesPermit {
     fn drop(&mut self) {
-        let mut state = self.budget.state.lock();
-        state.jobs = state.jobs.saturating_sub(1);
+        let mut state = self.budget.inner.bytes.lock();
         state.encoded_bytes = state.encoded_bytes.saturating_sub(self.encoded_bytes);
+    }
+}
+
+pub(in crate::native_bridge::context_host) struct DecodeJobPermit {
+    encoded: Option<EncodedBytesPermit>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl DecodeJobPermit {
+    pub(in crate::native_bridge::context_host) fn release_encoded_bytes(&mut self) {
+        self.encoded = None;
     }
 }
 
@@ -111,7 +159,7 @@ impl DecodedBytesPermit {
         &mut self,
         bytes: usize,
     ) -> Result<(), DecodeBudgetError> {
-        let mut state = self.budget.state.lock();
+        let mut state = self.budget.inner.bytes.lock();
         let next = state
             .decoded_bytes
             .checked_sub(self.decoded_bytes)
@@ -128,7 +176,7 @@ impl DecodedBytesPermit {
 
 impl Drop for DecodedBytesPermit {
     fn drop(&mut self) {
-        let mut state = self.budget.state.lock();
+        let mut state = self.budget.inner.bytes.lock();
         state.decoded_bytes = state.decoded_bytes.saturating_sub(self.decoded_bytes);
     }
 }
