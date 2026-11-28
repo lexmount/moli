@@ -3007,6 +3007,7 @@ css/css-properties-values-api/animate-invalid.html
 css/css-properties-values-api/at-property-cssom.html
 css/css-properties-values-api/at-property-non-matching-media-crash.html
 css/css-properties-values-api/at-property-optional-initial-value.html
+css/css-properties-values-api/at-property-shadow.html
 css/css-properties-values-api/at-property-stylesheets.html
 css/css-properties-values-api/at-property-viewport-units.html
 css/css-properties-values-api/at-property.html
