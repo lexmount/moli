@@ -7,11 +7,19 @@ use crate::native_bridge::DecodedImageContent;
 use crate::{context_bootstrap::throw_dom_exception_value, web_api_interfaces};
 
 pub(super) enum SourceSnapshot {
-    Pixels(CanvasImage, (f64, f64)),
+    Pixels(CanvasImage, [f64; 2]),
     Svg(SvgSource),
 }
 
 impl SourceSnapshot {
+    fn pixels(image: CanvasImage) -> Self {
+        let size = [
+            f64::from(image.pixels.width()),
+            f64::from(image.pixels.height()),
+        ];
+        Self::Pixels(image, size)
+    }
+
     pub(super) fn origin_clean(&self) -> bool {
         match self {
             Self::Pixels(image, _) => image.origin_clean,
@@ -90,20 +98,16 @@ pub(super) fn image_source_snapshot<'s>(
     conversion: moli_image::ColorProfileConversion,
     realm: Option<v8::Local<'s, v8::Context>>,
 ) -> Option<SourceSnapshot> {
-    let with_pixel_size = |image: CanvasImage| {
-        let size = (f64::from(image.pixels.width()), f64::from(image.pixels.height()));
-        SourceSnapshot::Pixels(image, size)
-    };
     if web_api_interfaces::VideoFrame::is_instance(scope, source) {
         let (bytes, width, height) = super::super::video_frame::rendered_pixels(scope, source)?;
-        return CanvasImage::rgba8(width, height, bytes).map(with_pixel_size);
+        return CanvasImage::rgba8(width, height, bytes).map(SourceSnapshot::pixels);
     }
     if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
         let pixels = image_bitmap_snapshot(scope, source);
         if pixels.is_none() {
             throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
         }
-        return pixels.map(with_pixel_size);
+        return pixels.map(SourceSnapshot::pixels);
     }
     if web_api_interfaces::HTMLVideoElement::is_instance(scope, source) {
         let (host, handle) =
@@ -113,7 +117,7 @@ pub(super) fn image_source_snapshot<'s>(
         let (bytes, width, height) =
             super::super::video_frame::render_decoded_media_frame(scope, &frame, conversion)?;
         return CanvasImage::rgba8(width, height, bytes)
-            .map(|image| SourceSnapshot::Pixels(image.with_origin_clean(origin_clean), 1.0));
+            .map(|image| SourceSnapshot::pixels(image.with_origin_clean(origin_clean)));
     }
     if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
         || web_api_interfaces::SVGImageElement::is_instance(scope, source)
@@ -131,7 +135,7 @@ pub(super) fn image_source_snapshot<'s>(
         }
         let host = unsafe { &*host };
         match host.image_content_for_canvas(handle) {
-            Ok(Some((DecodedImageContent::Raster(pixels), presentation_size))) => {
+            Ok(Some((DecodedImageContent::Raster(pixels), source_size))) => {
                 let image = if let Some(managed) = pixels.color_managed {
                     CanvasImage::from_color_managed(&managed, conversion)
                 } else {
@@ -143,7 +147,7 @@ pub(super) fn image_source_snapshot<'s>(
                 }?;
                 Some(SourceSnapshot::Pixels(
                     image.with_origin_clean(host.image_resource_origin_clean(handle)?),
-                    presentation_size,
+                    source_size,
                 ))
             }
             Ok(Some((DecodedImageContent::Svg(image), _))) => Some(SourceSnapshot::Svg(
@@ -170,7 +174,7 @@ pub(super) fn image_source_snapshot<'s>(
             );
             return None;
         }
-        canvas_image_snapshot(scope, source).map(with_pixel_size)
+        canvas_image_snapshot(scope, source).map(SourceSnapshot::pixels)
     } else {
         None
     }
