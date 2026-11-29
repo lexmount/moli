@@ -1,6 +1,9 @@
 //! Animation and KeyframeEffect value state. DOM style updates and animation
 //! playback/dispatch stay with the embedding runtime.
-use crate::interfaces as web_api_interfaces;
+use crate::{
+    event_target::{SIMPLE_EVENT_TARGET_LISTENERS_SLOT, simple_object_event_set_handler},
+    interfaces as web_api_interfaces,
+};
 use moli_v8_util::{
     get_private_value, global_constructor_object, set_private_value, throw_type_error, v8_string,
     v8str,
@@ -22,17 +25,18 @@ const ANIMATION_PROMISE_RESOLVE_SLOT: &str = "__moliAnimationPromiseResolve";
 
 pub const ANIMATION_EFFECT_SLOT: &str = "__moliAnimationEffect";
 
-const ANIMATION_TIMELINE_SLOT: &str = "__moliAnimationTimeline";
+pub const ANIMATION_TIMELINE_SLOT: &str = "__moliAnimationTimeline";
 
 pub const ANIMATION_START_TIME_SLOT: &str = "__moliAnimationStartTime";
 
-pub const ANIMATION_ONFINISH_SLOT: &str = "__moliAnimationOnfinish";
+const ANIMATION_ONFINISH_SLOT: &str = "__moliAnimationOnfinish";
 
 pub const ANIMATION_FINISH_TOKEN_SLOT: &str = "__moliAnimationFinishToken";
 
 pub const KEYFRAME_EFFECT_TARGET_SLOT: &str = "__moliKeyframeEffectTarget";
 
 pub const KEYFRAME_EFFECT_KEYFRAMES_SLOT: &str = "__moliKeyframeEffectKeyframes";
+pub const KEYFRAME_EFFECT_END_TIME_SLOT: &str = "__moliKeyframeEffectEndTime";
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
@@ -44,6 +48,8 @@ struct AnimationPromiseEntryDeclaration {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Animation)]
 struct AnimationObjectDeclaration<'s> {
+    #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
+    listeners: (),
     #[webapi(slot = ANIMATION_ID_SLOT, constructor_default = "")]
     id: &'static str,
     #[webapi(slot = ANIMATION_PLAY_STATE_SLOT, constructor_default = "idle")]
@@ -73,6 +79,21 @@ struct KeyframeEffectObjectDeclaration<'s> {
     target: v8::Local<'s, v8::Value>,
     #[webapi(slot = KEYFRAME_EFFECT_KEYFRAMES_SLOT)]
     keyframes: v8::Local<'s, v8::Value>,
+    #[webapi(slot = KEYFRAME_EFFECT_END_TIME_SLOT)]
+    end_time: f64,
+}
+
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "KeyframeEffectOptions")]
+struct KeyframeEffectTiming {
+    #[webidl(converter = "double", default = 0.0)]
+    delay: f64,
+    #[webidl(with = keyframe_duration_member)]
+    duration: f64,
+    #[webidl(name = "endDelay", converter = "double", default = 0.0)]
+    end_delay: f64,
+    #[webidl(converter = "unrestricted_double", default = 1.0)]
+    iterations: f64,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -178,7 +199,16 @@ fn animation_id_setter_callback<'s>(
 pub fn animation_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    animation_constructor_with_default_timeline(scope, args, rv, None);
+}
+
+pub fn animation_constructor_with_default_timeline<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
+    default_timeline: Option<v8::Local<'s, v8::Object>>,
 ) {
     if !args.is_construct_call() {
         throw_type_error(
@@ -192,8 +222,8 @@ pub fn animation_constructor_callback<'s>(
     } else {
         args.get(0)
     };
-    let timeline = if args.get(1).is_null_or_undefined() {
-        v8::null(scope).into()
+    let timeline = if args.get(1).is_undefined() {
+        default_timeline.map_or_else(|| v8::null(scope).into(), Into::into)
     } else {
         args.get(1)
     };
@@ -213,10 +243,73 @@ pub fn keyframe_effect_constructor_callback<'s>(
         );
         return;
     }
-    KeyframeEffectObjectDeclaration::new(args.get(0), args.get(1))
+    let end_time = match keyframe_effect_end_time(scope, args.get(2)) {
+        Ok(time) => time,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    KeyframeEffectObjectDeclaration::new(args.get(0), args.get(1), end_time)
         .initialize(scope, args.this())
         .expect("KeyframeEffect declaration should initialize object");
     rv.set(args.this().into());
+}
+
+fn keyframe_effect_end_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    options: v8::Local<'s, v8::Value>,
+) -> Result<f64, webidl::WebIdlError> {
+    let timing = if let Ok(options) = v8::Local::<v8::Object>::try_from(options) {
+        webidl::parse_dictionary_object::<KeyframeEffectTiming>(scope, options)?
+    } else {
+        KeyframeEffectTiming {
+            delay: 0.0,
+            duration: if options.is_null_or_undefined() {
+                0.0
+            } else {
+                webidl::convert::<webidl::UnrestrictedDouble>(
+                    scope,
+                    options,
+                    webidl::Context::argument("KeyframeEffect", 3),
+                )?
+                .0
+            },
+            end_delay: 0.0,
+            iterations: 1.0,
+        }
+    };
+    for (name, value) in [
+        ("duration", timing.duration),
+        ("iterations", timing.iterations),
+    ] {
+        if value.is_nan() || value < 0.0 {
+            return Err(webidl::WebIdlError::cannot_convert(
+                webidl::Context::member("KeyframeEffectOptions", name),
+                "a non-negative number",
+            ));
+        }
+    }
+    let active_duration = if timing.duration == 0.0 || timing.iterations == 0.0 {
+        0.0
+    } else {
+        timing.duration * timing.iterations
+    };
+    Ok((timing.delay + active_duration + timing.end_delay).max(0.0))
+}
+
+fn keyframe_duration_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    options: v8::Local<'s, v8::Object>,
+    name: &'static str,
+) -> Result<f64, webidl::WebIdlError> {
+    let context = webidl::Context::member("KeyframeEffectOptions", name);
+    match webidl::property_result(scope, options, name, context)? {
+        None => Ok(0.0),
+        Some(value) if value.is_undefined() => Ok(0.0),
+        Some(value) if value.is_string() && value.to_rust_string_lossy(scope) == "auto" => Ok(0.0),
+        Some(value) => Ok(webidl::convert::<webidl::UnrestrictedDouble>(scope, value, context)?.0),
+    }
 }
 
 fn keyframe_effect_set_keyframes_callback<'s>(
@@ -479,7 +572,13 @@ fn animation_onfinish_setter<'s>(
     if !require_animation_receiver(scope, args.this(), "onfinish setter") {
         return;
     }
-    set_animation_onfinish_value(scope, args.this(), args.get(0));
+    simple_object_event_set_handler(
+        scope,
+        args.this(),
+        "finish",
+        ANIMATION_ONFINISH_SLOT,
+        args.get(0),
+    );
     rv.set_undefined();
 }
 
@@ -494,17 +593,4 @@ fn set_animation_timeline_value<'s>(
         value
     };
     set_private_value(scope, animation, ANIMATION_TIMELINE_SLOT, value);
-}
-
-fn set_animation_onfinish_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-) {
-    let value = if value.is_null_or_undefined() || value.is_function() {
-        value
-    } else {
-        v8::null(scope).into()
-    };
-    set_private_value(scope, animation, ANIMATION_ONFINISH_SLOT, value);
 }

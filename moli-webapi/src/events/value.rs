@@ -14,6 +14,8 @@ use webidl::WebIdlDictionarySerialize;
 const NAME_SLOT: &str = "__moliValueEventName";
 const ELAPSED_TIME_SLOT: &str = "__moliValueEventElapsedTime";
 const ANIMATION_SLOT: &str = "__moliValueEventAnimation";
+const CURRENT_TIME_SLOT: &str = "__moliAnimationPlaybackEventCurrentTime";
+const TIMELINE_TIME_SLOT: &str = "__moliAnimationPlaybackEventTimelineTime";
 const PSEUDO_ELEMENT_SLOT: &str = "__moliValueEventPseudoElement";
 const BLOB_SLOT: &str = "__moliValueEventBlob";
 const STATUS_MESSAGE_SLOT: &str = "__moliWebGlContextEventStatusMessage";
@@ -42,12 +44,14 @@ pub enum ValueEventKind {
     PaymentMethodChange,
     MidiMessage = 10,
     MidiConnection = 11,
+    AnimationPlayback = 12,
 }
 
 impl ValueEventKind {
     fn name(self) -> &'static str {
         match self {
             Self::Animation => "AnimationEvent",
+            Self::AnimationPlayback => "AnimationPlaybackEvent",
             Self::Transition => "TransitionEvent",
             Self::Blob => "BlobEvent",
             Self::WebGlContext => "WebGLContextEvent",
@@ -81,6 +85,15 @@ struct AnimationEventPrototypeDeclaration {
     elapsed_time: (),
     #[webapi(accessor_property = "pseudoElement", getter = payload_getter, data = v8str(scope, PSEUDO_ELEMENT_SLOT))]
     pseudo_element: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::AnimationPlaybackEvent, enumerable)]
+struct AnimationPlaybackEventPrototypeDeclaration {
+    #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, CURRENT_TIME_SLOT))]
+    current_time: (),
+    #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, TIMELINE_TIME_SLOT))]
+    timeline_time: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -165,6 +178,64 @@ struct AnimationEventInit<'s> {
     #[webidl(name = "pseudoElement", with = string_member)]
     #[webidl(snapshot_slot = PSEUDO_ELEMENT_SLOT)]
     pseudo_element: v8::Local<'s, v8::String>,
+}
+
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "AnimationPlaybackEventInit", snapshot)]
+struct AnimationPlaybackEventInit<'s> {
+    #[webidl(inherit)]
+    base: EventInit,
+    #[webidl(name = "currentTime", with = playback_time_member)]
+    #[webidl(snapshot_slot = CURRENT_TIME_SLOT, snapshot_kind = webidl::SnapshotKind::Identity)]
+    current_time: v8::Local<'s, v8::Value>,
+    #[webidl(name = "timelineTime", with = playback_time_member)]
+    #[webidl(snapshot_slot = TIMELINE_TIME_SLOT, snapshot_kind = webidl::SnapshotKind::Identity)]
+    timeline_time: v8::Local<'s, v8::Value>,
+}
+
+fn playback_time_member<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    name: &'static str,
+) -> Result<v8::Local<'s, v8::Value>, webidl::WebIdlError> {
+    let context = webidl::Context::member("AnimationPlaybackEventInit", name);
+    let Some(value) = webidl::property_result(scope, object, name, context)?
+        .filter(|value| !value.is_null_or_undefined())
+    else {
+        return Ok(v8::null(scope).into());
+    };
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+        && web_api_interfaces::CSSNumericValue::is_instance(scope, object)
+    {
+        return Ok(value);
+    }
+    let time = webidl::convert::<webidl::Double>(scope, value, context)?;
+    Ok(v8::Number::new(scope, time.0).into())
+}
+
+pub fn construct_native_animation_playback_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_type: &str,
+    current_time: Option<f64>,
+    timeline_time: Option<f64>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let event_type = moli_v8_util::v8_string(scope, event_type)?;
+    let wrapper = moli_v8_util::new_intrinsic_interface_instance(scope, "AnimationPlaybackEvent")?;
+    let state = new_event_state(scope);
+    initialize_event_object_with_type(scope, state, event_type, false, false);
+    for (slot, time) in [
+        (CURRENT_TIME_SLOT, current_time),
+        (TIMELINE_TIME_SLOT, timeline_time),
+    ] {
+        let time = time.map_or_else(
+            || v8::null(scope).into(),
+            |time| v8::Number::new(scope, time).into(),
+        );
+        set_event_private_value(scope, state, slot, time);
+    }
+    web_api_interfaces::initialize(scope, state, "AnimationPlaybackEvent").ok()?;
+    initialize_event_wrapper(scope, wrapper, state)?;
+    Some(wrapper)
 }
 
 #[derive(webidl::WebIdlDictionary)]
@@ -370,6 +441,11 @@ pub fn install_value_event_template_bindings<'s>(
         "AnimationEvent" => {
             AnimationEventPrototypeDeclaration::initialize_prototype_template(scope, prototype)
         }
+        "AnimationPlaybackEvent" => {
+            AnimationPlaybackEventPrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            )
+        }
         "TransitionEvent" => {
             TransitionEventPrototypeDeclaration::initialize_prototype_template(scope, prototype)
         }
@@ -452,6 +528,7 @@ fn value_event_constructor<'s>(
         Some(9) => ValueEventKind::PaymentMethodChange,
         Some(10) => ValueEventKind::MidiMessage,
         Some(11) => ValueEventKind::MidiConnection,
+        Some(12) => ValueEventKind::AnimationPlayback,
         _ => return,
     };
     if !args.is_construct_call() {
@@ -474,6 +551,19 @@ fn value_event_constructor<'s>(
             webidl::dictionary_arg(&args, 1, webidl::Context::argument(kind.name(), 2))?
                 .unwrap_or_else(|| new_null_prototype_object(scope));
         let (bubbles, cancelable, composed) = match kind {
+            ValueEventKind::AnimationPlayback => {
+                let parsed = webidl::parse_dictionary_object::<AnimationPlaybackEventInit>(
+                    scope, dictionary,
+                )?;
+                parsed
+                    .initialize_snapshot(scope, state)
+                    .expect("value event state");
+                (
+                    parsed.base.bubbles,
+                    parsed.base.cancelable,
+                    parsed.base.composed,
+                )
+            }
             ValueEventKind::Animation => {
                 let parsed =
                     webidl::parse_dictionary_object::<AnimationEventInit>(scope, dictionary)?;
