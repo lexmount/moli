@@ -993,7 +993,9 @@ pub(crate) fn dispatch_media_load_event_phase(
         | MediaLoadEventPhase::LoadedMetadata
         | MediaLoadEventPhase::CanPlayThrough => {}
         MediaLoadEventPhase::LoadedData => {
-            let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 2);
+            let runtime = unsafe { &mut *runtime_ptr };
+            let _ = runtime.set_media_ready_state(handle, 2);
+            runtime.queue_ready_video_frame_callbacks(scope, handle);
             super::state::finish_media_seek_after_loaded_data(scope, runtime_ptr, handle);
         }
         MediaLoadEventPhase::CanPlay => {

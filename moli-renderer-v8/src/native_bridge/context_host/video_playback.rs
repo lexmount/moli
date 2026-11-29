@@ -289,6 +289,7 @@ impl PageScriptHost {
 
     fn remove_video_playback(&mut self, media: DomHandle) -> Option<VideoPlayback> {
         let mut video = self.video_playbacks.remove(&media)?;
+        self.clear_presented_video_frame(media);
         if let Some(task) = video.task.take() {
             self.media_element_events.remove(task);
         }
@@ -678,9 +679,7 @@ pub(super) fn apply_video_update(
                     first_frame,
                 }) => {
                     video.metadata = Some(metadata);
-                    video.shown = Some(first_frame);
-                    let document = video.document;
-                    host.note_video_frame(document, true);
+                    present_frame(scope, host, media, first_frame);
                     true
                 }
                 Ok(DecodeResult::Frame(_) | DecodeResult::Waiting) => false,
@@ -717,7 +716,7 @@ pub(super) fn apply_video_update(
                         {
                             fragment.waiting = false;
                         }
-                        present_frame(host, media, frame);
+                        present_frame(scope, host, media, frame);
                     }
                     let _ = host.queue_media_seek_completion(scope, media, token);
                 }
@@ -745,16 +744,23 @@ pub(super) fn apply_video_update(
     true
 }
 
-fn present_frame(host: &mut PageScriptHost, media: DomHandle, frame: VideoFrame) {
+fn present_frame(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &mut PageScriptHost,
+    media: DomHandle,
+    frame: VideoFrame,
+) {
     let video = host.video_playbacks.get_mut(&media).expect("current video");
     let dimensions = (frame.image.width, frame.image.height);
     let resized = video
         .shown
         .as_ref()
         .is_none_or(|shown| (shown.image.width, shown.image.height) != dimensions);
+    let timestamp = frame.timestamp;
     video.shown = Some(frame);
     let document = video.document;
     host.note_video_frame(document, resized);
+    host.present_video_frame_for_callbacks(scope, media, timestamp, dimensions.0, dimensions.1);
 }
 
 fn present_video(
@@ -797,7 +803,7 @@ fn present_video(
         host.set_media_paused(media, true);
     }
     if let Some(frame) = frame {
-        present_frame(host, media, frame);
+        present_frame(scope, host, media, frame);
     }
     host.set_media_current_time(media, position);
     host.pump_video(scope, media);
