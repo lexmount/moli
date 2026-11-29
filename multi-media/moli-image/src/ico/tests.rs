@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    RasterDecodeError, RasterImageFormat, decode_raster_image, probe_raster_image,
-    raster_image_dimensions, supports_image_mime_essence,
+    RasterColorPrecision, RasterDecodeError, RasterImageFormat, decode_raster_image,
+    probe_raster_image, raster_image_dimensions, supports_image_mime_essence,
 };
 
 fn icon(entries: &[(u8, u8, u16, &[u8])]) -> Vec<u8> {

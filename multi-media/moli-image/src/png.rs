@@ -123,7 +123,7 @@ pub(crate) enum PngOrientation {
 impl PngOrientation {
     fn resolve(self, exif: Option<&[u8]>) -> image::metadata::Orientation {
         match self {
-            Self::FromExif => orientation.resolve(exif),
+            Self::FromExif => crate::orientation::from_exif(exif),
             Self::Ignore => image::metadata::Orientation::NoTransforms,
         }
     }
@@ -242,16 +242,17 @@ pub(crate) fn png_metadata_with_orientation(
         || info.icc_profile.is_some()
         || info.coding_independent_code_points.is_some()
         || (info.srgb.is_none() && (info.gama_chunk.is_some() || info.chrm_chunk.is_some()));
+    let color_precision = if high_precision {
+        crate::RasterColorPrecision::Float32
+    } else {
+        crate::RasterColorPrecision::Unorm8
+    };
     Ok(crate::RasterImageMetadata::from_codec(
         crate::RasterImageFormat::Png,
         (info.width, info.height),
+        color_precision,
+        crate::orientation::from_exif(exif),
         exif,
-        orientation.resolve(exif),
-        if high_precision {
-            crate::RasterColorPrecision::Float32
-        } else {
-            crate::RasterColorPrecision::Unorm8
-        },
     ))
 }
 
