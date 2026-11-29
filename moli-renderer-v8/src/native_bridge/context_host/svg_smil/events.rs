@@ -11,7 +11,7 @@ use super::super::{
     OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget,
     rendering_updates::PendingRenderingUpdatePayload,
 };
-use super::SvgEventInstance;
+use super::{SvgEventInstance, conditional};
 use crate::{
     document_runtime::{DomHandle, EventTargetHandle},
     dom::native::{DomHost, DomMutationEffects},
@@ -26,6 +26,18 @@ pub(super) struct SvgEventState {
     pending: HashMap<DomHandle, VecDeque<Vec<EventStream>>>,
     pub(super) repeat_conditions:
         HashMap<DomHandle, HashMap<DomHandle, Vec<(u32, SvgEventInstance)>>>,
+}
+
+impl SvgEventState {
+    pub(super) fn clear_animation_position(&mut self, root: DomHandle, animation: DomHandle) {
+        if self
+            .positions
+            .get(&animation)
+            .is_some_and(|position| position.root == root)
+        {
+            self.positions.remove(&animation);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +151,8 @@ impl PageScriptHost {
                         | "repeatCount"
                         | "repeatDur"
                         | "restart"
+                        | "requiredExtensions"
+                        | "systemLanguage"
                 ) {
                     return None;
                 }
@@ -146,6 +160,18 @@ impl PageScriptHost {
                 let document = dom.owner_document_handle(target)?;
                 if !dom.is_connected_to_document(target) {
                     return None;
+                }
+                if matches!(name, "systemLanguage" | "requiredExtensions") {
+                    if mutation.namespace().is_some()
+                        || !conditional::supports_conditional_processing(dom, target)
+                    {
+                        return None;
+                    }
+                    let affected = dom
+                        .parent_node(target)
+                        .filter(|&parent| conditional::is_switch(dom, parent))
+                        .unwrap_or(target);
+                    return affects_animation(dom, affected, false).then_some(document);
                 }
                 let animate = super::is_animation_element(dom, target);
                 let timing = match mutation.namespace() {
@@ -162,14 +188,17 @@ impl PageScriptHost {
             .child_list_mutations()
             .iter()
             .filter_map(|mutation| {
-                let document = dom.owner_document_handle(mutation.target())?;
+                let target = mutation.target();
+                let document = dom.owner_document_handle(target)?;
                 let watch_ids = watches_references(document);
-                (dom.is_connected_to_document(mutation.target())
-                    && mutation
-                        .added_nodes()
-                        .iter()
-                        .chain(mutation.removed_nodes())
-                        .any(|&node| affects_animation(dom, node, watch_ids)))
+                (dom.is_connected_to_document(target)
+                    && ((conditional::is_switch(dom, target)
+                        && affects_animation(dom, target, false))
+                        || mutation
+                            .added_nodes()
+                            .iter()
+                            .chain(mutation.removed_nodes())
+                            .any(|&node| affects_animation(dom, node, watch_ids))))
                 .then_some(document)
             });
         for document in attributes.chain(child_lists) {
@@ -213,7 +242,7 @@ impl PageScriptHost {
             .borrow()
             .effects
             .get(&root)
-            .map(|effects| effects.animations.clone())
+            .map(|effects| effects.animations.iter().copied().collect())
             .unwrap_or_default()
     }
 

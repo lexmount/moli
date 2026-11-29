@@ -1,5 +1,6 @@
 use std::{collections::HashMap, time::Instant};
 
+use indexmap::IndexSet;
 use moli_svg::{
     SvgAnimationInstanceTimes, SvgAnimationRestart, SvgAnimationSample, SvgAnimationTiming,
     SvgPresentationClock, parse_clock_value,
@@ -13,6 +14,7 @@ use style::values::{
 use super::PageScriptHost;
 use crate::{document_runtime::DomHandle, dom::native::DomHost, native_bridge::document::SVG_NS};
 
+mod conditional;
 mod eventbase;
 mod events;
 mod lengths;
@@ -42,9 +44,9 @@ pub(super) struct SvgSmilState {
 }
 
 struct FragmentEffects {
-    version: u64,
+    version: Option<u64>,
     targets: HashMap<DomHandle, Vec<DomHandle>>,
-    animations: Vec<DomHandle>,
+    animations: IndexSet<DomHandle>,
     has_style_animations: bool,
     syncbase: Option<syncbase::SyncbaseSchedule>,
     event_bases: eventbase::EventbaseConditions,
@@ -279,6 +281,9 @@ impl PageScriptHost {
     pub(crate) fn svg_animation_start_time(&self, animation: DomHandle) -> Option<f64> {
         self.svg_animation_target(animation)?;
         let root = self.svg_animation_fragment(animation)?;
+        if !self.svg_animation_is_scheduled(root, animation) {
+            return None;
+        }
         let time = self.svg_presentation_time(root);
         self.resolve_svg_syncbase(root, time);
         let timing = self.svg_animation_timing(animation);
@@ -310,7 +315,7 @@ impl PageScriptHost {
     ) {
         let current_time = self.svg_presentation_time(root);
         let time = source_time.unwrap_or(current_time) + offset;
-        if !time.is_finite() {
+        if !time.is_finite() || !self.svg_animation_is_scheduled(root, animation) {
             return;
         }
         self.prepare_svg_fragment_events_at(root, current_time);
@@ -349,6 +354,30 @@ impl PageScriptHost {
         }
     }
 
+    fn svg_animation_is_scheduled(&self, root: DomHandle, animation: DomHandle) -> bool {
+        self.ensure_svg_fragment_effects(root);
+        self.svg_smil.borrow().effects[&root]
+            .animations
+            .contains(&animation)
+    }
+
+    pub(super) fn refresh_svg_language_conditions(&mut self, document: DomHandle) {
+        let dom = self.dom_host();
+        let mut invalidated = false;
+        for (&root, effects) in &mut self.svg_smil.borrow_mut().effects {
+            if dom.owner_document_handle(root) == Some(document) {
+                effects.version = None;
+                invalidated = true;
+            }
+        }
+        if invalidated {
+            self.refresh_svg_eventbase_listeners(document);
+            if self.document_ready_state_for_handle(document) == "complete" {
+                self.queue_svg_animation_document_update(document);
+            }
+        }
+    }
+
     fn ensure_svg_fragment_effects(&self, root: DomHandle) {
         let dom = self.dom_host();
         let version = dom.dom_version();
@@ -356,19 +385,34 @@ impl PageScriptHost {
         if state
             .effects
             .get(&root)
-            .is_some_and(|effects| effects.version == version)
+            .is_some_and(|effects| effects.version == Some(version))
         {
             return;
         }
+        let loader = dom
+            .owner_document_handle(root)
+            .and_then(|document| self.owner_dispatch_scope_for_node(document))
+            .and_then(|scope| self.document_resource_loader_for_dispatch_scope(scope));
+        let fallback_identity;
+        let languages = if let Some(loader) = &loader {
+            loader.request_client().browser_identity().languages()
+        } else {
+            fallback_identity = moli_browser_profile::BrowserIdentityProfile::default();
+            fallback_identity.languages()
+        };
         let mut targets: HashMap<DomHandle, Vec<DomHandle>> = HashMap::new();
-        let mut animations = Vec::new();
+        let mut animations = IndexSet::new();
         let mut has_style_animations = false;
         let mut nodes = vec![root];
         while let Some(handle) = nodes.pop() {
-            if is_animation_element(dom, handle)
-                && self.svg_animation_fragment(handle) == Some(root)
-            {
-                animations.push(handle);
+            let Some(node) = dom.node(handle) else {
+                continue;
+            };
+            if node.namespace() != Some(SVG_NS) || !conditional::passes(dom, handle, languages) {
+                continue;
+            }
+            if is_animation_element(dom, handle) {
+                animations.insert(handle);
                 if let Some(target) = self.svg_animation_target(handle) {
                     targets.entry(target).or_default().push(handle);
                     has_style_animations |= dom.element(handle).is_some_and(|element| {
@@ -379,18 +423,37 @@ impl PageScriptHost {
                     });
                 }
             }
-            nodes.extend(dom.child_handles_reversed(handle));
+            if node.local_name() == Some("switch") {
+                nodes.extend(conditional::selected_switch_child(dom, handle, languages));
+            } else {
+                nodes.extend(dom.child_handles_reversed(handle));
+            }
         }
-        let previous = state
-            .effects
-            .remove(&root)
-            .and_then(|fragment| fragment.syncbase);
-        let syncbase = syncbase::SyncbaseSchedule::rebuild(self, root, &animations, previous);
+        let previous = state.effects.remove(&root);
+        if let Some(previous) = &previous {
+            for &animation in previous.animations.difference(&animations) {
+                // A condition change resets the timing state of an animation
+                // that is still in this fragment. The removal path separately
+                // handles pending boundaries when an element leaves it.
+                if self.svg_animation_fragment(animation) == Some(root)
+                    && dom.is_connected_to_document(animation)
+                {
+                    state.instances.remove(&animation);
+                    state.events.clear_animation_position(root, animation);
+                }
+            }
+        }
+        let syncbase = syncbase::SyncbaseSchedule::rebuild(
+            self,
+            root,
+            &animations,
+            previous.and_then(|fragment| fragment.syncbase),
+        );
         let event_bases = eventbase::EventbaseConditions::for_fragment(self, root, &animations);
         state.effects.insert(
             root,
             FragmentEffects {
-                version,
+                version: Some(version),
                 targets,
                 animations,
                 has_style_animations,
