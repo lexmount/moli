@@ -58,7 +58,7 @@ async def run_url_policy_group(
                 await browser.close()
         record(results, "cdp_file_navigation_default", {"title": FILE_FIXTURE_TITLE})
 
-        blocked = await start_browser(extra_args=("--block-file-urls",))
+        blocked = await start_browser(extra_args=("--block-host-file-access",))
         try:
             blocked_endpoint = await wait_for_browser_endpoint(blocked)
             await _run_url_rejection_checks(blocked_endpoint, url, results)

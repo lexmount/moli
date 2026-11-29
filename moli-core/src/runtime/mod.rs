@@ -276,7 +276,11 @@ impl Browser {
     // The embedder chose this URL, so it may open a file when the browser grants it.
     fn initial_navigation_request(&self, request: Request) -> Request {
         let request = if request.url.scheme() == "file"
-            && !self.config.fetch().local_file_policy().blocks_file_urls()
+            && !self
+                .config
+                .fetch()
+                .local_file_policy()
+                .blocks_host_file_access()
         {
             request.with_local_file_navigation_access(
                 moli_fetch::LocalFileNavigationAccess::BrowserGranted,

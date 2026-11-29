@@ -171,7 +171,7 @@ impl ResourceRequestClient {
     }
 
     pub(crate) fn has_document_file_access(&self) -> bool {
-        if self.local_file_policy().blocks_file_urls() {
+        if self.local_file_policy().blocks_host_file_access() {
             return false;
         }
         matches!(&self.document_file_access, DocumentFileAccess::Document(authority)
@@ -211,7 +211,7 @@ impl ResourceRequestClient {
     }
 
     pub(super) fn file_navigation_access(&self, request: &Request) -> LocalFileNavigationAccess {
-        if !self.local_file_policy().blocks_file_urls()
+        if !self.local_file_policy().blocks_host_file_access()
             && request.request_mode == RequestMode::Navigate
             && request.method == "GET"
             && request.redirect_count() == 0

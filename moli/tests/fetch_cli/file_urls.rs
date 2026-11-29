@@ -67,21 +67,19 @@ fn run_fetch_eval(url: &str, expression: &str, extra_args: &[&str]) -> Result<su
 #[test]
 fn fetch_cli_file_policy_blocks_browser_navigation_with_web_security_disabled() -> Result<()> {
     let page = write_local_page()?;
-    for option in ["--block-file-urls", "--block-host-file-access"] {
-        let output = run_fetch_eval(
-            page.as_str(),
-            PAGE_PROBE,
-            &[option, "--disable-web-security"],
-        )?;
-        assert!(!output.status.success());
-        assert!(
-            clean_output(&output.stderr).contains(
-                "Navigation to a local file URL requires an explicitly granted browser capability."
-            ),
-            "{}",
-            clean_output(&output.stderr)
-        );
-    }
+    let output = run_fetch_eval(
+        page.as_str(),
+        PAGE_PROBE,
+        &["--block-host-file-access", "--disable-web-security"],
+    )?;
+    assert!(!output.status.success());
+    assert!(
+        clean_output(&output.stderr).contains(
+            "Navigation to a local file URL requires an explicitly granted browser capability."
+        ),
+        "{}",
+        clean_output(&output.stderr)
+    );
     Ok(())
 }
 
@@ -352,23 +350,21 @@ fn fetch_cli_file_origin_filters_script_reads_and_accepts_the_developer_switch()
 #[test]
 fn fetch_cli_validates_file_policy_environment_even_with_flags() -> Result<()> {
     let page = write_local_page()?;
-    let run = |name, value, flags: &[&str]| {
+    let run = |value, flags: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_moli"))
             .args(["fetch", "--disable-web-security"])
             .args(flags)
             .arg(page.as_str())
-            .env_remove("MOLI_BLOCK_FILE_URLS")
-            .env_remove("MOLI_BLOCK_HOST_FILE_ACCESS")
-            .env(name, value)
+            .env("MOLI_BLOCK_HOST_FILE_ACCESS", value)
             .output()
     };
-    for variable in ["MOLI_BLOCK_FILE_URLS", "MOLI_BLOCK_HOST_FILE_ACCESS"] {
-        let blocked = run(variable, "1", &[])?;
+    for (value, flags) in [("1", &[][..]), ("0", &["--block-host-file-access"][..])] {
+        let blocked = run(value, flags)?;
         assert!(!blocked.status.success());
         assert!(clean_output(&blocked.stderr).contains("Navigation to a local file URL"));
-        let invalid = run(variable, "not-a-boolean", &["--block-host-file-access"])?;
-        assert!(!invalid.status.success());
-        assert!(clean_output(&invalid.stderr).contains(variable));
     }
+    let invalid = run("not-a-boolean", &["--block-host-file-access"])?;
+    assert!(!invalid.status.success());
+    assert!(clean_output(&invalid.stderr).contains("MOLI_BLOCK_HOST_FILE_ACCESS"));
     Ok(())
 }

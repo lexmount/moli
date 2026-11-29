@@ -56,17 +56,17 @@ async def run_url_policy_group(
             return
 
         await _run_file_navigation_cases(target, url, None, results, continue_on_failure)
-        for policy in ("block-file-urls", "block-host-file-access"):
-            port = reserve_port()
-            blocked = await start_moli_serve(port, extra_args=(f"--{policy}",))
-            try:
-                endpoint = f"http://127.0.0.1:{port}"
-                await wait_for_webdriver_server(endpoint, blocked)
-                await _run_file_navigation_cases(
-                    replace(target, endpoint=endpoint), url, policy, results, continue_on_failure,
-                )
-            finally:
-                await stop_moli_serve(blocked)
+        policy = "block-host-file-access"
+        port = reserve_port()
+        blocked = await start_moli_serve(port, extra_args=(f"--{policy}",))
+        try:
+            endpoint = f"http://127.0.0.1:{port}"
+            await wait_for_webdriver_server(endpoint, blocked)
+            await _run_file_navigation_cases(
+                replace(target, endpoint=endpoint), url, policy, results, continue_on_failure,
+            )
+        finally:
+            await stop_moli_serve(blocked)
 
 
 async def _run_file_navigation_cases(

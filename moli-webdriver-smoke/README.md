@@ -16,10 +16,10 @@ run against Moli's native WebDriver endpoint or an external ChromeDriver;
 Moli uses standard W3C capabilities without Chrome vendor options.
 
 The Moli `url-policy` group uses Classic and BiDi to load a local document and
-its relative script with the default configuration. Separate processes launched
-with `--block-file-urls` and `--block-host-file-access` exercise the exact error
+its relative script with the default configuration. A separate process launched
+with `--block-host-file-access` exercises the exact error
 envelopes, unchanged browsing contexts, and absence of BiDi navigation events.
-With `--endpoint`, point the group at a Moli instance with file URLs blocked
+With `--endpoint`, point the group at a Moli instance with host file access blocked
 to run the hosted checks. The group applies to Moli endpoints.
 
 The `navigation-errors` group is a cross-engine Chromium/WPT contract.

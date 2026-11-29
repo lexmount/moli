@@ -229,7 +229,8 @@ pub(crate) fn window_open_callback<'s>(
         if !client.is_some_and(|client| client.has_document_file_access()) {
             let open_empty = special_target != Some(SpecialBrowsingContextTarget::Current)
                 && client.is_some_and(|client| {
-                    client.web_security_disabled() && !client.local_file_policy().blocks_file_urls()
+                    client.web_security_disabled()
+                        && !client.local_file_policy().blocks_host_file_access()
                 });
             if !open_empty {
                 rv.set_null();
