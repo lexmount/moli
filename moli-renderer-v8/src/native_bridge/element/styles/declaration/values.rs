@@ -195,7 +195,7 @@ impl<'a> ComputedStyleRead<'a> {
         StyleObservation::new_for_element(runtime, handle, Some(context)).read(handle)
     }
 
-    pub(in crate::native_bridge::element) fn property(&self, property: &str) -> String {
+    pub(crate) fn property(&self, property: &str) -> String {
         let Some(property) = canonical_computed_cssom_query_property_name(property) else {
             return String::new();
         };
