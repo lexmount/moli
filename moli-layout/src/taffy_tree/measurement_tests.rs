@@ -90,6 +90,90 @@ fn button_size_probe_does_not_hide_its_baselines() {
 }
 
 #[test]
+fn nested_flex_baseline_measurement_reuses_intrinsic_sizes() {
+    let measure = |depth| {
+        let make_box = |kind, display, style| {
+            LayoutWorld::<u8>::new_box(
+                None,
+                None,
+                None,
+                "nested-flex".to_owned(),
+                None,
+                None,
+                None,
+                kind,
+                ResolvedLayoutStyle::synthetic(display, style, crate::PaintColor::TRANSPARENT),
+                None,
+            )
+        };
+        let flex_style = || Style {
+            display: Display::Flex,
+            ..Style::default()
+        };
+        let mut world = LayoutWorld::new(
+            make_box(
+                LayoutBoxKind::PrincipalInlineFlex,
+                crate::LayoutDisplay::InlineFlex,
+                flex_style(),
+            ),
+            false,
+        );
+        let root = world.root();
+        let mut parent = root;
+        for _ in 1..depth {
+            let child = world.allocate(make_box(
+                LayoutBoxKind::PrincipalFlex,
+                crate::LayoutDisplay::Flex,
+                flex_style(),
+            ));
+            world.boxes[parent].children.push(child);
+            world.boxes[child].parent = Some(parent);
+            parent = child;
+        }
+        let leaf = world.allocate(make_box(
+            LayoutBoxKind::PrincipalBlock,
+            crate::LayoutDisplay::Block,
+            Style {
+                display: Display::Block,
+                size: Size {
+                    width: taffy::Dimension::length(16.0),
+                    height: taffy::Dimension::length(12.0),
+                },
+                ..Style::default()
+            },
+        ));
+        world.boxes[parent].children.push(leaf);
+        world.boxes[leaf].parent = Some(parent);
+        let _prepared =
+            prepare_world_layout(&mut world, crate::PaintViewport::new(240, 80, 1.0), false)
+                .expect("prepare nested flex tree");
+        let output = world.measure_complete_layout(
+            root.to_taffy(),
+            LayoutInput {
+                known_dimensions: Size::NONE,
+                ..inputs()
+            },
+        );
+        assert_eq!(
+            output.size,
+            Size {
+                width: 16.0,
+                height: 12.0
+            }
+        );
+        assert_eq!(output.baselines.first, Some(12.0));
+        world.uncached_layout_calls
+    };
+
+    let shallow = measure(4);
+    let deep = measure(8);
+    assert!(
+        deep <= 3 * shallow,
+        "four levels required {shallow} uncached layouts, eight required {deep}"
+    );
+}
+
+#[test]
 fn releasing_screen_paint_preserves_retained_inline_work() {
     let mut world = text_world(true);
     world.retained_inline_fonts =

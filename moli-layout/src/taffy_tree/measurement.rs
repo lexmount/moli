@@ -64,13 +64,18 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
         if self.0.should_hide(node_id, inputs) {
             return LayoutOutput::HIDDEN;
         }
-        self.0.compute_child_layout(
-            node_id,
-            LayoutInput {
-                run_mode: RunMode::ComputeSize,
-                ..inputs
-            },
-        )
+        // The legacy Taffy size probes also use this callback. Check the
+        // original mode before converting full requests to measurement mode.
+        self.0
+            .with_baseline_measurement(inputs.run_mode == RunMode::PerformLayout, |world| {
+                world.compute_child_layout(
+                    node_id,
+                    LayoutInput {
+                        run_mode: RunMode::ComputeSize,
+                        ..inputs
+                    },
+                )
+            })
     }
 
     fn compute_child_size(
@@ -78,12 +83,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> taffy::IntrinsicSizeResult {
-        // Intrinsic probes consume only size and provenance, so they can keep
-        // the compact cache and the algorithms' ordinary size-only shortcuts.
-        let previous = std::mem::replace(&mut self.0.measure_baselines, false);
-        let output = self.0.compute_child_size(node_id, inputs);
-        self.0.measure_baselines = previous;
-        output
+        self.0.compute_child_size(node_id, inputs)
     }
 }
 
@@ -127,14 +127,17 @@ impl<N: Copy + Debug + Eq + Hash> LayoutBlockContainer for FullMeasurementTree<'
         if self.0.should_hide(node_id, inputs) {
             return LayoutOutput::HIDDEN;
         }
-        self.0.compute_block_child_layout(
-            node_id,
-            LayoutInput {
-                run_mode: RunMode::ComputeSize,
-                ..inputs
-            },
-            block_context,
-        )
+        self.0
+            .with_baseline_measurement(inputs.run_mode == RunMode::PerformLayout, |world| {
+                world.compute_block_child_layout(
+                    node_id,
+                    LayoutInput {
+                        run_mode: RunMode::ComputeSize,
+                        ..inputs
+                    },
+                    block_context,
+                )
+            })
     }
 }
 

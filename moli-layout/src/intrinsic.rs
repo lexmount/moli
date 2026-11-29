@@ -172,14 +172,14 @@ where
             ..inputs
         };
         let min_content = self
-            .compute_child_layout(
+            .compute_child_size(
                 child.to_taffy(),
                 intrinsic_input(AvailableSpace::MinContent),
             )
             .size
             .width;
         let max_content = self
-            .compute_child_layout(
+            .compute_child_size(
                 child.to_taffy(),
                 intrinsic_input(AvailableSpace::MaxContent),
             )
