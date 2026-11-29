@@ -1,4 +1,4 @@
-use super::{FrameDocumentLoadDeliveryTask, PageScriptHost};
+use super::{FrameDocumentLoadDeliveryTask, OwnerDispatchScope, PageScriptHost};
 use crate::{
     context_bootstrap::{
         construct_original_event, construct_original_page_transition_event,
@@ -458,8 +458,7 @@ impl PageScriptHost {
             self.abort_and_requeue_child_load_delivery(action);
             return ChildFrameLoadDeliveryPhaseResult::without_callback(None);
         };
-        if !self.dispatch_svg_document_load_events(scope, super::OwnerDispatchScope::Child(handle))
-        {
+        if !self.dispatch_svg_document_load_events(scope, OwnerDispatchScope::Child(handle)) {
             self.frame_owner_store
                 .abort_child_document_load_delivery(action);
             self.trace_stale_child_load_delivery(action, "svg_load");
