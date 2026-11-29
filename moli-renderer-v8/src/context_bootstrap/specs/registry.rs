@@ -41,6 +41,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::VideoColorSpace,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::AudioData::DESCRIPTOR,
+        kind: ConstructorKind::AudioData,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::VideoFrame::DESCRIPTOR,
         kind: ConstructorKind::VideoFrame,
     },

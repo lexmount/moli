@@ -462,6 +462,22 @@ fn parse_transfer_values<'s>(
                     entries.push(WireTransfer::VideoFrame(object));
                     continue;
                 }
+                Some("AudioData") => {
+                    let target = moli_webapi_declare::web_api_object_target(scope, object)?;
+                    if seen
+                        .iter()
+                        .any(|existing| existing.strict_equals(target.into()))
+                    {
+                        operation.throw_data_clone_error(
+                            scope,
+                            "transfer list contains duplicate transferable entries.",
+                        );
+                        return None;
+                    }
+                    seen.push(target.into());
+                    entries.push(WireTransfer::AudioData(target));
+                    continue;
+                }
                 Some("MessagePort") => {
                     let target = moli_webapi_declare::web_api_object_target(scope, object)?;
                     if seen

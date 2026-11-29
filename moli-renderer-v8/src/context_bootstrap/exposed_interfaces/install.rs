@@ -186,10 +186,7 @@ pub(crate) fn filter_window_exposed_interfaces<'s>(
 
 /// Exposure is determined by the realm's native metadata, independently of
 /// author changes to the corresponding global property.
-pub(in crate::context_bootstrap) fn is_realm_interface_exposed(
-    scope: &mut v8::PinScope<'_, '_>,
-    name: &str,
-) -> bool {
+pub(crate) fn is_realm_interface_exposed(scope: &mut v8::PinScope<'_, '_>, name: &str) -> bool {
     let Some(registry) = ExposedInterfaceTemplateRegistry::current(scope) else {
         return false;
     };

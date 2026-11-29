@@ -497,6 +497,14 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(1)
             .build(scope)
         }
+        ConstructorKind::AudioData => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::AudioData,
+                moli_webapi::audio_data::constructor
+            ))
+            .length(1)
+            .build(scope)
+        }
         ConstructorKind::VideoColorSpace => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::VideoColorSpace,
