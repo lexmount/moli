@@ -4045,18 +4045,18 @@ impl PageScriptHost {
         let window = self
             .lightweight_popup_window(scope, popup_id)
             .expect("authorized popup load event must retain its WindowProxy");
-        if !self.dispatch_svg_document_load_events(
-            scope,
-            super::OwnerDispatchScope::LightweightPopup(popup_id),
-        ) {
-            return false;
-        }
         let Some(document) = self.lightweight_popup_document_wrapper(scope, popup_id) else {
             // A failed initial network navigation can settle before this
             // lightweight popup has materialized a Document. There is no
             // Document to load; the inherited getter may expose the opener's.
             return false;
         };
+        if !self.dispatch_svg_document_load_events(
+            scope,
+            super::OwnerDispatchScope::LightweightPopup(popup_id),
+        ) {
+            return false;
+        }
         let context = window
             .get_creation_context(scope)
             .unwrap_or_else(|| scope.get_current_context());
