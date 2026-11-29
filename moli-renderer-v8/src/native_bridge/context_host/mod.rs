@@ -157,6 +157,7 @@ mod realtime_layout;
 mod realtime_rendering;
 #[cfg(feature = "devtools")]
 mod screencast_paint;
+mod video_frame_callbacks;
 #[cfg(all(
     feature = "media-ext",
     any(target_os = "linux", target_os = "macos"),
@@ -1260,6 +1261,7 @@ pub(crate) struct PageScriptHost {
     view_transition_updates: view_transition_updates::ViewTransitionUpdateState,
     media_element_events: media_element_events::MediaElementEventState,
     media_playback: media_playback::MediaPlaybackState,
+    video_frame_callbacks: video_frame_callbacks::VideoFrameCallbackState,
     webrtc_tasks: webrtc_tasks::WebRtcTaskState,
     webtransport_tasks: webtransport_tasks::WebTransportTaskState,
     element_toggle_events: element_toggle_events::ElementToggleEventState,
@@ -1670,6 +1672,7 @@ impl PageScriptHost {
             target_pointer_width = "64"
         ))]
         self.discard_video_playbacks_for_teardown();
+        self.video_frame_callbacks = video_frame_callbacks::VideoFrameCallbackState::default();
         self.bridge.web_mcp.clear();
         self.retire_all_window_execution_context_resources_for_teardown();
         // Detached realms can still own this host through their DOM wrappers.

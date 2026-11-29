@@ -40,6 +40,7 @@ impl ScriptVm {
         // internal time origin. Neither performance nor Date is read from JS.
         let epoch_ms = moli_time::monotonic_timestamp_seconds() * 1000.0;
         let mut invoked = Self::run_realtime_pre_animation_phases(scope, host_ptr, id, root)?;
+        invoked |= Self::run_realtime_video_frame_callbacks(scope, host_ptr, id, root, epoch_ms);
         let mut next_document_index = 0;
         while let Some(target) =
             unsafe { &*host_ptr }.realtime_rendering_document(id, root, next_document_index)
@@ -149,6 +150,49 @@ impl ScriptVm {
             );
         }
         Ok(invoked)
+    }
+
+    fn run_realtime_video_frame_callbacks(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        id: RendererPageRenderingUpdateTaskId,
+        root: WindowDocumentTaskTarget,
+        epoch_ms: f64,
+    ) -> bool {
+        if !unsafe { &*host_ptr }.has_ready_video_frame_callbacks() {
+            return false;
+        }
+        let mut invoked = false;
+        let mut index = 0;
+        while let Some(target) = unsafe { &*host_ptr }.realtime_rendering_document(id, root, index)
+        {
+            index += 1;
+            let host = unsafe { &mut *host_ptr };
+            if !host.realtime_rendering_opportunity_is_current(id, root) {
+                break;
+            }
+            if !host.realtime_rendering_target_is_runnable(target)
+                || !host.document_has_ready_video_frame_callbacks(target)
+            {
+                continue;
+            }
+            let Some((_, context)) = host.resolve_current_rendering_update_context(scope, target)
+            else {
+                continue;
+            };
+            let scope = &mut v8::ContextScope::new(scope, context);
+            let Some(origin) = current_window_performance_time_origin_seed(scope) else {
+                continue;
+            };
+            let timestamp = moli_time::coarsened_dom_time_millis((epoch_ms - origin).max(0.0));
+            let dispatch_scope = target.dispatch_scope();
+            let previous = dispatch_scope.enter(scope);
+            invoked |= PageScriptHost::dispatch_video_frame_callbacks(
+                scope, host_ptr, target, origin, timestamp,
+            );
+            dispatch_scope.restore(scope, previous);
+        }
+        invoked
     }
 
     fn run_realtime_focus_fixup(

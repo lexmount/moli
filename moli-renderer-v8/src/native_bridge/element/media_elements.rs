@@ -125,6 +125,10 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
 pub(super) struct HtmlVideoElementPrototypeDeclaration {
     #[webapi(method, length = 0, callback = crate::context_bootstrap::get_video_playback_quality)]
     get_video_playback_quality: (),
+    #[webapi(method, length = 1, callback = media::request_video_frame_callback)]
+    request_video_frame_callback: (),
+    #[webapi(method, length = 1, callback = media::cancel_video_frame_callback)]
+    cancel_video_frame_callback: (),
     #[webapi(
         accessor_property,
         getter = media_poster_getter_function,

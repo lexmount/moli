@@ -34,6 +34,7 @@ struct AnimationFrameProvider {
     focus_fixup_target: Option<WindowDocumentTaskTarget>,
     observer_target: Option<WindowDocumentTaskTarget>,
     svg_target: Option<WindowDocumentTaskTarget>,
+    video_target: Option<WindowDocumentTaskTarget>,
     handles: Vec<u32>,
     callbacks: HashMap<u32, WindowWebIdlCallbackFunction>,
 }
@@ -47,6 +48,7 @@ impl AnimationFrameState {
                     || provider.focus_fixup_target.is_some()
                     || provider.observer_target.is_some()
                     || provider.svg_target.is_some()
+                    || provider.video_target.is_some()
             })
             .filter_map(|provider| {
                 // Keep the elapsed wake deadline until its rendering task is
@@ -108,6 +110,7 @@ impl AnimationFrameState {
                 focus_fixup_target: None,
                 observer_target: None,
                 svg_target: None,
+                video_target: None,
                 handles: Vec::new(),
                 callbacks: HashMap::new(),
             });
@@ -244,6 +247,25 @@ impl PageScriptHost {
         self.ensure_document_rendering_wake(scope, owner, dispatch_scope);
     }
 
+    pub(super) fn queue_document_video_frame_update(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        dispatch_scope: OwnerDispatchScope,
+    ) {
+        let Some(owner) = self.current_window_execution_context_owner(dispatch_scope) else {
+            return;
+        };
+        let Some(target) =
+            self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)
+        else {
+            return;
+        };
+        self.animation_frames
+            .ensure_provider(owner, dispatch_scope)
+            .video_target = Some(target);
+        self.ensure_document_rendering_wake(scope, owner, dispatch_scope);
+    }
+
     pub(crate) fn request_window_animation_frame<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -339,10 +361,14 @@ impl PageScriptHost {
         if provider.svg_target != Some(target) {
             provider.svg_target = None;
         }
+        if provider.video_target != Some(target) {
+            provider.video_target = None;
+        }
         if provider.callbacks.is_empty()
             && provider.focus_fixup_target.is_none()
             && provider.observer_target.is_none()
             && provider.svg_target.is_none()
+            && provider.video_target.is_none()
         {
             provider.wake_deadline = None;
             provider.handles.clear();
@@ -385,7 +411,8 @@ impl PageScriptHost {
         let scope = &mut v8::ContextScope::new(scope, resolved.context);
         let dispatch_scope = target.dispatch_scope();
         let previous_scope = dispatch_scope.enter(scope);
-        let timestamp = dom_time_since_origin_millis(current_performance_time_origin(scope));
+        let time_origin = current_performance_time_origin(scope);
+        let timestamp = dom_time_since_origin_millis(time_origin);
         self.animation_frames.last_render_opportunity = Some(Instant::now());
         let mut invoked = false;
 
@@ -398,7 +425,20 @@ impl PageScriptHost {
             return invoked;
         }
 
-        let (handles, sample_svg) = self
+        let sample_video = self
+            .animation_frames
+            .provider_mut(owner)
+            .is_some_and(|provider| provider.video_target.take() == Some(target));
+        if sample_video {
+            invoked |= Self::dispatch_video_frame_callbacks(
+                scope,
+                host_ptr,
+                target,
+                time_origin,
+                timestamp,
+            );
+        }
+        let (handles, sample_svg, queue_video) = self
             .animation_frames
             .provider_mut(owner)
             .map(|provider| {
@@ -407,9 +447,13 @@ impl PageScriptHost {
                 (
                     std::mem::take(&mut provider.handles),
                     provider.svg_target.take() == Some(target),
+                    provider.video_target.is_some(),
                 )
             })
             .unwrap_or_default();
+        if queue_video {
+            self.ensure_document_rendering_wake(scope, owner, dispatch_scope);
+        }
         if sample_svg {
             invoked |= self.dispatch_authorized_svg_animation_events(
                 scope,

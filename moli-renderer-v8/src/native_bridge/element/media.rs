@@ -5,6 +5,8 @@ mod text_tracks;
 mod time_ranges;
 mod video;
 
+pub(super) use video::{cancel_video_frame_callback, request_video_frame_callback};
+
 pub(super) use attributes::{
     media_disable_remote_playback_getter, media_disable_remote_playback_setter,
 };
