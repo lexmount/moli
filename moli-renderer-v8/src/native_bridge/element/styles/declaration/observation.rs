@@ -256,7 +256,7 @@ impl RetainedStyleObservation for StyleObservationInputs<'_> {
             self.runtime
                 .complete_computed_style_observation(document, &input_epochs);
         }
-        style
+        style.map(|style| self.runtime.observe_svg_style_animations(handle, style))
     }
 }
 
@@ -479,6 +479,7 @@ impl<'a> StyleObservation<'a> {
                 .complete_computed_style_observation(document, &input_epochs);
         }
         let stylo_style = stylo_style.map(|style| {
+            let style = self.runtime.observe_svg_style_animations(handle, style);
             match self
                 .runtime
                 .sampled_svg_path(handle, &style.computed_values().clone_d())

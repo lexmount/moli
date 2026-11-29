@@ -193,7 +193,7 @@ fn paced_length_key_times(
     Some(times)
 }
 
-fn parse_key_splines(raw: &str, count: usize) -> Option<Vec<[f32; 4]>> {
+pub(crate) fn parse_key_splines(raw: &str, count: usize) -> Option<Vec<[f32; 4]>> {
     let raw = raw.trim();
     let splines = raw
         .strip_suffix(';')

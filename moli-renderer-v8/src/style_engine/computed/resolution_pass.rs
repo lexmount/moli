@@ -1,6 +1,8 @@
 use moli_selector::{
     StyloDomHostBinding, StyloElement, StyloLayoutThreadGuard, layout_style_context,
 };
+
+mod smil;
 use style::{
     applicable_declarations::ApplicableDeclarationBlock,
     computed_value_flags::ComputedValueFlags,
