@@ -358,6 +358,61 @@ pub(super) fn sync_svg_animated_integer_from_owner_attribute<'s>(
     set_svg_animated_integer_values(scope, animated, value);
 }
 
+pub(super) fn sample_svg_animated_integer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animated: v8::Local<'s, v8::Object>,
+    base: i32,
+) -> Option<i32> {
+    let property = svg_animated_integer_property(scope, animated)?;
+    let owner =
+        crate::util::get_private_object(scope, animated, SVG_ANIMATED_INTEGER_OWNER_ELEMENT_SLOT)?;
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    let runtime = unsafe { &*runtime_ptr };
+    let normalize = |value: f64| {
+        value
+            .round()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX))
+    };
+    let parse_pair = |raw: &str| {
+        let (first, second) = parse_svg_integer_pair(raw)?;
+        Some([f64::from(first), f64::from(second)])
+    };
+    let value = match property.component {
+        SvgAnimatedIntegerComponent::Scalar => {
+            let [value] = runtime.sampled_svg_numbers(
+                handle,
+                property.attribute,
+                || [f64::from(base)],
+                |raw| parse_svg_integer(raw).map(|value| [f64::from(value)]),
+                normalize,
+            )?;
+            value
+        }
+        SvgAnimatedIntegerComponent::PairFirst | SvgAnimatedIntegerComponent::PairSecondOrFirst => {
+            let [first, second] = runtime.sampled_svg_numbers(
+                handle,
+                property.attribute,
+                || {
+                    runtime
+                        .dom_host()
+                        .get_attribute(handle, property.attribute)
+                        .as_deref()
+                        .and_then(parse_pair)
+                        .unwrap_or([f64::from(property.initial_value); 2])
+                },
+                parse_pair,
+                normalize,
+            )?;
+            match property.component {
+                SvgAnimatedIntegerComponent::PairFirst => first,
+                _ => second,
+            }
+        }
+    };
+    Some(value as i32)
+}
+
 pub(super) fn reflect_svg_animated_integer_to_owner_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animated: v8::Local<'s, v8::Object>,
@@ -2796,6 +2851,63 @@ pub(super) fn sync_svg_animated_number_from_property<'s>(
         .and_then(|raw| parse_svg_animated_number(property, raw))
         .unwrap_or(property.initial_value);
     set_svg_animated_number_values(scope, animated, value);
+}
+
+pub(super) fn sample_svg_animated_number<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animated: v8::Local<'s, v8::Object>,
+    base: f64,
+) -> Option<f64> {
+    let owner =
+        crate::util::get_private_object(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)?;
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    let runtime = unsafe { &*runtime_ptr };
+    let normalize = |value: f64| f64::from(value as f32);
+    let property = svg_animated_number_property_for_object(scope, animated);
+    if let Some(property) = property
+        && matches!(
+            property.component,
+            SvgAnimatedNumberComponent::PairFirst | SvgAnimatedNumberComponent::PairSecondOrFirst
+        )
+    {
+        let parse_pair =
+            |raw: &str| parse_svg_number_pair(raw).map(|(first, second)| [first, second]);
+        let [first, second] = runtime.sampled_svg_numbers(
+            handle,
+            property.attribute,
+            || {
+                runtime
+                    .dom_host()
+                    .get_attribute(handle, property.attribute)
+                    .as_deref()
+                    .and_then(parse_pair)
+                    .unwrap_or([property.initial_value; 2])
+            },
+            parse_pair,
+            normalize,
+        )?;
+        return Some(match property.component {
+            SvgAnimatedNumberComponent::PairFirst => first,
+            _ => second,
+        });
+    }
+    let attribute = get_private_value(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ATTRIBUTE_SLOT)?
+        .to_rust_string_lossy(scope);
+    let [value] = runtime.sampled_svg_numbers(
+        handle,
+        &attribute,
+        || [base],
+        |raw| {
+            let value = match property {
+                Some(property) => parse_svg_animated_number(property, raw),
+                None => parse_svg_float_value(raw),
+            }?;
+            Some([value])
+        },
+        normalize,
+    )?;
+    Some(value)
 }
 
 pub(super) fn set_svg_animated_number_values(
