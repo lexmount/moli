@@ -85,6 +85,14 @@ pub(crate) fn replace_editable_selection_text(
         [start, end]
     };
     let [start, end] = if let Some(host) = typing_host.filter(|_| !replacement.is_empty()) {
+        let [start, end] = if order.is_eq()
+            && let Some(point) =
+                typing_point_after_break(runtime, host, start, &insertion_point_is_editable)
+        {
+            [point, point]
+        } else {
+            [start, end]
+        };
         whitespace::prepare_boundaries(
             scope,
             runtime_ptr,
@@ -306,6 +314,41 @@ fn typing_selection_start(
     start
 }
 
+fn typing_point_after_break(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: SelectionBoundarySnapshot,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<SelectionBoundarySnapshot> {
+    if point.offset > 0 && is_text(runtime, point.container) {
+        return None;
+    }
+    let dom = runtime.dom_host();
+    let block = deletion::editing_block(runtime, host, point.container);
+    let line_break = adjacent_plain_break(dom, block, point, false)?;
+    match line_break::after_typing_break(runtime, block, line_break)? {
+        line_break::AfterTypingBreak::Block(next) => {
+            deletion::block_edge_boundary(runtime, next, true, is_editable)
+        }
+        line_break::AfterTypingBreak::End => {
+            let edge = boundary_of_node(dom, line_break, true)?;
+            (edge != point).then_some(edge)
+        }
+    }
+}
+
+fn adjacent_plain_break(
+    dom: &DomHost,
+    block: DomHandle,
+    point: SelectionBoundarySnapshot,
+    forward: bool,
+) -> Option<DomHandle> {
+    let edge = lift_editing_boundary(dom, block, point, forward);
+    let node = adjacent_child(dom, edge, forward)?;
+    let element = dom.node(node)?.as_element()?;
+    (element.is_html_element("br") && element.attributes().is_empty()).then_some(node)
+}
+
 fn typing_placeholder(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -319,12 +362,13 @@ fn typing_placeholder(
     [true, false]
         .into_iter()
         .find_map(|forward| {
-            let edge = lift_editing_boundary(dom, block, point, forward);
-            let node = adjacent_child(dom, edge, forward)?;
-            let element = dom.node(node)?.as_element()?;
-            (element.is_html_element("br")
-                && element.attributes().is_empty()
-                && deletion::terminal_break(runtime, host, node))
+            let node = adjacent_plain_break(dom, block, point, forward)?;
+            (deletion::terminal_break(runtime, host, node)
+                || (!forward
+                    && matches!(
+                        line_break::after_typing_break(runtime, block, node),
+                        Some(line_break::AfterTypingBreak::End)
+                    )))
             .then_some(node)
         })
         .or_else(|| lone_editor_break_with(dom, point.container, |_| false))
