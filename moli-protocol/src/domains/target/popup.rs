@@ -175,7 +175,7 @@ pub(crate) fn prepare_popup_target(
     // An auxiliary target created by renderer code is a document navigation,
     // even when its initial document is later materialized by the Browser.
     if url::Url::parse(&url).is_ok_and(|url| url.scheme() == "file")
-        && (conn.local_file_policy().blocks_file_urls()
+        && (conn.local_file_policy().blocks_host_file_access()
             || !navigation_initiator
                 .as_ref()
                 .is_some_and(|source| source.allows_local_file_navigation()))

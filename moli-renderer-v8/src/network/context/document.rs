@@ -162,7 +162,7 @@ impl DocumentResourceLoader {
             request_client = request_client.with_browser_site_context(browser_site_context);
         }
         let allows_local_files = allows_local_files
-            && !request_client.local_file_policy().blocks_file_urls()
+            && !request_client.local_file_policy().blocks_host_file_access()
             && (!context.has_sandboxed_origin() || request_client.web_security_disabled());
         let loads = ResourceLoadRegistry::new(task_runner);
         let authority = Arc::new(DocumentResourceLoaderAuthority {

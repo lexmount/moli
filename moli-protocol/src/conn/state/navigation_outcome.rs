@@ -412,7 +412,7 @@ impl NavigationRequestLoadPolicy {
         initiator: Option<&moli_core::page::RendererNavigationInitiator>,
     ) -> moli_fetch::LocalFileNavigationAccess {
         use moli_fetch::LocalFileNavigationAccess;
-        if !policy.blocks_file_urls()
+        if !policy.blocks_host_file_access()
             && (matches!(self, Self::BrowserInitiated | Self::Reload)
                 || initiator.is_some_and(|source| source.allows_local_file_navigation()))
         {

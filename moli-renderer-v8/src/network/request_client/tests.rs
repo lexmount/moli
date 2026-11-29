@@ -1374,24 +1374,19 @@ async fn file_navigation_checks_browser_policy_before_opening_existing_or_missin
         .await?;
     assert_eq!(loaded.body_text(), "<p>local fixture</p>");
 
-    for policy in [
-        LocalFilePolicy::BlockFileUrls,
-        LocalFilePolicy::BlockHostFileAccess,
-    ] {
-        let mut config = FetchConfig::default();
-        config.set_local_file_policy(policy);
-        config.set_web_security_disabled(true);
-        let client = ResourceRequestClient::new(&config)?;
-        for url in [&present, &missing] {
-            let error = client
-                .fetch_text_stream(navigation(url, LocalFileNavigationAccess::BrowserGranted)?)
-                .await
-                .expect_err("the startup policy must precede file opening");
-            assert_eq!(
-                error.to_string(),
-                "file URL is not accessible from this request"
-            );
-        }
+    let mut config = FetchConfig::default();
+    config.set_local_file_policy(LocalFilePolicy::BlockHostFileAccess);
+    config.set_web_security_disabled(true);
+    let client = ResourceRequestClient::new(&config)?;
+    for url in [&present, &missing] {
+        let error = client
+            .fetch_text_stream(navigation(url, LocalFileNavigationAccess::BrowserGranted)?)
+            .await
+            .expect_err("the startup policy must precede file opening");
+        assert_eq!(
+            error.to_string(),
+            "file URL is not accessible from this request"
+        );
     }
     Ok(())
 }

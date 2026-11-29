@@ -55,7 +55,7 @@ impl PageScriptHost {
                 return false;
             };
             let client = source.request_client();
-            let allows_local_files = !client.local_file_policy().blocks_file_urls()
+            let allows_local_files = !client.local_file_policy().blocks_host_file_access()
                 && (browser_initiated || client.has_document_file_access());
             if !allows_local_files {
                 return false;

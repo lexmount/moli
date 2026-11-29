@@ -106,24 +106,20 @@ impl AppConfig {
     }
 }
 
-fn block_file_env(name: &str) -> Result<bool> {
-    let Some(value) = std::env::var_os(name) else {
+fn block_host_file_access_from_env() -> Result<bool> {
+    let Some(value) = std::env::var_os("MOLI_BLOCK_HOST_FILE_ACCESS") else {
         return Ok(false);
     };
     BoolishValueParser::new()
         .parse_ref(&clap::Command::new("moli"), None, &value)
-        .with_context(|| format!("Invalid value for {name}"))
+        .context("Invalid value for MOLI_BLOCK_HOST_FILE_ACCESS")
 }
 
 fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> {
-    let env_blocks_file_urls = block_file_env("MOLI_BLOCK_FILE_URLS")?;
-    let env_blocks_host_files = block_file_env("MOLI_BLOCK_HOST_FILE_ACCESS")?;
-    let block_file_urls = common.block_file_urls || env_blocks_file_urls;
-    let block_host_file_access = common.block_host_file_access || env_blocks_host_files;
+    let block_host_file_access =
+        block_host_file_access_from_env()? || common.block_host_file_access;
     let local_file_policy = if block_host_file_access {
         LocalFilePolicy::BlockHostFileAccess
-    } else if block_file_urls {
-        LocalFilePolicy::BlockFileUrls
     } else {
         LocalFilePolicy::BrowserCompatible
     };

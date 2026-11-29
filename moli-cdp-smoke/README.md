@@ -817,8 +817,8 @@ Covered well:
   to publish the session-scoped `Page.fileChooserOpened` event.
 - The default `url-policy` group opens a local document and executes its
   relative script on a default Moli process. It starts a separate process with
-  `--block-file-urls` for the hosted checks. With `--endpoint`, point the group
-  at a Moli instance with file URLs blocked. The hosted checks require an exact
+  `--block-host-file-access` for the hosted checks. With `--endpoint`, point the
+  group at a Moli instance with host file access blocked. The hosted checks require an exact
   session-routed `Page.navigate`
   `-32000` error with no lifecycle or document replacement, verifies page
   `fetch()` plus asynchronous/synchronous XHR error surfaces, and requires each

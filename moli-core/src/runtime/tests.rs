@@ -586,7 +586,7 @@ async fn browser_fetch_rejects_file_navigation_with_a_blocking_policy() -> Resul
     let mut config = AppConfig::default();
     config
         .fetch_mut()
-        .set_local_file_policy(moli_fetch::LocalFilePolicy::BlockFileUrls);
+        .set_local_file_policy(moli_fetch::LocalFilePolicy::BlockHostFileAccess);
     let browser = Browser::new(config)?;
 
     let error = browser

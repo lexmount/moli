@@ -19,17 +19,16 @@ pub enum BrowserUrlRoute {
 pub enum LocalFilePolicy {
     #[default]
     BrowserCompatible,
-    BlockFileUrls,
     BlockHostFileAccess,
 }
 
 impl LocalFilePolicy {
-    pub fn blocks_file_urls(self) -> bool {
-        self != Self::BrowserCompatible
+    pub fn blocks_host_file_access(self) -> bool {
+        self == Self::BlockHostFileAccess
     }
 
     pub fn check_host_file_access(self) -> std::io::Result<()> {
-        if self == Self::BlockHostFileAccess {
+        if self.blocks_host_file_access() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "Host file access is disabled by browser policy",
