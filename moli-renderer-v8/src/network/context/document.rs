@@ -715,6 +715,10 @@ impl DocumentResourceLoader {
         }
     }
 
+    pub(crate) fn cancel_loads_of_kind(&self, kind: ResourceLoadKind) {
+        self.authority.loads.cancel_loads_of_kind(kind);
+    }
+
     pub(crate) fn load_diagnostics(&self) -> ResourceLoadRegistryDiagnostics {
         self.authority.loads.diagnostics()
     }
