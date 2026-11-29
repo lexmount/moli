@@ -223,7 +223,7 @@ fn wrap_block_style(
                 scope,
                 runtime_ptr,
                 parent,
-                wrapper,
+                (wrapper, None),
                 &run,
                 false,
                 |scope| move_editing_nodes(scope, runtime_ptr, run.iter().copied(), wrapper, None),

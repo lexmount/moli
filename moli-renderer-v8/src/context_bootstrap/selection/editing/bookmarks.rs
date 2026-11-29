@@ -70,7 +70,15 @@ pub(super) fn split_bookmarked_element(
             next,
         )
         .then_some(())?;
-    move_editing_nodes(scope, runtime_ptr, children, trailing, None)?;
+    PageScriptHost::preserve_ranges_when_moving_editing_children(
+        scope,
+        runtime_ptr,
+        point.container,
+        (trailing, None),
+        &children,
+        false,
+        |scope| move_editing_nodes(scope, runtime_ptr, children.iter().copied(), trailing, None),
+    )?;
     for bookmark in bookmarks {
         bookmark.follow_split_element(point.container, trailing);
     }
