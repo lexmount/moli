@@ -1835,10 +1835,12 @@ async fn assert_queued_reregistration_keeps_the_controlled_page(
 #[tokio::test]
 async fn service_worker_registration_update_uses_the_original_registration_after_scope_reuse() {
     let worker = "self.oninstall = event => event.waitUntil(self.skipWaiting());";
+    let updated_worker =
+        "self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));";
     let (base_url, server) = spawn_service_worker_response_server(vec![
         ("/app/old-worker.js", "text/javascript", worker),
         ("/app/new-worker.js", "text/javascript", worker),
-        ("/app/new-worker.js", "text/javascript", worker),
+        ("/app/new-worker.js", "text/javascript", updated_worker),
     ])
     .await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
@@ -1851,6 +1853,8 @@ async fn service_worker_registration_update_uses_the_original_registration_after
         r#"
         globalThis.scopeReuse = "pending";
         globalThis.updateReplacement = "pending";
+        globalThis.oldUpdateFound = 0;
+        globalThis.newUpdateFound = 0;
         (async () => {
             const sw = navigator.serviceWorker;
             const waitForActivation = registration => {
@@ -1868,10 +1872,12 @@ async fn service_worker_registration_update_uses_the_original_registration_after
             );
             const original = await sw.register("/app/old-worker.js");
             await waitForActivation(original);
+            original.addEventListener("updatefound", () => { oldUpdateFound++; });
             const removed = await original.unregister();
             const afterClear = await outcome(original);
             globalThis.replacement = await sw.register("/app/new-worker.js");
             await waitForActivation(replacement);
+            replacement.addEventListener("updatefound", () => { newUpdateFound++; });
             const fromLookup = await sw.getRegistration("/app/page.html");
             scopeReuse = JSON.stringify({
                 removed, afterClear, afterReplacement: await outcome(original),
@@ -1897,7 +1903,12 @@ async fn service_worker_registration_update_uses_the_original_registration_after
     vm.eval(
         r#"
         replacement.update().then(
-            updated => { updateReplacement = String(updated === replacement); },
+            updated => {
+                updateReplacement = JSON.stringify({
+                    sameRegistration: updated === replacement,
+                    oldUpdateFound, newUpdateFound
+                });
+            },
             error => { updateReplacement = String(error); }
         );
         "#,
@@ -1911,7 +1922,109 @@ async fn service_worker_registration_update_uses_the_original_registration_after
         "true",
     )
     .await;
-    assert_eq!(vm.eval("updateReplacement").unwrap(), "true");
+    assert_eq!(
+        vm.eval("updateReplacement").unwrap(),
+        r#"{"sameRegistration":true,"oldUpdateFound":0,"newUpdateFound":1}"#
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_registration_update_rejects_a_receiver_from_a_navigated_iframe() {
+    let worker = "self.oninstall = event => event.waitUntil(self.skipWaiting());";
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        (
+            "/before.html",
+            "text/html",
+            "<!doctype html><title>First document</title>",
+        ),
+        ("/app/worker.js", "text/javascript", worker),
+        (
+            "/after.html",
+            "text/html",
+            "<!doctype html><title>Replacement document</title>",
+        ),
+        ("/app/worker.js", "text/javascript", worker),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/page.html"),
+        &loader,
+    );
+
+    vm.eval(
+        r#"
+        globalThis.staleUpdate = "pending";
+        globalThis.currentUpdate = "pending";
+        (async () => {
+            const frame = document.createElement("iframe");
+            const navigate = (path, title) => new Promise(resolve => {
+                const onLoad = () => {
+                    if (frame.contentDocument?.title === title) {
+                        frame.removeEventListener("load", onLoad);
+                        resolve();
+                    }
+                };
+                frame.addEventListener("load", onLoad);
+                frame.src = path;
+            });
+            const firstLoad = navigate("/before.html", "First document");
+            document.body.appendChild(frame);
+            await firstLoad;
+            const firstDocument = frame.contentDocument;
+            const OldDOMException = frame.contentWindow.DOMException;
+            const oldRegistration = await frame.contentWindow.navigator.serviceWorker.register(
+                "/app/worker.js", { updateViaCache: "none" }
+            );
+            await navigate("/after.html", "Replacement document");
+            globalThis.currentRegistration =
+                await frame.contentWindow.navigator.serviceWorker.getRegistration("/app/page.html");
+            const stalePromise = oldRegistration.update();
+            const outcome = await stalePromise.then(
+                () => "resolved",
+                error => error instanceof OldDOMException ? error.name : error.constructor.name
+            );
+            staleUpdate = JSON.stringify({
+                outcome,
+                callerPromise: stalePromise instanceof Promise,
+                navigated: frame.contentDocument !== firstDocument,
+                freshWrapper: currentRegistration !== oldRegistration
+            });
+        })().catch(error => { staleUpdate = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(staleUpdate !== 'pending')",
+        "true",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("staleUpdate").unwrap(),
+        r#"{"outcome":"InvalidStateError","callerPromise":true,"navigated":true,"freshWrapper":true}"#
+    );
+    vm.eval(
+        r#"
+        currentRegistration.update().then(
+            updated => { currentUpdate = String(updated === currentRegistration); },
+            error => { currentUpdate = String(error); }
+        );
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(currentUpdate !== 'pending')",
+        "true",
+    )
+    .await;
+    assert_eq!(vm.eval("currentUpdate").unwrap(), "true");
     server.await.unwrap();
 }
 

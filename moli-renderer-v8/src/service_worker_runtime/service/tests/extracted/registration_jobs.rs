@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn registration_lifecycle_watchers_are_partitioned_by_storage_key() {
+fn registration_lifecycle_watchers_match_registration_id_and_storage_key() {
     let service = new_service_worker_runtime_service();
     let registration_id = ServiceWorkerRegistrationId(1);
     let version_id = ServiceWorkerVersionId(1);
@@ -15,25 +15,30 @@ fn registration_lifecycle_watchers_are_partitioned_by_storage_key() {
         [],
     );
 
+    let storage_key = ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url);
+    let owner = crate::native_bridge::WindowDocumentOwner::for_test(7);
+    for _ in 0..2 {
+        service.watch_registration_lifecycle(
+            registration_id,
+            storage_key.clone(),
+            owner,
+            test_completion_sender(),
+        );
+    }
     let deliveries = {
         let mut state = service.inner.state.lock();
-        let registration_storage_key = state
-            .registrations
-            .get(&registration_id)
-            .expect("registered service worker")
-            .storage_key
-            .clone();
+        assert_eq!(state.lifecycle_watchers.len(), 1);
         state.lifecycle_watchers.extend([
             ServiceWorkerLifecycleWatcher {
-                scope_url: scope_url.clone(),
-                storage_key: registration_storage_key.clone(),
-                document_owner: crate::native_bridge::WindowDocumentOwner::for_test(7),
+                registration_id: ServiceWorkerRegistrationId(2),
+                storage_key,
+                document_owner: crate::native_bridge::WindowDocumentOwner::for_test(8),
                 completion_tx: test_completion_sender(),
             },
             ServiceWorkerLifecycleWatcher {
-                scope_url: scope_url.clone(),
+                registration_id,
                 storage_key: "different-partition".to_owned(),
-                document_owner: crate::native_bridge::WindowDocumentOwner::for_test(8),
+                document_owner: crate::native_bridge::WindowDocumentOwner::for_test(9),
                 completion_tx: test_completion_sender(),
             },
         ]);
@@ -45,11 +50,7 @@ fn registration_lifecycle_watchers_are_partitioned_by_storage_key() {
     };
 
     assert_eq!(deliveries.len(), 1);
-    assert_eq!(
-        deliveries[0].watcher.document_owner,
-        crate::native_bridge::WindowDocumentOwner::for_test(7)
-    );
-    assert_ne!(deliveries[0].watcher.storage_key, "different-partition");
+    assert_eq!(deliveries[0].watcher.document_owner, owner);
 }
 #[test]
 fn queued_unregister_job_phase_transitions_to_complete() {
@@ -524,6 +525,12 @@ fn queued_unregister_preserves_fifo_before_later_register() {
         11,
         first_queue.sender(),
     );
+    service.watch_registration_lifecycle(
+        registration_id,
+        ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
+        crate::native_bridge::WindowDocumentOwner::for_test(1),
+        test_completion_sender(),
+    );
 
     assert!(service.mark_registration_unregistered(&scope_url));
     service.start_registration(
@@ -613,6 +620,7 @@ fn queued_unregister_preserves_fifo_before_later_register() {
     );
     {
         let state = service.inner.state.lock();
+        assert!(state.lifecycle_watchers.is_empty());
         assert!(
             state
                 .pending_ready_jobs
@@ -1212,6 +1220,12 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         10,
         register_queue.sender(),
     );
+    service.watch_registration_lifecycle(
+        registration_id,
+        storage_key.clone(),
+        crate::native_bridge::WindowDocumentOwner::for_test(1),
+        test_completion_sender(),
+    );
 
     // Two concurrent update() calls while v1 is installing must queue behind v1
     // (not coalesce onto v1's Register job) and coalesce with each other.
@@ -1289,6 +1303,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         !state.registrations.contains_key(&registration_id),
         "empty registration should be deleted once queued update rejects"
     );
+    assert!(state.lifecycle_watchers.is_empty());
     drop(state);
 
     service.terminate_all_for_context_shutdown();

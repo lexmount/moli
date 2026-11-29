@@ -103,6 +103,9 @@ fn clear_registration_owner_state_locked(
         .pending_ready_jobs
         .retain(|job| job.registration_id != registration_id);
     state
+        .lifecycle_watchers
+        .retain(|watcher| watcher.registration_id != registration_id);
+    state
         .notification_records
         .retain(|record| record.registration_id != registration_id);
     state.push_subscriptions.remove(&registration_id);
