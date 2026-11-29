@@ -1,3 +1,4 @@
+mod conditional;
 mod geometry;
 mod helpers;
 mod length;
@@ -5,6 +6,7 @@ mod matrix;
 mod path;
 mod transform;
 
+pub use conditional::{required_extension_tokens, system_language_tokens};
 pub use geometry::{
     SvgFillRule, SvgGeometryBox, SvgGeometryElement, SvgGeometryPoint, SvgGeometrySegment,
     bounding_box_for_element, bounding_box_for_segments, bounding_box_for_transformed_element,

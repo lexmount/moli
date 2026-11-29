@@ -869,13 +869,11 @@ fn parse_svg_string_list_attribute(attribute: &str, raw: Option<&str>) -> Vec<St
         return Vec::new();
     };
     if attribute == "systemLanguage" {
-        return raw
-            .split(',')
-            .map(|token| token.trim_matches(is_html_ascii_whitespace).to_owned())
+        return moli_svg::system_language_tokens(raw)
+            .map(str::to_owned)
             .collect();
     }
-    raw.split(is_html_ascii_whitespace)
-        .filter(|token| !token.is_empty())
+    moli_svg::required_extension_tokens(raw)
         .map(str::to_owned)
         .collect()
 }
@@ -898,13 +896,6 @@ fn serialize_svg_string_list<'s>(
     } else {
         " "
     })
-}
-
-fn is_html_ascii_whitespace(character: char) -> bool {
-    matches!(
-        character,
-        '\u{0009}' | '\u{000A}' | '\u{000C}' | '\u{000D}' | '\u{0020}'
-    )
 }
 
 pub(super) fn build_svg_transform_list<'s>(
