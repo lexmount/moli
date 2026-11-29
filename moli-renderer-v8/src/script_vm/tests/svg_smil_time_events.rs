@@ -2,6 +2,51 @@ use super::*;
 use crate::network::ResourceRequestClient;
 
 #[test]
+fn svg_smil_paint_uses_the_sampled_color_and_cascades_to_descendants() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-animation-paint.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    assert_eq!(
+        vm.eval(r#"
+            (() => {
+                document.body.innerHTML = `<svg>
+                    <g id="group" fill="red" color="green">
+                        <animate attributeName="color" from="green" to="blue" dur="4s"/>
+                        <set id="paint" attributeName="fill" to="currentColor" begin="1s"/>
+                        <rect id="inherited" color="lime"/>
+                        <rect id="important" style="fill: yellow !important">
+                            <set attributeName="fill" to="orange"/>
+                            <animate attributeName="opacity" values="0; 1" keyTimes="0; 1;" dur="4s"/>
+                        </rect>
+                    </g>
+                </svg>`;
+                const svg = document.querySelector('svg');
+                const find = id => document.getElementById(id);
+                const inherited = getComputedStyle(find('inherited'));
+                svg.pauseAnimations();
+                svg.setCurrentTime(0);
+                if (inherited.fill !== 'rgb(255, 0, 0)') return 'base fill';
+                svg.setCurrentTime(2);
+                if (inherited.fill !== 'rgb(0, 64, 128)') return 'inherited ' + inherited.fill;
+                const important = getComputedStyle(find('important'));
+                if (important.fill !== 'rgb(255, 255, 0)' || important.opacity !== '0.5') {
+                    return 'cascade ' + important.fill + ' ' + important.opacity;
+                }
+                if (find('group').getAttribute('fill') !== 'red') return 'authored fill';
+                find('paint').setAttribute('attributeName', 'stroke');
+                if (inherited.fill !== 'rgb(255, 0, 0)' || inherited.stroke !== 'rgb(0, 64, 128)') {
+                    return 'retarget ' + inherited.fill + ' ' + inherited.stroke;
+                }
+                svg.setCurrentTime(0);
+                return inherited.stroke === 'none' ? 'ok' : 'rewind ' + inherited.stroke;
+            })()
+            "#)
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn svg_syncbase_resolves_offsets_and_keeps_announced_times_after_source_removal() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-syncbase-dependencies.test/");
     vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
