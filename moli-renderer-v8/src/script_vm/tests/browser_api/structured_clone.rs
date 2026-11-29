@@ -801,7 +801,7 @@ fn shared_array_buffers_fail_consistently_at_root_and_inside_message_graphs() {
 }
 
 #[tokio::test]
-async fn nested_frames_in_isolated_noopener_popup_use_the_popup_agent_cluster() {
+async fn descendants_of_isolated_noopener_popup_use_the_popup_agent_cluster() {
     let server = StaticHttpServer::spawn_with_responder(
         3,
         concat!(
@@ -840,6 +840,30 @@ async fn nested_frames_in_isolated_noopener_popup_use_the_popup_agent_cluster() 
                     inside.onmessageerror = () => reports.postMessage("inside:messageerror");
                     outside.onmessage = () => reports.postMessage("outside:message");
                     outside.onmessageerror = () => reports.postMessage("outside:messageerror");
+                    const frame = window;
+                    const childPopup = window.open("", "_blank");
+                    const buffer = new SharedArrayBuffer(4);
+                    let childOutside;
+                    frame.addEventListener("message", ({data}) => {
+                        if (data === "child-popup-wrote") {
+                            reports.postMessage("child-write:" + Atomics.load(new Int32Array(buffer), 0));
+                        }
+                    });
+                    childPopup.onmessage = ({data}) => {
+                        if (data === "listen") {
+                            childOutside = new BroadcastChannel("popup-shared-memory-from-host");
+                            childOutside.onmessage = () => reports.postMessage("child-outside:message");
+                            childOutside.onmessageerror = () => reports.postMessage("child-outside:messageerror");
+                            reports.postMessage(["child-ready", childPopup.opener === frame,
+                                childPopup.crossOriginIsolated].join(":"));
+                            return;
+                        }
+                        Atomics.store(new Int32Array(data), 0, 84);
+                        frame.postMessage("child-popup-wrote", "*");
+                    };
+                    childPopup.onmessageerror = () => reports.postMessage("child-write:messageerror");
+                    childPopup.postMessage("listen", "*");
+                    childPopup.postMessage(buffer, "*");
                     reports.postMessage("frame:" + crossOriginIsolated);
                     </script>
                 "#
@@ -871,8 +895,13 @@ async fn nested_frames_in_isolated_noopener_popup_use_the_popup_agent_cluster() 
             r#"
             const popupReports = [];
             const reports = new BroadcastChannel("popup-shared-memory-results");
-            reports.onmessage = event => popupReports.push(event.data);
             const outside = new BroadcastChannel("popup-shared-memory-from-host");
+            reports.onmessage = event => {
+                popupReports.push(event.data);
+                if (event.data === "child-ready:true:true") {
+                    outside.postMessage(new SharedArrayBuffer(4));
+                }
+            };
             [open("/popup.html", "_blank", "noopener") === null, crossOriginIsolated].join("|");
             "#,
         )
@@ -882,24 +911,14 @@ async fn nested_frames_in_isolated_noopener_popup_use_the_popup_agent_cluster() 
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
-        "popupReports.filter(report => report.startsWith('frame:')).join('|')",
-        "frame:true",
-        "the nested frame should register its listeners in an isolated context",
-    )
-    .await;
-    vm.eval("outside.postMessage(new SharedArrayBuffer(4))")
-        .unwrap();
-    advance_page_task_executor_until_eval_equals(
-        &mut vm,
-        &loader,
-        "String(popupReports.length)",
-        "4",
-        "popup and nested frame should report isolation and both shared-memory deliveries",
+        "popupReports.sort().join('|')",
+        "child-outside:messageerror|child-ready:true:true|child-write:84|frame:true|inside:42|outside:messageerror|popup:true:true",
+        "the frame and its popup should report each shared-memory delivery",
     )
     .await;
     assert_eq!(
         vm.eval("popupReports.sort().join('|')").unwrap(),
-        "frame:true|inside:42|outside:messageerror|popup:true:true",
+        "child-outside:messageerror|child-ready:true:true|child-write:84|frame:true|inside:42|outside:messageerror|popup:true:true",
     );
     assert_eq!(
         server.finish_targets().await,
