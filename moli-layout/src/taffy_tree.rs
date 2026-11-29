@@ -2696,6 +2696,8 @@ where
         // layout still uses the IFC owner's content width; it must not use
         // MaxContent or the current exclusion slot as its available width.
         let float_max_content_inputs = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            axis: taffy::RequestedAxis::Horizontal,
             available_space: Size {
                 width: AvailableSpace::MaxContent,
                 height: AvailableSpace::MaxContent,
@@ -2855,7 +2857,7 @@ where
                 width: AvailableSpace::MinContent,
                 height: AvailableSpace::MaxContent,
             },
-            ..child_inputs
+            ..float_max_content_inputs
         };
         let mut float_min_width: f32 = 0.0;
         let mut float_max_width: f32 = 0.0;
@@ -2879,13 +2881,14 @@ where
                 if matches!(clear, taffy::Clear::Right | taffy::Clear::Both) {
                     right_band = 0.0;
                 }
-                let min_output =
-                    self.compute_child_layout(object.box_id.to_taffy(), min_float_inputs);
-                let max_output =
-                    self.compute_child_layout(object.box_id.to_taffy(), float_max_content_inputs);
-                float_min_width =
-                    float_min_width.max(min_output.size.width + margin.left + margin.right);
-                let outer_width = max_output.size.width + margin.left + margin.right;
+                let child = object.box_id.to_taffy();
+                let min_width = self.compute_child_size(child, min_float_inputs).size.width;
+                let max_width = self
+                    .compute_child_size(child, float_max_content_inputs)
+                    .size
+                    .width;
+                float_min_width = float_min_width.max(min_width + margin.left + margin.right);
+                let outer_width = max_width + margin.left + margin.right;
                 match float {
                     taffy::Float::Left => left_band += outer_width,
                     taffy::Float::Right => right_band += outer_width,
@@ -3222,7 +3225,10 @@ where
                             .map_width(|_| available_width),
                         ..child_inputs
                     };
-                    let output = self.compute_child_layout(child.to_taffy(), layout_inputs);
+                    // Floats affect line exclusions without supplying a baseline to the line.
+                    let output = self.with_baseline_measurement(false, |world| {
+                        world.compute_child_layout(child.to_taffy(), layout_inputs)
+                    });
                     let state = breaker.state_mut();
                     let position = block_context.place_floated_box(
                         u64::from(child.to_taffy()),

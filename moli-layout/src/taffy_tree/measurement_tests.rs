@@ -174,6 +174,95 @@ fn nested_flex_baseline_measurement_reuses_intrinsic_sizes() {
 }
 
 #[test]
+fn nested_inline_floats_do_not_inherit_baseline_measurement() {
+    const DEPTH: usize = 8;
+    let measure = |needs_baselines| {
+        let make_box = |kind, style, text| {
+            LayoutWorld::<u8>::new_box(
+                None,
+                None,
+                None,
+                "nested-inline-float".to_owned(),
+                None,
+                None,
+                None,
+                kind,
+                style,
+                text,
+            )
+        };
+        let root_style = ResolvedLayoutStyle::synthetic(
+            crate::LayoutDisplay::InlineBlock,
+            Style::default(),
+            crate::PaintColor::TRANSPARENT,
+        );
+        let text_style = ResolvedLayoutStyle::text_leaf_from(&root_style);
+        let float_style = ResolvedLayoutStyle::synthetic(
+            crate::LayoutDisplay::Block,
+            Style::default(),
+            crate::PaintColor::TRANSPARENT,
+        )
+        .with_float(taffy::Float::Left, Clear::None);
+        let mut world = LayoutWorld::new(
+            make_box(LayoutBoxKind::PrincipalInlineBlock, root_style, None),
+            false,
+        );
+        let root = world.root();
+        let mut parent = root;
+        for depth in 0..=DEPTH {
+            world.boxes[parent].inline_formatting_context = true;
+            let text = world.allocate(make_box(
+                LayoutBoxKind::Text,
+                text_style.clone(),
+                Some("x".into()),
+            ));
+            world.boxes[parent].children.push(text);
+            world.boxes[text].parent = Some(parent);
+            if depth < DEPTH {
+                let child = world.allocate(make_box(
+                    LayoutBoxKind::PrincipalBlock,
+                    float_style.clone(),
+                    None,
+                ));
+                world.boxes[parent].children.push(child);
+                world.boxes[child].parent = Some(parent);
+                parent = child;
+            }
+        }
+        crate::inline::prepare_inline_contexts(
+            &mut world,
+            &mut crate::DocumentLayoutServices::new(),
+        );
+        let _prepared =
+            prepare_world_layout(&mut world, crate::PaintViewport::new(240, 80, 1.0), false)
+                .expect("prepare floated inline contexts");
+        let input = LayoutInput {
+            known_dimensions: Size::NONE,
+            available_space: Size {
+                width: AvailableSpace::MaxContent,
+                height: AvailableSpace::MaxContent,
+            },
+            ..inputs()
+        };
+        let output = if needs_baselines {
+            world.measure_complete_layout(root.to_taffy(), input)
+        } else {
+            world.compute_child_layout(root.to_taffy(), input)
+        };
+        (output, world.uncached_layout_calls)
+    };
+
+    let (ordinary, ordinary_work) = measure(false);
+    let (complete, complete_work) = measure(true);
+    assert_eq!(complete.size, ordinary.size);
+    assert!(complete.baselines.last.is_some());
+    assert_eq!(
+        complete_work, ordinary_work,
+        "completing the enclosing baseline should not repeat float layouts"
+    );
+}
+
+#[test]
 fn releasing_screen_paint_preserves_retained_inline_work() {
     let mut world = text_world(true);
     world.retained_inline_fonts =
