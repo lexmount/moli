@@ -9,7 +9,7 @@ use moli_svg::{
 
 use super::super::{
     OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget,
-    rendering_updates::PendingRenderingUpdatePayload,
+    rendering_updates::PendingRenderingUpdatePayload, svg_load::is_outermost_svg,
 };
 use super::{SvgEventInstance, conditional};
 use crate::{
@@ -22,10 +22,16 @@ use crate::{
 #[derive(Default)]
 pub(super) struct SvgEventState {
     positions: HashMap<DomHandle, EventPosition>,
-    roots: HashMap<DomHandle, (u64, Vec<DomHandle>)>,
+    roots: HashMap<DomHandle, SvgDocumentRoots>,
     pending: HashMap<DomHandle, VecDeque<Vec<EventStream>>>,
     pub(super) repeat_conditions:
         HashMap<DomHandle, HashMap<DomHandle, Vec<(u32, SvgEventInstance)>>>,
+}
+
+struct SvgDocumentRoots {
+    version: u64,
+    animation: Vec<DomHandle>,
+    load: Vec<DomHandle>,
 }
 
 impl SvgEventState {
@@ -210,30 +216,55 @@ impl PageScriptHost {
     }
 
     pub(super) fn svg_document_roots(&self, document: DomHandle) -> Vec<DomHandle> {
+        self.cache_svg_document_roots(document);
+        self.svg_smil.borrow().events.roots[&document]
+            .animation
+            .clone()
+    }
+
+    pub(crate) fn svg_document_load_roots(&self, document: DomHandle) -> Vec<DomHandle> {
+        self.cache_svg_document_roots(document);
+        self.svg_smil.borrow().events.roots[&document].load.clone()
+    }
+
+    fn cache_svg_document_roots(&self, document: DomHandle) {
         let version = self.dom_host().dom_version();
-        if let Some((cached_version, roots)) = self.svg_smil.borrow().events.roots.get(&document)
-            && *cached_version == version
+        if self
+            .svg_smil
+            .borrow()
+            .events
+            .roots
+            .get(&document)
+            .is_some_and(|roots| roots.version == version)
         {
-            return roots.clone();
+            return;
         }
-        let mut roots = Vec::new();
+        let mut roots = SvgDocumentRoots {
+            version,
+            animation: Vec::new(),
+            load: Vec::new(),
+        };
+        let dom = self.dom_host();
         let mut nodes = vec![document];
         while let Some(handle) = nodes.pop() {
-            if self.dom_host().node(handle).is_some_and(|node| {
+            if dom.node(handle).is_some_and(|node| {
                 node.namespace() == Some(SVG_NS) && node.local_name() == Some("svg")
-            }) && self.svg_animation_fragment(handle) == Some(handle)
-            {
-                roots.push(handle);
+            }) {
+                if self.svg_animation_fragment(handle) == Some(handle) {
+                    roots.animation.push(handle);
+                }
+                if is_outermost_svg(dom, handle) {
+                    roots.load.push(handle);
+                }
             }
-            nodes.extend(self.dom_host().child_handles_reversed(handle));
-            nodes.extend(self.dom_host().shadow_root_handle(handle));
+            nodes.extend(dom.child_handles_reversed(handle));
+            nodes.extend(dom.shadow_root_handle(handle));
         }
         self.svg_smil
             .borrow_mut()
             .events
             .roots
-            .insert(document, (version, roots.clone()));
-        roots
+            .insert(document, roots);
     }
 
     fn svg_fragment_animations(&self, root: DomHandle) -> Vec<DomHandle> {
