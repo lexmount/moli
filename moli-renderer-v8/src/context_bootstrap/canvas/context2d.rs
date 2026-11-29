@@ -24,7 +24,7 @@ use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
     DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline, blit_draw_image_filtered,
-    blit_image_data, byte_len, composite_rgba8_over, data_image_rgba8_pixels,
+    blit_image_data, byte_len, composite_rgba8_over, decode_raster_data_url,
     draw_text_with_baseline, extract_image_data, measure_text_vertical_bounds, measure_text_width,
     normalize_rect as canvas_normalize_rect, paint_rect,
 };
@@ -1750,26 +1750,49 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     let image = html_image_for_draw(scope, args.this(), source);
     let owned_pixels;
     let canvas_pixels;
-    let (source_pixels, source_width, source_height, density, origin_clean) =
+    let (source_pixels, source_width, source_height, presentation_size, origin_clean) =
         if let Some((pixels, width, height)) = &frame_pixels {
             canvas_pixels = None;
-            (pixels.as_slice(), *width, *height, 1.0, true)
-        } else if let Some((image, density, origin_clean)) = &image {
+            (
+                pixels.as_slice(),
+                *width,
+                *height,
+                (f64::from(*width), f64::from(*height)),
+                true,
+            )
+        } else if let Some((image, presentation_size, origin_clean)) = &image {
             canvas_pixels = None;
             (
                 image.rgba.as_slice(),
                 image.width,
                 image.height,
-                *density,
+                *presentation_size,
                 *origin_clean,
             )
         } else if let Some((pixels, width, height)) =
             moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, source)
-                .or_else(|| html_image_pixels_copy(scope, source))
         {
             canvas_pixels = None;
             owned_pixels = pixels;
-            (owned_pixels.as_slice(), width, height, 1.0, true)
+            (
+                owned_pixels.as_slice(),
+                width,
+                height,
+                (f64::from(width), f64::from(height)),
+                true,
+            )
+        } else if let Some(decoded) = html_data_image_for_draw(scope, source) {
+            canvas_pixels = None;
+            let (width, height) = decoded.metadata.presentation_dimensions();
+            let image = decoded.image;
+            owned_pixels = image.rgba;
+            (
+                owned_pixels.as_slice(),
+                image.width,
+                image.height,
+                (f64::from(width), f64::from(height)),
+                true,
+            )
         } else {
             let Some(storage) = canvas_like_pixels(scope, source) else {
                 return;
@@ -1780,26 +1803,24 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 &[][..],
                 width,
                 height,
-                1.0,
+                (f64::from(width), f64::from(height)),
                 canvas_like_origin_clean(scope, source),
             )
         };
-    if !density.is_finite() {
+    let (width, height) = presentation_size;
+    if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
         return;
     }
-    let Some(mut blit) = normalized_draw_image_args(
-        scope,
-        &args,
-        f64::from(source_width) / density,
-        f64::from(source_height) / density,
-    ) else {
+    let Some(mut blit) = normalized_draw_image_args(scope, &args, width, height) else {
         return;
     };
     // Script coordinates are in density-corrected image pixels.
-    blit.source_x *= density;
-    blit.source_y *= density;
-    blit.source_width *= density;
-    blit.source_height *= density;
+    let scale_x = f64::from(source_width) / width;
+    let scale_y = f64::from(source_height) / height;
+    blit.source_x *= scale_x;
+    blit.source_y *= scale_y;
+    blit.source_width *= scale_x;
+    blit.source_height *= scale_y;
 
     let filter = if context_bool_slot(
         scope,
@@ -1835,7 +1856,7 @@ fn html_image_for_draw<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     source: v8::Local<'s, v8::Object>,
-) -> Option<(std::sync::Arc<moli_image::RgbaImage>, f64, bool)> {
+) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
     if !web_api_interfaces::HTMLImageElement::is_instance(scope, source) {
         return None;
     }
@@ -1866,12 +1887,12 @@ fn canvas_window_origin(context: v8::Local<'_, v8::Context>) -> Option<moli_url:
     Some(moli_url::WebOrigin::from_serialized(&origin))
 }
 
-fn html_image_pixels_copy<'s>(
+fn html_data_image_for_draw<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
-) -> Option<(Vec<u8>, u32, u32)> {
+) -> Option<moli_image::DecodedRasterImage> {
     let src = native_html_image_data_src(scope, source)?;
-    data_image_rgba8_pixels(&src)
+    decode_raster_data_url(&src)
 }
 
 fn native_html_image_data_src<'s>(

@@ -88,10 +88,14 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<RgbaImage, JpegDecodeError> {
     RgbaImage::try_new(width, height, decoded.into_vec()).map_err(Into::into)
 }
 
-pub(crate) fn jpeg_dimensions(bytes: &[u8]) -> Result<(u32, u32), JpegDecodeError> {
+pub(crate) fn jpeg_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, JpegDecodeError> {
     // Stop at the first scan header, including for progressive JPEGs.
     let decoder = Decoder::new_header_only(bytes, jpeg_decode_limits())?;
-    checked_jpeg_dimensions(decoder.header())
+    Ok(crate::RasterImageMetadata::from_codec(
+        crate::RasterImageFormat::Jpeg,
+        checked_jpeg_dimensions(decoder.header())?,
+        decoder.exif_data(),
+    ))
 }
 
 fn jpeg_decode_limits() -> DecodeLimits {
@@ -169,7 +173,10 @@ mod tests {
             .unwrap();
         let scan_len = u16::from_be_bytes([bytes[scan + 2], bytes[scan + 3]]);
         let headers = &bytes[..scan + 2 + usize::from(scan_len)];
-        assert_eq!(jpeg_dimensions(headers).unwrap(), (8, 8));
+        assert_eq!(
+            jpeg_metadata(headers).unwrap().presentation_dimensions(),
+            (8, 8)
+        );
         let image = decode_jpeg(&bytes).unwrap();
         assert_eq!(image.rgba, [128, 128, 128, 255].repeat(8 * 8));
     }
@@ -197,7 +204,7 @@ mod tests {
         bytes[frame + 5..frame + 7].copy_from_slice(&dimension);
         bytes[frame + 7..frame + 9].copy_from_slice(&dimension);
         for result in [
-            jpeg_dimensions(&bytes).map(|_| ()),
+            jpeg_metadata(&bytes).map(|_| ()),
             decode_jpeg(&bytes).map(|_| ()),
         ] {
             assert!(matches!(

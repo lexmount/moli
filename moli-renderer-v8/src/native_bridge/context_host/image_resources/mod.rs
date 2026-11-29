@@ -373,7 +373,7 @@ impl super::PageScriptHost {
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
-    ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, f64, bool)> {
+    ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
         self.image_resources.canvas_image_for_draw(element, origin)
     }
 

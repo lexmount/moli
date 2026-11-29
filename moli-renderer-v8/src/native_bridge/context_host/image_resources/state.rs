@@ -310,7 +310,7 @@ impl ImageResourceStore {
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
-    ) -> Option<(Arc<moli_image::RgbaImage>, f64, bool)> {
+    ) -> Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
@@ -322,7 +322,16 @@ impl ImageResourceStore {
         }
         let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
-        Some((resource.pixels.clone()?, density, readable))
+        let super::ImageDecodeMetadata::Raster(metadata) = resource.descriptor.decode_metadata
+        else {
+            return None;
+        };
+        let (width, height) = metadata.presentation_dimensions();
+        Some((
+            resource.pixels.clone()?,
+            (f64::from(width) / density, f64::from(height) / density),
+            readable,
+        ))
     }
 
     pub(super) fn is_ready(&self, element: DomHandle) -> bool {
@@ -421,10 +430,11 @@ pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) 
     // Preserve the metadata's fractional concrete size until the DOM getter's
     // explicit integer conversion boundary.
     let (width, height) = match resource.descriptor.decode_metadata {
-        super::ImageDecodeMetadata::Raster(_) => (
-            resource.descriptor.width as f32,
-            resource.descriptor.height as f32,
-        ),
+        super::ImageDecodeMetadata::Raster(metadata) => {
+            let (width, height) = metadata.presentation_dimensions();
+            (width as f32, height as f32)
+        }
+
         super::ImageDecodeMetadata::Svg(metadata) => {
             (metadata.concrete_width, metadata.concrete_height)
         }
