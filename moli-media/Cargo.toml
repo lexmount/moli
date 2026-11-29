@@ -5,8 +5,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+libc = "0.2"
 matroska-demuxer = "0.8.1"
 ogg = "0.9.2"
+rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 shiguredo_mp4 = "=2026.3.0"
 shiguredo_libvpx = "=2026.1.0"
 thiserror = "2.0.17"

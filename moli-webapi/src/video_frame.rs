@@ -426,7 +426,9 @@ fn construct<'s>(
             webidl::throw_dom_exception(scope, "InvalidStateError", "The source image is empty.");
             return None;
         }
-        let Some(timestamp) = init.timestamp else {
+        let Some(timestamp) = init.timestamp.or_else(|| {
+            (crate::embedding::realm_runtime(scope)?.video_source_timestamp)(scope, object)
+        }) else {
             throw_type_error(scope, "A timestamp is required for an image source.");
             return None;
         };

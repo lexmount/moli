@@ -25,5 +25,5 @@ vpxenc --codec=vp9 --webm --lossless=1 --fps=1/1 --passes=1 --limit=3 \
 The generation command, encoder version, input sample values and output SHA-256
 are recorded in the local `video-frame-source-20261015` validation directory.
 
-`vp9.mp4` is the unchanged `webcodecs/vp9.mp4` asset from the same WPT snapshot,
-covered by `WPT-LICENSE.md`.
+`vp9.mp4` and `four-colors.mp4` are unchanged assets from the `webcodecs/`
+directory of the same WPT snapshot, covered by `WPT-LICENSE.md`.
