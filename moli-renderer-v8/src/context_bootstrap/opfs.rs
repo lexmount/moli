@@ -2693,8 +2693,7 @@ fn file_system_sync_access_read_callback<'s>(
     let Some((state, handle_id)) = open_sync_access_state(scope, args.this()) else {
         return;
     };
-    let buffer = args.get(0);
-    let Some(length) = sync_buffer_source_length(scope, &args, buffer) else {
+    let Some(buffer) = sync_read_buffer_source(scope, args.get(0)) else {
         return;
     };
     let Some(options) = sync_read_write_options(scope, &args) else {
@@ -2715,14 +2714,20 @@ fn file_system_sync_access_read_callback<'s>(
                 return;
             }
         };
-    let bytes = match service.with_opfs(|opfs| opfs.sync_read(handle_id, length, options.at)) {
+    let bytes = match service
+        .with_opfs(|opfs| opfs.sync_read(handle_id, buffer.byte_length(), options.at))
+    {
         Ok(bytes) => bytes,
         Err(error) => {
             throw_opfs_error(scope, error);
             return;
         }
     };
-    if !copy_sync_bytes_to_buffer_source(scope, buffer, &bytes) {
+    if !buffer.write_bytes(scope, &bytes) {
+        throw_type_error(
+            scope,
+            "FileSystemSyncAccessHandle.read received a detached buffer.",
+        );
         return;
     }
     rv.set(v8::Number::new(scope, bytes.len() as f64).into());
@@ -2815,18 +2820,10 @@ fn file_system_sync_access_write_callback<'s>(
     }
 }
 
-fn sync_buffer_source_length<'s>(
+fn sync_read_buffer_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
     value: v8::Local<'s, v8::Value>,
-) -> Option<usize> {
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "FileSystemSyncAccessHandle.read requires a BufferSource.",
-        );
-        return None;
-    }
+) -> Option<webidl::AllowSharedBufferSource<'s>> {
     if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
         if buffer.was_detached() || buffer.get_backing_store().is_resizable_by_user_javascript() {
             throw_type_error(
@@ -2835,7 +2832,7 @@ fn sync_buffer_source_length<'s>(
             );
             return None;
         }
-        return Some(buffer.byte_length());
+        return Some(webidl::AllowSharedBufferSource::Buffer(buffer));
     }
     if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
         let Some(backing_store) = view.get_backing_store() else {
@@ -2852,7 +2849,7 @@ fn sync_buffer_source_length<'s>(
             );
             return None;
         }
-        return Some(view.byte_length());
+        return Some(webidl::AllowSharedBufferSource::View(view));
     }
     throw_type_error(
         scope,
@@ -2869,35 +2866,6 @@ fn buffer_source_is_resizable(value: v8::Local<'_, v8::Value>) -> bool {
         .ok()
         .and_then(|view| view.get_backing_store())
         .is_some_and(|backing_store| backing_store.is_resizable_by_user_javascript())
-}
-
-fn copy_sync_bytes_to_buffer_source(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-    bytes: &[u8],
-) -> bool {
-    if bytes.is_empty() {
-        return true;
-    }
-    let target = if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
-        buffer.get_backing_store().data().map(|data| data.as_ptr())
-    } else if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(value) {
-        let data = view.data();
-        (!data.is_null()).then_some(data)
-    } else {
-        None
-    };
-    let Some(target) = target else {
-        throw_type_error(
-            scope,
-            "FileSystemSyncAccessHandle.read received a detached BufferSource.",
-        );
-        return false;
-    };
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast::<u8>(), bytes.len());
-    }
-    true
 }
 
 fn sync_read_write_options<'s>(
