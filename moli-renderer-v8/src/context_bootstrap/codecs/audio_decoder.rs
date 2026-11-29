@@ -21,6 +21,7 @@ use crate::{
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
 
 mod aac;
+mod flac;
 mod mp3;
 mod pcm;
 mod state;
@@ -32,6 +33,7 @@ enum Decoder {
         number_of_channels: u32,
     },
     Aac(aac::Decoder),
+    Flac(flac::Decoder),
     Mp3(mp3::Decoder),
 }
 
@@ -51,6 +53,10 @@ impl Decoder {
                 .decode(chunk)
                 .map(Some)
                 .map_err(|()| "Unable to decode the AAC frame."),
+            Self::Flac(decoder) => decoder
+                .decode(chunk)
+                .map(Some)
+                .map_err(|()| "Unable to decode the FLAC frame."),
             Self::Mp3(decoder) => decoder
                 .decode(chunk)
                 .map_err(|()| "Unable to decode the MP3 frame."),
@@ -173,6 +179,9 @@ impl DecoderConfig<'_> {
         } else if aac::supports_codec(&self.codec.0) {
             let description = self.description.as_ref().map(|data| data.to_vec(scope));
             aac::Decoder::new(description).map(Decoder::Aac)
+        } else if flac::supports_codec(&self.codec.0) {
+            let description = self.description.as_ref()?.to_vec(scope);
+            flac::Decoder::new(&description).map(Decoder::Flac)
         } else if mp3::supports_codec(&self.codec.0) {
             Some(Decoder::Mp3(mp3::Decoder::default()))
         } else {
@@ -236,7 +245,10 @@ fn is_config_supported<'s>(
         .config
         .to_js_snapshot(scope, SnapshotPrototype::Ordinary)
         .expect("AudioDecoder configuration snapshot");
-    if parsed.config.description.is_some() && aac::supports_codec(&parsed.config.codec.0) {
+    if parsed.config.description.is_some()
+        && (aac::supports_codec(&parsed.config.codec.0)
+            || flac::supports_codec(&parsed.config.codec.0))
+    {
         // Check support using the same copied bytes returned in the snapshot.
         let data = snapshot
             .get(scope, v8str(scope, "description").into())
