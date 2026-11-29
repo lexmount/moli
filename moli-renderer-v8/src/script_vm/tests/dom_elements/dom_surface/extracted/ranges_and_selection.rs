@@ -2541,6 +2541,72 @@ fn exec_command_lists_split_inline_formatting_at_line_breaks() {
 }
 
 #[test]
+fn exec_command_list_conversion_preserves_inherited_text_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-list-styles.test/",
+        "<!doctype html><style>ol.formatted { color: navy; font: italic bold 20px monospace; }</style><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  const properties = ["color", "font-family", "font-size", "font-style", "font-weight"];
+  const values = node => {
+    const style = getComputedStyle(node.parentElement);
+    return JSON.stringify(properties.map(prop => style.getPropertyValue(prop)));
+  };
+  function convert(css) {
+    document.execCommand("styleWithCSS", false, String(css));
+    editor.innerHTML = '<ul style="color: blue"><li>first</li><li id="chosen">middle</li><li>last</li></ul>';
+    const item = editor.querySelector("#chosen");
+    const text = item.firstChild;
+    const initial = values(text);
+    const retained = document.createRange();
+    retained.setStart(text, 1);
+    retained.setEnd(text, 4);
+    selection.setBaseAndExtent(text, 5, text, 1);
+    const selectedRange = selection.getRangeAt(0);
+    return document.execCommand("insertOrderedList")
+      && item.parentElement.localName === "ol"
+      && editor.children.length === 3
+      && editor.firstElementChild.textContent === "first"
+      && editor.lastElementChild.textContent === "last"
+      && text.parentElement.localName === (css ? "span" : "font")
+      && values(text) === initial
+      && selection.getRangeAt(0) === selectedRange
+      && selection.anchorNode === text && selection.anchorOffset === 5
+      && retained.startContainer === text && retained.toString() === "idd";
+  }
+  const css = convert(true);
+  const legacy = convert(false);
+  document.execCommand("styleWithCSS", false, "true");
+  editor.innerHTML = '<ol class="formatted"><li id="chosen">root <em>nested</em>'
+    + '<span style="color: red" contenteditable="false">fixed</span></li><li>rest</li></ol>';
+  const item = editor.querySelector("#chosen");
+  const plain = item.firstChild;
+  const nested = item.querySelector("em").firstChild;
+  const fixed = item.querySelector("[contenteditable=false]");
+  const retained = document.createRange();
+  retained.selectNodeContents(nested);
+  const original = [values(plain), values(nested)];
+  selection.selectAllChildren(editor);
+  const reversed = document.execCommand("insertUnorderedList")
+    && editor.children.length === 1 && editor.firstElementChild.localName === "ul"
+    && editor.firstElementChild.lastElementChild.textContent === "rest"
+    && values(plain) === original[0] && values(nested) === original[1]
+    && fixed.innerHTML === "fixed" && editor.querySelector("[contenteditable=false]") === fixed
+    && retained.startContainer === nested && retained.toString() === "nested";
+  return JSON.stringify({ css, legacy, reversed });
+})()
+"##,
+        )
+        .expect("list commands should preserve text formatting");
+    assert_eq!(result, r#"{"css":true,"legacy":true,"reversed":true}"#);
+}
+
+#[test]
 fn exec_command_format_block_preserves_native_selection_and_editing_structure() {
     let mut vm = new_parsed_test_vm(
         "https://format-block.test/",
