@@ -75,6 +75,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     PaymentRequest: EventTarget;
     PaymentRequestUpdateEvent: Event;
     PaymentResponse: EventTarget;
+    AudioDecoder: EventTarget;
     VideoDecoder: EventTarget;
     VideoEncoder: EventTarget;
     CSSAnimation: Animation;
