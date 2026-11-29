@@ -316,7 +316,11 @@ impl DocumentResourceLoader {
     ) -> Self {
         let allows_local_files = request_client.commits_file_document(context.document_url());
         Self::new_with_preloads(
-            request_client, task_runner, context, Default::default(), allows_local_files,
+            request_client,
+            task_runner,
+            context,
+            Default::default(),
+            allows_local_files,
         )
     }
 
@@ -425,6 +429,7 @@ impl DocumentResourceLoader {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn fork_for_document(&self, context: DocumentFetchContext) -> Self {
         self.fork_for_document_with_preloads(context, Default::default())
     }

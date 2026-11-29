@@ -328,7 +328,7 @@ impl PageScriptHost {
             return Some(security);
         }
         let group = self.window_browsing_context_name(dispatch)?.group();
-        Some(security.with_shared_memory_browsing_context_group(group))
+        Some(security.with_shared_memory_agent_cluster(group, self.window_agent_cluster(dispatch)))
     }
 
     pub(super) fn window_document_domain_state(
@@ -583,7 +583,7 @@ impl PageScriptHost {
     ) -> Option<String> {
         match self.window_agent_cluster(owner) {
             Some(cluster) => {
-                cluster.window_security_token_key(WINDOW_CLUSTER_SECURITY_TOKEN_PREFIX)
+                Some(cluster.window_security_token_key(WINDOW_CLUSTER_SECURITY_TOKEN_PREFIX))
             }
             None => window_security_token_key(origin),
         }
@@ -650,9 +650,9 @@ impl PageScriptHost {
     ) -> Option<String> {
         let origin_key = window_isolated_world_security_token_key(origin, document_domain_was_set)?;
         match self.window_agent_cluster(owner) {
-            Some(cluster) => {
-                cluster.window_security_token_key(WINDOW_ISOLATED_CLUSTER_SECURITY_TOKEN_PREFIX)
-            }
+            Some(cluster) => Some(
+                cluster.window_security_token_key(WINDOW_ISOLATED_CLUSTER_SECURITY_TOKEN_PREFIX),
+            ),
             None => Some(origin_key),
         }
     }
@@ -943,20 +943,6 @@ impl PageScriptHost {
             handle = parent;
         }
         self.child_browsing_context_popup_owner_id(handle)
-    }
-
-    pub(in crate::native_bridge::context_host) fn child_window_can_access_lightweight_popup(
-        &self,
-        handle: DomHandle,
-        popup_id: u64,
-    ) -> bool {
-        let Some(child) = self.child_window_access_origin(handle) else {
-            return false;
-        };
-        let Some(popup) = self.lightweight_popup_window_access_origin(popup_id) else {
-            return false;
-        };
-        child.can_access(&popup)
     }
 
     pub(crate) fn window_execution_context_can_access(
