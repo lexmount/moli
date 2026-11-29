@@ -557,7 +557,7 @@ impl MediaVideoDecodeTask {
         let Some(result) = self.completion.lock().take() else {
             return false;
         };
-        let (load, successful) = {
+        let (load, successful, presented) = {
             let runtime = unsafe { &mut *host };
             let state = runtime
                 .media_playback
@@ -566,20 +566,32 @@ impl MediaVideoDecodeTask {
                 .expect("current decode");
             let video = state.video.as_mut().expect("current video");
             video.pending = None;
-            match result {
+            let presented = match result {
                 Ok(snapshot) => {
+                    let frame = &snapshot.frame;
+                    let changed = video
+                        .cached
+                        .as_ref()
+                        .is_none_or(|previous| !Arc::ptr_eq(&previous.frame, frame));
+                    let presented = changed.then_some((frame.timestamp, frame.width, frame.height));
                     state.duration = snapshot.metadata.duration;
                     video.cached = Some(snapshot);
                     video.decoded_position = Some(self.position);
+                    presented
                 }
                 Err(error) => {
                     tracing::debug!(%error, "media video decoding failed");
                     video.failed = true;
                     video.worker.stop();
+                    None
                 }
-            }
-            (video.load.take(), !video.failed)
+            };
+            (video.load.take(), !video.failed, presented)
         };
+        if let Some((timestamp, width, height)) = presented {
+            unsafe { &mut *host }
+                .present_video_frame_for_callbacks(scope, self.media, timestamp, width, height);
+        }
         if let Some(load) = load {
             let followup = {
                 let runtime = unsafe { &mut *host };
