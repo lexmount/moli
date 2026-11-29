@@ -281,15 +281,20 @@ impl SchedulerQueues {
                 cursor.stream() == predecessor.stream()
                     && cursor.sequence() <= predecessor.sequence()
             };
-            if self.renderer_outputs.get(&predecessor.stream()).is_some_and(|fifo| {
-                fifo.iter().any(|output| {
-                    output.projection_pending && earlier(output.renderer_output_cursor)
+            if self
+                .renderer_outputs
+                .get(&predecessor.stream())
+                .is_some_and(|fifo| {
+                    fifo.iter().any(|output| {
+                        output.projection_pending && earlier(output.renderer_output_cursor)
+                    })
                 })
-            }) || self.owner_actions.iter().any(|pending| {
-                pending.is_command_followup()
-                    && pending.renderer_output_continuation_predecessor().is_none()
-                    && pending.renderer_output_source().is_some_and(earlier)
-            }) {
+                || self.owner_actions.iter().any(|pending| {
+                    pending.is_command_followup()
+                        && pending.renderer_output_continuation_predecessor().is_none()
+                        && pending.renderer_output_source().is_some_and(earlier)
+                })
+            {
                 return true;
             }
         }

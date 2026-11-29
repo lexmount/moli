@@ -15,9 +15,10 @@ use std::{
 use crate::{
     context_bootstrap::{
         CryptoKeyAlgorithmClonePayload, CryptoKeyClonePayload, FileSystemFileSnapshotClonePayload,
-        FileSystemHandleClonePayload, GeometryClonePayload, ImageBitmapClonePayload, ImageDataClonePayload,
-        OffscreenCanvasTransferPayload, ReadableStreamClonePayload, RuntimeMessageSourceSecurity, SharedMemoryAgentCluster,
-        TransferredMessagePort, TransformStreamClonePayload, WritableStreamClonePayload,
+        FileSystemHandleClonePayload, GeometryClonePayload, ImageBitmapClonePayload,
+        ImageDataClonePayload, OffscreenCanvasTransferPayload, ReadableStreamClonePayload,
+        RuntimeMessageSourceSecurity, SharedMemoryAgentCluster, TransferredMessagePort,
+        TransformStreamClonePayload, WritableStreamClonePayload,
         attach_file_system_file_snapshot_clone_payload, build_dom_exception_object,
         build_file_list_object,
         build_file_system_handle_from_clone_payload, build_geometry_object_from_clone_payload,
@@ -520,7 +521,7 @@ enum SharedMemorySource {
     WindowSender(Option<SharedMemoryAgentCluster>),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 struct ClonedBlobStore {
     next_id: u32,
     blobs: Vec<ClonedBlob>,

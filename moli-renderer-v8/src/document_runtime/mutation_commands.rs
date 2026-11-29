@@ -1476,24 +1476,6 @@ impl DocumentRuntime {
         )
     }
 
-    pub(crate) fn set_boolean_attribute_appending_to_current_reaction_queue(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        handle: DomHandle,
-        name: &str,
-        enabled: bool,
-    ) -> bool {
-        self.set_boolean_attribute_with_reaction_policy(
-            scope,
-            host_ptr,
-            handle,
-            name,
-            enabled,
-            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
-        )
-    }
-
     pub(crate) fn set_reflected_boolean_attribute_appending_to_current_reaction_queue(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

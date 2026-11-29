@@ -50,8 +50,11 @@ impl PageScriptHost {
             )
         });
         if request.method == "GET" {
-            let request_initiator =
-                initiator.and_then(|source| self.navigation_initiator_for_owner(source));
+            let request_initiator = if request.url.scheme() == "file" {
+                Some(request.initiator)
+            } else {
+                initiator.and_then(|source| self.navigation_initiator_for_owner(source))
+            };
             return self.queue_deferred_child_browsing_context_navigation_from_entry_seed(
                 scope,
                 handle,
@@ -163,7 +166,19 @@ impl PageScriptHost {
                 body: None,
                 request_headers: Vec::new(),
             };
-            return self.navigate_child_browsing_context_with_request(scope, handle, request);
+            let mutation = if self.child_current_document_is_initial_empty(handle) {
+                NavigationHistoryMutation::Replace
+            } else {
+                NavigationHistoryMutation::Push
+            };
+            return self.queue_deferred_child_form_navigation_request(
+                scope,
+                handle,
+                request,
+                None,
+                mutation,
+                Some(dispatch_scope),
+            );
         }
         self.reject_replaced_service_worker_child_client_navigation(
             handle,
@@ -299,25 +314,6 @@ impl PageScriptHost {
         self.remember_child_navigation_download_policy(handle, download_policy, queued)
     }
 
-    pub(crate) fn queue_child_file_navigation_without_seed_update(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        handle: DomHandle,
-        url: Url,
-        initiator: crate::runtime::RendererNavigationInitiator,
-    ) -> bool {
-        let download_policy = self.capture_child_navigation_download_policy(scope, handle);
-        let request = ChildBrowsingContextNavigationRequest {
-            url,
-            method: "GET".to_owned(),
-            body: None,
-            request_headers: Vec::new(),
-            initiator,
-        };
-        let queued = self.queue_child_browsing_context_navigation_request(handle, request);
-        self.remember_child_navigation_download_policy(handle, download_policy, queued)
-    }
-
     pub(crate) fn queue_deferred_child_browsing_context_navigation_from_entry_seed(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -340,7 +336,21 @@ impl PageScriptHost {
             .child_browsing_contexts
             .get(&handle)
             .and_then(|entry| entry.local_history_bootstrap(&entry_seed))
-            .unwrap_or_else(|| ChildBrowsingContextBootstrap::Url(url.clone()));
+            .unwrap_or_else(|| {
+                if url.scheme() == "file"
+                    && let Some(initiator) = request_initiator.clone()
+                {
+                    ChildBrowsingContextBootstrap::Request(ChildBrowsingContextNavigationRequest {
+                        url: url.clone(),
+                        method: "GET".to_owned(),
+                        body: None,
+                        request_headers: Vec::new(),
+                        initiator,
+                    })
+                } else {
+                    ChildBrowsingContextBootstrap::Url(url.clone())
+                }
+            });
         let blob_resource = self.capture_child_blob_resource(&url, initiator);
         let source_policy = request_initiator
             .as_ref()
