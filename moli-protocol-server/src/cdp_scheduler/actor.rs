@@ -2831,7 +2831,7 @@ mod tests {
     async fn revoked_fetch_handler_rejects_a_success_already_queued_before_reenable() {
         tokio::task::LocalSet::new().run_until(async {
             for legacy_transport in [false, true] {
-            let (mut scheduler, receivers) = CdpScheduler::new_with_initial_state_runtime_config(
+            let (mut scheduler, mut receivers) = CdpScheduler::new_with_initial_state_runtime_config(
                 moli_protocol::CdpInitialStoragePartition::memory(),
                 moli_core::runtime::NavigationRuntimeConfig::default(),
             );
@@ -2857,13 +2857,47 @@ mod tests {
                 "patterns": [{"urlPattern": "*held", "requestStage": "Request"}],
             }});
             let _ = scheduler.state.handle().process_message_for_test(&enable.to_string()).await.unwrap();
-            let (paused, _, predecessor) = scheduler.state.handle().process_message_for_test(&json!({
+            let navigate = json!({
                 "id": 3, "sessionId": session_id, "method": "Page.navigate",
                 "params": {"url": "http://unused.example/held"},
-            }).to_string()).await.unwrap().into_protocol_event_parts();
-            assert!(predecessor.is_empty());
-            let paused: Vec<_> = paused.into_iter().map(BackgroundProtocolEvent::into_protocol_message).collect();
-            let request_id = paused.iter().find(|message| message["method"] == "Fetch.requestPaused").unwrap()["params"]["requestId"].clone();
+            }).to_string();
+            let handle = scheduler.state.handle();
+            let paused = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                let mut published = ProtocolOutputSequence::empty();
+                let navigation = handle.process_message_for_test(&navigate);
+                tokio::pin!(navigation);
+                let outcome = loop {
+                    while let Some(output) = scheduler.try_advance_ready_turn() {
+                        published.append(output);
+                    }
+                    tokio::select! {
+                        outcome = &mut navigation => break outcome.unwrap(),
+                        input = receivers.recv_interleaved_input() => {
+                            let input = input.expect("navigation scheduler input");
+                            let output = Box::pin(scheduler.complete_interleaved_scheduler_input(&mut receivers, input))
+                                .await
+                                .unwrap_or_else(|failure| {
+                                    let (_, error) = failure.into_parts();
+                                    panic!("navigation scheduler input failed: {error:?}")
+                                });
+                            published.append(output);
+                        }
+                    }
+                };
+                let output = Box::pin(scheduler.apply_renderer_owner_turn_outcome(&mut receivers, outcome))
+                    .await
+                    .unwrap_or_else(|failure| {
+                        let (_, error) = failure.into_parts();
+                        panic!("navigation output failed: {error:?}");
+                    });
+                published.append(output);
+                published
+            }).await.expect("the navigation reaches its Fetch pause while scheduler inputs are driven");
+            let request_paused = paused.into_background_events().into_iter()
+                .map(BackgroundProtocolEvent::into_protocol_message)
+                .find(|message| message["method"] == "Fetch.requestPaused")
+                .expect("navigation should publish the Fetch pause");
+            let request_id = request_paused["params"]["requestId"].clone();
             let mut command = json!({
                 "id": 4, "sessionId": session_id, "method": "Fetch.fulfillRequest", "params": {
                     "requestId": request_id, "responseCode": 200,

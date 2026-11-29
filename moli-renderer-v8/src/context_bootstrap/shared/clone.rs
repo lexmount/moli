@@ -1,4 +1,5 @@
 use crate::{
+    agent_cluster::AgentClusterIdentity,
     context_bootstrap::message_port_id_from_object,
     resource_owner::ResourceOwnerId,
     runtime::RendererBrowsingContextGroup,
@@ -120,7 +121,10 @@ pub(crate) struct RuntimeMessageSourceSecurity {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SharedMemoryGroup {
-    Window(RendererBrowsingContextGroup),
+    Window {
+        group: RendererBrowsingContextGroup,
+        cluster: AgentClusterIdentity,
+    },
     Worker(ResourceOwnerId),
 }
 
@@ -143,11 +147,13 @@ impl RuntimeMessageSourceSecurity {
         }
     }
 
-    pub(crate) fn with_shared_memory_browsing_context_group(
+    pub(crate) fn with_shared_memory_agent_cluster(
         mut self,
         group: RendererBrowsingContextGroup,
+        cluster: Option<AgentClusterIdentity>,
     ) -> Self {
-        self.shared_memory_group = Some(SharedMemoryGroup::Window(group));
+        self.shared_memory_group =
+            cluster.map(|cluster| SharedMemoryGroup::Window { group, cluster });
         self
     }
 

@@ -4205,31 +4205,47 @@ fn track_kind_reflection() {
     assert_eq!(result, "true");
 }
 
-#[test]
-fn media_source_selection_ignores_namespaced_src_attributes() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test(flavor = "current_thread")]
+async fn media_source_selection_ignores_namespaced_src_attributes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://media-source-attribute.test/",
         "<!doctype html><body>",
+        &loader,
     );
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  const states = [];
+    vm.eval(
+        r#"
+globalThis.selectedMediaSources = null;
+{
+  const elements = [];
   for (const child of [false, true]) {
-    const audio = document.createElement('audio');
-    audio.preload = 'none';
-    const source = child ? audio.appendChild(document.createElement('source')) : audio;
-    source.setAttributeNS('urn:test', 'src', 'http://[');
-    document.body.appendChild(audio);
-    states.push(audio.networkState);
-    source.setAttributeNS(null, 'src', 'data:audio/wav,');
-    states.push(audio.networkState);
+    for (const hasNativeSrc of [false, true]) {
+      const audio = document.createElement('audio');
+      audio.preload = 'none';
+      const source = child ? audio.appendChild(document.createElement('source')) : audio;
+      source.setAttributeNS('urn:test', 'src', 'data:audio/wav,foreign');
+      if (hasNativeSrc) source.setAttributeNS(null, 'src', 'data:audio/wav,selected');
+      document.body.appendChild(audio);
+      elements.push(audio);
+    }
   }
-  return JSON.stringify(states);
-})()
+  setTimeout(() => {
+    selectedMediaSources = elements.map(audio => audio.currentSrc);
+  }, 0);
+}
 "#,
-        )
-        .unwrap();
-    assert_eq!(result, "[0,1,0,1]");
+    )
+    .expect("schedule media source selection");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "selectedMediaSources !== null",
+        "true",
+        "the task after media source selection should run",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify(selectedMediaSources)").unwrap(),
+        r#"["","data:audio/wav,selected","","data:audio/wav,selected"]"#
+    );
 }

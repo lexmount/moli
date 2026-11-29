@@ -430,7 +430,9 @@ impl NavigationResourceLoader {
                         .iter()
                         .any(|(name, _)| name.eq_ignore_ascii_case("location"))
                 {
-                    response.response().share_response_progress(&self.inner.cancel);
+                    response
+                        .response()
+                        .share_response_progress(&self.inner.cancel);
                 }
                 self.inner
                     .timing
