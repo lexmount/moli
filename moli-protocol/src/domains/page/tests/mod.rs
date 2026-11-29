@@ -91,8 +91,9 @@ async fn complete_pending_command_task_for_test(
     ctx: &mut TestContext,
     mut pending: PendingCdpCommandDispatch,
 ) -> (Vec<serde_json::Value>, Vec<CdpSchedulerEvent>) {
+    let sent_start = ctx.sent.len();
     loop {
-        let completed = pending.wait().await;
+        let completed = ctx.drive_owned_wait(pending.wait()).await;
         match ctx
             .state
             .with_state(|state| {
@@ -105,7 +106,10 @@ async fn complete_pending_command_task_for_test(
         {
             CdpCommandTaskStep::Pending(next) => pending = *next,
             CdpCommandTaskStep::Complete(outcome) => {
-                return ctx.route_completed_command_outcome_for_test(outcome).await;
+                let (messages, scheduler_events) =
+                    ctx.route_completed_command_outcome_for_test(outcome).await;
+                let messages = ctx.sent.drain(sent_start..).chain(messages).collect();
+                return (messages, scheduler_events);
             }
         }
     }

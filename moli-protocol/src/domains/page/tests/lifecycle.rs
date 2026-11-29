@@ -256,33 +256,9 @@ async fn install_runtime_document_replacement_test_page(ctx: &mut TestContext) -
         "SID-1",
         "about:blank",
     );
-    let navigation = ctx
-        .build_fixture_navigation("data:text/html,<body>initial</body>", Some("SID-1"))
-        .await
-        .expect("runtime replacement fixture page should load");
-    let artifacts = navigation.page_creation_artifacts;
-    ctx.with_fixture(|conn| {
-        conn.browser_context
-            .as_mut()
-            .expect("runtime replacement fixture browser context")
-            .active_page_target_mut()
-            .runtime_slot
-            .set_loaded_page_for_test(navigation.page)
-    });
-    let binding = ctx.with_fixture(|conn| {
-        conn.bind_renderer_document_lifecycle_for_owner(
-            &crate::conn::CommandOwnerScope::for_session("SID-1"),
-            artifacts,
-            None,
-            "TID-1".to_owned(),
-            LOADER_ID.to_owned(),
-        )
-    });
-    assert!(binding.is_some());
-    ctx.route_direct_command_renderer_predecessor_for_test(
-        navigation
-            .renderer_output_predecessor
-            .expect("initial journal fence"),
+    ctx.install_navigation_fixture_for_session_owner(
+        "data:text/html,<body>initial</body>",
+        Some("SID-1"),
     )
     .await;
     let (_, observed) = ctx
