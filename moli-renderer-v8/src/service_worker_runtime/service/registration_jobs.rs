@@ -404,16 +404,6 @@ impl ServiceWorkerRuntimeService {
         // Only coalesce with the currently active front job when no subsequent
         // jobs (such as a queued unregister) are waiting behind it.
         let has_queued_jobs = state.job_coordinator.has_jobs(&registration_key);
-        let can_coalesce_with_installing = !is_update
-            && !has_queued_jobs
-            && installing_version_id
-                .and_then(|version_id| state.versions.get(&version_id))
-                .is_some_and(|version| {
-                    version.script_url == queued_job.script_url
-                        && version.script_kind == queued_job.script_kind
-                        && registration_scope_url == queued_job.scope_url
-                        && registration_update_via_cache == queued_job.update_via_cache
-                });
         let pending_update_check_matches = state
             .pending_main_script_update_checks
             .get(&registration_id)
@@ -437,61 +427,41 @@ impl ServiceWorkerRuntimeService {
                     .enqueue_register(registration_key, queued_job);
             }
             ServiceWorkerQueuedRegisterJobStart::none()
-        } else if can_coalesce_with_installing {
-            let callbacks = queued_job.callbacks;
-            let Some(installing_version_id) = installing_version_id else {
-                let waiters = state.take_force_update_page_load_waiters(
+        } else if let Some(installing_version_id) = installing_version_id {
+            let matching_register = !is_update
+                && !has_queued_jobs
+                && state
+                    .versions
+                    .get(&installing_version_id)
+                    .is_some_and(|version| {
+                        version.script_url == queued_job.script_url
+                            && version.script_kind == queued_job.script_kind
+                            && registration_scope_url == queued_job.scope_url
+                            && registration_update_via_cache == queued_job.update_via_cache
+                    });
+            if matching_register
+                && let Some(pending_job) =
+                    state
+                        .registrations
+                        .get_mut(&registration_id)
+                        .and_then(|registration| {
+                            registration
+                                .pending_register_jobs
+                                .get_mut(&installing_version_id)
+                        })
+                && pending_job.accepts_equivalent_job(queued_job.job_kind)
+            {
+                pending_job
+                    .add_callbacks(queued_job.callbacks, queued_job.skip_waiting_after_install);
+                state.bind_force_update_page_load_waiters(
+                    installing_version_id,
                     queued_job.force_update_page_load_waiter_ids,
                 );
-                return ServiceWorkerQueuedRegisterJobStart::completed_waiters(waiters);
-            };
-            state.bind_force_update_page_load_waiters(
-                installing_version_id,
-                queued_job.force_update_page_load_waiter_ids.clone(),
-            );
-            if let Some(pending_job) =
-                state
-                    .registrations
-                    .get_mut(&registration_id)
-                    .and_then(|registration| {
-                        registration
-                            .pending_register_jobs
-                            .get_mut(&installing_version_id)
-                    })
-            {
-                let completed =
-                    pending_job.add_callbacks(callbacks, queued_job.skip_waiting_after_install);
-                match completed {
-                    Some((callbacks, result)) => ServiceWorkerQueuedRegisterJobStart::completed(
-                        callbacks,
-                        result,
-                        Vec::new(),
-                    ),
-                    None => ServiceWorkerQueuedRegisterJobStart::none(),
-                }
             } else {
-                let snapshot = state
-                    .registrations
-                    .get(&registration_id)
-                    .and_then(|registration| {
-                        if !registration.references_version(installing_version_id) {
-                            return None;
-                        }
-                        Some(service_worker_registration_snapshot(state, registration))
-                    });
-                match snapshot {
-                    Some(snapshot) => ServiceWorkerQueuedRegisterJobStart::completed(
-                        callbacks,
-                        Ok(snapshot),
-                        Vec::new(),
-                    ),
-                    None => ServiceWorkerQueuedRegisterJobStart::none(),
-                }
+                state
+                    .job_coordinator
+                    .enqueue_register(registration_key, queued_job);
             }
-        } else if installing_version_id.is_some() {
-            state
-                .job_coordinator
-                .enqueue_register(registration_key, queued_job);
             ServiceWorkerQueuedRegisterJobStart::none()
         } else if !is_update
             && !queued_job.skip_script_comparison
@@ -881,6 +851,7 @@ impl ServiceWorkerRuntimeService {
         );
         let register_callbacks = std::mem::take(&mut queued_job.callbacks);
         let mut pending_register_job = ServiceWorkerPendingRegisterJob::new_with_options(
+            queued_job.job_kind,
             register_callbacks,
             queued_job.skip_waiting_after_install,
         );
@@ -946,6 +917,7 @@ impl ServiceWorkerRuntimeService {
         let launch_config = version.launch_config.clone();
         let register_callbacks = std::mem::take(&mut queued_job.callbacks);
         let mut pending_register_job = ServiceWorkerPendingRegisterJob::new_with_options(
+            queued_job.job_kind,
             register_callbacks,
             queued_job.skip_waiting_after_install,
         );

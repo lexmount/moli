@@ -1197,6 +1197,38 @@ fn devtools_functional_event_dispatch_uses_active_registration_owner() {
 }
 
 #[test]
+fn register_waits_behind_an_unsettled_installing_update_job() {
+    let service = new_service_worker_runtime_service();
+    let registration_id = ServiceWorkerRegistrationId(1);
+    let scope_url = url("https://example.test/app/");
+    let script_url = url("https://example.test/app/worker.js");
+    insert_registered_version(
+        &service,
+        registration_id,
+        ServiceWorkerVersionId(1),
+        script_url.clone(),
+        scope_url.clone(),
+        [],
+    );
+    let mut update_job = test_queued_register_job(&service, script_url.clone(), scope_url.clone());
+    update_job.job_kind = ServiceWorkerRegistrationJobKind::Update(registration_id);
+    {
+        // Reserve the installing version while keeping its worker start under test control.
+        let mut state = service.inner.state.lock();
+        let _start = service.start_queued_register_job_locked(&mut state, update_job);
+        let registration = state.registrations.get(&registration_id).unwrap();
+        let installing = registration.installing_version_id.unwrap();
+        let pending_job = registration.pending_register_jobs.get(&installing).unwrap();
+        assert_eq!(pending_job.phase(), ServiceWorkerRegisterJobPhase::Update);
+    }
+
+    let register_job = test_queued_register_job(&service, script_url, scope_url);
+    service.start_queued_register_job(register_job);
+    assert_eq!(service.diagnostics_snapshot().queued_register_job_count, 1);
+    service.terminate_all_for_context_shutdown();
+}
+
+#[test]
 fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install() {
     let service = new_service_worker_runtime_service();
     let registration_id = ServiceWorkerRegistrationId(1);

@@ -1560,6 +1560,184 @@ async fn service_worker_registration_update_installs_changed_script_and_fires_up
 }
 
 #[tokio::test]
+async fn service_worker_explicit_update_waits_for_the_install_job_and_refetches() {
+    assert_service_worker_job_waits_for_install("registrationUnderTest.update()").await;
+}
+
+#[tokio::test]
+async fn service_worker_late_register_waits_after_the_first_promise_resolves() {
+    assert_service_worker_job_waits_for_install(
+        r#"navigator.serviceWorker.register("worker.js", {updateViaCache: "none"})"#,
+    )
+    .await;
+}
+
+async fn assert_service_worker_job_waits_for_install(start_job: &str) {
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        (
+            "/app/worker.js",
+            "text/javascript",
+            r#"
+            let releaseInstall;
+            const installGate = new Promise(resolve => { releaseInstall = resolve; });
+            self.addEventListener("install", event => event.waitUntil(installGate));
+            self.addEventListener("message", () => releaseInstall());
+            "#,
+        ),
+        ("/app/worker.js", "text/javascript", "self.version = 2;"),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"navigator.serviceWorker.register("worker.js", {updateViaCache: "none"})
+            .then(registration => { globalThis.registrationUnderTest = registration; });
+            undefined"#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.registrationUnderTest?.installing?.state)",
+        "installing",
+    )
+    .await;
+
+    vm.eval(&format!(
+        "globalThis.installJobResult = 'pending';
+         {start_job}.then(
+             result => installJobResult = String(result === registrationUnderTest),
+             error => installJobResult = String(error)
+         );
+         undefined"
+    ))
+    .unwrap();
+    assert_eq!(
+        runtime
+            .service_worker_runtime()
+            .diagnostics_snapshot()
+            .queued_register_job_count,
+        1
+    );
+    assert_eq!(vm.eval("installJobResult").unwrap(), "pending");
+    vm.eval("registrationUnderTest.installing.postMessage('release')")
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "installJobResult",
+        "true",
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("the queued job should request the script again")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_queued_update_continues_after_an_install_failure() {
+    let active_script = "self.version = 1;";
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/worker.js", "text/javascript", active_script),
+        (
+            "/app/worker.js",
+            "text/javascript",
+            r#"
+            let rejectInstall;
+            const installGate = new Promise((resolve, reject) => { rejectInstall = reject; });
+            self.addEventListener("install", event => event.waitUntil(installGate));
+            self.addEventListener("message", () => rejectInstall(new Error("install rejected")));
+            "#,
+        ),
+        ("/app/worker.js", "text/javascript", active_script),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"navigator.serviceWorker.register("worker.js", {updateViaCache: "none"})
+            .then(registration => { globalThis.registrationUnderTest = registration; });
+            undefined"#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.registrationUnderTest?.active?.state)",
+        "activated",
+    )
+    .await;
+
+    vm.eval(
+        r#"
+        const activeWorker = registrationUnderTest.active;
+        registrationUnderTest.update().then(registration => {
+            globalThis.failingWorker = registration.installing;
+        });
+        undefined
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.failingWorker?.state)",
+        "installing",
+    )
+    .await;
+
+    vm.eval(
+        r#"
+        globalThis.queuedUpdateResult = "pending";
+        registrationUnderTest.update().then(
+            result => queuedUpdateResult = String(result === registrationUnderTest),
+            error => queuedUpdateResult = String(error)
+        );
+        undefined
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        runtime
+            .service_worker_runtime()
+            .diagnostics_snapshot()
+            .queued_register_job_count,
+        1
+    );
+    assert_eq!(vm.eval("queuedUpdateResult").unwrap(), "pending");
+    vm.eval("failingWorker.postMessage('reject install')")
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "queuedUpdateResult",
+        "true",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify([registrationUnderTest.active === activeWorker, failingWorker.state, registrationUnderTest.installing])")
+            .unwrap(),
+        r#"[true,"redundant",null]"#,
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("the queued update should request the script after the install rejection")
+        .unwrap();
+}
+
+#[tokio::test]
 async fn service_worker_registration_update_rejects_on_script_error_and_after_unregister() {
     let worker_body = r#"
         self.addEventListener("install", event => {

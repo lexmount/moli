@@ -126,7 +126,7 @@ impl ServiceWorkerRuntimeService {
                             registration.pending_register_jobs.get_mut(&version_id)
                         })
                         .map(|pending_job| {
-                            let callbacks = pending_job.complete_install_started(snapshot.clone());
+                            let callbacks = pending_job.complete_install_started();
                             (callbacks, snapshot)
                         })
                 })
@@ -474,7 +474,7 @@ impl ServiceWorkerRuntimeService {
                 .get_mut(&registration_id)
                 .and_then(|registration| registration.pending_register_jobs.remove(&version_id))
                 .map(|mut pending_job| {
-                    let callbacks = pending_job.complete_without_install(snapshot.clone());
+                    let callbacks = pending_job.complete_without_install();
                     (callbacks, snapshot)
                 });
             state.record_target_destroyed(version_id);
@@ -866,9 +866,7 @@ impl ServiceWorkerRuntimeService {
                         let completion = registration
                             .pending_register_jobs
                             .remove(&version_id)
-                            .map(|mut pending_job| {
-                                pending_job.abort_before_install(register_error.clone())
-                            });
+                            .map(|mut pending_job| pending_job.abort_before_install());
                         if registration.installing_version_id == Some(version_id) {
                             registration.installing_version_id = None;
                         }
