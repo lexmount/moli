@@ -15,6 +15,7 @@ use crate::{document_runtime::DomHandle, dom::native::DomHost, native_bridge::do
 
 mod events;
 mod lengths;
+mod syncbase;
 
 fn is_animation_element(dom: &DomHost, handle: DomHandle) -> bool {
     dom.node(handle).is_some_and(|node| {
@@ -38,6 +39,7 @@ struct FragmentEffects {
     version: u64,
     targets: HashMap<DomHandle, Vec<DomHandle>>,
     animations: Vec<DomHandle>,
+    syncbase: Option<syncbase::SyncbaseSchedule>,
 }
 
 impl Default for SvgSmilState {
@@ -273,17 +275,13 @@ impl PageScriptHost {
 
     pub(crate) fn svg_animation_start_time(&self, animation: DomHandle) -> Option<f64> {
         self.svg_animation_target(animation)?;
-        let time = self.svg_presentation_time(animation);
+        let root = self.svg_animation_fragment(animation)?;
+        let time = self.svg_presentation_time(root);
+        self.resolve_svg_syncbase(root, time);
         let timing = self.svg_animation_timing(animation);
-        let state = self.svg_smil.borrow();
+        let instances = self.svg_smil.borrow().instance_times(root, animation);
         timing
-            .current_interval(
-                state
-                    .instances
-                    .get(&animation)
-                    .unwrap_or(&SvgAnimationInstanceTimes::default()),
-                time,
-            )
+            .current_interval(&instances, time)
             .map(|interval| interval.begin)
     }
 
@@ -293,25 +291,17 @@ impl PageScriptHost {
         begin: bool,
         offset: f32,
     ) {
-        if self.svg_animation_fragment(animation).is_none() {
+        let Some(root) = self.svg_animation_fragment(animation) else {
             return;
-        }
-        let root = self
-            .svg_animation_fragment(animation)
-            .expect("checked SVG fragment");
-        self.prepare_svg_fragment_events(root);
-        let current_time = self.svg_presentation_time(animation);
-        let timing = self.svg_animation_timing(animation);
-        let before = {
-            let state = self.svg_smil.borrow();
-            timing.active_interval(
-                state
-                    .instances
-                    .get(&animation)
-                    .unwrap_or(&SvgAnimationInstanceTimes::default()),
-                current_time,
-            )
         };
+        let current_time = self.svg_presentation_time(root);
+        self.prepare_svg_fragment_events_at(root, current_time);
+        self.resolve_svg_syncbase(root, current_time);
+        let timing = self.svg_animation_timing(animation);
+        let before = timing.active_interval(
+            &self.svg_smil.borrow().instance_times(root, animation),
+            current_time,
+        );
         let time = current_time + f64::from(offset);
         let mut state = self.svg_smil.borrow_mut();
         let instances = state.instances.entry(animation).or_default();
@@ -322,9 +312,20 @@ impl PageScriptHost {
         };
         if !list.contains(&time) {
             list.push(time);
+            if let Some(schedule) = state
+                .effects
+                .get_mut(&root)
+                .and_then(|fragment| fragment.syncbase.as_mut())
+            {
+                schedule.invalidate();
+            }
         }
-        let after = timing.active_interval(instances, current_time);
         drop(state);
+        self.resolve_svg_syncbase(root, current_time);
+        let after = timing.active_interval(
+            &self.svg_smil.borrow().instance_times(root, animation),
+            current_time,
+        );
         self.prepare_svg_instance_events(root, animation, before, after, current_time);
         if let Some(document) = self.dom_host().owner_document_handle(animation) {
             self.queue_svg_animation_document_update(document);
@@ -356,12 +357,18 @@ impl PageScriptHost {
             }
             nodes.extend(dom.child_handles_reversed(handle));
         }
+        let previous = state
+            .effects
+            .remove(&root)
+            .and_then(|fragment| fragment.syncbase);
+        let syncbase = syncbase::SyncbaseSchedule::rebuild(self, root, &animations, previous);
         state.effects.insert(
             root,
             FragmentEffects {
                 version,
                 targets,
                 animations,
+                syncbase,
             },
         );
     }
@@ -402,10 +409,9 @@ impl PageScriptHost {
         let time = self.with_svg_clock(root, |clock, now| {
             clock.has_started().then(|| clock.current_time(now))
         })?;
-        self.ensure_svg_fragment_effects(root);
+        self.resolve_svg_syncbase(root, time);
         let state = self.svg_smil.borrow();
         let animations = state.effects.get(&root)?.targets.get(&target)?;
-        let empty_instances = SvgAnimationInstanceTimes::default();
         Some(
             animations
                 .iter()
@@ -418,10 +424,10 @@ impl PageScriptHost {
                     {
                         return None;
                     }
-                    let instances = state.instances.get(&animation).unwrap_or(&empty_instances);
+                    let instances = state.instance_times(root, animation);
                     let sample = self
                         .svg_animation_timing(animation)
-                        .sample(instances, time)?;
+                        .sample(&instances, time)?;
                     Some((animation, sample))
                 })
                 .collect(),

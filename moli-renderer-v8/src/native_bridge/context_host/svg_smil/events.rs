@@ -30,6 +30,8 @@ struct EventPosition {
     document: DomHandle,
     root: DomHandle,
     time: f64,
+    active: Option<SvgAnimationInterval>,
+    syncbase: bool,
 }
 
 struct EventStream {
@@ -44,6 +46,20 @@ enum EventIterator {
 }
 
 impl EventStream {
+    fn transition(
+        animation: DomHandle,
+        before: Option<SvgAnimationInterval>,
+        after: Option<SvgAnimationInterval>,
+        time: f64,
+    ) -> Option<Self> {
+        let events = SvgAnimationEvent::active_transition(before, after, time).collect::<Vec<_>>();
+        (!events.is_empty()).then_some(Self {
+            animation,
+            iterator: EventIterator::Transition(events.into_iter()),
+            next: None,
+        })
+    }
+
     fn peek(&mut self) -> Option<SvgAnimationEvent> {
         if self.next.is_none() {
             self.next = match &mut self.iterator {
@@ -98,7 +114,7 @@ impl PageScriptHost {
                 (mutation.namespace().is_none()
                     && matches!(
                         mutation.local_name(),
-                        "begin" | "end" | "dur" | "repeatCount" | "repeatDur" | "restart"
+                        "begin" | "end" | "dur" | "id" | "repeatCount" | "repeatDur" | "restart"
                     )
                     && super::is_animation_element(dom, mutation.target())
                     && dom.is_connected_to_document(mutation.target()))
@@ -169,9 +185,18 @@ impl PageScriptHost {
         };
         let animations = self.svg_fragment_animations(root);
         let initial_time = self.with_svg_clock(root, |clock, _| clock.initial_time());
+        self.resolve_svg_syncbase(root, initial_time);
         let mut streams = Vec::new();
         let mut state = self.svg_smil.borrow_mut();
         for animation in animations {
+            let syncbase = state.has_syncbase_condition(root, animation);
+            let active = if initial_time > 0.0 {
+                let timing = self.svg_animation_timing(animation);
+                let instances = state.instance_times(root, animation);
+                timing.active_interval(&instances, initial_time)
+            } else {
+                None
+            };
             state.events.positions.insert(
                 animation,
                 EventPosition {
@@ -182,22 +207,16 @@ impl PageScriptHost {
                     } else {
                         initial_time
                     },
+                    active,
+                    syncbase,
                 },
             );
-            if initial_time > 0.0 {
-                let timing = self.svg_animation_timing(animation);
-                let instances = state.instances.get(&animation).cloned().unwrap_or_default();
-                let active = timing.active_interval(&instances, initial_time);
-                let events = SvgAnimationEvent::active_transition(None, active, initial_time)
-                    .collect::<Vec<_>>();
-                if !events.is_empty() {
-                    streams.push(EventStream {
-                        animation,
-                        iterator: EventIterator::Transition(events.into_iter()),
-                        next: None,
-                    });
-                }
-            }
+            streams.extend(EventStream::transition(
+                animation,
+                None,
+                active,
+                initial_time,
+            ));
         }
         drop(state);
         self.push_svg_event_batch(root, streams);
@@ -268,14 +287,18 @@ impl PageScriptHost {
     }
 
     pub(super) fn prepare_svg_fragment_events(&self, root: DomHandle) {
+        self.prepare_svg_fragment_events_at(root, self.svg_presentation_time(root));
+    }
+
+    pub(super) fn prepare_svg_fragment_events_at(&self, root: DomHandle, time: f64) {
         let Some(document) = self.dom_host().owner_document_handle(root) else {
             return;
         };
-        let time = self.svg_presentation_time(root);
         if !self.with_svg_clock(root, |clock, _| clock.has_started()) {
             return;
         }
         let animations = self.svg_fragment_animations(root);
+        self.resolve_svg_syncbase(root, time);
         let mut streams = Vec::new();
         for animation in animations {
             let timing = self.svg_animation_timing(animation);
@@ -286,37 +309,46 @@ impl PageScriptHost {
                 .get(&animation)
                 .copied()
                 .filter(|position| position.root == root && position.document == document);
-            let instances = state.instances.get(&animation).cloned().unwrap_or_default();
-            let iterator = match previous {
-                Some(previous) => {
-                    EventIterator::Natural(timing.events_between(&instances, previous.time, time))
+            let instances = state.instance_times(root, animation);
+            let active = timing.active_interval(&instances, time);
+            let syncbase = state.has_syncbase_condition(root, animation);
+            if let Some(previous) = previous {
+                // A new binding can resolve an interval whose begin is already
+                // behind the last sample, for example after an ID replacement.
+                if previous.time >= 0.0 && (previous.syncbase || syncbase) {
+                    let resolved = timing.active_interval(&instances, previous.time);
+                    streams.extend(EventStream::transition(
+                        animation,
+                        previous.active,
+                        resolved,
+                        previous.time,
+                    ));
                 }
-                None => {
-                    let after = timing.active_interval(&instances, time);
-                    EventIterator::Transition(
-                        SvgAnimationEvent::active_transition(None, after, time)
-                            .collect::<Vec<_>>()
-                            .into_iter(),
-                    )
+                let mut stream = EventStream {
+                    animation,
+                    iterator: EventIterator::Natural(timing.events_between(
+                        &instances,
+                        previous.time,
+                        time,
+                    )),
+                    next: None,
+                };
+                if stream.peek().is_some() {
+                    streams.push(stream);
                 }
-            };
+            } else {
+                streams.extend(EventStream::transition(animation, None, active, time));
+            }
             state.events.positions.insert(
                 animation,
                 EventPosition {
                     document,
                     root,
                     time,
+                    active,
+                    syncbase,
                 },
             );
-            drop(state);
-            let mut stream = EventStream {
-                animation,
-                iterator,
-                next: None,
-            };
-            if stream.peek().is_some() {
-                streams.push(stream);
-            }
         }
         self.push_svg_event_batch(root, streams);
     }
@@ -328,32 +360,30 @@ impl PageScriptHost {
         if !self.with_svg_clock(root, |clock, _| clock.has_started()) {
             return;
         }
+        self.resolve_svg_syncbase(root, before.max(after));
         let mut streams = Vec::new();
         for animation in self.svg_fragment_animations(root) {
             let timing = self.svg_animation_timing(animation);
             let mut state = self.svg_smil.borrow_mut();
-            let instances = state.instances.get(&animation).cloned().unwrap_or_default();
-            let events = SvgAnimationEvent::active_transition(
+            let instances = state.instance_times(root, animation);
+            let active = timing.active_interval(&instances, after);
+            let syncbase = state.has_syncbase_condition(root, animation);
+            streams.extend(EventStream::transition(
+                animation,
                 timing.active_interval(&instances, before),
-                timing.active_interval(&instances, after),
+                active,
                 after,
-            )
-            .collect::<Vec<_>>();
+            ));
             state.events.positions.insert(
                 animation,
                 EventPosition {
                     document,
                     root,
                     time: after,
+                    active,
+                    syncbase,
                 },
             );
-            if !events.is_empty() {
-                streams.push(EventStream {
-                    animation,
-                    iterator: EventIterator::Transition(events.into_iter()),
-                    next: None,
-                });
-            }
         }
         self.push_svg_event_batch(root, streams);
     }
@@ -369,18 +399,20 @@ impl PageScriptHost {
         if !self.with_svg_clock(root, |clock, _| clock.has_started()) {
             return;
         }
-        let events = SvgAnimationEvent::active_transition(before, after, time).collect::<Vec<_>>();
+        if let Some(position) = self
+            .svg_smil
+            .borrow_mut()
+            .events
+            .positions
+            .get_mut(&animation)
+        {
+            position.active = after;
+        }
         self.push_svg_event_batch(
             root,
-            if events.is_empty() {
-                Vec::new()
-            } else {
-                vec![EventStream {
-                    animation,
-                    iterator: EventIterator::Transition(events.into_iter()),
-                    next: None,
-                }]
-            },
+            EventStream::transition(animation, before, after, time)
+                .into_iter()
+                .collect(),
         );
     }
 
@@ -474,6 +506,7 @@ impl PageScriptHost {
         }
         for root in self.svg_document_roots(document) {
             let current_time = self.svg_presentation_time(root);
+            self.resolve_svg_syncbase(root, current_time);
             let through = if self.svg_animations_paused(root) {
                 current_time
             } else {
@@ -491,7 +524,7 @@ impl PageScriptHost {
                     .get(&animation)
                     .filter(|position| position.root == root && position.document == document)
                     .map_or(current_time, |position| position.time);
-                let instances = state.instances.get(&animation).cloned().unwrap_or_default();
+                let instances = state.instance_times(root, animation);
                 if timing
                     .events_between(&instances, time, through)
                     .next()
@@ -614,7 +647,7 @@ impl PageScriptHost {
             let time = self.svg_presentation_time(position.root);
             let timing = self.svg_animation_timing(animation);
             let mut state = self.svg_smil.borrow_mut();
-            let instances = state.instances.get(&animation).cloned().unwrap_or_default();
+            let instances = state.instance_times(position.root, animation);
             state.events.positions.remove(&animation);
             let mut natural = EventStream {
                 animation,
