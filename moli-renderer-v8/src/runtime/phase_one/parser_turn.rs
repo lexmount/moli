@@ -85,6 +85,14 @@ pub(in crate::runtime) fn rebind_main_document_parser_before_parsing(
 impl LiveDocumentParserOwner for PhaseOneParserOwner<'_> {}
 
 impl ParserMutationEffectConsumer for PhaseOneParserOwner<'_> {
+    fn update_html_parser_open_elements(
+        &mut self,
+        document: NativeNodeId,
+        elements: &mut dyn Iterator<Item = NativeNodeId>,
+    ) {
+        self.vm.update_html_parser_open_elements(document, elements);
+    }
+
     fn adjust_throw_on_dynamic_markup_insertion_counter(
         &mut self,
         document: NativeNodeId,

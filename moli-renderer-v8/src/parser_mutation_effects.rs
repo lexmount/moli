@@ -1,5 +1,7 @@
 use crate::{
-    custom_elements, dom::native::DomMutationEffects, mutation_coordinator::notify_dom_mutation,
+    custom_elements,
+    dom::native::DomMutationEffects,
+    mutation_coordinator::{DomMutationSource, notify_dom_mutation},
     native_bridge::PageScriptHost,
 };
 
@@ -46,6 +48,7 @@ pub(crate) fn apply_parser_mutation_effects(
         host_ptr,
         unsafe { &*host_ptr }.dom_host(),
         effects,
+        DomMutationSource::ParserTreeSink,
         false,
     );
 

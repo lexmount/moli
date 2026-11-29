@@ -307,6 +307,11 @@ where
         }
     }
 
+    /// The current stack of open elements, in insertion order.
+    pub fn open_elements(&self) -> Ref<'_, [Handle]> {
+        Ref::map(self.open_elems.borrow(), Vec::as_slice)
+    }
+
     #[allow(dead_code)]
     fn dump_state(&self, label: String) {
         println!("dump_state on {label}");
