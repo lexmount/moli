@@ -47,6 +47,7 @@ interfaces! {
     PaymentRequest: EventTarget;
     PaymentRequestUpdateEvent: Event;
     PaymentResponse: EventTarget;
+    AudioDecoder: EventTarget;
     VideoDecoder: EventTarget;
     VideoEncoder: EventTarget;
     CSSAnimation: Animation;
