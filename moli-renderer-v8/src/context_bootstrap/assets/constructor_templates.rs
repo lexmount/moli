@@ -430,6 +430,14 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(0)
             .build(scope)
         }
+        ConstructorKind::EncodedAudioChunk => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::EncodedAudioChunk,
+                moli_webapi::encoded_chunk::audio::constructor
+            ))
+            .length(1)
+            .build(scope)
+        }
         ConstructorKind::EncodedVideoChunk => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::EncodedVideoChunk,

@@ -54,6 +54,7 @@ pub(crate) const HOST_OBJECT_TAG_QUOTA_EXCEEDED_ERROR: u32 = 8;
 const HOST_OBJECT_TAG_WRITABLE_STREAM: u32 = 9;
 const HOST_OBJECT_TAG_TRANSFORM_STREAM: u32 = 10;
 const HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK: u32 = 13;
+const HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK: u32 = 25;
 pub(crate) const HOST_OBJECT_TAG_WEB_TRANSPORT_ERROR: u32 = 14;
 pub(crate) const HOST_OBJECT_TAG_GEOMETRY: u32 = 11;
 const HOST_OBJECT_TAG_TRANSFERRED_MESSAGE_PORT: u32 = 22;
@@ -571,6 +572,22 @@ impl v8::ValueSerializerImpl for WireSerializer {
                     return Some(true);
                 }
             }
+            Some("EncodedAudioChunk") => {
+                if self.policy == StructuredClonePolicy::Storage {
+                    throw_data_clone_exception(scope, "EncodedAudioChunk cannot be stored.");
+                    return None;
+                }
+                if let Some(payload) =
+                    moli_webapi::encoded_chunk::audio::clone_payload_from_object(scope, object)
+                {
+                    write_encoded_chunk_payload(
+                        serializer,
+                        HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK,
+                        payload,
+                    );
+                    return Some(true);
+                }
+            }
             Some("EncodedVideoChunk") => {
                 if self.policy == StructuredClonePolicy::Storage {
                     throw_data_clone_exception(scope, "EncodedVideoChunk cannot be stored.");
@@ -578,7 +595,11 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 }
                 if let Some(payload) = encoded_video_chunk_clone_payload_from_object(scope, object)
                 {
-                    write_encoded_video_chunk_payload(serializer, payload);
+                    write_encoded_chunk_payload(
+                        serializer,
+                        HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK,
+                        payload,
+                    );
                     return Some(true);
                 }
             }
@@ -861,6 +882,17 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                 ensure_message_port_wrapper_for_id(scope, port_id)
             }
             HOST_OBJECT_TAG_IMAGE_DATA => read_image_data_payload(scope, deserializer),
+            HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK => {
+                let result = read_encoded_video_chunk_payload(deserializer).and_then(|payload| {
+                    crate::context_bootstrap::build_encoded_audio_chunk_from_clone_payload(
+                        scope, payload,
+                    )
+                });
+                result.or_else(|| {
+                    throw_data_clone_exception(scope, "Failed to deserialize EncodedAudioChunk.");
+                    None
+                })
+            }
             HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK => read_encoded_video_chunk_payload(deserializer)
                 .and_then(|payload| build_encoded_video_chunk_from_clone_payload(scope, payload))
                 .or_else(|| {
@@ -1469,11 +1501,12 @@ fn read_optional_raw_vec(
     }
 }
 
-fn write_encoded_video_chunk_payload(
+fn write_encoded_chunk_payload(
     serializer: &dyn v8::ValueSerializerHelper,
+    tag: u32,
     payload: EncodedVideoChunkClonePayload,
 ) {
-    serializer.write_uint32(HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK);
+    serializer.write_uint32(tag);
     serializer.write_uint32(match payload.kind {
         EncodedVideoChunkType::Key => 0,
         EncodedVideoChunkType::Delta => 1,

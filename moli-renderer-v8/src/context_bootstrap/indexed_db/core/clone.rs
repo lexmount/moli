@@ -92,10 +92,10 @@ impl v8::ValueSerializerImpl for IndexedDbStructuredCloneSerializer {
                     return Some(true);
                 }
             }
-            Some("EncodedVideoChunk") => {
+            Some(name @ ("EncodedAudioChunk" | "EncodedVideoChunk")) => {
                 let exception = dom_exception_value(
                     scope,
-                    "EncodedVideoChunk cannot be stored.",
+                    &format!("{name} cannot be stored."),
                     "DataCloneError",
                 );
                 scope.throw_exception(exception);

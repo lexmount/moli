@@ -395,6 +395,9 @@ pub(super) fn install_constructor_template_bindings<'s>(
             moli_webapi::geometry::GeometryRealm::Worker
         },
     );
+    if spec.interface.name() == "EncodedAudioChunk" {
+        moli_webapi::encoded_chunk::audio::install_template(scope, template);
+    }
     if spec.interface.name() == "EncodedVideoChunk" {
         super::super::encoded_video_chunk::install_encoded_video_chunk_template_bindings(
             scope, template,
