@@ -1,8 +1,8 @@
 use std::{collections::HashMap, time::Instant};
 
 use moli_svg::{
-    SvgAnimationInstanceTimes, SvgAnimationRestart, SvgAnimationTiming, SvgPresentationClock,
-    parse_clock_value,
+    SvgAnimationInstanceTimes, SvgAnimationRestart, SvgAnimationSample, SvgAnimationTiming,
+    SvgPresentationClock, parse_clock_value,
 };
 use style::values::{
     animated::{Animate, Procedure},
@@ -14,6 +14,7 @@ use super::PageScriptHost;
 use crate::{document_runtime::DomHandle, dom::native::DomHost, native_bridge::document::SVG_NS};
 
 mod events;
+mod lengths;
 
 fn is_animation_element(dom: &DomHost, handle: DomHandle) -> bool {
     dom.node(handle).is_some_and(|node| {
@@ -376,50 +377,55 @@ impl PageScriptHost {
         let dom = self.dom_host();
         if !dom.node(target).is_some_and(|node| {
             node.namespace() == Some(SVG_NS) && node.local_name() == Some("path")
-        }) || !dom.is_connected_to_document(target)
-        {
+        }) {
             return None;
         }
-        let root = self.svg_animation_fragment(target)?;
-        let time = self.svg_presentation_time(root);
-        if !self.with_svg_clock(root, |clock, _| clock.has_started()) {
-            return None;
-        }
-        let animations = {
-            self.ensure_svg_fragment_effects(root);
-            let state = self.svg_smil.borrow();
-            state.effects.get(&root)?.targets.get(&target)?.clone()
-        };
         let mut result = None;
-        for animation in animations {
-            if !dom
-                .node(animation)
-                .is_some_and(|node| matches!(node.local_name(), Some("animate" | "set")))
-            {
-                continue;
-            }
-            if dom.get_attribute(animation, "attributeName").as_deref() != Some("d") {
-                continue;
-            }
-            let timing = self.svg_animation_timing(animation);
-            let progress = {
-                let state = self.svg_smil.borrow();
-                timing.sample_progress(
-                    state
-                        .instances
-                        .get(&animation)
-                        .unwrap_or(&SvgAnimationInstanceTimes::default()),
-                    time,
-                )
-            };
-            let Some(progress) = progress else {
-                continue;
-            };
-            if let Some(path) = sample_path(self, animation, base, progress) {
+        for (animation, sample) in self.svg_animation_samples(target, "d")? {
+            if let Some(path) = sample_path(self, animation, base, sample.progress) {
                 result = Some(path);
             }
         }
         result
+    }
+
+    fn svg_animation_samples(
+        &self,
+        target: DomHandle,
+        attribute: &str,
+    ) -> Option<Vec<(DomHandle, SvgAnimationSample)>> {
+        let dom = self.dom_host();
+        if !dom.is_connected_to_document(target) {
+            return None;
+        }
+        let root = self.svg_animation_fragment(target)?;
+        let time = self.with_svg_clock(root, |clock, now| {
+            clock.has_started().then(|| clock.current_time(now))
+        })?;
+        self.ensure_svg_fragment_effects(root);
+        let state = self.svg_smil.borrow();
+        let animations = state.effects.get(&root)?.targets.get(&target)?;
+        let empty_instances = SvgAnimationInstanceTimes::default();
+        Some(
+            animations
+                .iter()
+                .copied()
+                .filter_map(|animation| {
+                    let node = dom.node(animation)?;
+                    if !matches!(node.local_name(), Some("animate" | "set"))
+                        || node.data().as_element()?.attribute_ns("", "attributeName")
+                            != Some(attribute)
+                    {
+                        return None;
+                    }
+                    let instances = state.instances.get(&animation).unwrap_or(&empty_instances);
+                    let sample = self
+                        .svg_animation_timing(animation)
+                        .sample(instances, time)?;
+                    Some((animation, sample))
+                })
+                .collect(),
+        )
     }
 }
 
@@ -466,14 +472,21 @@ fn sample_path(
         };
         vec![from, parse(&attribute("to")?)?]
     };
-    if paths.is_empty() {
-        return None;
-    }
-    if paths.len() == 1 {
+    if paths.len() < 2 {
         return paths.into_iter().next();
     }
-    let count = paths.len();
-    let times = if let Some(times) = attribute("keyTimes") {
+    let times = animation_key_times(attribute("keyTimes").as_deref(), paths.len(), discrete)?;
+    let (index, progress) = animation_value_segment(&times, progress);
+    if discrete || index == paths.len() - 1 {
+        return Some(paths[index].clone());
+    }
+    paths[index]
+        .animate(&paths[index + 1], Procedure::Interpolate { progress })
+        .ok()
+}
+
+fn animation_key_times(raw: Option<&str>, count: usize, discrete: bool) -> Option<Vec<f64>> {
+    if let Some(times) = raw {
         let times = times
             .split(';')
             .map(|v| v.trim().parse::<f64>().ok())
@@ -488,25 +501,20 @@ fn sample_path(
         {
             return None;
         }
-        times
+        Some(times)
     } else {
         let denominator = if discrete { count } else { count - 1 } as f64;
-        (0..count).map(|i| i as f64 / denominator).collect()
-    };
+        Some((0..count).map(|i| i as f64 / denominator).collect())
+    }
+}
+
+fn animation_value_segment(times: &[f64], progress: f64) -> (usize, f64) {
     let index = times
         .iter()
         .rposition(|time| *time <= progress)
         .unwrap_or(0);
-    if discrete || index == count - 1 {
-        return Some(paths[index].clone());
-    }
-    let span = times[index + 1] - times[index];
-    let progress = if span == 0.0 {
-        1.0
-    } else {
-        (progress - times[index]) / span
-    };
-    paths[index]
-        .animate(&paths[index + 1], Procedure::Interpolate { progress })
-        .ok()
+    let fraction = times
+        .get(index + 1)
+        .map_or(1.0, |end| (progress - times[index]) / (end - times[index]));
+    (index, fraction)
 }
