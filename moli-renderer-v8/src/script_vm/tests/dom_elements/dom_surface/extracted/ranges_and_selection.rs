@@ -2967,6 +2967,58 @@ fn exec_command_insert_line_break_preserves_the_line_and_caret() {
 }
 
 #[test]
+fn exec_command_reuses_preformatted_newlines_at_the_end_of_a_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-terminal-newline.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  const cases = [];
+  for (const command of ["insertParagraph", "insertLineBreak"]) {
+    editor.innerHTML = "<pre><em>first\n</em></pre>";
+    const line = editor.querySelector("em");
+    const text = line.firstChild;
+    const retained = document.createRange();
+    retained.setStart(text, 1);
+    retained.setEnd(text, 4);
+    selection.collapse(text, text.length);
+    const breakInserted = document.execCommand(command)
+      && line.innerHTML === "first\n<br>" && line.firstChild === text
+      && selection.anchorNode === line && selection.anchorOffset === 1
+      && retained.startContainer === text && retained.toString() === "irs";
+    const typed = document.execCommand("insertText", false, "next")
+      && line.innerHTML === "first\nnext" && line.firstChild === text
+      && selection.anchorNode === text && selection.anchorOffset === 10;
+    cases.push([breakInserted, typed]);
+  }
+  editor.innerHTML = "<pre><em>first\n</em>second</pre>";
+  let pre = editor.firstChild;
+  selection.collapse(pre.firstChild.firstChild, 6);
+  const preservesInternalBreak = document.execCommand("insertParagraph")
+    && pre.innerHTML === "<em>first\n<br></em>second"
+    && selection.anchorNode === pre.lastChild && selection.anchorOffset === 0;
+  editor.innerHTML = '<pre style="white-space: normal">first\n</pre>';
+  pre = editor.firstChild;
+  selection.collapse(pre.firstChild, 6);
+  const collapsed = document.execCommand("insertParagraph")
+    && pre.innerHTML === "first\n<br><br>";
+  return JSON.stringify({ cases, preservesInternalBreak, collapsed });
+})()
+"##,
+        )
+        .expect("line insertion should reuse a terminal preserved newline");
+    assert_eq!(
+        result,
+        r#"{"cases":[[true,true],[true,true]],"preservesInternalBreak":true,"collapsed":true}"#,
+    );
+}
+
+#[test]
 fn exec_command_insert_paragraph_preserves_formatting_and_document_separator() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-paragraph.test/",

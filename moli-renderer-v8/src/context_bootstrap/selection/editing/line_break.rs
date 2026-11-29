@@ -184,20 +184,19 @@ pub(super) fn insert_line_break_at_range<'s>(
         && dom
             .node(previous)
             .is_some_and(|node| node.is_html_element_named("br"))
-        && following_line_content(runtime, host, parent, offset).is_none()
+        && adjacent_line_content(runtime, host, parent, offset, true).is_none()
     {
         // Reuse the existing final break as the caret placeholder.
         offset -= 1;
     }
-    let preserves_newlines = !force_element_break
-        && matches!(
-            white_space(runtime, parent),
-            ComputedWhiteSpaceCollapseKind::Preserve
-                | ComputedWhiteSpaceCollapseKind::PreserveBreaks
-                | ComputedWhiteSpaceCollapseKind::BreakSpaces
-        );
+    let follows_terminal_newline = parent == container
+        && adjacent_line_content(runtime, host, parent, offset, false)
+            .is_some_and(|text| ends_in_preserved_newline(runtime, text))
+        && adjacent_line_content(runtime, host, parent, offset, true).is_none();
+    let insert_text_break =
+        !force_element_break && !follows_terminal_newline && preserves_newlines(runtime, parent);
     let runtime = unsafe { &mut *runtime_ptr };
-    let inserted = if preserves_newlines {
+    let inserted = if insert_text_break {
         runtime.create_text_node_for_document(document, "\n")
     } else {
         create_break(runtime, document)
@@ -212,8 +211,15 @@ pub(super) fn insert_line_break_at_range<'s>(
     if !insertion_point_is_editable(runtime, parent) {
         return None;
     }
-    let offset = dom.child_index(parent, inserted)? as u32 + 1;
-    let (caret, offset) = match following_line_content(runtime, host, parent, offset) {
+    let index = dom.child_index(parent, inserted)? as u32;
+    if follows_terminal_newline {
+        // The existing newline already starts the last line. The new BR
+        // holds that line open with the caret immediately before it.
+        collapse_editing_selection(scope, selection, parent, index)?;
+        return Some(true);
+    }
+    let offset = index + 1;
+    let (caret, offset) = match adjacent_line_content(runtime, host, parent, offset, true) {
         Some(next) if is_text(runtime, next) && insertion_point_is_editable(runtime, next) => {
             let data = dom.node(next)?.character_data_value()?;
             let prefix = collapsed_prefix(runtime, dom.parent_node(next)?, &data.utf16_units());
@@ -334,6 +340,33 @@ pub(super) fn white_space(
         })
 }
 
+pub(super) fn preserves_newlines(runtime: &PageScriptHost, parent: DomHandle) -> bool {
+    matches!(
+        white_space(runtime, parent),
+        ComputedWhiteSpaceCollapseKind::Preserve
+            | ComputedWhiteSpaceCollapseKind::PreserveBreaks
+            | ComputedWhiteSpaceCollapseKind::BreakSpaces
+    )
+}
+
+fn ends_in_preserved_newline(runtime: &PageScriptHost, node: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    if !is_text(runtime, node) {
+        return false;
+    }
+    dom.node(node)
+        .and_then(|node| node.character_data_value())
+        .zip(dom.parent_node(node))
+        .is_some_and(|(data, parent)| {
+            let collapse = white_space(runtime, parent);
+            data.utf16_units()
+                .iter()
+                .rev()
+                .find(|&&unit| !collapses_white_space(collapse, unit))
+                .is_some_and(|&unit| matches!(unit, 0x0a | 0x0d))
+        })
+}
+
 pub(super) fn collapsed_prefix(
     runtime: &PageScriptHost,
     parent: DomHandle,
@@ -373,14 +406,26 @@ pub(super) fn collapses_white_space(collapse: ComputedWhiteSpaceCollapseKind, un
     }
 }
 
-fn following_line_content(
+fn adjacent_line_content(
     runtime: &PageScriptHost,
     host: DomHandle,
     mut container: DomHandle,
     offset: u32,
+    forward: bool,
 ) -> Option<DomHandle> {
     let dom = runtime.dom_host();
-    let mut next = dom.child_handles(container).nth(offset as usize);
+    let sibling = |node| {
+        if forward {
+            dom.next_sibling(node)
+        } else {
+            dom.node(node)?.prev_sibling()
+        }
+    };
+    let mut next = super::adjacent_child(
+        dom,
+        SelectionBoundarySnapshot { container, offset },
+        forward,
+    );
     loop {
         let Some(handle) = next else {
             if container == host
@@ -392,7 +437,7 @@ fn following_line_content(
             {
                 return None;
             }
-            next = dom.next_sibling(container);
+            next = sibling(container);
             container = dom.parent_node(container)?;
             continue;
         };
@@ -415,7 +460,11 @@ fn following_line_content(
                             return Some(handle);
                         }
                         container = handle;
-                        next = dom.first_child(handle);
+                        next = if forward {
+                            dom.first_child(handle)
+                        } else {
+                            dom.child_handles_reversed(handle).next()
+                        };
                         continue;
                     }
                     _ => return None,
@@ -424,11 +473,16 @@ fn following_line_content(
         } else if matches!(node.node_type(), NodeType::Text | NodeType::CDataSection) {
             let data = node.character_data_value()?;
             let units = data.utf16_units();
-            if collapsed_prefix(runtime, container, &units) < units.len() {
+            let collapsed = if forward {
+                collapsed_prefix(runtime, container, &units)
+            } else {
+                collapsed_suffix(runtime, container, &units)
+            };
+            if collapsed < units.len() {
                 return Some(handle);
             }
         }
-        next = dom.next_sibling(handle);
+        next = sibling(handle);
     }
 }
 
