@@ -13,11 +13,13 @@ use style::values::{
 use super::PageScriptHost;
 use crate::{document_runtime::DomHandle, dom::native::DomHost, native_bridge::document::SVG_NS};
 
+mod eventbase;
 mod events;
 mod lengths;
 mod styles;
 mod syncbase;
 
+pub(crate) use eventbase::{SvgEventInstance, SvgEventbaseListener};
 pub(crate) use lengths::parse_key_splines;
 pub(crate) use styles::SvgStyleAnimation;
 
@@ -45,6 +47,7 @@ struct FragmentEffects {
     animations: Vec<DomHandle>,
     has_style_animations: bool,
     syncbase: Option<syncbase::SyncbaseSchedule>,
+    event_bases: eventbase::EventbaseConditions,
 }
 
 impl Default for SvgSmilState {
@@ -100,22 +103,17 @@ impl PageScriptHost {
         if self.window_endpoint_for_document(document).is_none() {
             return;
         }
+        self.refresh_svg_eventbase_listeners(document);
+        let roots = self.svg_document_roots(document);
         let mut state = self.svg_smil.borrow_mut();
         let now = state.now();
         let mut started = Vec::new();
-        let mut nodes = vec![document];
-        while let Some(handle) = nodes.pop() {
-            if self.dom_host().node(handle).is_some_and(|node| {
-                node.namespace() == Some(SVG_NS) && node.local_name() == Some("svg")
-            }) && self.svg_animation_fragment(handle) == Some(handle)
-            {
-                let clock = state.clocks.entry(handle).or_default();
-                if !clock.has_started() {
-                    clock.start(now);
-                    started.push(handle);
-                }
+        for root in roots {
+            let clock = state.clocks.entry(root).or_default();
+            if !clock.has_started() {
+                clock.start(now);
+                started.push(root);
             }
-            nodes.extend(self.dom_host().child_nodes(handle).unwrap_or_default());
         }
         drop(state);
         for root in started {
@@ -299,7 +297,22 @@ impl PageScriptHost {
         let Some(root) = self.svg_animation_fragment(animation) else {
             return;
         };
+        self.add_svg_animation_instance_at(root, animation, begin, None, f64::from(offset));
+    }
+
+    fn add_svg_animation_instance_at(
+        &mut self,
+        root: DomHandle,
+        animation: DomHandle,
+        begin: bool,
+        source_time: Option<f64>,
+        offset: f64,
+    ) {
         let current_time = self.svg_presentation_time(root);
+        let time = source_time.unwrap_or(current_time) + offset;
+        if !time.is_finite() {
+            return;
+        }
         self.prepare_svg_fragment_events_at(root, current_time);
         self.resolve_svg_syncbase(root, current_time);
         let timing = self.svg_animation_timing(animation);
@@ -307,7 +320,6 @@ impl PageScriptHost {
             &self.svg_smil.borrow().instance_times(root, animation),
             current_time,
         );
-        let time = current_time + f64::from(offset);
         let mut state = self.svg_smil.borrow_mut();
         let instances = state.instances.entry(animation).or_default();
         let list = if begin {
@@ -374,6 +386,7 @@ impl PageScriptHost {
             .remove(&root)
             .and_then(|fragment| fragment.syncbase);
         let syncbase = syncbase::SyncbaseSchedule::rebuild(self, root, &animations, previous);
+        let event_bases = eventbase::EventbaseConditions::for_fragment(self, root, &animations);
         state.effects.insert(
             root,
             FragmentEffects {
@@ -382,6 +395,7 @@ impl PageScriptHost {
                 animations,
                 has_style_animations,
                 syncbase,
+                event_bases,
             },
         );
     }

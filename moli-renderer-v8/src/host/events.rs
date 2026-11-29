@@ -583,9 +583,16 @@ fn invoke_listener_phase<'s>(
             };
             let is_handler = matches!(entry.kind, ListenerKind::Handler(_));
             let callback_id = match entry.kind {
-                ListenerKind::Handler(HandlerValue::Uncompiled(source)) => {
+                ListenerKind::SvgEventbase { instance, .. } => {
+                    unsafe { &mut *host_ptr }.trigger_svg_event_instance(instance);
+                    continue;
+                }
+                ListenerKind::Handler(HandlerValue::Uncompiled(_)) => {
+                    let Some(name) = event_type.as_str() else {
+                        continue;
+                    };
                     if crate::native_bridge::element::compile_inline_handler(
-                        scope, host_ptr, source, target, event_type,
+                        scope, host_ptr, target, name,
                     )
                     .is_none()
                     {
