@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
+    time::Instant,
 };
 
 use moli_dom::native::{LayoutTargetChange, LayoutUpdateScope};
@@ -326,6 +327,15 @@ impl PageScriptHost {
     }
 
     #[cfg(feature = "devtools")]
+    pub(crate) fn attach_screen_paint_consumer(&self, session: &RendererScreencastPaintSession) {
+        if let Some(state) = &self.realtime_layout_state {
+            state
+                .screen_paint_consumers
+                .attach(session, &self.document_layout_state);
+        }
+    }
+
+    #[cfg(feature = "devtools")]
     pub(crate) fn paint_current_screen_layout(
         &self,
         session: Option<&RendererScreencastPaintSession>,
@@ -341,16 +351,8 @@ impl PageScriptHost {
             return Ok(None);
         }
         if let Some(session) = session {
-            state
-                .screen_paint_consumers
-                .attach(session, &self.document_layout_state);
-        } else if !self
-            .document_layout_state
-            .borrow()
-            .latest_layout
-            .main
-            .has_pending_measurement()
-        {
+            self.attach_screen_paint_consumer(session);
+        } else {
             let (full_paint, has_frames) = {
                 let layout = self.document_layout_state.borrow();
                 let Some((tree, retained)) = layout.retained_screen_paint(document) else {

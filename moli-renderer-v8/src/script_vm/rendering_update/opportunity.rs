@@ -20,8 +20,9 @@ impl ScriptVm {
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
     ) -> Result<bool> {
-        self.with_native_callback_scope(|scope, host_ptr| {
-            if !unsafe { &*host_ptr }.begin_rendering_opportunity(id, root)? {
+        let _animation_time = self.enter_animation_task_time(true);
+        self.with_default_context_scope(|scope, host_ptr| {
+            if !unsafe { &*host_ptr }.begin_realtime_rendering_opportunity(id, root)? {
                 return Ok(false);
             }
             // Only the owning Rc/raw pointer crosses callbacks. In particular,
@@ -40,8 +41,9 @@ impl ScriptVm {
     ) -> Result<bool> {
         // One monotonic sample per opportunity, then each target Window's
         // internal time origin. Neither performance nor Date is read from JS.
-        let epoch_ms = moli_time::monotonic_epoch_millis();
-        let mut invoked = Self::run_pre_animation_phases(scope, host_ptr, id, root)?;
+        let now = unsafe { &*host_ptr }.animation_time();
+        let epoch_ms = moli_time::monotonic_timestamp_seconds_at(now) * 1000.0;
+        let mut invoked = Self::run_realtime_pre_animation_phases(scope, host_ptr, id, root)?;
         let mut next_document_index = 0;
         while let Some(target) =
             unsafe { &*host_ptr }.rendering_document(id, root, next_document_index)
