@@ -121,15 +121,36 @@ impl SvgAnimationEvents {
             .min_by(f64::total_cmp)
     }
 
+    /// Find a requested repeat without visiting every earlier iteration.
+    pub fn next_time_for_repeat(&self, ordinal: u32) -> Option<f64> {
+        if ordinal == 0 || !self.duration.is_finite() || self.duration <= 0.0 {
+            return None;
+        }
+        let ordinal = f64::from(ordinal);
+        let repeat_time = |interval: &SvgAnimationInterval| {
+            let time = interval.begin + ordinal * self.duration;
+            (time < interval.end && self.contains(time)).then_some(time)
+        };
+        self.current
+            .as_ref()
+            .filter(|_| self.phase <= 1 && ordinal >= self.repetition)
+            .and_then(repeat_time)
+            .or_else(|| self.intervals.as_slice().iter().find_map(repeat_time))
+    }
+
     pub fn skip_repeats_before(&mut self, time: f64) {
         if self.phase == 1
             && self.duration.is_finite()
             && self.duration > 0.0
             && let Some(interval) = self.current
         {
-            self.repetition = self
-                .repetition
-                .max(((time - interval.begin) / self.duration).ceil());
+            let mut ordinal = ((time - interval.begin) / self.duration).floor();
+            // Division can round an exact qualified boundary slightly above
+            // its ordinal. Compare in the same time space used to emit it.
+            if interval.begin + ordinal * self.duration < time {
+                ordinal = (ordinal + 1.0).max(ordinal.next_up());
+            }
+            self.repetition = self.repetition.max(ordinal);
         }
     }
 
@@ -300,6 +321,28 @@ mod tests {
         events.skip_repeats_before(1e20);
         let next = events.next();
         assert!(next.is_none() || next.unwrap().time >= 1e20);
+    }
+
+    #[test]
+    fn skips_to_a_qualified_fractional_repeat_boundary() {
+        let timing = timing(0.1, 5.0);
+        let mut events = timing.events_between(&SvgAnimationInstanceTimes::default(), -1.0, 1.0);
+        assert_eq!(events.next().unwrap().kind, SvgAnimationEventKind::Begin);
+        assert_eq!(
+            events.next().unwrap().kind,
+            SvgAnimationEventKind::Repeat(1.0)
+        );
+        assert!(events.next_time_for_repeat(1).is_none());
+        let boundary = events.next_time_for_repeat(3).unwrap();
+        events.skip_repeats_before(boundary);
+        assert_eq!(
+            events.next().unwrap(),
+            SvgAnimationEvent {
+                time: boundary,
+                kind: SvgAnimationEventKind::Repeat(3.0),
+            }
+        );
+        assert!(events.next_time_for_repeat(5).is_none());
     }
 
     #[test]

@@ -11,6 +11,7 @@ use super::super::{
     OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget,
     rendering_updates::PendingRenderingUpdatePayload,
 };
+use super::SvgEventInstance;
 use crate::{
     document_runtime::{DomHandle, EventTargetHandle},
     dom::native::{DomHost, DomMutationEffects},
@@ -23,6 +24,8 @@ pub(super) struct SvgEventState {
     positions: HashMap<DomHandle, EventPosition>,
     roots: HashMap<DomHandle, (u64, Vec<DomHandle>)>,
     pending: HashMap<DomHandle, VecDeque<Vec<EventStream>>>,
+    pub(super) repeat_conditions:
+        HashMap<DomHandle, HashMap<DomHandle, Vec<(u32, SvgEventInstance)>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +85,13 @@ impl EventStream {
         }
     }
 
+    fn next_time_for_repeat(&self, ordinal: u32) -> Option<f64> {
+        match &self.iterator {
+            EventIterator::Natural(events) => events.next_time_for_repeat(ordinal),
+            EventIterator::Transition(_) => None,
+        }
+    }
+
     fn skip_unobserved_repeats_before(&mut self, time: f64) {
         self.next = None;
         if let EventIterator::Natural(events) = &mut self.iterator {
@@ -94,14 +104,21 @@ impl PageScriptHost {
     pub(crate) fn svg_animation_mutation_documents(
         dom: &DomHost,
         effects: &DomMutationEffects,
+        watches_references: impl Fn(DomHandle) -> bool,
     ) -> Vec<DomHandle> {
-        fn contains_animation(dom: &DomHost, root: DomHandle) -> bool {
+        fn affects_animation(dom: &DomHost, root: DomHandle, watch_ids: bool) -> bool {
             let mut nodes = vec![root];
             while let Some(handle) = nodes.pop() {
-                if super::is_animation_element(dom, handle) {
+                if super::is_animation_element(dom, handle)
+                    || (watch_ids
+                        && dom
+                            .element(handle)
+                            .is_some_and(|element| element.id().is_some()))
+                {
                     return true;
                 }
                 nodes.extend(dom.child_handles(handle));
+                nodes.extend(dom.shadow_root_handle(handle));
             }
             false
         }
@@ -111,39 +128,59 @@ impl PageScriptHost {
             .attribute_mutations()
             .iter()
             .filter_map(|mutation| {
-                (mutation.namespace().is_none()
-                    && matches!(
-                        mutation.local_name(),
-                        "begin" | "end" | "dur" | "id" | "repeatCount" | "repeatDur" | "restart"
-                    )
-                    && super::is_animation_element(dom, mutation.target())
-                    && dom.is_connected_to_document(mutation.target()))
-                .then_some(mutation.target())
+                let name = mutation.local_name();
+                if !matches!(
+                    name,
+                    "begin"
+                        | "end"
+                        | "dur"
+                        | "href"
+                        | "id"
+                        | "repeatCount"
+                        | "repeatDur"
+                        | "restart"
+                ) {
+                    return None;
+                }
+                let target = mutation.target();
+                let document = dom.owner_document_handle(target)?;
+                if !dom.is_connected_to_document(target) {
+                    return None;
+                }
+                let animate = super::is_animation_element(dom, target);
+                let timing = match mutation.namespace() {
+                    None => animate,
+                    Some("http://www.w3.org/1999/xlink") => animate && name == "href",
+                    _ => false,
+                };
+                let reference =
+                    name == "id" && mutation.namespace().is_none() && watches_references(document);
+                (timing || reference).then_some(document)
             });
         let child_lists = effects
             .style()
             .child_list_mutations()
             .iter()
             .filter_map(|mutation| {
+                let document = dom.owner_document_handle(mutation.target())?;
+                let watch_ids = watches_references(document);
                 (dom.is_connected_to_document(mutation.target())
                     && mutation
                         .added_nodes()
                         .iter()
                         .chain(mutation.removed_nodes())
-                        .any(|&node| contains_animation(dom, node)))
-                .then_some(mutation.target())
+                        .any(|&node| affects_animation(dom, node, watch_ids)))
+                .then_some(document)
             });
-        for target in attributes.chain(child_lists) {
-            if let Some(document) = dom.owner_document_handle(target)
-                && !documents.contains(&document)
-            {
+        for document in attributes.chain(child_lists) {
+            if !documents.contains(&document) {
                 documents.push(document);
             }
         }
         documents
     }
 
-    fn svg_document_roots(&self, document: DomHandle) -> Vec<DomHandle> {
+    pub(super) fn svg_document_roots(&self, document: DomHandle) -> Vec<DomHandle> {
         let version = self.dom_host().dom_version();
         if let Some((cached_version, roots)) = self.svg_smil.borrow().events.roots.get(&document)
             && *cached_version == version
@@ -160,6 +197,7 @@ impl PageScriptHost {
                 roots.push(handle);
             }
             nodes.extend(self.dom_host().child_handles_reversed(handle));
+            nodes.extend(self.dom_host().shadow_root_handle(handle));
         }
         self.svg_smil
             .borrow_mut()
@@ -452,10 +490,16 @@ impl PageScriptHost {
 
     fn take_svg_event(&self, document: DomHandle) -> Option<(DomHandle, SvgAnimationEvent)> {
         let mut state = self.svg_smil.borrow_mut();
-        let batches = state.events.pending.get_mut(&document)?;
+        let SvgEventState {
+            pending,
+            repeat_conditions,
+            ..
+        } = &mut state.events;
+        let batches = pending.get_mut(&document)?;
+        let repeat_conditions = repeat_conditions.get(&document);
         loop {
             let Some(streams) = batches.front_mut() else {
-                state.events.pending.remove(&document);
+                pending.remove(&document);
                 return None;
             };
             let index = streams
@@ -475,16 +519,27 @@ impl PageScriptHost {
                 continue;
             };
             let event = streams[index].next.expect("selected event");
-            if matches!(event.kind, SvgAnimationEventKind::Repeat(_))
-                && !self.has_svg_repeat_listener(streams[index].animation)
+            let animation = streams[index].animation;
+            let dependents = repeat_conditions.and_then(|sources| sources.get(&animation));
+            if let SvgAnimationEventKind::Repeat(repetition) = event.kind
+                && !self.has_svg_repeat_listener(animation)
+                && !dependents.is_some_and(|conditions| {
+                    conditions
+                        .iter()
+                        .any(|(ordinal, _)| f64::from(*ordinal) == repetition)
+                })
             {
                 // Begin/end handlers can add a repeat listener. Do not skip
                 // beyond another stream's next opportunity to run author code.
-                let until = streams
-                    .iter()
-                    .filter_map(EventStream::next_non_repeat_time)
-                    .min_by(f64::total_cmp)
-                    .unwrap_or(f64::INFINITY);
+                let until =
+                    streams
+                        .iter()
+                        .filter_map(EventStream::next_non_repeat_time)
+                        .chain(dependents.into_iter().flatten().filter_map(|(ordinal, _)| {
+                            streams[index].next_time_for_repeat(*ordinal)
+                        }))
+                        .min_by(f64::total_cmp)
+                        .unwrap_or(f64::INFINITY);
                 streams[index].skip_unobserved_repeats_before(until);
                 continue;
             }
@@ -586,6 +641,27 @@ impl PageScriptHost {
             if self.dom_host().owner_document_handle(animation) != Some(expected_document) {
                 continue;
             }
+            if let SvgAnimationEventKind::Repeat(repetition) = event.kind
+                && self.dom_host().is_connected_to_document(animation)
+            {
+                let instances = self
+                    .svg_smil
+                    .borrow()
+                    .events
+                    .repeat_conditions
+                    .get(&expected_document)
+                    .and_then(|sources| sources.get(&animation))
+                    .into_iter()
+                    .flatten()
+                    .filter(|(ordinal, _)| f64::from(*ordinal) == repetition)
+                    .map(|(_, instance)| *instance)
+                    .collect::<Vec<_>>();
+                // A qualified repeat is a timing dependency, independent
+                // of how the DOM repeatEvent propagates.
+                for instance in instances {
+                    self.trigger_svg_event_instance_at(instance, Some(event.time));
+                }
+            }
             let Some(event) = crate::context_bootstrap::construct_svg_time_event(scope, event.kind)
             else {
                 continue;
@@ -614,7 +690,7 @@ impl PageScriptHost {
     }
 
     pub(in crate::native_bridge::context_host) fn discard_svg_document_events(
-        &self,
+        &mut self,
         document: DomHandle,
     ) {
         let mut state = self.svg_smil.borrow_mut();
@@ -624,6 +700,11 @@ impl PageScriptHost {
             .events
             .positions
             .retain(|_, position| position.document != document);
+        if self.window_endpoint_for_document(document).is_none() {
+            state.events.repeat_conditions.remove(&document);
+            drop(state);
+            self.replace_svg_eventbase_listeners(document, Vec::new(), false);
+        }
     }
 
     fn retire_disconnected_svg_animations(&self, document: DomHandle) {
