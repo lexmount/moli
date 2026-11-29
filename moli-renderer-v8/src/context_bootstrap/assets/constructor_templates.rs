@@ -597,10 +597,18 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(0)
             .build(scope)
         }
+        ConstructorKind::AudioDecoder => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::AudioDecoder,
+                super::super::codecs::audio_decoder_constructor
+            ))
+            .length(1)
+            .build(scope)
+        }
         ConstructorKind::VideoDecoder => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::VideoDecoder,
-                super::super::video_codecs::decoder_constructor
+                super::super::codecs::decoder_constructor
             ))
             .length(1)
             .build(scope)
@@ -608,7 +616,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::VideoEncoder => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::VideoEncoder,
-                super::super::video_codecs::encoder_constructor
+                super::super::codecs::encoder_constructor
             ))
             .length(1)
             .build(scope)

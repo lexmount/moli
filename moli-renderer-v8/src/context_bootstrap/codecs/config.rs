@@ -6,7 +6,7 @@ use super::super::video_color_space::VideoColorSpaceInit;
 use crate::{blob::array_buffer_from_bytes, webidl};
 use webidl::SnapshotPrototype;
 
-fn codec_is_empty(codec: &webidl::DomString16) -> bool {
+pub(super) fn codec_is_empty(codec: &webidl::DomString16) -> bool {
     codec
         .0
         .iter()
@@ -26,7 +26,7 @@ impl<'s> webidl::WebIdlConverter<'s> for Description<'s> {
     }
 }
 impl Description<'_> {
-    fn is_detached(&self, scope: &mut v8::PinScope<'_, '_>) -> bool {
+    pub(super) fn is_detached(&self, scope: &mut v8::PinScope<'_, '_>) -> bool {
         match &self.0 {
             webidl::AllowSharedBufferSource::Buffer(buffer) => buffer.was_detached(),
             webidl::AllowSharedBufferSource::Shared(_) => false,
@@ -44,7 +44,7 @@ impl Description<'_> {
         }
     }
 }
-fn description_snapshot<'s>(
+pub(super) fn description_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: &Description<'s>,
     _: SnapshotPrototype,
