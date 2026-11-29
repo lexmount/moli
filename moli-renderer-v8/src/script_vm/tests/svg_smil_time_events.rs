@@ -2,6 +2,62 @@ use super::*;
 use crate::network::ResourceRequestClient;
 
 #[test]
+fn svg_syncbase_resolves_offsets_and_keeps_announced_times_after_source_removal() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-syncbase-dependencies.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                document.body.innerHTML =
+                    '<svg>' +
+                      '<set id="base.source" attributeName="x" begin="4s" dur="4s" to="0"/>' +
+                      '<set id="stop" attributeName="y" begin="12s" dur="1s" to="0"/>' +
+                      '<rect id="dependent" x="10"><set attributeName="x" to="100" ' +
+                        'begin="base\\.source.end - 5s" end="stop.begin"/></rect>' +
+                      '<rect id="alternating">' +
+                        '<set id="a" attributeName="x" to="100" begin="0; b.end" dur="1s"/>' +
+                        '<set id="b" attributeName="y" to="100" begin="a.end" dur="1s"/>' +
+                      '</rect>' +
+                      '<rect id="backwards">' +
+                        '<set id="c" attributeName="x" to="100" begin="1s; d.begin - 0.5s" dur="1s"/>' +
+                        '<set id="d" attributeName="y" to="100" begin="c.begin - 0.5s" dur="1s"/>' +
+                      '</rect>' +
+                    '</svg>';
+                const svg = document.querySelector('svg');
+                const animated = svg.querySelector('#dependent').x.animVal;
+                const alternating = svg.querySelector('#alternating');
+                svg.pauseAnimations();
+                svg.setCurrentTime(2);
+                if (animated.value !== 10 ||
+                    svg.querySelector('#dependent set').getStartTime() !== 3) return 'lookahead';
+                document.getElementById('base.source').remove();
+                svg.setCurrentTime(3.25);
+                if (animated.value !== 100) return 'retained begin';
+                svg.querySelector('#stop').beginElementAt(1);
+                svg.setCurrentTime(4.5);
+                if (animated.value !== 10) return 'dependent end';
+                for (const [time, x, y] of [[5.25, 0, 100], [0.25, 100, 0], [4.25, 100, 0]]) {
+                    svg.setCurrentTime(time);
+                    if (alternating.x.animVal.value !== x ||
+                        alternating.y.animVal.value !== y) return 'cycle ' + time;
+                }
+                const backwards = svg.querySelector('#backwards');
+                svg.setCurrentTime(0.25);
+                if (backwards.x.animVal.value || backwards.y.animVal.value) return 'backwards feedback';
+                svg.setCurrentTime(0.75);
+                if (backwards.x.animVal.value || backwards.y.animVal.value !== 100) return 'negative offset';
+                return 'ok';
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn native_time_events_preserve_brands_realms_and_legacy_argument_order() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-time-event.test/");
     vm.eval("document.body.innerHTML='<iframe></iframe>'")
