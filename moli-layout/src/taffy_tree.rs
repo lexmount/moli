@@ -1895,6 +1895,20 @@ where
             world.compute_child_layout_uncached(node_id, inputs, None)
         })
     }
+
+    fn compute_child_size(
+        &mut self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+    ) -> taffy::IntrinsicSizeResult {
+        // Intrinsic requests consume size and provenance even when called
+        // from a layout that needs a baseline.
+        self.with_baseline_measurement(false, |world| {
+            world
+                .compute_child_layout(node_id, inputs)
+                .into_intrinsic_size_result()
+        })
+    }
 }
 
 impl<N> CacheTree for LayoutWorld<N>
@@ -2132,8 +2146,16 @@ where
         inputs: LayoutInput,
     ) -> LayoutOutput {
         debug_assert_eq!(inputs.run_mode, RunMode::ComputeSize);
-        let previous = std::mem::replace(&mut self.measure_baselines, true);
-        let output = self.compute_child_layout(node_id, inputs);
+        self.with_baseline_measurement(true, |world| world.compute_child_layout(node_id, inputs))
+    }
+
+    fn with_baseline_measurement<T>(
+        &mut self,
+        enabled: bool,
+        measure: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = std::mem::replace(&mut self.measure_baselines, enabled);
+        let output = measure(self);
         self.measure_baselines = previous;
         output
     }
@@ -2153,6 +2175,10 @@ where
         inputs: LayoutInput,
         block_context: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
+        #[cfg(test)]
+        {
+            self.uncached_layout_calls += 1;
+        }
         let mut output = self.compute_child_layout_for_box(node_id, inputs, block_context);
         if inputs.run_mode == RunMode::PerformLayout {
             taffy::compute_oof_layout(self, node_id, &mut output);

@@ -710,6 +710,8 @@ where
     pub(crate) retained_inline_fonts: Option<Box<crate::text::LayoutFontInputs>>,
     /// Full numeric measurement retains baselines without publishing layouts.
     pub(crate) measure_baselines: bool,
+    #[cfg(test)]
+    pub(crate) uncached_layout_calls: usize,
     /// The active table cell's used height need not be a percentage guarantee.
     pub(crate) table_cell_percentage_height: Option<(LayoutBoxId, bool)>,
     numeric_layout_tracking: bool,
@@ -752,6 +754,8 @@ where
             inline_numeric_reuse: None,
             retained_inline_fonts: None,
             measure_baselines: false,
+            #[cfg(test)]
+            uncached_layout_calls: 0,
             table_cell_percentage_height: None,
             numeric_layout_tracking: false,
             numeric_layout_touched: Vec::new(),
