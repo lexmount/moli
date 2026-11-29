@@ -62,25 +62,30 @@ pub(in crate::native_bridge) fn media_poster_setter_function<'s>(
     rv.set_undefined();
 }
 
-pub(in crate::native_bridge) fn media_video_width_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some((_host, _handle)) = video_getter_receiver(scope, args.this(), "videoWidth") else {
-        rv.set_uint32(0);
-        return;
-    };
-    let width = 0;
+fn media_video_dimensions(
+    _host: &crate::native_bridge::PageScriptHost,
+    _handle: crate::document_runtime::DomHandle,
+) -> (u32, u32) {
+    let dimensions = (0, 0);
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    let width = unsafe { &*_host }
-        .video_dimensions(_handle)
-        .map_or(width, |(width, _)| width);
-    rv.set_uint32(width);
+    let dimensions = _host.video_dimensions(_handle).unwrap_or(dimensions);
+    dimensions
+}
+
+pub(in crate::native_bridge) fn media_video_width_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((host, handle)) = video_getter_receiver(scope, args.this(), "videoWidth") else {
+        rv.set_uint32(0);
+        return;
+    };
+    rv.set_uint32(media_video_dimensions(unsafe { &*host }, handle).0);
 }
 
 pub(in crate::native_bridge) fn media_video_height_getter_function<'s>(
@@ -88,20 +93,11 @@ pub(in crate::native_bridge) fn media_video_height_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((_host, _handle)) = video_getter_receiver(scope, args.this(), "videoHeight") else {
+    let Some((host, handle)) = video_getter_receiver(scope, args.this(), "videoHeight") else {
         rv.set_uint32(0);
         return;
     };
-    let height = 0;
-    #[cfg(all(
-        feature = "media-ext",
-        any(target_os = "linux", target_os = "macos"),
-        target_pointer_width = "64"
-    ))]
-    let height = unsafe { &*_host }
-        .video_dimensions(_handle)
-        .map_or(height, |(_, height)| height);
-    rv.set_uint32(height);
+    rv.set_uint32(media_video_dimensions(unsafe { &*host }, handle).1);
 }
 
 pub(in crate::native_bridge) fn media_width_getter_function<'s>(
