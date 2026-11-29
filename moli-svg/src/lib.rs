@@ -39,8 +39,8 @@ pub use stroke::{StrokeQueryLimitExceeded, is_point_in_stroke_path};
 pub use svgtypes::{Align as SvgAlign, AngleUnit as SvgAngleUnit, AspectRatio as SvgAspectRatio};
 pub use timing::{
     SvgAnimationEvent, SvgAnimationEventKind, SvgAnimationEvents, SvgAnimationInstanceTimes,
-    SvgAnimationInterval, SvgAnimationRestart, SvgAnimationTiming, SvgPresentationClock,
-    parse_clock_value,
+    SvgAnimationInterval, SvgAnimationRestart, SvgAnimationSample, SvgAnimationTiming,
+    SvgPresentationClock, parse_clock_value,
 };
 pub use transform::{
     SvgTransform, SvgTransformKind, consolidate_transform_matrices, parse_transform_attribute,
