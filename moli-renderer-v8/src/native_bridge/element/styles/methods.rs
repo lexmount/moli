@@ -378,8 +378,7 @@ pub(crate) fn computed_typed_style_value_from_object<'s>(
         return None;
     }
     let runtime = unsafe { &*runtime_ptr };
-    let context =
-        style_object_computation_context(scope, style, runtime, handle, StyleMode::Computed);
+    let context = style_object_computation_context(scope, style);
     let read = super::ComputedStyleRead::new_with_context(runtime, handle, context);
     let computed = read.computed_values()?;
     let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
