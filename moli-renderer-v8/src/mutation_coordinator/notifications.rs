@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use super::DomMutationSource;
 use crate::{
     document_runtime::DomHandle,
     dom::native::{DomHost, DomMutationEffects, Node},
@@ -22,6 +23,7 @@ pub(crate) fn notify_dom_mutation(
     host_ptr: *mut PageScriptHost,
     dom_host: &DomHost,
     effects: &DomMutationEffects,
+    source: DomMutationSource,
     state_preserving_move: bool,
 ) -> MutationNotificationTimings {
     if !state_preserving_move {
@@ -34,7 +36,7 @@ pub(crate) fn notify_dom_mutation(
     crate::native_bridge::document::detached_record_native_tree_mutations(
         scope, host_ptr, dom_host, effects,
     );
-    let timings = notify_native_dom_mutation(host_ptr, dom_host, effects);
+    let timings = notify_native_dom_mutation(host_ptr, dom_host, effects, source);
     let host = unsafe { &mut *host_ptr };
     if host.emulated_media().os_text_scale_percent.is_some() {
         let documents = documents_with_changed_text_scale_meta(dom_host, effects);
@@ -112,6 +114,7 @@ pub(crate) fn notify_native_dom_mutation(
     host_ptr: *mut PageScriptHost,
     dom_host: &DomHost,
     effects: &DomMutationEffects,
+    source: DomMutationSource,
 ) -> MutationNotificationTimings {
     let host = unsafe { &mut *host_ptr };
     host.note_focus_state_changes(effects.style().focus_state_changes());
@@ -123,6 +126,7 @@ pub(crate) fn notify_native_dom_mutation(
     if !effects.stylesheet_owners().changes().is_empty() {
         host.apply_stylesheet_owner_changes(effects.stylesheet_owners().changes());
     }
+    host.note_expect_link_mutation(dom_host, effects, source);
     host.note_app_manifest_link_mutation(dom_host, effects);
 
     let profile = moli_trace::cpu_profile_enabled();

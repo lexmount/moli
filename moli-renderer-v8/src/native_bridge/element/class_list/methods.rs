@@ -60,6 +60,7 @@ const LINK_REL_LIST_SUPPORTED_TOKENS: &[&str] = &[
     "icon",
     "alternate",
     "prefetch",
+    "expect",
     "prerender",
     "next",
     "manifest",

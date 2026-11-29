@@ -201,6 +201,7 @@ mod resource_loading;
 mod resource_timing;
 pub(crate) use resource_timing::ResourceTimingBufferId;
 mod animation_frames;
+mod render_blocking_expect;
 mod rendering_updates;
 pub(crate) use rendering_updates::PostParseAutofocusAdmission;
 mod runtime_bindings;
@@ -1264,6 +1265,7 @@ pub(crate) struct PageScriptHost {
     popup_nested_histories: HashMap<OwnerDispatchScope, NestedHistoryStore>,
     claimed_child_histories: HashMap<DomHandle, HashSet<child_frames::ChildHistoryIdentity>>,
     rendering_updates: rendering_updates::RenderingUpdateState,
+    expect_links: render_blocking_expect::ExpectLinkState,
     animation_frames: animation_frames::AnimationFrameState,
     svg_smil: RefCell<svg_smil::SvgSmilState>,
     scroll_observable_effect_batch: interaction_batch::ScrollObservableEffectBatchState,

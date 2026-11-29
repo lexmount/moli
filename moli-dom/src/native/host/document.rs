@@ -1637,22 +1637,29 @@ impl DomHost {
         if name.is_empty() || !self.node(document_handle).is_some_and(Node::is_document) {
             return None;
         }
-        let elements = self.collect_matching_elements(document_handle, false, |_| true);
-        if let Some(handle) = elements.iter().copied().find(|handle| {
-            self.node(*handle)
-                .and_then(Node::as_element)
-                .and_then(Element::id)
-                .is_some_and(|id| id == name)
-        }) {
-            return Some(handle);
-        }
-        elements.into_iter().find(|handle| {
-            self.node(*handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| {
-                    element.is_html_element("a") && element.name_attribute() == Some(name)
-                })
-        })
+        let mut id_match = None;
+        let mut anchor_match = None;
+        let _ = self.visit_element_candidates_by_id_or_name(name, |handle| {
+            if self.root_node_handle(handle) == Some(document_handle)
+                && let Some(element) = self.node(handle).and_then(Node::as_element)
+            {
+                let first_match = if element.id() == Some(name) {
+                    &mut id_match
+                } else if element.is_html_element("a") && element.name_attribute() == Some(name) {
+                    &mut anchor_match
+                } else {
+                    return std::ops::ControlFlow::<()>::Continue(());
+                };
+                if first_match.is_none_or(|previous| {
+                    self.compare_handles_in_document_order(handle, previous)
+                        .is_lt()
+                }) {
+                    *first_match = Some(handle);
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+        id_match.or(anchor_match)
     }
 
     pub fn set_document_ready_state(&mut self, state: DocumentReadyState) -> bool {

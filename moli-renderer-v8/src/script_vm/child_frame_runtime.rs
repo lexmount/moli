@@ -763,6 +763,16 @@ impl ScriptVm {
         }
     }
 
+    pub(crate) fn update_html_parser_open_elements(
+        &mut self,
+        document: NativeNodeId,
+        elements: &mut dyn Iterator<Item = NativeNodeId>,
+    ) {
+        self._context_host
+            .borrow_mut()
+            .update_html_parser_open_elements(document, elements);
+    }
+
     pub(crate) fn apply_parser_stream_mutation_effects_to_live_dom_host_in_default_context(
         &mut self,
         effects: DomMutationEffects,

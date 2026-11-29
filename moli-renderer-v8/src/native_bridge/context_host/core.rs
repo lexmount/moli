@@ -601,6 +601,7 @@ impl PageScriptHost {
             popup_nested_histories: HashMap::new(),
             claimed_child_histories: HashMap::new(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
+            expect_links: super::render_blocking_expect::ExpectLinkState::default(),
             animation_frames: super::animation_frames::AnimationFrameState::default(),
             svg_smil: RefCell::new(super::svg_smil::SvgSmilState::default()),
             scroll_observable_effect_batch:
@@ -837,6 +838,7 @@ impl PageScriptHost {
         descendant_count_before: usize,
     ) {
         let retired_document_handle = self.document_handle();
+        self.clear_document_expect_links(retired_document_handle);
         let retired_image_event_count =
             self.retire_image_state_for_document(retired_document_handle);
         let released_media_load_delay_count =
