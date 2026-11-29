@@ -118,7 +118,7 @@ impl SyncbaseSchedule {
     pub(super) fn rebuild(
         host: &PageScriptHost,
         root: DomHandle,
-        animations: &[DomHandle],
+        animations: &indexmap::IndexSet<DomHandle>,
         previous: Option<Self>,
     ) -> Option<Self> {
         if animations.is_empty() {
@@ -126,7 +126,6 @@ impl SyncbaseSchedule {
         }
         let dom = host.dom_host();
         let tree = dom.root_node_handle(root)?;
-        let current: HashSet<_> = animations.iter().copied().collect();
         let through = previous.as_ref().map_or(0.0, |schedule| schedule.through);
         let mut previous: HashMap<_, _> = previous
             .into_iter()
@@ -155,7 +154,7 @@ impl SyncbaseSchedule {
                     };
                     let source = dom
                         .element_handle_by_id_in_subtree(tree, &syncbase.id)
-                        .filter(|source| current.contains(source));
+                        .filter(|source| animations.contains(source));
                     let (old_source, mut retained, mut live) =
                         previous.remove(&key).unwrap_or_default();
                     if source != old_source {
