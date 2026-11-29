@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +12,7 @@ from playwright.async_api import async_playwright
 from ..assertions import SmokeError, assert_equal, record
 from ..config import is_moli_browser
 from ..raw_cdp import RawCdpClient, connect_raw_cdp
-from ..serve import BrowserProcess, start_browser, stop_browser, wait_for_browser_endpoint
+from ..serve import BrowserProcess, start_moli_serve, stop_browser, wait_for_browser_endpoint
 
 
 FILE_URL = "file:///moli-policy-must-not-open"
@@ -19,6 +21,7 @@ BAD_PORT_URL = "http://example.test:1/"
 NAVIGATION_POLICY_MESSAGE = (
     "Navigation to a local file URL requires an explicitly granted browser capability."
 )
+HOST_FILE_POLICY_MESSAGE = "Host file access is disabled by browser policy"
 NAVIGATION_METHODS = {
     "Page.frameStartedNavigating",
     "Page.frameStartedLoading",
@@ -42,9 +45,23 @@ async def run_url_policy_group(
 
     with tempfile.TemporaryDirectory(prefix="moli-cdp-file-policy-") as directory:
         page = Path(directory).resolve() / "page.html"
-        page.write_text("<!doctype html><script src='fixture.js'></script>", encoding="utf-8")
-        page.with_name("fixture.js").write_text(
+        page.write_text(
+            """<!doctype html><script src="fixture.js"></script>
+            <iframe name="out"></iframe>
+            <form action="next.html" target="out" method="get">
+              <input name="source" value="cdp">
+            </form>""",
+            encoding="utf-8",
+        )
+        fixture = page.with_name("fixture.js")
+        fixture.write_text(
             f"document.title = '{FILE_FIXTURE_TITLE}';", encoding="utf-8"
+        )
+        page.with_name("next.html").write_text(
+            """<!doctype html><script src="next.js"></script>""", encoding="utf-8"
+        )
+        page.with_name("next.js").write_text(
+            "parent.postMessage(location.search, '*');", encoding="utf-8"
         )
         url = page.as_uri()
         async with async_playwright() as playwright:
@@ -54,16 +71,141 @@ async def run_url_policy_group(
                 await fixture_page.goto(url, wait_until="load")
                 assert_equal(fixture_page.url, url, "CDP default local file navigation URL")
                 assert_equal(await fixture_page.title(), FILE_FIXTURE_TITLE, "CDP relative file script")
+                record(results, "cdp_file_navigation_default", {"title": FILE_FIXTURE_TITLE})
+
+                await fixture_page.evaluate(
+                    """() => {
+                      addEventListener('message', event => { window.formResult = event.data; }, {once: true});
+                      document.forms[0].requestSubmit();
+                    }"""
+                )
+                await fixture_page.wait_for_function("window.formResult !== undefined")
+                query = await fixture_page.evaluate("window.formResult")
+                assert_equal(query, "?source=cdp", "CDP local form target relative script")
+                record(results, "cdp_file_form_named_iframe_default", {"query": query})
             finally:
                 await browser.close()
-        record(results, "cdp_file_navigation_default", {"title": FILE_FIXTURE_TITLE})
+        await _run_host_file_commands(endpoint, fixture, results, blocked=False)
 
-        blocked = await start_browser(extra_args=("--block-host-file-access",))
+        blocked = await start_moli_serve(
+            extra_args=("--disable-web-security",),
+            env_overrides={"MOLI_BLOCK_HOST_FILE_ACCESS": "1"},
+        )
         try:
             blocked_endpoint = await wait_for_browser_endpoint(blocked)
             await _run_url_rejection_checks(blocked_endpoint, url, results)
+            await _run_host_file_commands(blocked_endpoint, fixture, results, blocked=True)
         finally:
             await stop_browser(blocked)
+
+
+@asynccontextmanager
+async def _page_session(endpoint: str) -> AsyncIterator[tuple[RawCdpClient, str, str]]:
+    client = await connect_raw_cdp(endpoint)
+    browser_context_id = None
+    target_id = None
+    try:
+        browser_context_id = await _create_browser_context(client)
+        target_id, session_id = await _create_page_session(client, browser_context_id)
+        yield client, browser_context_id, session_id
+    finally:
+        try:
+            if target_id is not None:
+                close_id = await client.send("Target.closeTarget", {"targetId": target_id})
+                await client.recv_until_id(close_id)
+            if browser_context_id is not None:
+                dispose_id = await client.send(
+                    "Target.disposeBrowserContext",
+                    {"browserContextId": browser_context_id},
+                )
+                await client.recv_until_id(dispose_id)
+        finally:
+            await client.websocket.close()
+
+
+async def _run_host_file_commands(
+    endpoint: str,
+    fixture: Path,
+    results: list[dict[str, Any]],
+    *,
+    blocked: bool,
+) -> None:
+    mode = "hosted" if blocked else "default"
+    browser_downloads = fixture.with_name(f"{mode}-browser-downloads")
+    page_downloads = fixture.with_name(f"{mode}-page-downloads")
+    async with _page_session(endpoint) as (client, context_id, session_id):
+        ready, _ = await _evaluate(
+            client,
+            session_id,
+            """(() => {
+              document.body.innerHTML = '<input id="upload" type="file">'
+                + '<div id="drop" style="position:fixed;inset:0">Drop</div>';
+              const zone = document.getElementById('drop');
+              window.droppedFiles = [];
+              zone.addEventListener('dragover', event => event.preventDefault());
+              zone.addEventListener('drop', event => {
+                event.preventDefault();
+                window.droppedFiles.push(Array.from(event.dataTransfer.files, file => file.name));
+              });
+              return zone.getBoundingClientRect().width > 40;
+            })()""",
+        )
+        assert_equal(ready, True, "CDP host file fixture layout")
+        document_id = await client.send("DOM.getDocument", {}, session_id=session_id)
+        document, _ = await client.recv_until_id(document_id)
+        query_id = await client.send(
+            "DOM.querySelector",
+            {"nodeId": document["result"]["root"]["nodeId"], "selector": "#upload"},
+            session_id=session_id,
+        )
+        upload, _ = await client.recv_until_id(query_id)
+        upload_node = upload["result"]["nodeId"]
+        if not isinstance(upload_node, int) or upload_node <= 0:
+            raise SmokeError(f"missing CDP file input node: {upload!r}")
+
+        commands = [
+            ("DOM.setFileInputFiles", session_id, {"nodeId": upload_node, "files": [str(fixture)]}),
+            ("Browser.setDownloadBehavior", None, {
+                "behavior": "allow", "browserContextId": context_id,
+                "downloadPath": str(browser_downloads),
+            }),
+            ("Page.setDownloadBehavior", session_id, {
+                "behavior": "allow", "downloadPath": str(page_downloads),
+            }),
+        ]
+        drag_data = {"items": [], "files": [str(fixture)], "dragOperationsMask": 1}
+        commands.extend(
+            ("Input.dispatchDragEvent", session_id, {"type": phase, "x": 20, "y": 20, "data": drag_data})
+            for phase in ("dragEnter", "dragOver", "drop")
+        )
+        for method, command_session, params in commands:
+            command_id = await client.send(method, params, session_id=command_session)
+            reply, _ = await _recv_until_response(client, command_id)
+            expected: dict[str, Any] = {"id": command_id}
+            if command_session is not None:
+                expected["sessionId"] = command_session
+            if blocked:
+                expected["error"] = {"code": -32000, "message": HOST_FILE_POLICY_MESSAGE}
+            else:
+                expected["result"] = {}
+            assert_equal(reply, expected, f"{mode} CDP {method} {params.get('type', '')}".rstrip())
+
+        observed, _ = await _evaluate(
+            client,
+            session_id,
+            """({
+              selected: Array.from(document.getElementById('upload').files, file => file.name),
+              dropped: window.droppedFiles,
+            })""",
+        )
+        expected_files = {"selected": [], "dropped": []} if blocked else {
+            "selected": [fixture.name], "dropped": [[fixture.name]],
+        }
+        assert_equal(observed, expected_files, f"{mode} CDP file input and drop results")
+        if blocked:
+            assert_equal(browser_downloads.exists(), False, "hosted Browser download directory")
+            assert_equal(page_downloads.exists(), False, "hosted Page download directory")
+        record(results, f"cdp_host_file_commands_{mode}", observed)
 
 
 async def _run_url_rejection_checks(
@@ -71,13 +213,7 @@ async def _run_url_rejection_checks(
     file_navigation_url: str,
     results: list[dict[str, Any]],
 ) -> None:
-    client = await connect_raw_cdp(endpoint)
-    browser_context_id: str | None = None
-    target_id: str | None = None
-    session_id: str | None = None
-    try:
-        browser_context_id = await _create_browser_context(client)
-        target_id, session_id = await _create_page_session(client, browser_context_id)
+    async with _page_session(endpoint) as (client, _, session_id):
         await _enable_url_policy_observers(client, session_id)
 
         navigate_id = await client.send(
@@ -336,17 +472,6 @@ async def _run_url_rejection_checks(
             "cdp_sync_xhr_bad_port_semantics",
             {**bad_port_result, "networkEvents": bad_port_network},
         )
-    finally:
-        if target_id is not None:
-            close_id = await client.send("Target.closeTarget", {"targetId": target_id})
-            await client.recv_until_id(close_id)
-        if browser_context_id is not None:
-            dispose_id = await client.send(
-                "Target.disposeBrowserContext",
-                {"browserContextId": browser_context_id},
-            )
-            await client.recv_until_id(dispose_id)
-        await client.websocket.close()
 
 
 async def _create_browser_context(client: RawCdpClient) -> str:
