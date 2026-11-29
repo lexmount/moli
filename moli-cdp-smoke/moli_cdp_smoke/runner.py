@@ -187,12 +187,6 @@ RAW_GROUPS: tuple[SmokeGroup, ...] = (
         run_action_window_group,
     ),
     SmokeGroup(
-        "url-policy",
-        "Hosted file URL rejection across raw Page.navigate and Runtime fetch/XHR without lifecycle, interception, or transport leakage.",
-        "raw",
-        run_url_policy_group,
-    ),
-    SmokeGroup(
         "agent-episode",
         "RL-shaped awaitPromise observe/fill/click navigation and error-Document contract.",
         "raw",
@@ -548,6 +542,12 @@ OPTIONAL_EXTERNAL_GROUPS: tuple[SmokeGroup, ...] = (
 
 
 PROCESS_GROUPS: tuple[SmokeGroup, ...] = (
+    SmokeGroup(
+        "url-policy",
+        "Default local document and script loading, plus hosted file URL rejection across raw CDP.",
+        "process",
+        run_url_policy_group,
+    ),
     SmokeGroup(
         "web-security",
         "Pinned desktop Chromium default/disabled web-security network and document contracts.",

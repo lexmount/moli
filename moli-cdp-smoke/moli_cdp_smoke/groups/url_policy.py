@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
+from pathlib import Path
 from typing import Any
+
+from playwright.async_api import async_playwright
 
 from ..assertions import SmokeError, assert_equal, record
 from ..config import is_moli_browser
 from ..raw_cdp import RawCdpClient, connect_raw_cdp
+from ..serve import BrowserProcess, start_browser, stop_browser, wait_for_browser_endpoint
 
 
 FILE_URL = "file:///moli-policy-must-not-open"
+FILE_FIXTURE_TITLE = "Relative file script loaded"
 BAD_PORT_URL = "http://example.test:1/"
 NAVIGATION_POLICY_MESSAGE = (
     "Navigation to a local file URL requires an explicitly granted browser capability."
@@ -28,6 +34,42 @@ async def run_url_policy_group(
     endpoint: str,
     _fixture: str,
     results: list[dict[str, Any]],
+    serve: BrowserProcess | None,
+) -> None:
+    if not is_moli_browser() or serve is None:
+        await _run_url_rejection_checks(endpoint, FILE_URL, results)
+        return
+
+    with tempfile.TemporaryDirectory(prefix="moli-cdp-file-policy-") as directory:
+        page = Path(directory).resolve() / "page.html"
+        page.write_text("<!doctype html><script src='fixture.js'></script>", encoding="utf-8")
+        page.with_name("fixture.js").write_text(
+            f"document.title = '{FILE_FIXTURE_TITLE}';", encoding="utf-8"
+        )
+        url = page.as_uri()
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.connect_over_cdp(endpoint)
+            try:
+                fixture_page = await browser.new_page()
+                await fixture_page.goto(url, wait_until="load")
+                assert_equal(fixture_page.url, url, "CDP default local file navigation URL")
+                assert_equal(await fixture_page.title(), FILE_FIXTURE_TITLE, "CDP relative file script")
+            finally:
+                await browser.close()
+        record(results, "cdp_file_navigation_default", {"title": FILE_FIXTURE_TITLE})
+
+        blocked = await start_browser(extra_args=("--block-file-urls",))
+        try:
+            blocked_endpoint = await wait_for_browser_endpoint(blocked)
+            await _run_url_rejection_checks(blocked_endpoint, url, results)
+        finally:
+            await stop_browser(blocked)
+
+
+async def _run_url_rejection_checks(
+    endpoint: str,
+    file_navigation_url: str,
+    results: list[dict[str, Any]],
 ) -> None:
     client = await connect_raw_cdp(endpoint)
     browser_context_id: str | None = None
@@ -40,7 +82,7 @@ async def run_url_policy_group(
 
         navigate_id = await client.send(
             "Page.navigate",
-            {"url": FILE_URL},
+            {"url": file_navigation_url},
             session_id=session_id,
         )
         navigate, navigation_messages = await _recv_until_response(client, navigate_id)
@@ -375,7 +417,9 @@ async def _recv_until_response(
             raise SmokeError(f"timed out waiting for CDP response id={message_id}: {seen[-20:]!r}")
         message = await asyncio.wait_for(client.recv(), timeout=remaining)
         seen.append(message)
-        if not is_moli_browser() and message.get("method") == "Fetch.requestPaused":
+        if message.get("method") == "Fetch.requestPaused":
+            if is_moli_browser():
+                raise SmokeError(f"Moli intercepted a request rejected by URL policy: {message!r}")
             await client.send("Fetch.continueRequest", {"requestId": message["params"]["requestId"]}, session_id=message["sessionId"])
         if message.get("id") == message_id:
             return message, seen
