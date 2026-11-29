@@ -1,19 +1,21 @@
 use std::collections::{HashSet, VecDeque};
 
-use super::super::block_selection::{is_inline_node, node_edges};
-use super::super::bookmarks::SelectionBookmark;
+use super::super::block_selection::{block_bounds, is_inline_node, node_edges, visible_content};
+use super::super::bookmarks::{SelectionBookmark, split_bookmarked_element};
 use super::super::horizontal_rule::requires_phrasing_content;
 use super::super::{
     boundary_order, copy_editing_element, create_editing_element, fragment_insertion_point,
     move_editing_nodes,
 };
 use super::EditingListKind;
-use super::selection::list_item_for_content;
+use super::selection::{list_item_for_content, selected_list_nodes};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, Node};
+use crate::native_bridge::element::ComputedStyleRead;
 use crate::native_bridge::{
     PageScriptHost, SelectionBoundarySnapshot as Boundary, document::XHTML_NS,
 };
+use crate::style_engine::ComputedDisplayKind;
 
 #[derive(Clone, Copy)]
 struct Position {
@@ -54,11 +56,24 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
 
     pub(super) fn apply(
         &mut self,
-        nodes: Vec<DomHandle>,
-        selection: [Boundary; 2],
+        mut nodes: Vec<DomHandle>,
+        mut selection: [Boundary; 2],
         disable: bool,
     ) -> Option<bool> {
-        let mut changed = !disable && self.convert_selected_sublists(&nodes, selection)?;
+        let mut changed = !disable && self.split_inline_line_breaks(&nodes, selection)?;
+        if changed {
+            let start = self.bookmarks[0].resolve(self.dom())?;
+            selection = [
+                start,
+                if selection[0] == selection[1] {
+                    start
+                } else {
+                    self.bookmarks[1].resolve(self.dom())?
+                },
+            ];
+            nodes = selected_list_nodes(self.runtime(), self.host, selection, self.is_editable)?;
+        }
+        changed |= !disable && self.convert_selected_sublists(&nodes, selection)?;
         let (item_contents, blocks): (Vec<_>, Vec<_>) = nodes.into_iter().partition(|&node| {
             self.editable(node) && list_item_for_content(self.dom(), self.host, node).is_some()
         });
@@ -75,6 +90,95 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             .collect();
         changed |= self.apply_blocks(items, disable)?;
         Some(changed)
+    }
+
+    fn split_inline_line_breaks(
+        &mut self,
+        selected: &[DomHandle],
+        selection: [Boundary; 2],
+    ) -> Option<bool> {
+        let dom = self.dom();
+        let breaks = dom.elements_by_tag_name_ns(self.host, Some(XHTML_NS), "br", false);
+        if breaks.is_empty() {
+            return Some(false);
+        }
+        let [start, end] = block_bounds(self.runtime(), self.host, selection)?;
+        let selected_blocks: HashSet<_> = selected
+            .iter()
+            .copied()
+            .filter(|&node| !self.inline_formatting_wrapper(node))
+            .collect();
+        let breaks: Vec<_> = breaks
+            .into_iter()
+            .filter(|&line_break| {
+                let Some((before, after)) = node_edges(dom, line_break) else {
+                    return false;
+                };
+                boundary_order(dom, before, end).is_some_and(|order| order.is_le())
+                    && boundary_order(dom, start, after).is_some_and(|order| order.is_le())
+                    && self.inline_break_parent(line_break).is_some()
+                    && self.editable(line_break)
+                    && dom
+                        .node(line_break)
+                        .is_some_and(|node| visible_content(self.runtime(), line_break, node))
+                    && list_item_for_content(dom, self.host, line_break).is_none()
+                    && !std::iter::successors(Some(before.container), |&node| dom.parent_node(node))
+                        .take_while(|&node| node != self.host)
+                        .any(|node| selected_blocks.contains(&node))
+            })
+            .collect();
+
+        // List item assembly groups siblings. Expose explicit breaks between
+        // inline runs, splitting their formatting wrappers on either side.
+        for &line_break in &breaks {
+            while let Some(wrapper) = self.inline_break_parent(line_break) {
+                let (before, after) = node_edges(self.dom(), line_break)?;
+                let position = if before.offset == 0 {
+                    self.before(wrapper)?
+                } else {
+                    let split = split_bookmarked_element(
+                        self.scope,
+                        self.runtime_ptr,
+                        after,
+                        self.bookmarks,
+                    )?;
+                    Position {
+                        parent: split.container,
+                        before: self
+                            .dom()
+                            .child_handles(split.container)
+                            .nth(split.offset as usize),
+                    }
+                };
+                self.move_nodes([line_break], position)?;
+                self.remove_empty_container(wrapper, line_break, line_break)?;
+            }
+        }
+        Some(!breaks.is_empty())
+    }
+
+    fn inline_break_parent(&self, line_break: DomHandle) -> Option<DomHandle> {
+        let parent = self.dom().parent_node(line_break)?;
+        let outer = self.dom().parent_node(parent)?;
+        (parent != self.host
+            && self.editable(parent)
+            && self.editable(outer)
+            && self.inline_formatting_wrapper(parent))
+        .then_some(parent)
+    }
+
+    fn inline_formatting_wrapper(&self, node: DomHandle) -> bool {
+        self.dom()
+            .node(node)
+            .is_some_and(|node| node.namespace() == Some(XHTML_NS))
+            && ComputedStyleRead::new(self.runtime(), node)
+                .rendered_style_facts()
+                .is_some_and(|style| {
+                    matches!(
+                        style.display,
+                        ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
+                    )
+                })
     }
 
     fn apply_blocks(&mut self, nodes: Vec<DomHandle>, disable: bool) -> Option<bool> {
@@ -196,7 +300,8 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                         self.inline(previous) && !self.dom().is_html_element_named(previous, "br")
                     })
         });
-        let list = self.create_at(self.kind.tag_name(), self.before(first)?)?;
+        let position = self.before(first)?;
+        let list = self.create_at(self.kind.tag_name(), position)?;
         let item_position = Position {
             parent: list,
             before: None,
@@ -218,12 +323,14 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             }
         } else {
             let item = self.create_at("li", item_position)?;
-            self.move_nodes(
-                nodes.iter().copied(),
+            self.move_children_preserving_ranges(
+                position.parent,
+                nodes,
                 Position {
                     parent: item,
                     before: None,
                 },
+                false,
             )?;
             let last = *nodes.last()?;
             // The list item now supplies the line boundary. A lone break is
@@ -560,12 +667,14 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         } else {
             self.dom().child_handles(kept).count() as u32
         };
-        self.move_nodes(
-            children,
+        self.move_children_preserving_ranges(
+            removed,
+            &children,
             Position {
                 parent: kept,
                 before,
             },
+            true,
         )?;
         self.remove(removed)?;
         self.follow_removed(
@@ -641,6 +750,33 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             nodes,
             position.parent,
             position.before,
+        )
+    }
+
+    fn move_children_preserving_ranges(
+        &mut self,
+        source: DomHandle,
+        children: &[DomHandle],
+        position: Position,
+        move_outer_edges: bool,
+    ) -> Option<()> {
+        let runtime_ptr = self.runtime_ptr;
+        PageScriptHost::preserve_ranges_when_moving_editing_children(
+            self.scope,
+            runtime_ptr,
+            source,
+            (position.parent, position.before),
+            children,
+            move_outer_edges,
+            |scope| {
+                move_editing_nodes(
+                    scope,
+                    runtime_ptr,
+                    children.iter().copied(),
+                    position.parent,
+                    position.before,
+                )
+            },
         )
     }
 
