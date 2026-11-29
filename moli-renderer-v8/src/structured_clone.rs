@@ -2,6 +2,7 @@ use crate::context_bootstrap::{
     WebTransportErrorClonePayload, WebTransportErrorSource,
     build_web_transport_error_from_clone_payload, web_transport_error_clone_payload_from_object,
 };
+use moli_webapi::encoded_chunk::{self, ChunkClonePayload, ChunkType};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -12,21 +13,19 @@ use std::{
 
 use crate::{
     context_bootstrap::{
-        CryptoKeyAlgorithmClonePayload, CryptoKeyClonePayload, EncodedVideoChunkClonePayload,
-        EncodedVideoChunkType, FileSystemFileSnapshotClonePayload, FileSystemHandleClonePayload,
-        GeometryClonePayload, ImageDataClonePayload, ReadableStreamClonePayload,
-        RuntimeMessageSourceSecurity, SharedMemoryAgentCluster, TransferredMessagePort,
-        TransformStreamClonePayload, WritableStreamClonePayload,
+        CryptoKeyAlgorithmClonePayload, CryptoKeyClonePayload, FileSystemFileSnapshotClonePayload,
+        FileSystemHandleClonePayload, GeometryClonePayload, ImageDataClonePayload,
+        ReadableStreamClonePayload, RuntimeMessageSourceSecurity, SharedMemoryAgentCluster,
+        TransferredMessagePort, TransformStreamClonePayload, WritableStreamClonePayload,
         attach_file_system_file_snapshot_clone_payload, build_dom_exception_object,
-        build_encoded_video_chunk_from_clone_payload, build_file_system_handle_from_clone_payload,
-        build_geometry_object_from_clone_payload, build_geometry_quad_from_cloned_points,
-        build_image_data_object_from_clone_payload, build_quota_exceeded_error_object,
-        build_readable_stream_clone_shell, build_transform_stream_clone_shell,
-        build_writable_stream_clone_shell, crypto_key_clone_payload_from_object,
-        crypto_key_object_from_clone_payload, detach_message_port_owner_for_transfer,
-        detach_transferred_message_port, discard_message_port_channel, dom_exception_clone_fields,
-        encoded_video_chunk_clone_payload_from_object, ensure_message_port_wrapper_for_id,
-        file_system_file_snapshot_clone_payload_from_object,
+        build_file_system_handle_from_clone_payload, build_geometry_object_from_clone_payload,
+        build_geometry_quad_from_cloned_points, build_image_data_object_from_clone_payload,
+        build_quota_exceeded_error_object, build_readable_stream_clone_shell,
+        build_transform_stream_clone_shell, build_writable_stream_clone_shell,
+        crypto_key_clone_payload_from_object, crypto_key_object_from_clone_payload,
+        detach_message_port_owner_for_transfer, detach_transferred_message_port,
+        discard_message_port_channel, dom_exception_clone_fields,
+        ensure_message_port_wrapper_for_id, file_system_file_snapshot_clone_payload_from_object,
         file_system_handle_clone_payload_from_object, geometry_clone_payload_from_object,
         geometry_quad_clone_points, image_data_clone_payload_from_object,
         initialize_readable_stream_clone_shell, initialize_transform_stream_clone_shell,
@@ -573,22 +572,6 @@ impl v8::ValueSerializerImpl for WireSerializer {
                     return Some(true);
                 }
             }
-            Some("EncodedAudioChunk") => {
-                if self.policy == StructuredClonePolicy::Storage {
-                    throw_data_clone_exception(scope, "EncodedAudioChunk cannot be stored.");
-                    return None;
-                }
-                if let Some(payload) =
-                    moli_webapi::encoded_chunk::audio::clone_payload_from_object(scope, object)
-                {
-                    write_encoded_chunk_payload(
-                        serializer,
-                        HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK,
-                        payload,
-                    );
-                    return Some(true);
-                }
-            }
             Some("VideoFrame") => {
                 if self.policy == StructuredClonePolicy::Storage {
                     throw_data_clone_exception(scope, "VideoFrame cannot be stored.");
@@ -610,18 +593,24 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 write_raw_vec(serializer, &payload.bytes);
                 return Some(true);
             }
-            Some("EncodedVideoChunk") => {
+            Some(name @ ("EncodedAudioChunk" | "EncodedVideoChunk")) => {
                 if self.policy == StructuredClonePolicy::Storage {
-                    throw_data_clone_exception(scope, "EncodedVideoChunk cannot be stored.");
+                    throw_data_clone_exception(scope, &format!("{name} cannot be stored."));
                     return None;
                 }
-                if let Some(payload) = encoded_video_chunk_clone_payload_from_object(scope, object)
-                {
-                    write_encoded_chunk_payload(
-                        serializer,
+                let (tag, payload) = if name == "EncodedAudioChunk" {
+                    (
+                        HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK,
+                        encoded_chunk::audio::clone_payload_from_object(scope, object),
+                    )
+                } else {
+                    (
                         HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK,
-                        payload,
-                    );
+                        encoded_chunk::video::clone_payload_from_object(scope, object),
+                    )
+                };
+                if let Some(payload) = payload {
+                    write_encoded_chunk_payload(serializer, tag, payload);
                     return Some(true);
                 }
             }
@@ -904,17 +893,6 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                 ensure_message_port_wrapper_for_id(scope, port_id)
             }
             HOST_OBJECT_TAG_IMAGE_DATA => read_image_data_payload(scope, deserializer),
-            HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK => {
-                let result = read_encoded_video_chunk_payload(deserializer).and_then(|payload| {
-                    crate::context_bootstrap::build_encoded_audio_chunk_from_clone_payload(
-                        scope, payload,
-                    )
-                });
-                result.or_else(|| {
-                    throw_data_clone_exception(scope, "Failed to deserialize EncodedAudioChunk.");
-                    None
-                })
-            }
             HOST_OBJECT_TAG_VIDEO_FRAME => {
                 let info = read_raw_vec(deserializer)
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -934,12 +912,27 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                         None
                     })
             }
-            HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK => read_encoded_video_chunk_payload(deserializer)
-                .and_then(|payload| build_encoded_video_chunk_from_clone_payload(scope, payload))
-                .or_else(|| {
-                    throw_data_clone_exception(scope, "Failed to deserialize EncodedVideoChunk.");
-                    None
-                }),
+            HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK | HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK => {
+                let audio = tag == HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK;
+                let name = if audio {
+                    "EncodedAudioChunk"
+                } else {
+                    "EncodedVideoChunk"
+                };
+                read_encoded_chunk_payload(deserializer)
+                    .and_then(|payload| {
+                        crate::context_bootstrap::build_encoded_chunk_from_clone_payload(
+                            scope, name, payload,
+                        )
+                    })
+                    .or_else(|| {
+                        throw_data_clone_exception(
+                            scope,
+                            &format!("Failed to deserialize {name}."),
+                        );
+                        None
+                    })
+            }
             HOST_OBJECT_TAG_RTC_ENCODED_AUDIO_FRAME | HOST_OBJECT_TAG_RTC_ENCODED_VIDEO_FRAME => {
                 use crate::context_bootstrap::encoded_frames::{FrameKind, read_clone};
                 let kind = if tag == HOST_OBJECT_TAG_RTC_ENCODED_AUDIO_FRAME {
@@ -1545,12 +1538,12 @@ fn read_optional_raw_vec(
 fn write_encoded_chunk_payload(
     serializer: &dyn v8::ValueSerializerHelper,
     tag: u32,
-    payload: EncodedVideoChunkClonePayload,
+    payload: ChunkClonePayload,
 ) {
     serializer.write_uint32(tag);
     serializer.write_uint32(match payload.kind {
-        EncodedVideoChunkType::Key => 0,
-        EncodedVideoChunkType::Delta => 1,
+        ChunkType::Key => 0,
+        ChunkType::Delta => 1,
     });
     serializer.write_uint64(payload.timestamp as u64);
     serializer.write_uint32(u32::from(payload.duration.is_some()));
@@ -1560,12 +1553,12 @@ fn write_encoded_chunk_payload(
     write_raw_vec(serializer, &payload.bytes);
 }
 
-fn read_encoded_video_chunk_payload(
+fn read_encoded_chunk_payload(
     deserializer: &dyn v8::ValueDeserializerHelper,
-) -> Option<EncodedVideoChunkClonePayload> {
+) -> Option<ChunkClonePayload> {
     let kind = match read_u32(deserializer)? {
-        0 => EncodedVideoChunkType::Key,
-        1 => EncodedVideoChunkType::Delta,
+        0 => ChunkType::Key,
+        1 => ChunkType::Delta,
         _ => return None,
     };
     let mut timestamp = 0;
@@ -1583,7 +1576,7 @@ fn read_encoded_video_chunk_payload(
         }
         _ => return None,
     };
-    Some(EncodedVideoChunkClonePayload {
+    Some(ChunkClonePayload {
         kind,
         timestamp: timestamp as i64,
         duration,
