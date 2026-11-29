@@ -10,6 +10,7 @@ use std::{io::Cursor, sync::Arc};
 
 pub use matroska_demuxer::{MatrixCoefficients, Primaries, Range, TransferCharacteristics};
 
+mod av1;
 mod metadata;
 mod mp4;
 pub use metadata::{AudioMetadataError, ogg_vorbis_duration};
@@ -34,6 +35,8 @@ pub enum VideoError {
     InvalidMp4,
     #[error("video decode failed: {0}")]
     Decode(#[from] shiguredo_libvpx::Error),
+    #[error("AV1 decoder returned {0}")]
+    Av1Decode(i32),
 }
 
 /// Native resource owners can cancel work and account retained codec storage
@@ -62,6 +65,22 @@ pub struct VideoColorSpace {
     pub profile_known: bool,
 }
 
+impl VideoColorSpace {
+    fn from_cicp(matrix: u64, primaries: u64, transfer: u64, full_range: Option<bool>) -> Self {
+        let matrix = MatrixCoefficients::from(matrix);
+        let primaries = Primaries::from(primaries);
+        let transfer = TransferCharacteristics::from(transfer);
+        Self {
+            matrix,
+            primaries,
+            transfer,
+            full_range,
+            profile_known: primaries != Primaries::Unknown
+                || transfer != TransferCharacteristics::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct VideoMetadata {
     pub width: u32,
@@ -70,20 +89,73 @@ pub struct VideoMetadata {
     pub color_space: VideoColorSpace,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromaSubsampling {
+    Yuv420,
+    Yuv422,
+    Yuv444,
+}
+
 #[derive(Debug)]
 pub struct DecodedVideoFrame {
     pub width: u32,
     pub height: u32,
     pub timestamp: f64,
     pub color_space: VideoColorSpace,
-    /// Dense 8-bit I420, Y followed by U and V; chroma dimensions round up.
+    pub chroma_subsampling: ChromaSubsampling,
+    pub bit_depth: u8,
+    /// Dense Y, U and V planes with rounded-up chroma dimensions. Samples wider
+    /// than eight bits are stored in little-endian u16s.
     pub bytes: Vec<u8>,
+}
+
+impl DecodedVideoFrame {
+    pub fn timestamp_micros(&self) -> i64 {
+        (self.timestamp * 1_000_000.0).round() as i64
+    }
 }
 
 struct Packet {
     timestamp: f64,
     invisible: bool,
     bytes: Vec<u8>,
+}
+
+enum VideoCodec {
+    Vpx(DecoderCodec),
+    Av1(Vec<u8>),
+}
+
+impl VideoCodec {
+    fn frame_reserve(&self, padded_pixels: usize) -> usize {
+        match self {
+            Self::Vpx(_) => padded_pixels.saturating_mul(24),
+            // Up to 12 decoded/working pictures, at six bytes per 12-bit 4:4:4 pixel.
+            Self::Av1(configuration) => padded_pixels
+                .saturating_mul(72)
+                .saturating_add(configuration.capacity()),
+        }
+    }
+
+    fn decoder(
+        &self,
+        metadata: VideoMetadata,
+        padded_pixels: usize,
+    ) -> Result<PacketDecoder, VideoError> {
+        match self {
+            Self::Vpx(codec) => Ok(PacketDecoder::Vpx(new_decoder(*codec, padded_pixels)?)),
+            Self::Av1(configuration) => Ok(PacketDecoder::Av1(av1::Av1Decoder::new(
+                metadata.width,
+                metadata.height,
+                configuration,
+            )?)),
+        }
+    }
+}
+
+enum PacketDecoder {
+    Vpx(Decoder),
+    Av1(av1::Av1Decoder),
 }
 
 #[derive(Clone, Copy)]
@@ -101,9 +173,9 @@ pub fn software_video_container(bytes: &[u8]) -> Option<VideoContainer> {
 
 pub struct VideoSource {
     metadata: VideoMetadata,
-    codec: DecoderCodec,
+    codec: VideoCodec,
     packets: Vec<Packet>,
-    decoder: Decoder,
+    decoder: PacketDecoder,
     presentation_order: Vec<usize>,
     next_packet: usize,
     selected_packet: Option<usize>,
@@ -246,12 +318,12 @@ impl VideoSource {
             duration,
             color_space,
         };
-        Self::from_packets(metadata, codec, packets, retained, control)
+        Self::from_packets(metadata, VideoCodec::Vpx(codec), packets, retained, control)
     }
 
     fn from_packets(
         metadata: VideoMetadata,
-        codec: DecoderCodec,
+        codec: VideoCodec,
         packets: Vec<Packet>,
         encoded_bytes: usize,
         control: &mut impl VideoDecodeControl,
@@ -278,13 +350,14 @@ impl VideoSource {
             .saturating_add(packets.capacity() * std::mem::size_of::<Packet>())
             .saturating_add(presentation_order.capacity() * std::mem::size_of::<usize>());
         control.admit_retained_bytes(
-            retained_packet_bytes.saturating_add(largest_padded_frame_pixels.saturating_mul(24)),
+            retained_packet_bytes.saturating_add(codec.frame_reserve(largest_padded_frame_pixels)),
         )?;
+        let decoder = codec.decoder(metadata, largest_padded_frame_pixels)?;
         let mut resource = Self {
             metadata,
             codec,
             packets,
-            decoder: new_decoder(codec, largest_padded_frame_pixels)?,
+            decoder,
             presentation_order,
             next_packet: 0,
             selected_packet: None,
@@ -303,7 +376,7 @@ impl VideoSource {
     /// Compressed packets plus the output and codec reference-frame allowance.
     pub fn retained_bytes(&self) -> usize {
         self.retained_packet_bytes
-            .saturating_add(self.largest_padded_frame_pixels.saturating_mul(24))
+            .saturating_add(self.codec.frame_reserve(self.largest_padded_frame_pixels))
     }
 
     pub fn frame_at(&mut self, seconds: f64) -> Result<Arc<DecodedVideoFrame>, VideoError> {
@@ -343,7 +416,9 @@ impl VideoSource {
                 .as_ref()
                 .is_some_and(|frame| frame.timestamp > timestamp)
         {
-            self.decoder = new_decoder(self.codec, self.largest_padded_frame_pixels)?;
+            self.decoder = self
+                .codec
+                .decoder(self.metadata, self.largest_padded_frame_pixels)?;
             self.next_packet = 0;
             self.selected_packet = None;
             self.frame = None;
@@ -355,37 +430,58 @@ impl VideoSource {
             let packet = &self.packets[self.next_packet];
             // Ask the codec to inspect independently decodable headers before
             // allocating native storage. VP9 additionally uses bounded buffers.
-            if let Some((width, height)) =
-                Decoder::peek_stream_dimensions(self.codec, &packet.bytes)
+            if let VideoCodec::Vpx(codec) = &self.codec
+                && let Some((width, height)) =
+                    Decoder::peek_stream_dimensions(*codec, &packet.bytes)
             {
                 checked_pixels(width, height)?;
                 self.largest_padded_frame_pixels = self
                     .largest_padded_frame_pixels
                     .max(padded_frame_pixels(width, height)?);
                 control.admit_retained_bytes(self.retained_bytes())?;
-                self.decoder
+                let PacketDecoder::Vpx(decoder) = &mut self.decoder else {
+                    unreachable!("the decoder matches the source codec");
+                };
+                decoder
                     .increase_max_frame_bytes(self.largest_padded_frame_pixels.saturating_mul(4));
+            }
+            if matches!(&self.codec, VideoCodec::Av1(_)) {
+                // The AV1 decoder owns its compressed input while it consumes a sample.
+                control.admit_retained_bytes(
+                    self.retained_bytes().saturating_add(packet.bytes.len()),
+                )?;
             }
             if control.is_cancelled() {
                 return Err(VideoError::Cancelled);
             }
-            self.decoder.decode(&packet.bytes)?;
-            while let Some(frame) = self.decoder.next_frame()? {
-                if !packet.invisible
-                    && packet.timestamp <= self.packets[target].timestamp
-                    && self
-                        .frame
-                        .as_ref()
-                        .is_none_or(|frame| frame.timestamp <= packet.timestamp.max(0.0))
-                {
-                    let frame =
-                        copy_frame(&frame, packet.timestamp.max(0.0), self.metadata.color_space)?;
-                    self.largest_padded_frame_pixels = self
-                        .largest_padded_frame_pixels
-                        .max(padded_frame_pixels(frame.width, frame.height)?);
-                    control.admit_retained_bytes(self.retained_bytes())?;
-                    self.frame = Some(Arc::new(frame));
+            let time = packet.timestamp.max(0.0);
+            let copy = !packet.invisible
+                && packet.timestamp <= self.packets[target].timestamp
+                && self
+                    .frame
+                    .as_ref()
+                    .is_none_or(|frame| frame.timestamp <= time);
+            let frame = match &mut self.decoder {
+                PacketDecoder::Vpx(decoder) => {
+                    decoder.decode(&packet.bytes)?;
+                    let mut latest = None;
+                    while let Some(frame) = decoder.next_frame()? {
+                        if copy {
+                            latest = Some(copy_frame(&frame, time, self.metadata.color_space)?);
+                        }
+                    }
+                    latest
                 }
+                PacketDecoder::Av1(decoder) => {
+                    decoder.decode(&packet.bytes, time, self.metadata.color_space, copy)?
+                }
+            };
+            if let Some(frame) = frame {
+                self.largest_padded_frame_pixels = self
+                    .largest_padded_frame_pixels
+                    .max(padded_frame_pixels(frame.width, frame.height)?);
+                control.admit_retained_bytes(self.retained_bytes())?;
+                self.frame = Some(Arc::new(frame));
             }
             self.next_packet += 1;
         }
@@ -492,6 +588,8 @@ fn copy_frame(
         height,
         timestamp,
         color_space,
+        chroma_subsampling: ChromaSubsampling::Yuv420,
+        bit_depth: 8,
         bytes,
     })
 }
@@ -569,6 +667,41 @@ mod tests {
         assert_ne!(later.bytes, first.bytes);
         assert!(Arc::ptr_eq(&later, &source.frame_at(0.58).unwrap()));
         assert_eq!(source.frame_at(0.0).unwrap().bytes, first.bytes);
+    }
+
+    #[test]
+    fn av1_mp4_keeps_the_identity_matrix_and_full_resolution_planes() {
+        let mut source =
+            VideoSource::open(include_bytes!("../tests/fixtures/four-colors.mp4")).unwrap();
+        let frame = source.frame_at(0.0).unwrap();
+        assert_eq!(
+            (frame.width, frame.height, frame.timestamp),
+            (320, 240, 0.0)
+        );
+        assert_eq!(
+            (frame.chroma_subsampling, frame.bit_depth),
+            (ChromaSubsampling::Yuv444, 8)
+        );
+        assert_eq!(frame.color_space.matrix, MatrixCoefficients::Identity);
+        assert_eq!(frame.color_space.full_range, Some(true));
+        let pixels = (frame.width * frame.height) as usize;
+        assert_eq!(frame.bytes.len(), pixels * 3);
+        for (x, y, rgb) in [
+            (20, 20, [255, 255, 0]),
+            (245, 20, [255, 0, 0]),
+            (20, 175, [0, 0, 255]),
+            (245, 175, [0, 255, 0]),
+        ] {
+            let index = y * frame.width as usize + x;
+            assert_eq!(
+                [
+                    frame.bytes[2 * pixels + index],
+                    frame.bytes[index],
+                    frame.bytes[pixels + index]
+                ],
+                rgb
+            );
+        }
     }
 
     #[test]
