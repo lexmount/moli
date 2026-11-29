@@ -431,58 +431,25 @@ impl ServiceWorkerRuntimeService {
                 scope_url,
                 ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
             );
-            let Some(registration_id) = state
+            let Some(registration) = state
                 .registrations
                 .values()
                 .find(|registration| registration.key() == registration_key)
-                .map(|registration| registration.id)
             else {
                 return Ok(false);
             };
-            let Some(registration) = state.registrations.get(&registration_id) else {
-                return Ok(false);
-            };
-            if registration.pending_unregistration {
-                return Ok(false);
-            }
-            let pending_update_check_new_version_id = state
-                .pending_main_script_update_checks
-                .get(&registration_id)
-                .map(|pending_check| pending_check.new_version_id);
-            let Some(newest_version_id) = registration
-                .installing_version_id
-                .filter(|version_id| Some(*version_id) != pending_update_check_new_version_id)
-                .or(registration.waiting_version_id)
-                .or(registration.active_version_id)
-            else {
-                return Ok(false);
-            };
-            let Some(newest_version) = state.versions.get(&newest_version_id) else {
-                return Ok(false);
-            };
-            let request_client = newest_version.launch_config.request_client();
-            ServiceWorkerQueuedRegisterJob {
-                script_url: newest_version.script_url.clone(),
-                scope_url: registration.scope_url.clone(),
-                document_url: newest_version.launch_config.document_url.clone(),
-                storage_key: registration.storage_key.clone(),
-                script_kind: newest_version.script_kind,
-                update_via_cache: registration.update_via_cache,
-                force_bypass_cache,
-                skip_script_comparison,
-                skip_waiting_after_install,
-                force_update_page_load_waiter_ids,
-                request_client,
-                network_policy: newest_version.launch_config.network_policy.clone(),
+            let Some(mut job) = Self::build_registration_update_job_locked(
+                &state,
+                registration,
                 browser_context_runtime,
-                broadcast_channel_top_level_site: newest_version
-                    .launch_config
-                    .broadcast_channel_top_level_site
-                    .clone(),
-                indexed_db_manager: newest_version.launch_config.indexed_db_manager.clone(),
-                storage_bucket_store: newest_version.launch_config.storage_bucket_store.clone(),
-                callbacks: Vec::new(),
-            }
+            ) else {
+                return Ok(false);
+            };
+            job.force_bypass_cache = force_bypass_cache;
+            job.skip_script_comparison = skip_script_comparison;
+            job.skip_waiting_after_install = skip_waiting_after_install;
+            job.force_update_page_load_waiter_ids = force_update_page_load_waiter_ids;
+            job
         };
         self.start_queued_register_job(queued_job);
         Ok(true)

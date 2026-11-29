@@ -1,5 +1,49 @@
 use super::*;
+use crate::service_worker_runtime::ServiceWorkerRegistrationErrorKind;
 use moli_fetch::RequestCacheMode;
+
+fn newest_version_for_update<'a>(
+    state: &'a ServiceWorkerRuntimeState,
+    registration: &ServiceWorkerRegistration,
+) -> Option<&'a ServiceWorkerVersion> {
+    let precreated_version = state
+        .pending_main_script_update_checks
+        .get(&registration.id)
+        .map(|check| check.new_version_id);
+    let version_id = registration
+        .installing_version_id
+        .filter(|version| Some(*version) != precreated_version)
+        .or(registration.waiting_version_id)
+        .or(registration.active_version_id)?;
+    state.versions.get(&version_id)
+}
+
+fn update_registration_is_current(
+    state: &ServiceWorkerRuntimeState,
+    job: &ServiceWorkerQueuedRegisterJob,
+) -> bool {
+    let Some(expected) = job.required_registration else {
+        return true;
+    };
+    state
+        .registrations
+        .get(&expected)
+        .is_some_and(|registration| {
+            !registration.pending_unregistration
+                && registration.scope_url == job.scope_url
+                && registration.storage_key == job.storage_key
+                && newest_version_for_update(state, registration).is_some_and(|version| {
+                    version.script_url == job.script_url && version.script_kind == job.script_kind
+                })
+        })
+}
+
+fn inactive_update_registration() -> ServiceWorkerRegistrationError {
+    ServiceWorkerRegistrationError::new(
+        ServiceWorkerRegistrationErrorKind::InvalidState,
+        "The ServiceWorker registration is no longer available for update.",
+    )
+}
 
 fn same_registration_options_fast_path_snapshot(
     state: &ServiceWorkerRuntimeState,
@@ -28,6 +72,77 @@ fn same_registration_options_fast_path_snapshot(
 }
 
 impl ServiceWorkerRuntimeService {
+    pub(super) fn build_registration_update_job_locked(
+        state: &ServiceWorkerRuntimeState,
+        registration: &ServiceWorkerRegistration,
+        browser_context_runtime: RendererBrowserContextRuntime,
+    ) -> Option<ServiceWorkerQueuedRegisterJob> {
+        if registration.pending_unregistration {
+            return None;
+        }
+        let version = newest_version_for_update(state, registration)?;
+        Some(ServiceWorkerQueuedRegisterJob {
+            required_registration: None,
+            script_url: version.script_url.clone(),
+            scope_url: registration.scope_url.clone(),
+            document_url: version.launch_config.document_url.clone(),
+            storage_key: registration.storage_key.clone(),
+            script_kind: version.script_kind,
+            update_via_cache: registration.update_via_cache,
+            force_bypass_cache: false,
+            skip_script_comparison: false,
+            skip_waiting_after_install: false,
+            force_update_page_load_waiter_ids: Vec::new(),
+            request_client: version.launch_config.request_client(),
+            network_policy: version.launch_config.network_policy.clone(),
+            browser_context_runtime,
+            broadcast_channel_top_level_site: version
+                .launch_config
+                .broadcast_channel_top_level_site
+                .clone(),
+            indexed_db_manager: version.launch_config.indexed_db_manager.clone(),
+            storage_bucket_store: version.launch_config.storage_bucket_store.clone(),
+            callbacks: Vec::new(),
+        })
+    }
+
+    pub(crate) fn start_registration_update(
+        &self,
+        registration_id: ServiceWorkerRegistrationId,
+        storage_key: &str,
+        browser_context_runtime: RendererBrowserContextRuntime,
+        request_id: u64,
+        document_owner: crate::window_document_identity::WindowDocumentOwner,
+        completion_tx: RendererPageServiceWorkerTaskSender,
+    ) {
+        let callback = ServiceWorkerRegisterJob {
+            request_id,
+            document_owner,
+            completion_tx,
+        };
+        let job = {
+            let state = self.inner.state.lock();
+            state
+                .registrations
+                .get(&registration_id)
+                .filter(|registration| registration.storage_key == storage_key)
+                .and_then(|registration| {
+                    Self::build_registration_update_job_locked(
+                        &state,
+                        registration,
+                        browser_context_runtime,
+                    )
+                })
+        };
+        if let Some(mut job) = job {
+            job.required_registration = Some(registration_id);
+            job.callbacks.push(callback);
+            self.start_queued_register_job(job);
+        } else {
+            callback.send(Err(inactive_update_registration()));
+        }
+    }
+
     pub(super) fn version_should_pause_on_start_for_devtools_locked(
         state: &ServiceWorkerRuntimeState,
         version_id: ServiceWorkerVersionId,
@@ -119,6 +234,7 @@ impl ServiceWorkerRuntimeService {
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
         let queued_job = ServiceWorkerQueuedRegisterJob {
+            required_registration: None,
             script_url,
             scope_url,
             document_url,
@@ -148,6 +264,19 @@ impl ServiceWorkerRuntimeService {
         let (launch, update_check, completed_register_callbacks) = {
             let mut state = self.inner.state.lock();
             let registration_key = queued_job.registration_key();
+            if !update_registration_is_current(&state, &queued_job)
+                || queued_job.required_registration.is_some()
+                    && state
+                        .job_coordinator
+                        .has_queued_unregistration(&registration_key)
+            {
+                drop(state);
+                ServiceWorkerRegisterJob::send_all(
+                    queued_job.callbacks,
+                    Err(inactive_update_registration()),
+                );
+                return;
+            }
             self.restore_stored_registration_for_queued_job_locked(&mut state, &queued_job);
             let registration_id = state
                 .registrations
@@ -847,6 +976,13 @@ impl ServiceWorkerRuntimeService {
             match queued_job {
                 ServiceWorkerQueuedJob::Register(queued_job) => {
                     let queued_job = *queued_job;
+                    if !update_registration_is_current(state, &queued_job) {
+                        progress.push(LifecycleProgress::RegisterFailed((
+                            queued_job.callbacks,
+                            inactive_update_registration(),
+                        )));
+                        continue;
+                    }
                     if let Some(update_check) = self.start_main_script_update_check_locked(
                         state,
                         registration_id,

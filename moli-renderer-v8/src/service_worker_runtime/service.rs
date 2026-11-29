@@ -1308,6 +1308,7 @@ mod tests {
         scope_url: Url,
     ) -> ServiceWorkerQueuedRegisterJob {
         ServiceWorkerQueuedRegisterJob {
+            required_registration: None,
             script_url,
             document_url: scope_url.join("page.html").expect("document url"),
             storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
@@ -1344,6 +1345,7 @@ mod tests {
         let document_url = scope_url.join("page.html").expect("document url");
         let browser_context_runtime = service.browser_context_runtime();
         let queued_job = ServiceWorkerQueuedRegisterJob {
+            required_registration: None,
             script_url: script_url.clone(),
             scope_url: scope_url.clone(),
             document_url,
@@ -1592,6 +1594,7 @@ mod tests {
         state.job_coordinator.enqueue_register(
             registration_key.clone(),
             ServiceWorkerQueuedRegisterJob {
+                required_registration: None,
                 script_url,
                 scope_url: scope_url.clone(),
                 document_url: scope_url.join("page.html").expect("document url"),

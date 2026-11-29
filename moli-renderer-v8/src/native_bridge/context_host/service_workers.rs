@@ -63,7 +63,7 @@ impl ServiceWorkerWindowRequestContext {
             && moli_url::origin_ascii_serialization(scope_url) == origin
     }
 
-    fn serialized_storage_key(&self) -> String {
+    pub(crate) fn serialized_storage_key(&self) -> String {
         self.storage_key.serialized_storage_key()
     }
 

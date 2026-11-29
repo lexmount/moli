@@ -424,6 +424,9 @@ struct ServiceWorkerContainerDeclaration {
     )]
     get_registrations: (),
 
+    #[webapi(method, enumerable, length = 0, callback = service_worker_start_messages_callback)]
+    start_messages: (),
+
     #[webapi(
         accessor_property,
         enumerable,
@@ -447,6 +450,14 @@ struct ServiceWorkerContainerDeclaration {
         setter = navigator_service_worker_controllerchange_handler_setter_callback
     )]
     oncontrollerchange: (),
+}
+
+fn service_worker_start_messages_callback(
+    _scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments<'_>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // Window clients already admit ServiceWorker messages to their Page task queue.
 }
 
 #[derive(Default, WebApiObject)]

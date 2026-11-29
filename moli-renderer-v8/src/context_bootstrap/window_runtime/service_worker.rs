@@ -8,7 +8,7 @@ use crate::native_bridge::OwnerDispatchScope;
 use crate::service_worker_runtime::{
     ServiceWorkerClientUrlError, ServiceWorkerNavigationPreloadState,
     ServiceWorkerNavigationPreloadStateError, ServiceWorkerRegistrationError,
-    resolve_service_worker_script_url, service_worker_scope_url,
+    ServiceWorkerRegistrationId, resolve_service_worker_script_url, service_worker_scope_url,
 };
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
@@ -18,6 +18,7 @@ use moli_webapi::worker_options::service_worker::ServiceWorkerRegistrationOption
 use moli_webapi_declare::{WebApiObject, WebApiObjectDeclaration};
 
 const SERVICE_WORKER_REGISTRATION_SCOPE_SLOT: &str = "__moliServiceWorkerRegistrationScope";
+const SERVICE_WORKER_REGISTRATION_ID_SLOT: &str = "__moliServiceWorkerRegistrationId";
 const SERVICE_WORKER_REGISTRATION_WORKER_SLOT: &str = "__moliServiceWorkerRegistrationWorker";
 const SERVICE_WORKER_REGISTRATION_WORKERS_SLOT: &str = "__moliServiceWorkerRegistrationWorkers";
 const SERVICE_WORKER_SYNC_MANAGER_SCOPE_SLOT: &str = "__moliServiceWorkerSyncManagerScope";
@@ -66,6 +67,9 @@ struct ServiceWorkerRegistrationObjectDeclaration<'scope> {
 
     #[webapi(accessor_property, getter = service_worker_registration_active_getter_callback)]
     active: (),
+
+    #[webapi(method, enumerable, returns_promise, callback = service_worker_registration_update_callback, length = 0)]
+    update: (),
 
     #[webapi(method, callback = navigator_service_worker_unregister_callback, length = 0)]
     unregister: (),
@@ -805,12 +809,11 @@ fn service_worker_container_registration_cache<'s>(
     cache
 }
 
-fn service_worker_container_cached_registration_for_scope<'s>(
+fn service_worker_container_registration_for_scope<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    container: v8::Local<'s, v8::Object>,
+    cache: v8::Local<'s, v8::Array>,
     scope_url: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let cache = service_worker_container_registration_cache(scope, container);
+) -> Option<(u32, v8::Local<'s, v8::Object>)> {
     for index in 0..cache.length() {
         let Some(registration) = cache
             .get_index(scope, index)
@@ -818,42 +821,15 @@ fn service_worker_container_cached_registration_for_scope<'s>(
         else {
             continue;
         };
-        let Some(value) =
+        if let Some(value) =
             object_own_hidden_value(scope, registration, SERVICE_WORKER_REGISTRATION_SCOPE_SLOT)
-        else {
-            continue;
-        };
-        if value
-            .to_string(scope)
-            .is_some_and(|value| value.to_rust_string_lossy(scope) == scope_url)
+            && let Ok(value) = v8::Local::<v8::String>::try_from(value)
+            && value.to_rust_string_lossy(scope) == scope_url
         {
-            return Some(registration);
+            return Some((index, registration));
         }
     }
     None
-}
-
-fn remember_service_worker_container_registration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    container: v8::Local<'s, v8::Object>,
-    registration: v8::Local<'s, v8::Object>,
-) {
-    let Some(scope_value) =
-        object_own_hidden_value(scope, registration, SERVICE_WORKER_REGISTRATION_SCOPE_SLOT)
-    else {
-        return;
-    };
-    let Some(scope_url) = scope_value.to_string(scope) else {
-        return;
-    };
-    let scope_url = scope_url.to_rust_string_lossy(scope);
-    if service_worker_container_cached_registration_for_scope(scope, container, &scope_url)
-        .is_some()
-    {
-        return;
-    }
-    let cache = service_worker_container_registration_cache(scope, container);
-    array_push_value(scope, cache, registration.into());
 }
 
 fn service_worker_container_cached_worker_for_version<'s>(
@@ -1107,6 +1083,55 @@ fn service_worker_container_owner_scope<'s>(
     container: v8::Local<'s, v8::Object>,
 ) -> OwnerDispatchScope {
     service_worker_owner_scope_from_object(scope, container)
+}
+
+fn service_worker_registration_update_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let registration = args.this();
+    let Some(context) = registration.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
+    rv.set(resolver.get_promise(scope).into());
+    let owner = service_worker_owner_scope_from_object(scope, registration);
+    let current = context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
+        let host = unsafe { &mut *host_ptr };
+        let identity = host.window_execution_context_identity_for_v8_context(scope, context)?;
+        if !host.window_execution_context_identity_is_current(identity) {
+            return None;
+        }
+        let request = host.service_worker_window_request_context(owner)?;
+        Some((host_ptr, request))
+    });
+    let (Some(registration_id), Some((host_ptr, request))) =
+        (service_worker_registration_id(scope, registration), current)
+    else {
+        reject_service_worker_promise_with_dom_exception(
+            scope,
+            resolver,
+            "The ServiceWorker registration is no longer available for update.",
+            "InvalidStateError",
+        );
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
+    let (request_id, document_owner, completion_tx) =
+        host.register_pending_service_worker_register(scope, resolver, request.owner());
+    let runtime = host.browser_context_runtime();
+    runtime.service_worker_runtime().start_registration_update(
+        registration_id,
+        &request.serialized_storage_key(),
+        runtime,
+        request_id,
+        document_owner,
+        completion_tx,
+    );
 }
 
 fn navigator_service_worker_unregister_callback<'s>(
@@ -2133,6 +2158,13 @@ fn build_service_worker_registration_object<'s>(
         navigation_preload,
     );
     let registration = bind_declared_service_worker_object(scope, &declaration);
+    let ServiceWorkerRegistrationPhase::Snapshot(snapshot) = phase;
+    set_private_value(
+        scope,
+        registration,
+        SERVICE_WORKER_REGISTRATION_ID_SLOT,
+        v8::BigInt::new_from_u64(scope, snapshot.registration_id().as_u64()).into(),
+    );
     mark_service_worker_registration_event_target(scope, registration);
     if let Some(scope_value) = v8_string(scope, scope_url) {
         define_non_enumerable_value_property(
@@ -2168,8 +2200,11 @@ fn build_service_worker_registration_object_for_container<'s>(
     phase: ServiceWorkerRegistrationPhase<'_>,
 ) -> v8::Local<'s, v8::Object> {
     let owner = service_worker_container_owner_scope(scope, container);
-    if let Some(registration) =
-        service_worker_container_cached_registration_for_scope(scope, container, scope_url)
+    let ServiceWorkerRegistrationPhase::Snapshot(snapshot) = phase;
+    let cache = service_worker_container_registration_cache(scope, container);
+    let previous = service_worker_container_registration_for_scope(scope, cache, scope_url);
+    if let Some((_, registration)) = previous
+        && service_worker_registration_id(scope, registration) == Some(snapshot.registration_id())
     {
         service_worker_worker_set_owner_scope(scope, registration, owner);
         update_service_worker_registration_object(scope, registration, script_url, phase);
@@ -2178,7 +2213,11 @@ fn build_service_worker_registration_object_for_container<'s>(
     }
     let registration =
         build_service_worker_registration_object(scope, owner, scope_url, script_url, phase);
-    remember_service_worker_container_registration(scope, container, registration);
+    if let Some((index, _)) = previous {
+        let _ = cache.set_index(scope, index, registration.into());
+    } else {
+        array_push_value(scope, cache, registration.into());
+    }
     registration
 }
 
@@ -2452,6 +2491,17 @@ fn service_worker_push_subscription_unsubscribe_callback<'s>(
     let host = unsafe { &*host_ptr };
     let unsubscribed = host.unsubscribe_service_worker_push(&scope_url);
     let _ = resolver.resolve(scope, v8::Boolean::new(scope, unsubscribed).into());
+}
+
+fn service_worker_registration_id<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    registration: v8::Local<'s, v8::Object>,
+) -> Option<ServiceWorkerRegistrationId> {
+    let value = get_private_value(scope, registration, SERVICE_WORKER_REGISTRATION_ID_SLOT)?;
+    let id = v8::Local::<v8::BigInt>::try_from(value).ok()?;
+    Some(ServiceWorkerRegistrationId::from_u64_for_binding(
+        id.u64_value().0,
+    ))
 }
 
 fn service_worker_registration_scope_from_this(

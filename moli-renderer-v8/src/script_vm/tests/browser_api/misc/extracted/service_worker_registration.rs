@@ -1,6 +1,50 @@
 use super::*;
 
 #[tokio::test]
+async fn service_worker_registration_update_refetches_the_current_script() {
+    let script = "self.addEventListener('install', event => event.waitUntil(Promise.resolve()));";
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/worker.js", "text/javascript", script),
+        ("/app/worker.js", "text/javascript", script),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.updateResult = "pending";
+        (async () => {
+          const container = navigator.serviceWorker;
+          if (container.startMessages() !== undefined || container.startMessages() !== undefined) {
+            throw new Error("startMessages should be idempotent and return undefined");
+          }
+          const registration = await container.register("worker.js", {updateViaCache: "none"});
+          await container.ready;
+          const active = registration.active;
+          const updated = await registration.update();
+          const sameActive = updated.active === active;
+          await registration.unregister();
+          const stale = await registration.update().then(() => "resolved", error => error.name);
+          globalThis.updateResult = [updated === registration, sameActive, stale].join("|");
+        })().catch(error => { globalThis.updateResult = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "updateResult",
+        "true|true|InvalidStateError",
+    )
+    .await;
+    server.await.expect("both script loads should be observed");
+}
+
+#[tokio::test]
 async fn service_worker_get_registration_separates_api_base_url_from_native_origin() {
     let (base_url, server) =
         spawn_service_worker_script_server(vec!["/app/worker.js", "/other/worker.js"]).await;

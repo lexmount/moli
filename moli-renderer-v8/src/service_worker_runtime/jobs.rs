@@ -293,6 +293,7 @@ impl ServiceWorkerQueuedUnregisterJob {
 
 #[derive(Clone)]
 pub(super) struct ServiceWorkerQueuedRegisterJob {
+    pub(super) required_registration: Option<ServiceWorkerRegistrationId>,
     pub(super) script_url: Url,
     pub(super) scope_url: Url,
     pub(super) document_url: Url,
@@ -323,6 +324,7 @@ impl ServiceWorkerQueuedRegisterJob {
     pub(super) fn matches_registration_job(&self, other: &Self) -> bool {
         self.scope_url == other.scope_url
             && self.storage_key == other.storage_key
+            && self.required_registration == other.required_registration
             && self.script_url == other.script_url
             && self.script_kind == other.script_kind
             && self.update_via_cache == other.update_via_cache

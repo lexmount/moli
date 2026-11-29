@@ -2,6 +2,7 @@
 pub(crate) enum ServiceWorkerRegistrationErrorKind {
     Abort,
     Install,
+    InvalidState,
     Network,
     NotFound,
     ScriptEvaluateFailed,
@@ -14,6 +15,7 @@ impl ServiceWorkerRegistrationErrorKind {
     pub(crate) fn dom_exception_name(self) -> &'static str {
         match self {
             Self::Abort | Self::Install | Self::ScriptEvaluateFailed => "AbortError",
+            Self::InvalidState => "InvalidStateError",
             Self::Network => "NetworkError",
             Self::NotFound => "NotFoundError",
             Self::Security => "SecurityError",
