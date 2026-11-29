@@ -1011,6 +1011,25 @@ promise_test(async () => {}, "worker");
                 ),
             ],
         )
+
+    def test_discovery_preserves_variants_with_colliding_legacy_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wpt_root = Path(temp_dir)
+            (wpt_root / "example").mkdir()
+            (wpt_root / "example" / "flags.any.js").write_text(
+                "// META: variant=?flag\n// META: variant=?flag=\n",
+                encoding="utf-8",
+            )
+            cases = enumerate_cases(wpt_root, dir_prefixes=("example",), any_js_global="window")
+
+        self.assertEqual(
+            {case.case_path for case in cases},
+            {
+                "example/flags.any.js?flag&moli-wpt-any=window",
+                "example/flags.any.js?flag=&moli-wpt-any=window",
+            },
+        )
+
     def test_dir_prefix_includes_window_and_worker_js_wrappers(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             wpt_root = Path(temp_dir)

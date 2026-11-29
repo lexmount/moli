@@ -322,7 +322,6 @@ class WptCrossFixtureResourcesTests(WptCrossTestCase):
         js = _wpt_any_dedicated_worker_wrapper_js(
             "wasm/jsapi/feature.any.js",
             "// META: script=../support/helper.js\n// META: script=/common/gc.js?run=1\n",
-            query="variant=1&moli-wpt-any=dedicatedworker",
         )
 
         self.assertIn("isWindow:function(){return false;}", js)
@@ -330,9 +329,55 @@ class WptCrossFixtureResourcesTests(WptCrossTestCase):
         self.assertIn('importScripts("/resources/testharness.js");', js)
         self.assertIn('importScripts("/wasm/support/helper.js");', js)
         self.assertIn('importScripts("/common/gc.js?run=1");', js)
-        self.assertIn('importScripts("/wasm/jsapi/feature.any.js?variant=1");', js)
+        self.assertIn('importScripts("/wasm/jsapi/feature.any.js");', js)
         self.assertTrue(js.rstrip().endswith("done();"))
         self.assertNotIn("moli-wpt-any", js)
+
+    def test_generated_script_pages_keep_authored_variant_queries(self) -> None:
+        query = "pcm_s16&name=a%2fb&name=&plus=a+b"
+        legacy_query = "pcm_s16=&name=a%2Fb&name=&plus=a+b"
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            (root_path / "resources").mkdir()
+            (root_path / "resources" / "testharness.js").write_text("// harness", encoding="utf-8")
+            for source in ("sample.any.js", "sample.window.js", "sample.worker.js"):
+                (root_path / source).write_text(
+                    f"// META: timeout=long\n// META: variant=?{query}#part\n",
+                    encoding="utf-8",
+                )
+
+            with WptFixtureServer(root_path) as server:
+                worker_case = f"sample.any.js?{legacy_query}&moli-wpt-any=dedicatedworker#part"
+                server.set_harness_timeout_multipliers({worker_case: LONG_TIMEOUT_MULTIPLIER})
+                for source, global_marker, page, body_marker in (
+                    ("sample.any.js", "moli-wpt-any=window", "sample.any.html", 'src="sample.any.js"'),
+                    (
+                        "sample.any.js", "moli-wpt-any=dedicatedworker", "sample.any.worker.html",
+                        f'new Worker("/sample.any.worker.js?{query}")',
+                    ),
+                    (
+                        "sample.window.js", "moli-wpt-script=window", "sample.window.html",
+                        'src="sample.window.js"',
+                    ),
+                    (
+                        "sample.worker.js", "moli-wpt-script=dedicatedworker", "sample.worker.html",
+                        f'new Worker("/sample.worker.js?{query}")',
+                    ),
+                ):
+                    with self.subTest(page=page):
+                        case_path = f"{source}?{legacy_query}&{global_marker}#part"
+                        url = server.url_for_case(case_path)
+                        self.assertEqual(url, f"{server.base_url}/{page}?{query}#part")
+                        self.assertEqual(
+                            explicit_case(root_path, f"{page}?{query}#part").timeout_multiplier,
+                            LONG_TIMEOUT_MULTIPLIER,
+                        )
+                        with urlopen(url, timeout=2) as response:
+                            body = response.read().decode()
+                        self.assertIn(body_marker, body)
+                        self.assertIn('<meta name="timeout" content="long">', body)
+                        if case_path == worker_case:
+                            self.assertIn(f"{BENCH_TIMEOUT_MULTIPLIER_QUERY}=5", body)
 
     def test_fixture_server_builds_window_js_wrapper(self) -> None:
         html = _wpt_window_js_wrapper_html(

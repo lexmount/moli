@@ -184,12 +184,17 @@ class WptCrossCliRunnerTests(WptCrossTestCase):
         self.assertEqual(result.shutdown_info["scheduler"], "process-pool")
     def test_moli_cli_worker_appends_hardcoded_wpt_user_agent(self) -> None:
         captured_argv = []
+        case_path = "case.any.js?variant=&moli-wpt-any=window#part"
+        bridge_path = "/case.any.html?variant"
+        url = f"http://127.0.0.1:8000{bridge_path}#part"
+        received_keys = []
 
         class FakeResults:
             def clear(self, key: str) -> None:
-                return None
+                received_keys.append(key)
 
             def wait_for_final(self, key: str, timeout: float) -> dict:
+                received_keys.append(key)
                 return {
                     "source": "completion-callback",
                     "harness": {"status": 0, "message": None},
@@ -221,7 +226,7 @@ class WptCrossCliRunnerTests(WptCrossTestCase):
                 return None
 
             def url_for_case(self, case_path: str, *, external: bool = False) -> str:
-                return f"http://127.0.0.1:8000/{case_path}"
+                return url
 
         driver = SimpleNamespace(
             name="moli",
@@ -258,7 +263,7 @@ class WptCrossCliRunnerTests(WptCrossTestCase):
                     engine="moli",
                     binary="/tmp/moli",
                     wpt_root="/tmp/wpt",
-                    case_path="case.html",
+                    case_path=case_path,
                     external=False,
                     timeout_seconds=8.0,
                     harness_timeout_multiplier=1.0,
@@ -270,13 +275,15 @@ class WptCrossCliRunnerTests(WptCrossTestCase):
             )
 
         self.assertEqual(result.status, "pass")
+        self.assertEqual(result.case_path, case_path)
+        self.assertEqual(received_keys, [bridge_path, bridge_path])
         self.assertEqual(
             captured_argv,
             [
                 [
                     "/tmp/moli",
                     "fetch",
-                    "http://127.0.0.1:8000/case.html",
+                    url,
                     "--user-agent",
                     MOLI_WPT_USER_AGENT,
                 ]

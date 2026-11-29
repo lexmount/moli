@@ -62,8 +62,10 @@ from .any_js import (
     ANY_JS_DEDICATED_WORKER_GLOBAL,
     ANY_JS_WINDOW_GLOBAL,
     any_js_case_path_for_global,
+    generated_wrapper_source,
     is_any_js_case_path,
     is_script_js_case_path,
+    legacy_variant_query,
     normalize_any_js_window_case_path,
     normalize_script_js_case_path,
 )
@@ -599,7 +601,7 @@ def _script_timeout_multiplier(source: str) -> float:
     return 1.0
 
 
-def _case_paths_for_variants(rel: str, parser: _CaseHtmlParser) -> list[str]:
+def _case_paths_for_variants(rel: str, parser: _CaseHtmlParser | AnyJsMeta) -> list[str]:
     if not parser.variants:
         return [rel]
     paths = []
@@ -611,6 +613,16 @@ def _case_paths_for_variants(rel: str, parser: _CaseHtmlParser) -> list[str]:
         else:
             paths.append(rel)
     return paths
+
+
+def _discovered_script_paths(rel: str, meta: AnyJsMeta) -> list[str]:
+    paths = _case_paths_for_variants(rel, meta)
+    encoded = []
+    for path in paths:
+        parts = urlsplit(path)
+        encoded.append(parts._replace(query=legacy_variant_query(parts.query)).geturl())
+    # Preserve case-list IDs when the old encoding keeps the variants distinct.
+    return encoded if len(set(encoded)) == len(paths) else paths
 
 
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -1306,7 +1318,7 @@ def enumerate_cases(
             meta = parse_any_js_meta(source)
             if _any_js_references_unsupported_server_feature(wpt_root, path, source, meta):
                 continue
-            for variant_path in _case_paths_for_variants(rel, meta):
+            for variant_path in _discovered_script_paths(rel, meta):
                 for case_path in _any_js_case_paths_for_global(
                     variant_path,
                     selected_any_js_global,
@@ -1353,7 +1365,7 @@ def enumerate_cases(
                     meta,
                 ):
                     continue
-                for variant_path in _case_paths_for_variants(rel, meta):
+                for variant_path in _discovered_script_paths(rel, meta):
                     found.append(
                         WptCase(
                             case_path=normalize_script_js_case_path(variant_path),
@@ -1794,14 +1806,9 @@ def explicit_case(wpt_root: Path, case_path: str) -> WptCase:
     if not file_case_path or ".." in file_case_path.split("/"):
         raise RuntimeError(f"invalid WPT case path: {case_path}")
     source_case_path = file_case_path
-    is_any_js_case = file_case_path.endswith(".any.js")
-    is_script_js_case = is_script_js_case_path(case_path)
-    if file_case_path.endswith(".any.html"):
-        source_case_path = file_case_path.removesuffix(".any.html") + ".any.js"
-        is_any_js_case = True
-    elif file_case_path.endswith(".window.html"):
-        source_case_path = file_case_path.removesuffix(".window.html") + ".window.js"
-        is_script_js_case = True
+    wrapper_source = generated_wrapper_source(file_case_path)
+    if wrapper_source is not None and not (wpt_root / file_case_path).is_file():
+        source_case_path = wrapper_source
     file_path = (wpt_root / source_case_path).resolve()
     try:
         file_path.relative_to(wpt_root.resolve())
@@ -1811,7 +1818,7 @@ def explicit_case(wpt_root: Path, case_path: str) -> WptCase:
         raise RuntimeError(f"WPT case does not exist: {case_path}")
     source = file_path.read_text(encoding="utf-8", errors="ignore")[:200_000]
     normalized_case_path = case_path.lstrip("/")
-    if is_any_js_case or is_script_js_case:
+    if is_any_js_case_path(source_case_path) or is_script_js_case_path(source_case_path):
         timeout_multiplier = _script_timeout_multiplier(source)
     else:
         parser = _parse_case_html(source)

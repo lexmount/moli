@@ -60,9 +60,13 @@ from .any_js import (
     any_js_source_script_path,
     any_js_worker_script_path,
     any_js_wrapper_global,
+    generated_script_page,
+    generated_wrapper_source,
     is_any_js_worker_script_path,
+    legacy_variant_query,
     query_without_any_js_wrapper,
     query_without_script_js_wrapper,
+    query_without_wrapper,
     script_js_wrapper_global,
     SCRIPT_JS_DEDICATED_WORKER_GLOBAL,
     SCRIPT_JS_WINDOW_GLOBAL,
@@ -3051,10 +3055,16 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 cleaned.endswith(".window.html")
                 and _is_window_js_window_wrapper_request(parsed.query)
             )
+            generated_source = generated_wrapper_source(cleaned)
+            generated_wrapper = (
+                generated_source is not None and not (wpt_root / cleaned).is_file()
+            )
             if is_any_js_window_wrapper:
                 source_cleaned = cleaned.removesuffix(".any.html") + ".any.js"
             elif is_window_js_window_wrapper:
                 source_cleaned = cleaned.removesuffix(".window.html") + ".window.js"
+            elif generated_wrapper:
+                source_cleaned = generated_source
             elif is_any_js_worker_script_path(cleaned):
                 source_cleaned = any_js_source_script_path(cleaned)
             else:
@@ -3133,6 +3143,29 @@ requestExecutor("{executor_uuid}", {start_on_js});
                     **static_header_context,
                 )
 
+            if generated_wrapper:
+                if cleaned.endswith(".worker.html"):
+                    meta = parse_any_js_meta(body.decode("utf-8", errors="replace"))
+                    wrapper = _wpt_worker_wrapper_html(
+                        any_js_worker_script_path(source_cleaned),
+                        query=parsed.query,
+                        long_timeout=meta.timeout_multiplier > 1.0,
+                    ).encode("utf-8")
+                else:
+                    wrapper = _js_window_wrapper(
+                        cleaned, body, any_js_global=cleaned.endswith(".any.html"),
+                    )
+                self._send_bytes(
+                    "text/html; charset=utf-8",
+                    _inject_bench_report_bridge_config(
+                        wrapper, self._harness_timeout_multiplier(path, parsed.query)
+                    ),
+                    emit_body=emit_body,
+                    extra_headers=static_headers(),
+                    status_code=pipe_status_code or 200,
+                )
+                return
+
             script_wrapper_global = script_js_wrapper_global(parsed.query)
             if script_wrapper_global is not None:
                 body_text = body.decode("utf-8", errors="replace")
@@ -3205,7 +3238,6 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 wrapper = _wpt_any_dedicated_worker_wrapper_js(
                     source_cleaned,
                     body_text,
-                    query=parsed.query,
                 ).encode("utf-8")
                 self._send_bytes(
                     "application/javascript; charset=utf-8",
@@ -4560,15 +4592,8 @@ def _wpt_dedicated_worker_js_wrapper_html(
     *,
     query: str = "",
 ) -> str:
-    worker_src = html_escape(_wpt_script_js_source_url(script_path, query), quote=True)
-    return (
-        '<!doctype html><meta charset="utf-8">'
-        '<script src="/resources/testharness.js"></script>'
-        '<script src="/resources/testharnessreport.js"></script>'
-        '<body><div id="log"></div>'
-        "<script>"
-        f'fetch_tests_from_worker(new Worker("{worker_src}"));'
-        "</script>"
+    return _wpt_worker_wrapper_html(
+        script_path, query=query_without_script_js_wrapper(query)
     )
 
 
@@ -4610,16 +4635,22 @@ def _wpt_any_dedicated_worker_wrapper_html(
     *,
     query: str = "",
 ) -> str:
-    worker_src = "/" + any_js_worker_script_path(script_path).lstrip("/")
-    worker_query = query_without_any_js_wrapper(query)
-    if worker_query:
-        worker_src = f"{worker_src}?{worker_query}"
-    worker_src = html_escape(worker_src, quote=True)
-    timeout_meta = (
-        '<meta name="timeout" content="long">'
-        if parse_any_js_meta(script_source).timeout_multiplier > 1.0
-        else ""
+    return _wpt_worker_wrapper_html(
+        any_js_worker_script_path(script_path),
+        query=query_without_any_js_wrapper(query),
+        long_timeout=parse_any_js_meta(script_source).timeout_multiplier > 1.0,
     )
+
+
+def _wpt_worker_wrapper_html(
+    worker_path: str,
+    *,
+    query: str,
+    long_timeout: bool = False,
+) -> str:
+    worker_src = urlunsplit(("", "", "/" + worker_path.lstrip("/"), query, ""))
+    worker_url = json.dumps(worker_src).replace("<", "\\u003c")
+    timeout_meta = '<meta name="timeout" content="long">' if long_timeout else ""
     return (
         '<!doctype html><meta charset="utf-8">'
         f"{timeout_meta}"
@@ -4627,7 +4658,7 @@ def _wpt_any_dedicated_worker_wrapper_html(
         '<script src="/resources/testharnessreport.js"></script>'
         "<body><div id=\"log\"></div>"
         "<script>"
-        f'fetch_tests_from_worker(new Worker("{worker_src}"));'
+        f"fetch_tests_from_worker(new Worker({worker_url}));"
         "</script>"
     )
 
@@ -4635,10 +4666,8 @@ def _wpt_any_dedicated_worker_wrapper_html(
 def _wpt_any_dedicated_worker_wrapper_js(
     script_path: str,
     script_source: str,
-    *,
-    query: str = "",
 ) -> str:
-    script_src = _wpt_any_script_url(script_path, query)
+    script_src = "/" + script_path.lstrip("/")
     meta_imports = _wpt_any_meta_import_scripts(script_path, script_source)
     return (
         "self.GLOBAL={\n"
@@ -4980,7 +5009,49 @@ class WptFixtureServer:
             base = self.external_https_base_url if external and self.external_https_base_url else self.https_base_url
         else:
             base = self.external_base_url if external and self.external_base_url else self.base_url
-        return f"{base}/{case_path.lstrip('/')}"
+        return f"{base}/{self._navigation_path(case_path).lstrip('/')}"
+
+    def _navigation_path(self, case_path: str) -> str:
+        page = generated_script_page(case_path)
+        parts = urlsplit(page)
+        if page == case_path:
+            if parts.path.endswith(".any.html") and _is_any_js_window_wrapper_request(parts.query):
+                marker = ANY_JS_WINDOW_QUERY_NAME
+            elif parts.path.endswith(".window.html") and _is_window_js_window_wrapper_request(parts.query):
+                marker = WINDOW_JS_WINDOW_QUERY_NAME
+            else:
+                return page
+            parts = parts._replace(query=query_without_wrapper(parts.query, marker))
+            page = parts.geturl()
+        if not parts.query:
+            return page
+        source = generated_wrapper_source(parts.path.lstrip("/"))
+        if source is None:
+            return page
+        file_path = (self.wpt_root / source).resolve()
+        if not file_path.is_relative_to(self.wpt_root):
+            return page
+        try:
+            with file_path.open(encoding="utf-8", errors="ignore") as stream:
+                variants = parse_any_js_meta(stream.read(200_000)).variants
+        except OSError:
+            return page
+
+        # Existing case lists encode query values for their stable identifiers.
+        # Recover the original META spelling when that encoding is unambiguous.
+        matching_queries = set()
+        for variant in variants:
+            suffix = variant if variant.startswith(("?", "#")) else "?" + variant
+            declared = urlsplit(source + suffix)
+            if declared.fragment != parts.fragment:
+                continue
+            if declared.query == parts.query:
+                return page
+            if legacy_variant_query(declared.query) == parts.query:
+                matching_queries.add(declared.query)
+        if len(matching_queries) == 1:
+            return parts._replace(query=matching_queries.pop()).geturl()
+        return page
 
     def set_harness_timeout_multipliers(
         self,
@@ -4988,10 +5059,11 @@ class WptFixtureServer:
         *,
         default_multiplier: float = 1.0,
     ) -> None:
-        normalized = {
-            _normalize_harness_case_key(case_path): _valid_timeout_multiplier(multiplier)
-            for case_path, multiplier in case_multipliers.items()
-        }
+        normalized = {}
+        for case_path, multiplier in case_multipliers.items():
+            value = _valid_timeout_multiplier(multiplier)
+            normalized[_normalize_harness_case_key(case_path)] = value
+            normalized[_normalize_harness_case_key(self._navigation_path(case_path))] = value
         for httpd in self._listeners:
             if httpd is None:
                 continue
