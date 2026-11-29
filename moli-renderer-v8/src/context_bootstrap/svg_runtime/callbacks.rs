@@ -1962,8 +1962,14 @@ pub(super) fn svg_animated_enumeration_getter<'s>(
     let initial_value = svg_animated_enumeration_property(scope, receiver)
         .map(|property| property.initial_value)
         .unwrap_or(SVG_LENGTH_ADJUST_SPACING);
-    let value = svg_length_number_slot(scope, receiver, slot).unwrap_or(initial_value as f64);
-    rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
+    let value =
+        svg_length_number_slot(scope, receiver, slot).unwrap_or(initial_value as f64) as u32;
+    let value = if name == "animVal" {
+        sample_svg_animated_orient_type(scope, receiver).unwrap_or(value)
+    } else {
+        value
+    };
+    rv.set(v8::Integer::new_from_unsigned(scope, value).into());
 }
 
 pub(super) fn svg_animated_enumeration_setter<'s>(

@@ -18,13 +18,14 @@ mod conditional;
 mod eventbase;
 mod events;
 mod lengths;
-mod numbers;
 mod styles;
 mod syncbase;
+mod value_sampling;
 
 pub(crate) use eventbase::{SvgEventInstance, SvgEventbaseListener};
 pub(crate) use lengths::parse_key_splines;
 pub(crate) use styles::SvgStyleAnimation;
+pub(crate) use value_sampling::SvgAnimatableValue;
 
 fn is_animation_element(dom: &DomHost, handle: DomHandle) -> bool {
     dom.node(handle).is_some_and(|node| {
