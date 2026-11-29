@@ -146,6 +146,108 @@ fn svg_animated_lengths_reflect_initial_and_content_attribute_values() {
 }
 
 #[test]
+fn svg_animated_length_objects_follow_seeks_and_target_changes() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-animated-length-timing.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    vm.eval(
+        r##"
+        document.body.innerHTML = `
+          <svg viewBox="0 0 200 100">
+            <rect id="first" x="10" width="5" height="5"/>
+            <rect id="second" x="20" width="5" height="5"/>
+            <animate href="#first" xlink:href="#second" attributeName="x"
+                     from="0" to="50%" dur="10s" repeatCount="2"
+                     accumulate="sum" fill="freeze"/>
+          </svg>`;
+        "##,
+    )
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const [first, second] = document.querySelectorAll('rect');
+              const svg = first.ownerSVGElement;
+              const animate = svg.querySelector('animate');
+              const a = first.x.animVal;
+              const b = second.x.animVal;
+              svg.pauseAnimations();
+              svg.setCurrentTime(2.5);
+              if (a.value !== 25 || a.unitType !== SVGLength.SVG_LENGTHTYPE_NUMBER) return 'first half';
+              svg.setCurrentTime(5);
+              if (a.value !== 50 || a.valueInSpecifiedUnits !== 25 ||
+                  a.valueAsString !== '25%' || a.unitType !== SVGLength.SVG_LENGTHTYPE_PERCENTAGE) return 'second half';
+              if (first.getBBox().x !== 50 || second.getBBox().x !== 20) return 'sampled geometry';
+              animate.removeAttribute('href');
+              if (animate.targetElement !== second || a.value !== 10 || b.value !== 50) return 'retarget';
+              if (first.getBBox().x !== 10 || second.getBBox().x !== 50) return 'retarget geometry';
+              svg.setCurrentTime(20);
+              if (b.value !== 200 || second.x.baseVal.value !== 20 ||
+                  second.getAttribute('x') !== '20') return 'accumulated freeze';
+              animate.remove();
+              if (a !== first.x.animVal || b !== second.x.animVal || b.value !== 20) return 'restored base';
+              return 'ok';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn svg_animated_length_math_uses_the_current_viewport_and_font_size() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-animated-length-math.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              document.body.innerHTML = `
+                <svg viewBox="0 0 200 100">
+                  <rect x="calc(50px + 10%)" style="font-size: 20px">
+                    <animate attributeName="x" to="calc(40% + 10px)" dur="10s"/>
+                  </rect>
+                </svg>`;
+              const svg = document.querySelector('svg');
+              const rect = svg.querySelector('rect');
+              const animation = rect.querySelector('animate');
+              const base = rect.x.baseVal;
+              const animated = rect.x.animVal;
+              const close = (a, b) => Math.abs(a - b) < 1e-4;
+              svg.pauseAnimations();
+              svg.setCurrentTime(5);
+              if (!close(base.value, 70) || !close(animated.value, 80) ||
+                  base.unitType !== SVGLength.SVG_LENGTHTYPE_UNKNOWN ||
+                  base.valueInSpecifiedUnits !== 0 ||
+                  animated.unitType !== SVGLength.SVG_LENGTHTYPE_NUMBER) return 'initial';
+              svg.setAttribute('viewBox', '0 0 400 100');
+              if (!close(base.value, 90) || !close(animated.value, 130)) return 'viewBox change';
+              animation.setAttribute('to', 'calc(3 + 7)');
+              if (!close(animated.value, 50)) return 'unitless calc';
+              animation.remove();
+              const set = document.createElementNS(svg.namespaceURI, 'set');
+              set.setAttribute('attributeName', 'x');
+              set.setAttribute('to', 'min(30%, calc(4em - 1px))');
+              rect.append(set);
+              if (!close(animated.value, 79)) return 'set';
+              rect.style.fontSize = '30px';
+              if (!close(animated.value, 119)) return 'font size change';
+              set.remove();
+              if (!close(animated.value, 90)) return 'animation removal';
+              base.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX);
+              if (!close(base.valueInSpecifiedUnits, 90) || base.unitType !== SVGLength.SVG_LENGTHTYPE_PX)
+                return 'conversion';
+              return 'ok';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_filter_primitives_expose_native_dom_attributes() {
     let mut vm = new_parsed_test_vm("https://svg-filter-dom.test/", "<html><body></body></html>");
     assert_eq!(
