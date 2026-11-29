@@ -233,7 +233,7 @@ fn legacy_layout_keeps_its_existing_zero_frame_coverage() {
 }
 
 #[test]
-fn realtime_hidden_frame_cssom_preserves_computed_values_and_retained_declarations() {
+fn realtime_hidden_frame_cssom_returns_empty_live_declarations() {
     let mut vm = frame_fixture(LayoutPolicy::Realtime, 320, 100);
     vm.eval(
         "percent.style.cssText='width:50%;height:50%;margin-left:10%;padding-top:5%;position:relative;left:10%;font-size:20px;line-height:2';\
@@ -247,11 +247,16 @@ fn realtime_hidden_frame_cssom_preserves_computed_values_and_retained_declaratio
     let visible = "[[\"160px\",\"50px\",\"32px\",\"32px\",\"40px\"],[\"160px\",\"50px\",\"32px\",\"32px\",\"40px\"]]";
     assert_eq!(vm.eval("readStyle()").unwrap(), visible);
     vm.eval("frame.style.display='none'").unwrap();
-    let hidden =
-        "[[\"50%\",\"50%\",\"10%\",\"10%\",\"40px\"],[\"50%\",\"50%\",\"10%\",\"10%\",\"40px\"]]";
+    let hidden = r#"[["","","","",""],["","","","",""]]"#;
     assert_eq!(vm.eval("readStyle()").unwrap(), hidden);
-    assert_eq!(vm.eval("getComputedStyle(fixed).width").unwrap(), "100px");
-    assert_eq!(vm.eval("retained.paddingTop").unwrap(), "5%");
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([retained.length,retained.item(0),0 in retained,retained.paddingTop,\
+             child.getComputedStyle(fixed).width])"
+        )
+        .unwrap(),
+        r#"[0,"",false,"",""]"#
+    );
     assert_eq!(vm.eval("String(percent.offsetWidth)").unwrap(), "0");
     let before = vm.layout_pass_observability_for_test().1;
     assert_eq!(vm.eval("readStyle()").unwrap(), hidden);
@@ -260,11 +265,10 @@ fn realtime_hidden_frame_cssom_preserves_computed_values_and_retained_declaratio
     assert_eq!(vm.eval("readStyle()").unwrap(), visible);
     vm.eval("document.body.style.display='none'").unwrap();
     assert_eq!(vm.eval("readStyle()").unwrap(), hidden);
+    vm.eval("document.body.style.display=''").unwrap();
+    assert_eq!(vm.eval("readStyle()").unwrap(), visible);
     vm.eval("frame.remove()").unwrap();
-    assert_eq!(
-        vm.eval("readStyle()").unwrap(),
-        "[[\"\",\"\",\"\",\"\",\"\"],[\"\",\"\",\"\",\"\",\"\"]]"
-    );
+    assert_eq!(vm.eval("readStyle()").unwrap(), hidden);
 }
 
 #[test]

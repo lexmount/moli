@@ -131,7 +131,7 @@ fn style_object_forces_empty_computed<'s>(
                 // A live declaration follows its Element after adoption. An
                 // outgoing Document still becomes empty when it is retired.
                 let context = computed_style_target_context(scope, runtime, handle, None);
-                let empty = context.returns_empty_style(runtime);
+                let empty = context.returns_empty_style();
                 cache_target_empty_context(scope, runtime, style, empty);
                 cache_computed_viewport(scope, style, (!empty).then(|| context.viewport(runtime)));
                 empty
@@ -141,7 +141,7 @@ fn style_object_forces_empty_computed<'s>(
             }
             ComputedStyleTargetKey::Dynamic => {
                 computed_style_target_context(scope, unsafe { &*runtime_ptr }, handle, None)
-                    .returns_empty_style(unsafe { &*runtime_ptr })
+                    .returns_empty_style()
             }
         },
         _ => true,
@@ -323,27 +323,11 @@ fn style_object_viewport<'s>(
 fn style_object_computation_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
 ) -> StyleComputationContext {
     let read_document = style_object_read_document(scope, style);
     let viewport = live_computed_style_viewport(scope, style)
         .unwrap_or_else(|| style_object_viewport(scope, style));
-    let mut context = StyleComputationContext::new(viewport).with_read_document(read_document);
-    if mode == StyleMode::Computed
-        && runtime.layout_policy().is_realtime()
-        && let Some(document) = runtime.layout_document_for_source(handle)
-        && runtime
-            .child_browsing_context_host_for_document_handle(document)
-            .is_some()
-    {
-        // A hidden frame has no member tree. A zero-sized frame can still have used values.
-        context.boxless_document = runtime
-            .with_latest_layout_tree_for_document(document, |_| ())
-            .is_none();
-    }
-    context
+    StyleComputationContext::new(viewport).with_read_document(read_document)
 }
 
 fn live_computed_style_viewport<'s>(
@@ -474,12 +458,10 @@ pub(crate) enum ComputedStyleTargetContext {
 }
 
 impl ComputedStyleTargetContext {
-    pub(crate) fn returns_empty_style(self, host: &PageScriptHost) -> bool {
+    pub(crate) fn returns_empty_style(self) -> bool {
         match self {
             Self::ActiveDocument | Self::PopupDocument { .. } => false,
-            Self::ChildFrameDocument { rendered, .. } => {
-                !rendered && !host.layout_policy().is_realtime()
-            }
+            Self::ChildFrameDocument { rendered, .. } => !rendered,
             Self::EmptyForDetached => true,
         }
     }
@@ -513,8 +495,9 @@ pub(crate) fn computed_style_target_context(
             )
         })
     {
-        let rendered =
-            style_property_value(host, frame_handle, StyleMode::Computed, "display") != "none";
+        let rendered = super::rendered_state::ElementRenderedState::read(host, frame_handle)
+            .box_state()
+            == super::rendered_state::ElementBoxState::Box;
         return ComputedStyleTargetContext::ChildFrameDocument {
             frame_handle,
             rendered,
