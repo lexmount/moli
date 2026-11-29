@@ -159,14 +159,39 @@ impl AnimationTransitionState {
     }
 
     pub(crate) fn has_ticking_effects(&self) -> bool {
+        self.any_ticking_effect(|_, _| true)
+    }
+
+    #[cfg(feature = "molio")]
+    pub(super) fn has_advancing_effects(
+        &self,
+        now: Instant,
+        mut has_viewport_target: impl FnMut(DomHandle) -> bool,
+    ) -> bool {
+        self.any_ticking_effect(|target, playback| {
+            !playback.is_pending()
+                && playback.timeline_attached()
+                && playback.play_state(now) == "running"
+                && playback.current_phase(now) == moli_animation::AnimationPhase::Active
+                && has_viewport_target(target)
+        })
+    }
+
+    fn any_ticking_effect(
+        &self,
+        mut matches: impl FnMut(DomHandle, &moli_animation::AnimationState) -> bool,
+    ) -> bool {
         self.documents.borrow().values().any(|d| {
             d.engine.active_instances().any(|a| {
                 let a = a.borrow();
+                let Some(target) = a.target else {
+                    return false;
+                };
                 !a.playback.is_idle()
                     && !a.playback.clock().is_paused()
                     && a.playback.clock().rate != 0.0
-                    && a.target.is_some()
                     && !a.frames.is_empty()
+                    && matches(target, &a.playback)
             })
         })
     }

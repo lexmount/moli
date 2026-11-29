@@ -31,7 +31,7 @@ pub fn unix_epoch_millis() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn monotonic_epoch_anchor() -> &'static (Instant, Duration) {
+fn monotonic_epoch_duration(now: Instant) -> Duration {
     static START: OnceLock<(Instant, Duration)> = OnceLock::new();
     START.get_or_init(|| {
         (
@@ -40,12 +40,12 @@ fn monotonic_epoch_anchor() -> &'static (Instant, Duration) {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default(),
         )
-    })
-}
-
-fn monotonic_epoch_duration() -> Duration {
-    let (start, epoch_base) = monotonic_epoch_anchor();
-    epoch_base.saturating_add(start.elapsed())
+    });
+    if let Some(elapsed) = now.checked_duration_since(*start) {
+        epoch_base.saturating_add(elapsed)
+    } else {
+        epoch_base.saturating_sub(start.duration_since(now))
+    }
 }
 
 /// Project a previously captured navigation start onto the same timeline
@@ -61,7 +61,11 @@ pub fn monotonic_epoch_millis_at(instant: Instant) -> f64 {
 }
 
 pub fn monotonic_timestamp_seconds() -> f64 {
-    monotonic_epoch_duration().as_secs_f64()
+    monotonic_timestamp_seconds_at(Instant::now())
+}
+
+pub fn monotonic_timestamp_seconds_at(now: Instant) -> f64 {
+    monotonic_epoch_duration(now).as_secs_f64()
 }
 
 /// Sample the process monotonic clock projected onto the Unix epoch.
@@ -70,7 +74,7 @@ pub fn monotonic_epoch_millis() -> f64 {
 }
 
 pub fn monotonic_timestamp_micros() -> u64 {
-    monotonic_epoch_duration()
+    monotonic_epoch_duration(Instant::now())
         .as_micros()
         .try_into()
         .unwrap_or(u64::MAX)
