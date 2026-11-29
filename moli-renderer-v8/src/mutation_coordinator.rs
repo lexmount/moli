@@ -213,6 +213,7 @@ impl MutationCoordinator {
             host_ptr,
             dom_host,
             &effects,
+            options.source,
             options.state_preserving_move,
         );
 

@@ -36,6 +36,14 @@ use super::html_chunks;
 pub trait ParserMutationEffectConsumer {
     fn consume_parser_mutation_effects(&mut self, effects: DomMutationEffects);
 
+    /// Publishes the completed token's parser state before any author callbacks.
+    fn update_html_parser_open_elements(
+        &mut self,
+        _document: NativeNodeId,
+        _elements: &mut dyn Iterator<Item = NativeNodeId>,
+    ) {
+    }
+
     /// Changes the document's counter around parser-driven patch removals.
     /// The counter update itself must not invoke callbacks.
     fn adjust_throw_on_dynamic_markup_insertion_counter(
@@ -56,6 +64,8 @@ pub trait ParserMutationEffectConsumer {
 struct ParserMutationEffectSink {
     data: NonNull<()>,
     consume: unsafe fn(NonNull<()>, DomMutationEffects),
+    update_open_elements:
+        unsafe fn(NonNull<()>, NativeNodeId, &mut dyn Iterator<Item = NativeNodeId>),
     finish: unsafe fn(NonNull<()>) -> std::ops::ControlFlow<()>,
     adjust_throw_on_dynamic_markup_insertion_counter: unsafe fn(NonNull<()>, NativeNodeId, bool),
 }
@@ -78,6 +88,16 @@ impl ParserMutationEffectSink {
             unsafe { data.cast::<T>().as_mut() }.finish_parser_dom_mutations()
         }
 
+        unsafe fn update_open_elements_impl<T: ParserMutationEffectConsumer>(
+            data: NonNull<()>,
+            document: NativeNodeId,
+            elements: &mut dyn Iterator<Item = NativeNodeId>,
+        ) {
+            // SAFETY: the parser step keeps the consumer live and exclusive.
+            unsafe { data.cast::<T>().as_mut() }
+                .update_html_parser_open_elements(document, elements);
+        }
+
         unsafe fn adjust_counter_impl<T: ParserMutationEffectConsumer>(
             data: NonNull<()>,
             document: NativeNodeId,
@@ -91,6 +111,7 @@ impl ParserMutationEffectSink {
         Self {
             data: NonNull::from(consumer).cast(),
             consume: consume_impl::<T>,
+            update_open_elements: update_open_elements_impl::<T>,
             finish: finish_impl::<T>,
             adjust_throw_on_dynamic_markup_insertion_counter: adjust_counter_impl::<T>,
         }
@@ -105,6 +126,15 @@ impl ParserMutationEffectSink {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
         unsafe { (self.consume)(self.data, effects) };
+    }
+
+    fn update_open_elements(
+        self,
+        document: NativeNodeId,
+        elements: &mut dyn Iterator<Item = NativeNodeId>,
+    ) {
+        // SAFETY: the callback shares the lifetime of the active parser step.
+        unsafe { (self.update_open_elements)(self.data, document, elements) };
     }
 
     fn block_dynamic_markup_insertion(
@@ -2672,6 +2702,19 @@ impl ParserStreamHtmlTreeSinkTarget {
 
     fn parses_whole_document(&self) -> bool {
         self.parser_root_node_id() == self.parser_owner_document_node_id()
+    }
+
+    pub(super) fn update_html_parser_open_elements(
+        &self,
+        elements: &mut dyn Iterator<Item = NativeNodeId>,
+    ) {
+        if self.parses_whole_document()
+            && let Some(owner) = &self.runtime_dom_sinks
+        {
+            owner
+                .mutation_effect_sink()
+                .update_open_elements(self.parser_owner_document_node_id(), elements);
+        }
     }
 
     fn intended_parent_for_next_parser_element(&self) -> Option<NativeNodeId> {

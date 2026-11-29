@@ -3782,6 +3782,7 @@ impl PageScriptHost {
         document_handle: DomHandle,
     ) {
         self.clear_document_render_blockers(document_handle);
+        self.clear_document_expect_links(document_handle);
         self.claimed_child_histories.remove(&document_handle);
         self.retire_autofocus_document(document_handle);
         if self

@@ -282,6 +282,10 @@ impl TokenSink for EmbedderPausingTreeBuilder {
             // table characters into a foster-parented insertion point.
             self.sink().flush_pending_text();
             self.sink().take_committed_dom_mutations();
+            if self.fragment_context.is_none() {
+                self.sink()
+                    .update_html_parser_open_elements(&self.inner.open_elements());
+            }
         }
         // A callback can execute script or inspect the live DOM. Buffered
         // character fragments must not expose a stale, partially committed run.
@@ -335,6 +339,9 @@ impl TokenSink for EmbedderPausingTreeBuilder {
     fn end(&self) {
         self.sink().flush_pending_text();
         self.inner.end();
+        if self.fragment_context.is_none() {
+            self.sink().update_html_parser_open_elements(&[]);
+        }
         self.sink().take_committed_dom_mutations();
         let _ = self.sink().finish_parser_dom_mutations();
     }
