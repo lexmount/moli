@@ -5928,6 +5928,7 @@ dependencies = [
  "stylo",
  "stylo_dom",
  "stylo_traits",
+ "symphonia",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

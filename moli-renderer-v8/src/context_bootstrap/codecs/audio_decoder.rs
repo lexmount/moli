@@ -1,4 +1,7 @@
-use moli_webapi::{audio_data, encoded_chunk};
+use moli_webapi::{
+    audio_data::{self, AudioDataClonePayload},
+    encoded_chunk::{self, ChunkClonePayload},
+};
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 use super::{
@@ -11,14 +14,43 @@ use super::{
 };
 use crate::{
     context_bootstrap::new_dom_exception_value,
-    util::{get_private_object, get_private_value, set_private_value, throw_type_error, v8str},
+    util::{get_private_object, throw_type_error, v8str},
     web_api_interfaces, webidl,
 };
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
 
+mod aac;
 mod pcm;
+mod state;
 
-const ACTIVE_CONFIG: &str = "__moliAudioDecoderActiveConfig";
+enum Decoder {
+    Pcm {
+        encoding: u32,
+        sample_rate: u32,
+        number_of_channels: u32,
+    },
+    Aac(aac::Decoder),
+}
+
+impl Decoder {
+    fn decode(
+        &mut self,
+        chunk: ChunkClonePayload,
+    ) -> Result<Option<AudioDataClonePayload>, &'static str> {
+        match self {
+            Self::Pcm {
+                encoding,
+                sample_rate,
+                number_of_channels,
+            } => pcm::decode(*encoding, *sample_rate, *number_of_channels, chunk)
+                .map_err(|()| "Incomplete PCM audio frame."),
+            Self::Aac(decoder) => decoder
+                .decode(chunk)
+                .map(Some)
+                .map_err(|()| "Unable to decode the AAC frame."),
+        }
+    }
+}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioDecoder, enumerable)]
@@ -103,6 +135,21 @@ impl DecoderConfig<'_> {
         }
         pcm::encoding_index(&self.codec.0)
     }
+
+    fn create_decoder(&self, scope: &mut v8::PinScope<'_, '_>) -> Option<Decoder> {
+        if let Some(encoding) = self.pcm_encoding() {
+            Some(Decoder::Pcm {
+                encoding,
+                sample_rate: self.sample_rate,
+                number_of_channels: self.number_of_channels,
+            })
+        } else if aac::supports_codec(&self.codec.0) {
+            let description = self.description.as_ref().map(|data| data.to_vec(scope));
+            aac::Decoder::new(description).map(Decoder::Aac)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -139,8 +186,10 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
-    initialize_codec(scope, args.this(), parsed.init.error, parsed.init.output);
-    rv.set(args.this().into());
+    let receiver = args.this();
+    initialize_codec(scope, receiver, parsed.init.error, parsed.init.output);
+    state::initialize(scope, receiver);
+    rv.set(receiver.into());
 }
 
 fn is_config_supported<'s>(
@@ -148,17 +197,31 @@ fn is_config_supported<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(parsed) = webidl::parse_args::<ConfigureArgs>(scope, &args) else {
+    let Some(mut parsed) = webidl::parse_args::<ConfigureArgs>(scope, &args) else {
         return;
     };
     if !parsed.config.validate(scope) {
         return;
     }
-    let supported = parsed.config.pcm_encoding().is_some();
     let snapshot = parsed
         .config
         .to_js_snapshot(scope, SnapshotPrototype::Ordinary)
         .expect("AudioDecoder configuration snapshot");
+    if parsed.config.description.is_some() && aac::supports_codec(&parsed.config.codec.0) {
+        // Check support using the same copied bytes returned in the snapshot.
+        let data = snapshot
+            .get(scope, v8str(scope, "description").into())
+            .expect("copied AudioDecoderConfig description");
+        parsed.config.description = Some(
+            webidl::convert::<Description>(
+                scope,
+                data,
+                webidl::Context::argument("AudioDecoderConfig", 1),
+            )
+            .expect("native AudioDecoderConfig description"),
+        );
+    }
+    let supported = parsed.config.create_decoder(scope).is_some();
     support(scope, snapshot, supported, rv);
 }
 
@@ -179,14 +242,10 @@ fn configure<'s>(
         return;
     }
 
-    let data = if let Some(encoding) = config.pcm_encoding() {
-        let values = [encoding, config.sample_rate, config.number_of_channels]
-            .map(|value| v8::Integer::new_from_unsigned(scope, value).into());
-        v8::Array::new_with_elements(scope, &values).into()
-    } else {
-        v8::null(scope).into()
-    };
-    queue_codec_task(scope, target, configure_task, data);
+    let snapshot = config
+        .to_js_snapshot(scope, SnapshotPrototype::Null)
+        .expect("AudioDecoder configuration snapshot");
+    queue_codec_task(scope, target, configure_task, snapshot.into());
 }
 
 // Control tasks share a FIFO with the output, error and flush notifications
@@ -200,19 +259,22 @@ fn configure_task<'s>(
     let Some((target, config)) = codec_task_data(scope, args.data()) else {
         return;
     };
-    // Null marks a failed configuration or decode with a close task pending.
-    if get_private_value(scope, target, ACTIVE_CONFIG).is_some_and(|config| config.is_null()) {
+    let state = state::get(scope, target);
+    if matches!(*state.borrow(), state::Active::ErrorPending) {
         return;
     }
-    if config.is_null() {
+    let snapshot = v8::Local::<v8::Object>::try_from(config).expect("queued AudioDecoderConfig");
+    let config = webidl::parse_dictionary_object::<DecoderConfig>(scope, snapshot)
+        .expect("native AudioDecoderConfig snapshot");
+    if let Some(decoder) = config.create_decoder(scope) {
+        *state.borrow_mut() = state::Active::Configured(decoder);
+    } else {
         schedule_error(
             scope,
             target,
             "NotSupportedError",
             "Unsupported audio decoder configuration.",
         );
-    } else {
-        set_private_value(scope, target, ACTIVE_CONFIG, config);
     }
 }
 
@@ -232,13 +294,6 @@ fn decode<'s>(
     queue_codec_task(scope, target, decode_task, parsed.chunk.into());
 }
 
-fn active_config<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Array>> {
-    v8::Local::try_from(get_private_value(scope, target, ACTIVE_CONFIG)?).ok()
-}
-
 fn decode_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -247,35 +302,29 @@ fn decode_task<'s>(
     let Some((target, chunk)) = codec_task_data(scope, args.data()) else {
         return;
     };
-    let Some(config) = active_config(scope, target) else {
+    let state = state::get(scope, target);
+    if !matches!(*state.borrow(), state::Active::Configured(_)) {
         return;
-    };
+    }
     let size = queue_size(scope, target);
     set_queue_size(scope, target, size - 1);
     schedule_dequeue(scope, target);
 
-    let [encoding, sample_rate, number_of_channels] = [0, 1, 2].map(|index| {
-        config
-            .get_index(scope, index)
-            .and_then(|value| value.uint32_value(scope))
-            .expect("active PCM decoder configuration")
-    });
     let chunk = v8::Local::try_from(chunk).expect("native audio chunk");
     let chunk = encoded_chunk::audio::clone_payload_from_object(scope, chunk)
         .expect("queued EncodedAudioChunk");
-    match pcm::decode(encoding, sample_rate, number_of_channels, chunk) {
+    let result = match &mut *state.borrow_mut() {
+        state::Active::Configured(decoder) => decoder.decode(chunk),
+        _ => return,
+    };
+    match result {
         Ok(Some(samples)) => {
-            let data = audio_data::build_from_clone_payload(scope, samples)
-                .expect("decoded PCM AudioData");
+            let data =
+                audio_data::build_from_clone_payload(scope, samples).expect("decoded AudioData");
             queue_codec_task(scope, target, output_task, data.into());
         }
         Ok(None) => {}
-        Err(()) => schedule_error(
-            scope,
-            target,
-            "EncodingError",
-            "Incomplete PCM audio frame.",
-        ),
+        Err(message) => schedule_error(scope, target, "EncodingError", message),
     }
 }
 
@@ -296,7 +345,7 @@ fn schedule_error<'s>(
     name: &str,
     message: &str,
 ) {
-    set_private_value(scope, target, ACTIVE_CONFIG, v8::null(scope).into());
+    *state::get(scope, target).borrow_mut() = state::Active::ErrorPending;
     let error = new_dom_exception_value(scope, message, name);
     queue_codec_task(scope, target, error_task, error);
 }
@@ -333,7 +382,10 @@ fn flush_task<'s>(
     let Some((target, resolver)) = codec_task_data(scope, args.data()) else {
         return;
     };
-    if active_config(scope, target).is_some() {
+    if matches!(
+        *state::get(scope, target).borrow(),
+        state::Active::Configured(_)
+    ) {
         queue_codec_task(scope, target, finish_flush, resolver);
     }
 }
@@ -372,7 +424,7 @@ fn abort<'s>(scope: &mut v8::PinScope<'s, '_>, receiver: v8::Local<'s, v8::Objec
     if !require_state(scope, target, false) {
         return;
     }
-    set_private_value(scope, target, ACTIVE_CONFIG, v8::undefined(scope).into());
+    *state::get(scope, target).borrow_mut() = state::Active::Unconfigured;
     if close {
         let reason = new_dom_exception_value(scope, "AudioDecoder was closed.", "AbortError");
         close_codec(scope, target, reason);
