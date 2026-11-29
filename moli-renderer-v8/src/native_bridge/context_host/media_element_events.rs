@@ -1,4 +1,4 @@
-use super::window_document_tasks::{PendingWindowTask, WindowTaskLedger};
+use super::window_document_tasks::WindowTaskLedger;
 use super::{MediaLoadSequenceId, PageScriptHost, PendingMediaLoadSequence, WindowTaskTarget};
 use crate::{
     document_runtime::DomHandle,
@@ -44,13 +44,6 @@ pub(super) enum PendingMediaElementEventPayload {
 }
 
 pub(super) type MediaElementEventState = WindowTaskLedger<
-    RendererPageMediaElementEventTaskId,
-    RendererPageMediaElementEventTaskKind,
-    PendingMediaElementEventPayload,
-    WindowTaskTarget,
->;
-
-pub(super) type PendingMediaElementEvent = PendingWindowTask<
     RendererPageMediaElementEventTaskId,
     RendererPageMediaElementEventTaskKind,
     PendingMediaElementEventPayload,
