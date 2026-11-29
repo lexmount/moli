@@ -108,7 +108,7 @@ impl ServiceWorkerRuntimeService {
 
     pub(crate) fn watch_registration_lifecycle(
         &self,
-        scope_url: Url,
+        registration_id: ServiceWorkerRegistrationId,
         storage_key: String,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
@@ -118,7 +118,7 @@ impl ServiceWorkerRuntimeService {
             .lock()
             .lifecycle_watchers
             .push(ServiceWorkerLifecycleWatcher {
-                scope_url,
+                registration_id,
                 storage_key,
                 document_owner,
                 completion_tx,

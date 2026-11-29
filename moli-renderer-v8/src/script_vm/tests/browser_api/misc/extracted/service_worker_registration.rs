@@ -1,6 +1,285 @@
 use super::*;
 
 #[tokio::test]
+async fn service_worker_registration_update_refetches_the_current_script() {
+    let script = "self.addEventListener('install', event => event.waitUntil(Promise.resolve()));";
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/worker.js", "text/javascript", script),
+        ("/app/worker.js", "text/javascript", script),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.updateResult = "pending";
+        (async () => {
+          const container = navigator.serviceWorker;
+          if (container.startMessages() !== undefined || container.startMessages() !== undefined) {
+            throw new Error("startMessages should be idempotent and return undefined");
+          }
+          const registration = await container.register("worker.js", {updateViaCache: "none"});
+          await container.ready;
+          const active = registration.active;
+          const updated = await registration.update();
+          const sameActive = updated.active === active;
+          await registration.unregister();
+          const stale = await registration.update().then(() => "resolved", error => error.name);
+          globalThis.updateResult = [updated === registration, sameActive, stale].join("|");
+        })().catch(error => { globalThis.updateResult = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "updateResult",
+        "true|true|InvalidStateError",
+    )
+    .await;
+    server.await.expect("both script loads should be observed");
+}
+
+#[tokio::test]
+async fn service_worker_reregistration_dispatches_lifecycle_to_the_new_object() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/worker.js", "text/javascript", "self.version = 1;"),
+        ("/app/worker.js", "text/javascript", "self.version = 2;"),
+        ("/app/worker.js", "text/javascript", "self.version = 3;"),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.lifecycleResult = "pending";
+        (async () => {
+          const sw = navigator.serviceWorker;
+          const options = {updateViaCache: "none"};
+          async function waitForActivation(registration) {
+            const worker = registration.installing || registration.waiting || registration.active;
+            if (worker.state !== "activated") {
+              await new Promise(resolve => {
+                worker.addEventListener("statechange", () => {
+                  if (worker.state === "activated") resolve();
+                });
+              });
+            }
+            return worker;
+          }
+          const retired = await sw.register("worker.js", options);
+          await waitForActivation(retired);
+          await retired.unregister();
+          let retiredEvents = 0;
+          retired.addEventListener("updatefound", () => retiredEvents++);
+          const current = await sw.register("worker.js", options);
+          const worker = await waitForActivation(current);
+
+          const events = [];
+          const activated = new Promise(resolve => {
+            current.addEventListener("updatefound", () => {
+              const next = current.installing;
+              events.push(next !== worker && next.state === "installing");
+              next.addEventListener("statechange", () => {
+                events.push(next.state);
+                if (next.state === "activated") resolve();
+              });
+            }, {once: true});
+          });
+          const result = await current.update();
+          await activated;
+          lifecycleResult = [
+            current !== retired, result === current, retired.active === null, retiredEvents, ...events,
+          ].join("|");
+        })().catch(error => { lifecycleResult = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "lifecycleResult",
+        "true|true|true|0|true|installed|activating|activated",
+    )
+    .await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_explicit_update_waits_for_the_install_job_and_refetches() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        (
+            "/app/worker.js",
+            "text/javascript",
+            r#"
+            let releaseInstall;
+            const installGate = new Promise(resolve => { releaseInstall = resolve; });
+            self.addEventListener("install", event => event.waitUntil(installGate));
+            self.addEventListener("message", () => releaseInstall());
+            "#,
+        ),
+        ("/app/worker.js", "text/javascript", "self.version = 2;"),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"navigator.serviceWorker.register("worker.js", {updateViaCache: "none"})
+            .then(value => { globalThis.registrationUnderTest = value; }); undefined"#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.registrationUnderTest?.installing?.state)",
+        "installing",
+    )
+    .await;
+
+    vm.eval(
+        r#"
+        globalThis.installUpdateResult = "pending";
+        registrationUnderTest.update().then(
+          result => installUpdateResult = String(result === registrationUnderTest),
+          error => installUpdateResult = String(error)
+        );
+        undefined
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        runtime
+            .service_worker_runtime()
+            .diagnostics_snapshot()
+            .queued_register_job_count,
+        1
+    );
+    assert_eq!(vm.eval("installUpdateResult").unwrap(), "pending");
+    vm.eval("registrationUnderTest.installing.postMessage('release')")
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "installUpdateResult",
+        "true",
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("explicit update should request the script again")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_queued_update_continues_after_an_install_failure() {
+    let active_script = "self.version = 1;";
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/worker.js", "text/javascript", active_script),
+        (
+            "/app/worker.js",
+            "text/javascript",
+            r#"
+            let rejectInstall;
+            const installGate = new Promise((resolve, reject) => { rejectInstall = reject; });
+            self.addEventListener("install", event => event.waitUntil(installGate));
+            self.addEventListener("message", () => rejectInstall(new Error("install rejected")));
+            "#,
+        ),
+        ("/app/worker.js", "text/javascript", active_script),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"navigator.serviceWorker.register("worker.js", {updateViaCache: "none"})
+            .then(registration => { globalThis.registrationUnderTest = registration; }); undefined"#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.registrationUnderTest?.active?.state)",
+        "activated",
+    )
+    .await;
+
+    vm.eval(
+        r#"
+        const activeWorker = registrationUnderTest.active;
+        registrationUnderTest.update().then(registration => {
+            globalThis.failingWorker = registration.installing;
+        });
+        undefined
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.failingWorker?.state)",
+        "installing",
+    )
+    .await;
+
+    vm.eval(
+        r#"
+        globalThis.queuedUpdateResult = "pending";
+        registrationUnderTest.update().then(
+            result => queuedUpdateResult = String(result === registrationUnderTest),
+            error => queuedUpdateResult = String(error)
+        );
+        undefined
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        runtime
+            .service_worker_runtime()
+            .diagnostics_snapshot()
+            .queued_register_job_count,
+        1
+    );
+    assert_eq!(vm.eval("queuedUpdateResult").unwrap(), "pending");
+    vm.eval("failingWorker.postMessage('reject install')")
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "queuedUpdateResult",
+        "true",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify([registrationUnderTest.active === activeWorker, failingWorker.state, registrationUnderTest.installing])")
+            .unwrap(),
+        r#"[true,"redundant",null]"#,
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("queued update should check the script after the install rejection")
+        .unwrap();
+}
+
+#[tokio::test]
 async fn service_worker_get_registration_separates_api_base_url_from_native_origin() {
     let (base_url, server) =
         spawn_service_worker_script_server(vec!["/app/worker.js", "/other/worker.js"]).await;
