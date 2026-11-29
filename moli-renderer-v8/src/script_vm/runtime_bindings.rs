@@ -6,6 +6,7 @@ use crate::{
     },
     page_task_queue::{PagePromiseRejectionTurnAction, RendererPagePromiseRejectionTask},
     util::context_host_ptr_from_global_bridge,
+    v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use indexmap::IndexMap;
 use std::{
@@ -193,6 +194,9 @@ impl PendingPromiseRejections {
         realm.with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
             let mut action = PagePromiseRejectionTurnAction::AlreadyHandled;
             for promise in promises {
+                if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+                    break;
+                }
                 let promise = v8::Local::new(scope, &promise);
                 if promise.has_handler() {
                     continue;
@@ -211,6 +215,10 @@ impl PendingPromiseRejections {
                     reason,
                 );
                 action = PagePromiseRejectionTurnAction::Dispatched;
+                // A listener's TryCatch can clear V8 termination during dispatch.
+                if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+                    break;
+                }
                 if !promise.has_handler()
                     && unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity)
                 {
@@ -237,7 +245,9 @@ impl PendingPromiseRejections {
                             ),
                         )
                     });
-                    if allows_default {
+                    if allows_default
+                        && !V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
+                    {
                         log_unhandled_promise_rejection(scope, reason);
                     }
                 }
@@ -266,26 +276,32 @@ impl super::ScriptVm {
             if !unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity) {
                 return Ok(PagePromiseRejectionTurnAction::Retired);
             }
-            let action = match notification {
-                PromiseRejectionNotification::Unhandled(batch) => {
-                    batch.dispatch(scope, host_ptr, identity)
-                }
-                PromiseRejectionNotification::Handled { realm, promise } => realm
-                    .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
-                        let promise = v8::Local::new(scope, &promise);
-                        let reason = Some(promise.result(scope));
-                        let _ = dispatch_window_promise_rejection_event(
-                            scope,
-                            host_ptr,
-                            dispatch_scope,
-                            "rejectionhandled",
-                            promise,
-                            reason,
-                        );
-                        PagePromiseRejectionTurnAction::Dispatched
-                    }),
-            };
-            Ok(action.unwrap_or(PagePromiseRejectionTurnAction::Retired))
+            V8ExecutionWatchdog::with_lifecycle_budget(
+                scope,
+                "promise rejection notification",
+                |scope| {
+                    let action = match notification {
+                        PromiseRejectionNotification::Unhandled(batch) => {
+                            batch.dispatch(scope, host_ptr, identity)
+                        }
+                        PromiseRejectionNotification::Handled { realm, promise } => realm
+                            .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
+                                let promise = v8::Local::new(scope, &promise);
+                                let reason = Some(promise.result(scope));
+                                let _ = dispatch_window_promise_rejection_event(
+                                    scope,
+                                    host_ptr,
+                                    dispatch_scope,
+                                    "rejectionhandled",
+                                    promise,
+                                    reason,
+                                );
+                                PagePromiseRejectionTurnAction::Dispatched
+                            }),
+                    };
+                    Ok(action.unwrap_or(PagePromiseRejectionTurnAction::Retired))
+                },
+            )
         })
     }
 
