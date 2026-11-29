@@ -1470,6 +1470,14 @@ impl PageScriptHost {
             .is_some_and(|document| document.state.policy_container.cross_origin_isolated)
     }
 
+    pub(super) fn lightweight_popup_browsing_context_group(
+        &self,
+        popup_id: u64,
+    ) -> Option<crate::runtime::RendererBrowsingContextGroup> {
+        self.lightweight_popup_record(popup_id)
+            .map(|record| record.name.group())
+    }
+
     fn lightweight_popup_base_url(
         &self,
         scope: &mut v8::PinScope<'_, '_>,

@@ -15,7 +15,8 @@ use crate::{
         CryptoKeyAlgorithmClonePayload, CryptoKeyClonePayload, EncodedVideoChunkClonePayload,
         EncodedVideoChunkType, FileSystemFileSnapshotClonePayload, FileSystemHandleClonePayload,
         GeometryClonePayload, ImageDataClonePayload, ReadableStreamClonePayload,
-        TransferredMessagePort, TransformStreamClonePayload, WritableStreamClonePayload,
+        RuntimeMessageSourceSecurity, SharedMemoryAgentCluster, TransferredMessagePort,
+        TransformStreamClonePayload, WritableStreamClonePayload,
         attach_file_system_file_snapshot_clone_payload, build_dom_exception_object,
         build_encoded_video_chunk_from_clone_payload, build_file_system_handle_from_clone_payload,
         build_geometry_object_from_clone_payload, build_geometry_quad_from_cloned_points,
@@ -72,6 +73,7 @@ const GEOMETRY_KIND_DOM_QUAD_REFERENCES: u32 = 7;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct V8StructuredClonePayload {
     pub(crate) base: StructuredCloneWireBytes<TransferredMessagePort>,
+    shared_array_buffers: Option<ClonedSharedArrayBuffers>,
     wasm_modules: Vec<ClonedWasmModule>,
     readable_streams: Vec<ClonedReadableStream>,
     writable_streams: Vec<ClonedWritableStream>,
@@ -82,6 +84,20 @@ pub(crate) struct V8StructuredClonePayload {
 }
 
 impl V8StructuredClonePayload {
+    pub(crate) fn requires_runtime_message_security(&self) -> bool {
+        self.shared_array_buffers.is_some()
+            || self.metadata.contains_wasm_module && self.metadata.origin_check_required
+    }
+
+    pub(crate) fn shared_memory_allowed_for_target(
+        &self,
+        target: &RuntimeMessageSourceSecurity,
+    ) -> bool {
+        self.shared_array_buffers.as_ref().is_none_or(|shared| {
+            target.shared_memory_agent_cluster().as_ref() == Some(&shared.cluster)
+        })
+    }
+
     pub(crate) fn transferred_message_port_ids(&self) -> impl Iterator<Item = MessagePortId> + '_ {
         self.base
             .transferred_message_ports
@@ -212,6 +228,21 @@ struct ClonedWasmModule {
     compiled_module: Arc<v8::CompiledWasmModule>,
     instantiation_exceeds_v8_limit: bool,
 }
+
+#[derive(Clone, Debug)]
+struct ClonedSharedArrayBuffers {
+    cluster: SharedMemoryAgentCluster,
+    backing_stores: Vec<SharedArrayBufferBackingStore>,
+}
+
+#[derive(Clone, Debug)]
+struct SharedArrayBufferBackingStore(v8::SharedRef<v8::BackingStore>);
+
+// Only SharedArrayBuffer backing stores enter this wrapper. The C++ shared
+// pointer manages their lifetime across isolates. Rust never reads or writes
+// the buffer bytes through this wrapper.
+unsafe impl Send for SharedArrayBufferBackingStore {}
+unsafe impl Sync for SharedArrayBufferBackingStore {}
 
 #[derive(Clone, Debug)]
 struct ClonedReadableStream {
@@ -450,9 +481,16 @@ struct WireSerializer {
     allowed_writable_streams: Vec<v8::Global<v8::Object>>,
     allowed_transform_streams: Vec<v8::Global<v8::Object>>,
     policy: StructuredClonePolicy,
+    shared_memory_source: SharedMemorySource,
+    shared_array_buffers: Rc<RefCell<Option<ClonedSharedArrayBuffers>>>,
     wasm_modules: Rc<RefCell<ClonedWasmModuleStore>>,
     blobs: Rc<RefCell<ClonedBlobStore>>,
     file_system_handles: Rc<RefCell<ClonedFileSystemHandleStore>>,
+}
+
+enum SharedMemorySource {
+    CurrentRealm,
+    WindowSender(Option<SharedMemoryAgentCluster>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -682,10 +720,47 @@ impl v8::ValueSerializerImpl for WireSerializer {
     fn get_shared_array_buffer_id<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        _buffer: v8::Local<'s, v8::SharedArrayBuffer>,
+        buffer: v8::Local<'s, v8::SharedArrayBuffer>,
     ) -> Option<u32> {
-        throw_data_clone_exception(scope, "SharedArrayBuffer could not be cloned.");
-        None
+        if self.policy == StructuredClonePolicy::Storage {
+            throw_data_clone_exception(
+                scope,
+                "A SharedArrayBuffer cannot be serialized for storage.",
+            );
+            return None;
+        }
+
+        let mut shared = self.shared_array_buffers.borrow_mut();
+        let stores = match &mut *shared {
+            Some(shared) => &mut shared.backing_stores,
+            slot => {
+                let cluster = match &self.shared_memory_source {
+                    SharedMemorySource::CurrentRealm => {
+                        RuntimeMessageSourceSecurity::current(scope).shared_memory_agent_cluster()
+                    }
+                    SharedMemorySource::WindowSender(cluster) => cluster.clone(),
+                };
+                let Some(cluster) = cluster else {
+                    throw_data_clone_exception(
+                        scope,
+                        "Cloning SharedArrayBuffer requires cross-origin isolation.",
+                    );
+                    return None;
+                };
+                &mut slot
+                    .insert(ClonedSharedArrayBuffers {
+                        cluster,
+                        backing_stores: Vec::new(),
+                    })
+                    .backing_stores
+            }
+        };
+        let Ok(clone_id) = u32::try_from(stores.len()) else {
+            throw_data_clone_exception(scope, "Too many SharedArrayBuffers in structured clone.");
+            return None;
+        };
+        stores.push(SharedArrayBufferBackingStore(buffer.get_backing_store()));
+        Some(clone_id)
     }
 
     fn get_wasm_module_transfer_id(
@@ -725,6 +800,7 @@ impl v8::ValueSerializerImpl for WireSerializer {
 struct WireDeserializer {
     transferred_message_ports: Vec<TransferredMessagePort>,
     closed_message_ports: Option<ClosedMessagePortObjects>,
+    shared_array_buffers: Vec<SharedArrayBufferBackingStore>,
     wasm_modules: HashMap<u32, ClonedWasmModule>,
     readable_streams: HashMap<u32, ReadableStreamClonePayload>,
     writable_streams: HashMap<u32, WritableStreamClonePayload>,
@@ -916,6 +992,15 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                 None
             }
         }
+    }
+
+    fn get_shared_array_buffer_from_id<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        clone_id: u32,
+    ) -> Option<v8::Local<'s, v8::SharedArrayBuffer>> {
+        let store = self.shared_array_buffers.get(clone_id as usize)?;
+        Some(v8::SharedArrayBuffer::with_backing_store(scope, &store.0))
     }
 
     fn get_wasm_module_from_id<'s>(
@@ -1635,19 +1720,28 @@ fn serialize_for_wire_with_policy<'s>(
     transfers: &WireTransfers<'_, 's>,
     policy: StructuredClonePolicy,
 ) -> Option<V8StructuredClonePayload> {
-    prepare_for_wire_with_policy(scope, value, transfers, policy)?.commit_message_ports(scope)
+    prepare_for_wire_with_policy(
+        scope,
+        value,
+        transfers,
+        policy,
+        SharedMemorySource::CurrentRealm,
+    )?
+    .commit_message_ports(scope)
 }
 
 pub(crate) fn prepare_for_window_post_message<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
     transfers: &WireTransfers<'_, 's>,
+    sender_cluster: Option<SharedMemoryAgentCluster>,
 ) -> Option<PreparedStructuredClone<'s>> {
     prepare_for_wire_with_policy(
         scope,
         value,
         transfers,
         StructuredClonePolicy::RuntimeMessage,
+        SharedMemorySource::WindowSender(sender_cluster),
     )
 }
 
@@ -1656,6 +1750,7 @@ fn prepare_for_wire_with_policy<'s>(
     value: v8::Local<'s, v8::Value>,
     transfers: &WireTransfers<'_, 's>,
     policy: StructuredClonePolicy,
+    shared_memory_source: SharedMemorySource,
 ) -> Option<PreparedStructuredClone<'s>> {
     let mut array_buffer_transfers = Vec::new();
     let mut message_port_transfers = Vec::new();
@@ -1672,6 +1767,7 @@ fn prepare_for_wire_with_policy<'s>(
         }
     }
     let context = scope.get_current_context();
+    let shared_array_buffers = Rc::new(RefCell::new(None));
     let wasm_modules = Rc::new(RefCell::new(ClonedWasmModuleStore::default()));
     let blobs = Rc::new(RefCell::new(ClonedBlobStore::default()));
     let file_system_handles = Rc::new(RefCell::new(ClonedFileSystemHandleStore::default()));
@@ -1695,6 +1791,8 @@ fn prepare_for_wire_with_policy<'s>(
                 .map(|stream| v8::Global::new(scope, *stream))
                 .collect(),
             policy,
+            shared_memory_source,
+            shared_array_buffers: Rc::clone(&shared_array_buffers),
             wasm_modules: Rc::clone(&wasm_modules),
             blobs: Rc::clone(&blobs),
             file_system_handles: Rc::clone(&file_system_handles),
@@ -1725,6 +1823,7 @@ fn prepare_for_wire_with_policy<'s>(
                 transferred_array_buffers: Vec::with_capacity(array_buffer_transfers.len()),
                 transferred_message_ports: Vec::with_capacity(message_port_transfers.len()),
             },
+            shared_array_buffers: shared_array_buffers.borrow_mut().take(),
             wasm_modules,
             readable_streams: Vec::with_capacity(readable_stream_transfers.len()),
             writable_streams: Vec::with_capacity(writable_stream_transfers.len()),
@@ -1821,6 +1920,25 @@ fn deserialize_from_wire_impl<'s>(
     payload: &V8StructuredClonePayload,
     closed_message_ports: Option<ClosedMessagePortObjects>,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    let shared_array_buffers = if let Some(shared) = &payload.shared_array_buffers {
+        if !payload.shared_memory_allowed_for_target(&RuntimeMessageSourceSecurity::current(scope))
+        {
+            if let Some(registry) = crate::context_bootstrap::current_message_port_registry(scope) {
+                for id in payload.transferred_message_port_ids() {
+                    registry.close_message_port(id);
+                }
+            }
+            discard_all_transferred_stream_channels(scope, payload);
+            throw_data_clone_exception(
+                scope,
+                "SharedArrayBuffer cannot be cloned into another agent cluster.",
+            );
+            return None;
+        }
+        shared.backing_stores.clone()
+    } else {
+        Vec::new()
+    };
     let context = scope.get_current_context();
     let wasm_modules = payload
         .wasm_modules
@@ -1858,6 +1976,7 @@ fn deserialize_from_wire_impl<'s>(
         Box::new(WireDeserializer {
             transferred_message_ports: payload.base.transferred_message_ports.clone(),
             closed_message_ports,
+            shared_array_buffers,
             wasm_modules,
             readable_streams,
             writable_streams,

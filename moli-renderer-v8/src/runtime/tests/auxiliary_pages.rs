@@ -4,6 +4,211 @@ mod split30_registry_native_owner;
 use super::*;
 use crate::RendererPopupActivationSource;
 
+async fn create_cross_origin_isolated_popup_test_page(
+    runtime: &JsRuntime,
+    loader: &ResourceRequestClient,
+    path: &str,
+) -> RendererPageHandle {
+    let url = url::Url::parse(&format!("https://shared-memory.test/{path}")).unwrap();
+    let (page, _, _, _, _) = runtime
+        .start_create_html_page_from_response(
+            runtime.reserve_page_for_creation(),
+            url.clone(),
+            url,
+            None,
+            false,
+            0,
+            200,
+            vec![
+                ("content-type".to_owned(), b"text/html".to_vec()),
+                (
+                    "cross-origin-opener-policy".to_owned(),
+                    b"same-origin".to_vec(),
+                ),
+                (
+                    "cross-origin-embedder-policy".to_owned(),
+                    b"require-corp".to_vec(),
+                ),
+            ],
+            loader,
+            crate::RendererWebStorageHandles::ephemeral(),
+            "<!doctype html><body>isolated page</body>".to_owned(),
+            None,
+            RendererTopLevelNavigationDispatch::DelegateToBrowser,
+            crate::RendererDocumentOptions::default(),
+        )
+        .unwrap()
+        .await_ready()
+        .await
+        .unwrap();
+    page
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn related_popup_shares_memory_with_its_cross_origin_isolated_opener() {
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    let (tx, mut rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut opener =
+        create_cross_origin_isolated_popup_test_page(&runtime, &loader, "opener").await;
+    rx.drain();
+    let (opened, _) = opener
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "globalThis.popup = open('about:blank', '_blank'); !!popup".to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(opened), Some(serde_json::json!(true)));
+    let publications = rx.drain();
+    let activations = popup_activations_for_page(&publications, &opener);
+    assert_eq!(activations.len(), 1);
+    let pending = activations[0].pending_auxiliary_page().unwrap();
+    let crate::RendererPopupActivationParts {
+        session_storage_store: session_storage,
+        initial_empty_document_storage_key: storage_key,
+        ..
+    } = activations[0].clone().into_parts();
+    let blank = url::Url::parse("about:blank").unwrap();
+    let (mut popup, _, _, _, _) = runtime
+        .start_create_html_page_from_response(
+            pending.page_reservation(),
+            blank.clone(),
+            blank,
+            None,
+            false,
+            0,
+            200,
+            vec![("content-type".to_owned(), b"text/html".to_vec())],
+            &loader,
+            crate::RendererWebStorageHandles::new(
+                crate::new_shared_web_storage_store(),
+                session_storage.unwrap(),
+            ),
+            "<!doctype html><body>popup</body>".to_owned(),
+            storage_key,
+            RendererTopLevelNavigationDispatch::DelegateToBrowser,
+            crate::RendererDocumentOptions::default(),
+        )
+        .unwrap()
+        .await_ready()
+        .await
+        .unwrap();
+    let (ready, _) = popup
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: r#"
+                globalThis.delivery = new Promise(resolve => {
+                    onmessage = event => {
+                        Atomics.store(new Int32Array(event.data), 0, 42);
+                        resolve("message");
+                    };
+                    onmessageerror = () => resolve("messageerror");
+                });
+                crossOriginIsolated
+            "#
+            .to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(ready), Some(serde_json::json!(true)));
+    let (sent, _) = opener
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: r#"
+                globalThis.buffer = new SharedArrayBuffer(4);
+                popup.postMessage(buffer, '*');
+                crossOriginIsolated
+            "#
+            .to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(sent), Some(serde_json::json!(true)));
+    let (reply, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        popup.run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "delivery".to_owned(),
+            await_promise: true,
+        }),
+    )
+    .await
+    .expect("renderer-owned popup should receive its message")
+    .unwrap();
+    assert_eq!(
+        renderer_json_value(reply),
+        Some(serde_json::json!("message"))
+    );
+    let (value, _) = opener
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "Atomics.load(new Int32Array(buffer), 0)".to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    popup.close_async().await.unwrap();
+    opener.close_async().await.unwrap();
+    assert_eq!(renderer_json_value(value), Some(serde_json::json!(42)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn isolated_same_origin_pages_in_separate_groups_cannot_share_memory() {
+    let runtime = JsRuntime::initialize();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut sender =
+        create_cross_origin_isolated_popup_test_page(&runtime, &loader, "sender").await;
+    let mut receiver =
+        create_cross_origin_isolated_popup_test_page(&runtime, &loader, "receiver").await;
+    let (ready, _) = receiver
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: r#"
+            globalThis.receiver = new BroadcastChannel("shared-memory-group");
+            globalThis.delivery = new Promise(resolve => {
+                receiver.onmessage = () => resolve("message");
+                receiver.onmessageerror = () => resolve("messageerror");
+            });
+            crossOriginIsolated
+        "#
+            .to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(ready), Some(serde_json::json!(true)));
+    let (sent, _) = sender
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: r#"
+                new BroadcastChannel("shared-memory-group").postMessage(new SharedArrayBuffer(4));
+                crossOriginIsolated
+            "#
+            .to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(sent), Some(serde_json::json!(true)));
+    let (reply, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        receiver.run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "delivery".to_owned(),
+            await_promise: true,
+        }),
+    )
+    .await
+    .expect("BroadcastChannel should report the delivery result")
+    .unwrap();
+    sender.close_async().await.unwrap();
+    receiver.close_async().await.unwrap();
+    assert_eq!(
+        renderer_json_value(reply),
+        Some(serde_json::json!("messageerror"))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn related_popup_initial_document_inherits_layout_configuration() {
     use moli_page_types::LayoutPolicy;

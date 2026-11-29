@@ -7,6 +7,10 @@ use crate::network_host::controlled_resource::ControlledXhrContext;
 use super::*;
 
 impl WorkerGlobalState {
+    pub(crate) fn cross_origin_isolated(&self) -> bool {
+        self.secure_context && self.policy_context.cross_origin_isolated
+    }
+
     /// The execution origin belongs to the Worker, independently of its script URL.
     pub(in crate::worker) fn request_origin(&self) -> moli_url::WebOrigin {
         moli_url::WebOrigin::from_serialized(
