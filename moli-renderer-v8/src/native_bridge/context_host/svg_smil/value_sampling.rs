@@ -116,7 +116,16 @@ impl PageScriptHost {
             let value = if node.local_name() == Some("set") {
                 attribute("to").and_then(&parse)
             } else {
-                sample_animation_value(attribute, result.as_ref().unwrap_or(&base), sample, &parse)
+                let underlying = result.as_ref().unwrap_or(&base);
+                sample_animation_effect(attribute, underlying, sample, &parse).map(
+                    |(value, additive)| {
+                        if additive && let Some(sum) = underlying.add(&value) {
+                            sum
+                        } else {
+                            value
+                        }
+                    },
+                )
             };
             if let Some(value) = value.and_then(&normalize) {
                 result = Some(value);
@@ -126,12 +135,12 @@ impl PageScriptHost {
     }
 }
 
-fn sample_animation_value<'a, T: SvgAnimatableValue>(
+pub(super) fn sample_animation_effect<'a, T: SvgAnimatableValue>(
     attribute: impl Fn(&str) -> Option<&'a str>,
     underlying: &T,
     sample: SvgAnimationSample,
     parse: &impl Fn(&str) -> Option<T>,
-) -> Option<T> {
+) -> Option<(T, bool)> {
     let mut additive = attribute("additive") == Some("sum");
     let mut accumulate = attribute("accumulate") == Some("sum");
     let values = if let Some(values) = attribute("values") {
@@ -195,7 +204,8 @@ fn sample_animation_value<'a, T: SvgAnimatableValue>(
         if let Some(to) = values.get(index + 1).filter(|_| !discrete) {
             let Some(value) = from.interpolate(to, progress) else {
                 // Mixed value types switch at the midpoint of the segment.
-                return Some(if progress < 0.5 { from } else { to }.clone());
+                let value = if progress < 0.5 { from } else { to };
+                return Some((value.clone(), false));
             };
             value
         } else {
@@ -208,10 +218,7 @@ fn sample_animation_value<'a, T: SvgAnimatableValue>(
     {
         value = accumulated;
     }
-    if additive && let Some(sum) = underlying.add(&value) {
-        value = sum;
-    }
-    Some(value)
+    Some((value, additive))
 }
 
 fn paced_key_times<T: SvgAnimatableValue>(values: &[T]) -> Option<Vec<f64>> {

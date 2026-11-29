@@ -1663,9 +1663,6 @@ fn sampled_svg_value_list<'s>(
     base: Option<&str>,
     kind: SvgListKind,
 ) -> Option<Vec<SvgValueListItemValue>> {
-    if matches!(kind, SvgListKind::Transform) {
-        return None;
-    }
     let (owner, attribute) = svg_value_list_owner_attribute(scope, list)?;
     let (runtime_ptr, handle) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
@@ -1745,7 +1742,13 @@ fn sampled_svg_value_list<'s>(
                     .collect(),
             )
         }
-        SvgListKind::Transform => None,
+        SvgListKind::Transform => Some(
+            runtime
+                .sampled_svg_transform_list(handle, &attribute, base)?
+                .into_iter()
+                .map(SvgValueListItemValue::Transform)
+                .collect(),
+        ),
     }
 }
 
