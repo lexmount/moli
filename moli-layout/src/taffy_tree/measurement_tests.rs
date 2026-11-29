@@ -174,6 +174,114 @@ fn nested_flex_baseline_measurement_reuses_intrinsic_sizes() {
 }
 
 #[test]
+fn baseline_aligned_nested_flex_reuses_complete_measurements() {
+    let measure = |depth, auto_margin| {
+        let make_box = |kind, display, style| {
+            LayoutWorld::<u8>::new_box(
+                None,
+                None,
+                None,
+                "baseline-aligned-flex".to_owned(),
+                None,
+                None,
+                None,
+                kind,
+                ResolvedLayoutStyle::synthetic(display, style, crate::PaintColor::TRANSPARENT),
+                None,
+            )
+        };
+        let flex_style = |remaining| Style {
+            display: Display::Flex,
+            align_items: taffy::AlignItems::BASELINE,
+            size: Size {
+                width: Dimension::length(32.0 + 16.0 * remaining as f32),
+                height: Dimension::length(24.0),
+            },
+            flex_shrink: 0.0,
+            margin: taffy::Rect {
+                left: if auto_margin {
+                    taffy::LengthPercentageAuto::auto()
+                } else {
+                    taffy::LengthPercentageAuto::length(0.0)
+                },
+                ..taffy::Rect::ZERO.map(taffy::LengthPercentageAuto::length)
+            },
+            ..Style::default()
+        };
+        let peer = || {
+            make_box(
+                LayoutBoxKind::PrincipalBlock,
+                crate::LayoutDisplay::Block,
+                Style {
+                    display: Display::Block,
+                    size: Size {
+                        width: Dimension::length(8.0),
+                        height: Dimension::length(12.0),
+                    },
+                    flex_shrink: 0.0,
+                    ..Style::default()
+                },
+            )
+        };
+        let mut world = LayoutWorld::new(
+            make_box(
+                LayoutBoxKind::PrincipalInlineFlex,
+                crate::LayoutDisplay::InlineFlex,
+                flex_style(depth),
+            ),
+            false,
+        );
+        let root = world.root();
+        let mut parent = root;
+        for remaining in (1..=depth).rev() {
+            let child = world.allocate(if remaining > 1 {
+                make_box(
+                    LayoutBoxKind::PrincipalFlex,
+                    crate::LayoutDisplay::Flex,
+                    flex_style(remaining - 1),
+                )
+            } else {
+                peer()
+            });
+            let peer_id = world.allocate(peer());
+            world.boxes[parent].children.extend([child, peer_id]);
+            world.boxes[child].parent = Some(parent);
+            world.boxes[peer_id].parent = Some(parent);
+            parent = child;
+        }
+        let _prepared =
+            prepare_world_layout(&mut world, crate::PaintViewport::new(240, 80, 1.0), false)
+                .expect("prepare baseline-aligned flex tree");
+        let input = LayoutInput {
+            known_dimensions: Size::NONE,
+            ..inputs()
+        };
+        let measured = world.measure_complete_layout(root.to_taffy(), input);
+        let work = world.uncached_layout_calls;
+        let final_input = LayoutInput {
+            run_mode: RunMode::PerformLayout,
+            ..input
+        };
+        assert!(world.complete_measurements.is_none());
+        assert!(world.cache_get(root.to_taffy(), &final_input).is_none());
+        let final_output = world.compute_child_layout(root.to_taffy(), final_input);
+        assert_eq!(measured.size, final_output.size);
+        assert_eq!(measured.baselines, final_output.baselines);
+        assert_eq!(measured.baselines.first, Some(12.0));
+        work
+    };
+
+    for auto_margin in [false, true] {
+        let shallow = measure(4, auto_margin);
+        let deep = measure(10, auto_margin);
+        assert!(
+            deep <= 4 * shallow,
+            "auto_margin={auto_margin}: four levels required {shallow} uncached layouts, ten required {deep}"
+        );
+    }
+}
+
+#[test]
 fn nested_inline_floats_do_not_inherit_baseline_measurement() {
     const DEPTH: usize = 8;
     let measure = |needs_baselines| {

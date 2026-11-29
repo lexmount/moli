@@ -283,7 +283,7 @@ pub struct LayoutBox<N> {
     pub(crate) inline_formatting_context: bool,
     /// One-based index into the owning world's compact numeric cache storage.
     cache_slot: Option<NonZeroU32>,
-    pub(crate) table_measure_cache: Option<Box<crate::table::TableMeasureCache>>,
+    pub(crate) table_measure_cache: Option<Box<crate::taffy_tree::CompleteMeasureCache>>,
     pub(crate) unrounded_layout: Layout,
     pub(crate) final_layout: Layout,
 }
@@ -710,6 +710,10 @@ where
     pub(crate) retained_inline_fonts: Option<Box<crate::text::LayoutFontInputs>>,
     /// Full numeric measurement retains baselines without publishing layouts.
     pub(crate) measure_baselines: bool,
+    /// Complete results within the current measurement, separate from the
+    /// compact size and published layout caches.
+    pub(crate) complete_measurements:
+        Option<HashMap<LayoutBoxId, crate::taffy_tree::CompleteMeasureCache>>,
     #[cfg(test)]
     pub(crate) uncached_layout_calls: usize,
     /// The active table cell's used height need not be a percentage guarantee.
@@ -754,6 +758,7 @@ where
             inline_numeric_reuse: None,
             retained_inline_fonts: None,
             measure_baselines: false,
+            complete_measurements: None,
             #[cfg(test)]
             uncached_layout_calls: 0,
             table_cell_percentage_height: None,

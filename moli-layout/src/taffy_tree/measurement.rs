@@ -6,6 +6,9 @@
 //! tables must not publish fragments or structural geometry during this probe.
 use super::*;
 
+mod cache;
+pub(crate) use cache::CompleteMeasureCache;
+
 pub(super) struct FullMeasurementTree<'a, N: Copy + Debug + Eq + Hash>(pub &'a mut LayoutWorld<N>);
 
 impl<N: Copy + Debug + Eq + Hash> TraversePartialTree for FullMeasurementTree<'_, N> {
