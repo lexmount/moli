@@ -6,7 +6,7 @@ use crate::{
     native_bridge::document::SVG_NS,
 };
 
-fn is_outermost_svg(dom: &DomHost, handle: DomHandle) -> bool {
+pub(super) fn is_outermost_svg(dom: &DomHost, handle: DomHandle) -> bool {
     let Some(node) = dom.node(handle) else {
         return false;
     };
@@ -21,13 +21,6 @@ fn is_outermost_svg(dom: &DomHost, handle: DomHandle) -> bool {
 }
 
 impl PageScriptHost {
-    pub(crate) fn svg_document_load_roots(&self, document: DomHandle) -> Vec<DomHandle> {
-        let dom = self.dom_host();
-        let mut roots = dom.elements_by_tag_name_ns(document, Some(SVG_NS), "svg", false);
-        roots.retain(|&element| is_outermost_svg(dom, element));
-        roots
-    }
-
     pub(super) fn dispatch_svg_document_load_events(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -87,8 +80,7 @@ impl PageScriptHost {
             let Some(event) = construct_original_event(scope, "load") else {
                 break;
             };
-            let runtime = unsafe { &mut *self.document_runtime };
-            let _ = runtime.dispatch_public_event_best_effort(
+            let _ = self.dispatch_public_event_best_effort(
                 scope,
                 host_ptr,
                 EventTargetHandle::Node(root),
