@@ -12,6 +12,8 @@ use tokio::sync::watch;
 
 use crate::conn::command_admission::CommandAdmissionQueue;
 
+use crate::domains::network::{MainDocumentProgressGate, PreparedMainDocumentNetworkProgress};
+
 use super::page_residence_token::{TargetPageResidencePublisher, TargetPageResidenceToken};
 use super::{NavigationRequestId, RendererPageResidenceIdentity, TargetPageAttachmentId};
 
@@ -155,6 +157,7 @@ struct PendingRendererDocumentCommit {
     same_document_url: Option<url::Url>,
     early_lifecycle_events: Vec<RendererDocumentLifecycleEvent>,
     early_document_title: Option<moli_core::RendererDocumentTitleChanged>,
+    network_progress: Option<PreparedMainDocumentNetworkProgress>,
 }
 
 impl Drop for PendingNavigationRequest {
@@ -899,6 +902,7 @@ impl TargetPageSlot {
         attachment: moli_core::page::RendererAgentAttachmentId,
         fact: std::sync::Arc<moli_core::page::RendererMainDocumentCommit>,
         inspector_endpoint: Option<moli_core::page::RendererPageInspectorEndpoint>,
+        network_progress: Option<PreparedMainDocumentNetworkProgress>,
     ) -> bool {
         if fact.frame_id != token.target_id || fact.loader_id != token.loader_id {
             return false;
@@ -918,8 +922,29 @@ impl TargetPageSlot {
             same_document_url: None,
             early_lifecycle_events: Vec::new(),
             early_document_title: None,
+            network_progress,
         });
         true
+    }
+
+    pub(crate) fn prepared_main_document_progress(
+        &mut self,
+        source: RendererDocumentLifecycleIdentity,
+        loader_id: &str,
+    ) -> Option<&mut MainDocumentProgressGate> {
+        let request = self.pending_navigation_request.as_mut()?;
+        let commit = request.renderer_commit.as_mut()?;
+        let document = commit.native_document?;
+        if request.token.loader_id != loader_id
+            || document.frame != source.frame
+            || document.document != source.document
+        {
+            return None;
+        }
+        match commit.network_progress.as_mut()? {
+            PreparedMainDocumentNetworkProgress::Captured(gate) => Some(gate),
+            PreparedMainDocumentNetworkProgress::AwaitingBody => None,
+        }
     }
 
     pub(crate) fn take_prepared_document_lifecycle_events(
@@ -1681,7 +1706,15 @@ impl TargetPageSlot {
         prefix.retain(matches_document);
         prefix.append(events);
         *events = prefix;
+        let pending_loader = matches!(
+            commit.network_progress,
+            Some(PreparedMainDocumentNetworkProgress::AwaitingBody)
+        )
+        .then(|| binding.loader_id.clone());
         self.start_reserved_document_lifecycle(binding, start);
+        if let Some(loader_id) = pending_loader {
+            self.begin_renderer_document_load_visibility_barrier(&loader_id);
+        }
     }
 
     pub(crate) fn ingest_renderer_document_lifecycle_events(
@@ -2202,7 +2235,13 @@ mod pending_renderer_page_tests {
         let attachment = moli_core::page::RendererAgentAttachmentId::allocate();
         let fact = commit_fact(&token);
         let source = document(page, 1);
-        assert!(slot.register_renderer_document_commit(&token, attachment, fact.clone(), None));
+        assert!(slot.register_renderer_document_commit(
+            &token,
+            attachment,
+            fact.clone(),
+            None,
+            None
+        ));
         assert_eq!(
             slot.observe_prepared_renderer_document_commit(Some(attachment), &fact, source),
             Some(true)
@@ -2226,7 +2265,13 @@ mod pending_renderer_page_tests {
         let attachment = moli_core::page::RendererAgentAttachmentId::allocate();
         let fact = commit_fact(&token);
         let source = document(page, 1);
-        assert!(slot.register_renderer_document_commit(&token, attachment, fact.clone(), None));
+        assert!(slot.register_renderer_document_commit(
+            &token,
+            attachment,
+            fact.clone(),
+            None,
+            None
+        ));
         assert_eq!(
             slot.observe_prepared_renderer_document_commit(
                 Some(moli_core::page::RendererAgentAttachmentId::allocate()),

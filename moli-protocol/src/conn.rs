@@ -2258,35 +2258,38 @@ impl CdpConnection {
         ))
     }
 
-    pub(crate) fn arm_root_post_load_observation_for_owner(
+    pub(crate) fn prepared_main_document_progress_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
+        source: moli_core::RendererDocumentLifecycleIdentity,
         loader_id: &str,
-    ) -> bool {
-        self.runtime_session_owner_slot_mut_for_owner(owner)
-            .is_some_and(|slot| {
-                slot.page_slot_mut()
-                    .arm_root_post_load_observation(loader_id)
-            })
+    ) -> Option<&mut crate::domains::network::MainDocumentProgressGate> {
+        self.runtime_session_owner_slot_mut_for_owner(owner)?
+            .page_slot_mut()
+            .prepared_main_document_progress(source, loader_id)
     }
 
     pub(crate) fn finish_root_load_observations(
         &mut self,
         owner: &CommandOwnerScope,
-        loader_id: &str,
+        expected: &CommittedRendererDocumentBinding,
     ) -> Vec<BackgroundProtocolEvent> {
-        if !self.arm_root_post_load_observation_for_owner(owner, loader_id) {
+        let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(owner) else {
+            return Vec::new();
+        };
+        let page = slot.page_slot_mut();
+        if page.renderer_document_lifecycle_binding() != Some(expected) {
             return Vec::new();
         }
+        page.arm_root_post_load_observation(&expected.loader_id);
+        let stopped = page.take_root_frame_stopped_loading_binding();
         let mut events = Vec::new();
+        // Committing the navigation can make an already armed idle observation
+        // ready. The stopped-loading receipt is consumed independently.
         self.emit_root_network_idle_for_owner(owner, &mut events);
-        let binding = self
-            .runtime_session_owner_slot_mut_for_owner(owner)
-            .and_then(|slot| {
-                slot.page_slot_mut()
-                    .take_root_frame_stopped_loading_binding()
-            })
-            .expect("an armed root observation owns the stopped-loading fact");
+        let Some(binding) = stopped else {
+            return events;
+        };
         for session in self.subscribed_page_event_session_ids_for_owner(owner) {
             let subscriber = session
                 .as_deref()

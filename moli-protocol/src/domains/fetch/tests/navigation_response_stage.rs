@@ -3023,6 +3023,128 @@ async fn fulfill_request_completes_navigation_with_synthetic_response() {
     );
 }
 
+#[tokio::test]
+async fn fulfilled_main_document_network_completion_precedes_early_journal_load() {
+    use crate::conn::{CdpCommandTaskStep, CommandDispatchContext, ParsedCdpCommand};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut ctx = TestContext::new();
+            let mut browser_context = attached_browser_context();
+            browser_context
+                .active_page_target_mut()
+                .runtime_slot
+                .enable_primary_network_events();
+            ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser_context));
+            ctx.enable_page_events_for_test(Some("SID-1"));
+            ctx.process_async(json!({"id": 36, "method": "Fetch.enable", "sessionId": "SID-1"}))
+                .await;
+            ctx.expect_result(36, json!({}), Some("SID-1"));
+            ctx.process_async(json!({
+                "id": 37,
+                "method": "Page.navigate",
+                "sessionId": "SID-1",
+                "params": {"url": "http://example.test/early-fulfilled"},
+            }))
+            .await;
+            let paused = take_main_document_request_pause(&mut ctx).await;
+            let network_id = paused["params"]["networkId"].as_str().unwrap();
+            let request_id = paused["params"]["requestId"].as_str().unwrap();
+
+            let command = ParsedCdpCommand::parse_value(json!({
+                "id": 38,
+                "method": "Fetch.fulfillRequest",
+                "sessionId": "SID-1",
+                "params": {
+                    "requestId": request_id,
+                    "responseCode": 200,
+                    "responseHeaders": [{"name": "content-type", "value": "text/html"}],
+                    "body": "PG1haW4+ZnVsZmlsbGVkPC9tYWluPg==",
+                },
+            }))
+            .unwrap();
+            let mut context = CommandDispatchContext::default();
+            let CdpCommandTaskStep::Pending(pending) = ctx.with_fixture(|conn| {
+                conn.start_parsed_command_dispatch_with_context(&command, &mut context)
+            }) else {
+                panic!("fulfillment requires the native navigation wait");
+            };
+            let completed = ctx
+                .route_load_before_navigation_completion_for_test(network_id, pending.wait())
+                .await;
+            assert!(
+                !ctx.sent
+                    .iter()
+                    .any(|message| message["id"] == 37 || message["id"] == 38),
+                "the navigation protocol tail is still held"
+            );
+            assert!(
+                ctx.sent.iter().any(|message| {
+                    message["method"] == "Network.loadingFinished"
+                        && message["params"]["requestId"] == network_id
+                }),
+                "the captured body prefix is available before the navigation tail"
+            );
+            assert!(
+                ctx.sent
+                    .iter()
+                    .any(|message| message["method"] == "Page.loadEventFired")
+            );
+            let mut step = ctx.with_fixture(|conn| {
+                conn.complete_command_dispatch_with_context(completed, &mut context)
+            });
+            let outcome = loop {
+                match step {
+                    CdpCommandTaskStep::Complete(outcome) => break outcome,
+                    CdpCommandTaskStep::Pending(pending) => {
+                        let completed = ctx.drive_owned_wait(pending.wait()).await;
+                        step = ctx.with_fixture(|conn| {
+                            conn.complete_command_dispatch_with_context(completed, &mut context)
+                        });
+                    }
+                }
+            };
+            let (messages, scheduler_events) =
+                ctx.route_completed_command_outcome_for_test(outcome).await;
+            ctx.sent.extend(messages);
+            ctx.route_direct_command_output_for_test(Vec::new(), scheduler_events)
+                .await;
+
+            let relevant: Vec<_> = ctx
+                .sent
+                .iter()
+                .filter_map(|event| {
+                    if event["sessionId"] != "SID-1" {
+                        return None;
+                    }
+                    match event["method"].as_str()? {
+                        "Network.responseReceived" | "Network.loadingFinished"
+                            if event["params"]["requestId"] == network_id =>
+                        {
+                            event["method"].as_str()
+                        }
+                        "Page.loadEventFired" | "Page.frameStoppedLoading" => {
+                            event["method"].as_str()
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
+            assert_eq!(
+                relevant,
+                [
+                    "Network.responseReceived",
+                    "Network.loadingFinished",
+                    "Page.loadEventFired",
+                    "Page.frameStoppedLoading",
+                ],
+                "{:#?}",
+                ctx.sent
+            );
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fulfill_request_navigation_get_response_body_preserves_binary_bytes() {
     let mut ctx = TestContext::new();

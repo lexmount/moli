@@ -593,6 +593,106 @@ async fn owned_protocol_tail_does_not_finish_a_rebound_sessions_successor_naviga
 }
 
 #[tokio::test]
+async fn early_journal_load_rechecks_network_idle_when_navigation_finishes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let CommitFixture {
+                mut ctx,
+                token,
+                navigation,
+                prepared,
+                mut completions,
+            } = commit_fixture(true).await;
+            ctx.enable_page_events_for_test(Some("SID-1"));
+            ctx.process_async(json!({
+                "id": 82,
+                "sessionId": "SID-1",
+                "method": "Page.setLifecycleEventsEnabled",
+                "params": { "enabled": true },
+            }))
+            .await;
+            ctx.expect_result(82, json!({}), Some("SID-1"));
+            ctx.sent.clear();
+
+            ctx.with_fixture(|conn| {
+                conn.start_background_prepared_navigation_commit(
+                    token,
+                    navigation.clone(),
+                    prepared,
+                )
+            });
+            let completion = ctx
+                .route_load_before_navigation_completion_for_test(
+                    &navigation.loader_id,
+                    completions.recv(),
+                )
+                .await
+                .unwrap();
+            let is_milestone = |message: &Value, name: &str| {
+                message["method"] == "Page.lifecycleEvent"
+                    && message["sessionId"] == "SID-1"
+                    && message["params"]["loaderId"] == navigation.loader_id
+                    && message["params"]["name"] == name
+            };
+            let milestone_count = |messages: &[Value], name: &str| {
+                messages
+                    .iter()
+                    .filter(|message| is_milestone(message, name))
+                    .count()
+            };
+            assert_eq!(milestone_count(&ctx.sent, "load"), 1);
+            let load_timestamp = ctx
+                .sent
+                .iter()
+                .find(|message| is_milestone(message, "load"))
+                .unwrap()["params"]["timestamp"]
+                .clone();
+            assert_eq!(milestone_count(&ctx.sent, "networkAlmostIdle"), 0);
+            assert_eq!(milestone_count(&ctx.sent, "networkIdle"), 0);
+            ctx.with_fixture(|conn| {
+                assert!(
+                    conn.runtime_session_owner_slot_for_owner(&navigation.owner)
+                        .unwrap()
+                        .page_slot()
+                        .has_pending_document_navigation()
+                );
+            });
+
+            let outcome =
+                ctx.with_fixture(|conn| conn.admit_background_navigation_completion(completion));
+            let tail = ctx
+                .route_fixture_background_turns(&mut completions, outcome)
+                .await;
+            assert_eq!(milestone_count(&tail, "networkAlmostIdle"), 1, "{tail:#?}");
+            assert_eq!(milestone_count(&tail, "networkIdle"), 1, "{tail:#?}");
+            ctx.sent.extend(tail);
+            assert_eq!(milestone_count(&ctx.sent, "load"), 1);
+            assert_eq!(
+                ctx.sent
+                    .iter()
+                    .filter(|message| {
+                        message["method"] == "Page.loadEventFired"
+                            && message["sessionId"] == "SID-1"
+                            && message["params"]["timestamp"] == load_timestamp
+                    })
+                    .count(),
+                1
+            );
+            assert_eq!(
+                ctx.sent
+                    .iter()
+                    .filter(|message| {
+                        message["method"] == "Page.frameStoppedLoading"
+                            && message["params"]["frameId"] == navigation.frame_id
+                    })
+                    .count(),
+                1
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn prepared_document_lifecycle_arriving_before_protocol_binding_is_replayed() {
     use moli_core::page::{
         RendererDocumentLifecycleEvent, RendererDocumentLifecycleEventKind,

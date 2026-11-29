@@ -2968,6 +2968,7 @@ mod tests {
                 moli_core::page::RendererAgentAttachmentId::allocate(),
                 std::sync::Arc::new(commit),
                 None,
+                None,
             ));
             assert!(
                 conn.runtime_session_owner_fragment_source_url_for_owner(&owner)
@@ -4105,6 +4106,7 @@ mod tests {
             &token,
             transaction.current().id(),
             fact.clone(),
+            None,
             None,
         ));
         let pending = conn
