@@ -47,6 +47,9 @@ pub struct RealmRuntime {
         &mut v8::PinScope<'s, 'i>,
         v8::Local<'s, v8::Object>,
     ) -> Option<(Vec<u8>, u32, u32)>,
+    /// Presentation timestamp of the current video frame in microseconds.
+    pub video_source_timestamp:
+        for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>) -> Option<i64>,
     pub abort_signal_owner:
         for<'s, 'i> fn(
             &mut v8::PinScope<'s, 'i>,

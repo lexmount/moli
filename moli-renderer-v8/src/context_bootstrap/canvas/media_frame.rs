@@ -8,7 +8,10 @@ pub(super) fn render_decoded_media_frame(
     frame: &moli_media::DecodedVideoFrame,
     conversion: moli_image::ColorProfileConversion,
 ) -> Option<(Vec<u8>, u32, u32)> {
+    use moli_media::ChromaSubsampling::{Yuv420, Yuv422, Yuv444};
+
     let matrix = match frame.color_space.matrix {
+        moli_media::MatrixCoefficients::Identity => M::Rgb,
         moli_media::MatrixCoefficients::Bt709 => M::Bt709,
         moli_media::MatrixCoefficients::Bt470bg => M::Bt470Bg,
         moli_media::MatrixCoefficients::Smpte170 | moli_media::MatrixCoefficients::Unknown => {
@@ -83,12 +86,24 @@ pub(super) fn render_decoded_media_frame(
         primaries: Some(primaries),
         transfer: Some(transfer),
     };
+    let format = match (frame.chroma_subsampling, frame.bit_depth) {
+        (Yuv420, 8) => PixelFormat::I420,
+        (Yuv420, 10) => PixelFormat::I420p10,
+        (Yuv420, 12) => PixelFormat::I420p12,
+        (Yuv422, 8) => PixelFormat::I422,
+        (Yuv422, 10) => PixelFormat::I422p10,
+        (Yuv422, 12) => PixelFormat::I422p12,
+        (Yuv444, 8) => PixelFormat::I444,
+        (Yuv444, 10) => PixelFormat::I444p10,
+        (Yuv444, 12) => PixelFormat::I444p12,
+        _ => return None,
+    };
     let visible = Rect::coded(frame.width, frame.height);
-    let layout = Layout::compute(visible, PixelFormat::I420, None)
+    let layout = Layout::compute(visible, format, None)
         .map_err(|error| crate::util::throw_type_error(scope, error))
         .ok()?;
     let info = FrameInfo {
-        format: PixelFormat::I420,
+        format,
         coded_width: frame.width,
         coded_height: frame.height,
         visible,
@@ -96,7 +111,7 @@ pub(super) fn render_decoded_media_frame(
         display_height: frame.height,
         rotation: 0,
         flip: false,
-        timestamp: (frame.timestamp * 1_000_000.0) as i64,
+        timestamp: frame.timestamp_micros(),
         duration: None,
         color_space,
         layout: layout.planes.iter().map(|plane| plane.layout).collect(),
@@ -106,4 +121,17 @@ pub(super) fn render_decoded_media_frame(
         info.visible_rgba(&frame.bytes, moli_canvas::MAX_RGBA8_BYTE_LENGTH, rgb_to_xyz),
     )?;
     Some((bytes, frame.width, frame.height))
+}
+pub(in crate::context_bootstrap) fn video_source_timestamp<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<i64> {
+    if !crate::web_api_interfaces::HTMLVideoElement::is_instance(scope, object) {
+        return None;
+    }
+    let (host, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, object)
+            .ok()?;
+    let (frame, _) = unsafe { &*host }.media_video_frame_for_canvas(handle)?;
+    Some(frame.timestamp_micros())
 }
