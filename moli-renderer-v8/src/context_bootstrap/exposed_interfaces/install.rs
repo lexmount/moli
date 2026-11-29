@@ -404,6 +404,7 @@ pub(crate) fn capture_eager_intrinsic_interfaces<'s>(
             media_query_matches: crate::context_bootstrap::media_queries::read_media_query_matches,
             runtime: Some(&moli_webapi::RealmRuntime {
                 snapshot_canvas_image: super::super::canvas::image_source_pixels,
+                video_source_timestamp: super::super::canvas::video_source_timestamp,
                 abort_signal_owner: crate::abort_signal_route::resolve_abort_signal_owner,
                 structured_clone_value: crate::context_bootstrap::structured_clone_value,
                 owner_terminating: crate::worker::worker_termination_requested,

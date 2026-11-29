@@ -8,9 +8,8 @@ use shiguredo_mp4::{
 };
 
 use super::{
-    MAX_ENCODED_VIDEO_BYTES, MAX_VIDEO_PACKETS, MatrixCoefficients, Packet, Primaries,
-    TransferCharacteristics, VideoColorSpace, VideoDecodeControl, VideoError, VideoMetadata,
-    VideoSource, padded_frame_pixels,
+    MAX_ENCODED_VIDEO_BYTES, MAX_VIDEO_PACKETS, Packet, VideoCodec, VideoColorSpace,
+    VideoDecodeControl, VideoError, VideoMetadata, VideoSource, padded_frame_pixels,
 };
 
 fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = (BoxType, &[u8])> {
@@ -64,7 +63,10 @@ fn first_video_description(bytes: &[u8]) -> Option<StsdBox> {
 // here. Sample tables and compressed video stay off the VM thread.
 pub(super) fn has_software_video(bytes: &[u8]) -> bool {
     first_video_description(bytes).is_some_and(|description| {
-        matches!(description.entries.first(), Some(SampleEntry::Vp09(_)))
+        matches!(
+            description.entries.first(),
+            Some(SampleEntry::Vp09(_) | SampleEntry::Av01(_))
+        )
     })
 }
 
@@ -95,28 +97,40 @@ pub(super) fn open(
     let table = SampleTableAccessor::new(table).map_err(|_| VideoError::InvalidMp4)?;
     let first = table.get_sample(NonZeroU32::MIN).ok_or(VideoError::Empty)?;
     let first_chunk = first.chunk();
-    let SampleEntry::Vp09(config) = first_chunk.sample_entry() else {
-        return Err(VideoError::Unsupported);
+    let (visual, codec, color_space) = match first_chunk.sample_entry() {
+        SampleEntry::Vp09(config) => {
+            let vpcc = &config.vpcc_box;
+            if vpcc.profile != 0 || vpcc.bit_depth.get() != 8 {
+                return Err(VideoError::Unsupported);
+            }
+            let color = VideoColorSpace::from_cicp(
+                vpcc.matrix_coefficients.into(),
+                vpcc.colour_primaries.into(),
+                vpcc.transfer_characteristics.into(),
+                Some(vpcc.video_full_range_flag.get() != 0),
+            );
+            (&config.visual, VideoCodec::Vpx(DecoderCodec::Vp9), color)
+        }
+        SampleEntry::Av01(config) => {
+            let color = VideoColorSpace::from_cicp(2, 2, 2, None);
+            (
+                &config.visual,
+                VideoCodec::Av1(config.av1c_box.config_obus.clone()),
+                color,
+            )
+        }
+        _ => return Err(VideoError::Unsupported),
     };
-    let vpcc = &config.vpcc_box;
-    if vpcc.profile != 0
-        || vpcc.bit_depth.get() != 8
-        || config.visual.data_reference_index.get() != 1
-    {
+    if visual.data_reference_index.get() != 1 {
         return Err(VideoError::Unsupported);
     }
     let metadata = VideoMetadata {
-        width: u32::from(config.visual.width),
-        height: u32::from(config.visual.height),
+        width: u32::from(visual.width),
+        height: u32::from(visual.height),
         duration: (duration > 0.0).then_some(duration),
-        color_space: color_space(
-            vpcc.matrix_coefficients.into(),
-            vpcc.colour_primaries.into(),
-            vpcc.transfer_characteristics.into(),
-            Some(vpcc.video_full_range_flag.get() != 0),
-        ),
+        color_space,
     };
-    let frame_reserve = padded_frame_pixels(metadata.width, metadata.height)?.saturating_mul(24);
+    let frame_reserve = codec.frame_reserve(padded_frame_pixels(metadata.width, metadata.height)?);
     let sample_entry = first_chunk.sample_entry_index();
     let mut packets = Vec::new();
     control.admit_retained_bytes(table_bytes + count * std::mem::size_of::<Packet>())?;
@@ -154,7 +168,7 @@ pub(super) fn open(
         });
     }
     drop(table);
-    VideoSource::from_packets(metadata, DecoderCodec::Vp9, packets, retained, control)
+    VideoSource::from_packets(metadata, codec, packets, retained, control)
 }
 
 fn admit_sample_table(
@@ -233,23 +247,4 @@ fn presentation_offset(track: &TrakBox, scale: f64, movie_scale: f64) -> Result<
         return Err(VideoError::Unsupported);
     }
     Ok(offset - edit.media_time as f64 / scale)
-}
-
-pub(super) fn color_space(
-    matrix: u64,
-    primaries: u64,
-    transfer: u64,
-    full_range: Option<bool>,
-) -> VideoColorSpace {
-    let matrix = MatrixCoefficients::from(matrix);
-    let primaries = Primaries::from(primaries);
-    let transfer = TransferCharacteristics::from(transfer);
-    VideoColorSpace {
-        matrix,
-        primaries,
-        transfer,
-        full_range,
-        profile_known: primaries != Primaries::Unknown
-            || transfer != TransferCharacteristics::Unknown,
-    }
 }
