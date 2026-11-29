@@ -1,4 +1,4 @@
-//! DOM-neutral WebM resources and timestamp-selected software video frames.
+//! DOM-neutral video resources and timestamp-selected software video frames.
 //!
 //! Only compressed packets and the current decoded frame are retained. Seeking
 //! backwards resets the codec and replays its reference frames, rather than
@@ -11,6 +11,7 @@ use std::{io::Cursor, sync::Arc};
 pub use matroska_demuxer::{MatrixCoefficients, Primaries, Range, TransferCharacteristics};
 
 mod metadata;
+mod mp4;
 pub use metadata::{AudioMetadataError, ogg_vorbis_duration};
 
 pub const MAX_ENCODED_VIDEO_BYTES: usize = 64 * 1024 * 1024;
@@ -29,6 +30,8 @@ pub enum VideoError {
     Cancelled,
     #[error("invalid WebM resource: {0}")]
     Container(#[from] matroska_demuxer::DemuxError),
+    #[error("invalid MP4 resource")]
+    InvalidMp4,
     #[error("video decode failed: {0}")]
     Decode(#[from] shiguredo_libvpx::Error),
 }
@@ -83,18 +86,33 @@ struct Packet {
     bytes: Vec<u8>,
 }
 
-pub struct WebmVideo {
+#[derive(Clone, Copy)]
+pub enum VideoContainer {
+    Webm,
+    Mp4,
+}
+
+pub fn software_video_container(bytes: &[u8]) -> Option<VideoContainer> {
+    if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Some(VideoContainer::Webm);
+    }
+    mp4::has_software_video(bytes).then_some(VideoContainer::Mp4)
+}
+
+pub struct VideoSource {
     metadata: VideoMetadata,
     codec: DecoderCodec,
     packets: Vec<Packet>,
     decoder: Decoder,
+    presentation_order: Vec<usize>,
     next_packet: usize,
+    selected_packet: Option<usize>,
     frame: Option<Arc<DecodedVideoFrame>>,
     retained_packet_bytes: usize,
     largest_padded_frame_pixels: usize,
 }
 
-impl WebmVideo {
+impl VideoSource {
     pub fn open(bytes: &[u8]) -> Result<Self, VideoError> {
         Self::open_with_control(bytes, &mut UnmanagedControl)
     }
@@ -109,6 +127,28 @@ impl WebmVideo {
         if bytes.len() > MAX_ENCODED_VIDEO_BYTES {
             return Err(VideoError::Limit);
         }
+        let container = software_video_container(bytes).ok_or(VideoError::Unsupported)?;
+        Self::open_container_with_control(container, bytes, control)
+    }
+
+    pub fn open_container_with_control(
+        container: VideoContainer,
+        bytes: &[u8],
+        control: &mut impl VideoDecodeControl,
+    ) -> Result<Self, VideoError> {
+        if control.is_cancelled() {
+            return Err(VideoError::Cancelled);
+        }
+        if bytes.len() > MAX_ENCODED_VIDEO_BYTES {
+            return Err(VideoError::Limit);
+        }
+        match container {
+            VideoContainer::Webm => Self::open_webm(bytes, control),
+            VideoContainer::Mp4 => mp4::open(bytes, control),
+        }
+    }
+
+    fn open_webm(bytes: &[u8], control: &mut impl VideoDecodeControl) -> Result<Self, VideoError> {
         let mut container = MatroskaFile::open(Cursor::new(bytes))?;
         let track = container
             .tracks()
@@ -200,33 +240,56 @@ impl WebmVideo {
                     .saturating_add(packet_storage),
             )?;
         }
-        if packets.is_empty() {
-            return Err(VideoError::Empty);
-        }
-        retained = retained
-            .checked_add(
-                packets
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<Packet>()),
-            )
-            .ok_or(VideoError::Limit)?;
-        control.admit_retained_bytes(retained.saturating_add(frame_reserve))?;
+        let metadata = VideoMetadata {
+            width,
+            height,
+            duration,
+            color_space,
+        };
+        Self::from_packets(metadata, codec, packets, retained, control)
+    }
+
+    fn from_packets(
+        metadata: VideoMetadata,
+        codec: DecoderCodec,
+        packets: Vec<Packet>,
+        encoded_bytes: usize,
+        control: &mut impl VideoDecodeControl,
+    ) -> Result<Self, VideoError> {
         if control.is_cancelled() {
             return Err(VideoError::Cancelled);
         }
+        let largest_padded_frame_pixels = padded_frame_pixels(metadata.width, metadata.height)?;
+        let mut presentation_order: Vec<_> = packets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, packet)| (!packet.invisible).then_some(index))
+            .collect();
+        if presentation_order.is_empty() {
+            return Err(VideoError::Empty);
+        }
+        presentation_order.sort_unstable_by(|&left, &right| {
+            packets[left]
+                .timestamp
+                .total_cmp(&packets[right].timestamp)
+                .then(left.cmp(&right))
+        });
+        let retained_packet_bytes = encoded_bytes
+            .saturating_add(packets.capacity() * std::mem::size_of::<Packet>())
+            .saturating_add(presentation_order.capacity() * std::mem::size_of::<usize>());
+        control.admit_retained_bytes(
+            retained_packet_bytes.saturating_add(largest_padded_frame_pixels.saturating_mul(24)),
+        )?;
         let mut resource = Self {
-            metadata: VideoMetadata {
-                width,
-                height,
-                duration,
-                color_space,
-            },
+            metadata,
             codec,
             packets,
             decoder: new_decoder(codec, largest_padded_frame_pixels)?,
+            presentation_order,
             next_packet: 0,
+            selected_packet: None,
             frame: None,
-            retained_packet_bytes: retained,
+            retained_packet_bytes,
             largest_padded_frame_pixels,
         };
         resource.frame_at_with_control(0.0, control)?;
@@ -265,22 +328,31 @@ impl WebmVideo {
         } else {
             0.0
         };
-        if self
-            .frame
-            .as_ref()
-            .is_some_and(|frame| frame.timestamp > seconds)
+        let presentation_index = self
+            .presentation_order
+            .partition_point(|&index| self.packets[index].timestamp <= seconds)
+            .saturating_sub(1);
+        let target = self.presentation_order[presentation_index];
+        let timestamp = self.packets[target].timestamp.max(0.0);
+        if self.selected_packet == Some(target) {
+            return self.frame.clone().ok_or(VideoError::Empty);
+        }
+        if target < self.next_packet
+            || self
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.timestamp > timestamp)
         {
             self.decoder = new_decoder(self.codec, self.largest_padded_frame_pixels)?;
             self.next_packet = 0;
+            self.selected_packet = None;
             self.frame = None;
         }
-        while let Some(packet) = self.packets.get(self.next_packet) {
+        while self.next_packet <= target {
             if control.is_cancelled() {
                 return Err(VideoError::Cancelled);
             }
-            if self.frame.is_some() && !packet.invisible && packet.timestamp > seconds {
-                break;
-            }
+            let packet = &self.packets[self.next_packet];
             // Ask the codec to inspect independently decodable headers before
             // allocating native storage. VP9 additionally uses bounded buffers.
             if let Some((width, height)) =
@@ -299,8 +371,15 @@ impl WebmVideo {
             }
             self.decoder.decode(&packet.bytes)?;
             while let Some(frame) = self.decoder.next_frame()? {
-                if !packet.invisible {
-                    let frame = copy_frame(&frame, packet.timestamp, self.metadata.color_space)?;
+                if !packet.invisible
+                    && packet.timestamp <= self.packets[target].timestamp
+                    && self
+                        .frame
+                        .as_ref()
+                        .is_none_or(|frame| frame.timestamp <= packet.timestamp.max(0.0))
+                {
+                    let frame =
+                        copy_frame(&frame, packet.timestamp.max(0.0), self.metadata.color_space)?;
                     self.largest_padded_frame_pixels = self
                         .largest_padded_frame_pixels
                         .max(padded_frame_pixels(frame.width, frame.height)?);
@@ -310,9 +389,12 @@ impl WebmVideo {
             }
             self.next_packet += 1;
         }
+        self.selected_packet = Some(target);
         self.frame.clone().ok_or(VideoError::Empty)
     }
 }
+
+pub type WebmVideo = VideoSource;
 
 fn checked_pixels(width: u32, height: u32) -> Result<usize, VideoError> {
     let pixels = (width as usize)
@@ -470,6 +552,22 @@ mod tests {
             assert!(frame.bytes[256..].iter().all(|sample| *sample == 128));
         }
         assert!(first.bytes[..256].iter().all(|sample| *sample == 16));
+        assert_eq!(source.frame_at(0.0).unwrap().bytes, first.bytes);
+    }
+
+    #[test]
+    fn vp9_mp4_uses_sample_times_and_replays_references_on_seek() {
+        let mut source = VideoSource::open(include_bytes!("../tests/fixtures/vp9.mp4")).unwrap();
+        assert_eq!(source.metadata().duration, Some(1.0));
+        let first = source.frame_at(0.0).unwrap();
+        assert_eq!(
+            (first.width, first.height, first.timestamp),
+            (320, 240, 0.0)
+        );
+        let later = source.frame_at(0.54).unwrap();
+        assert_eq!(later.timestamp, 0.5);
+        assert_ne!(later.bytes, first.bytes);
+        assert!(Arc::ptr_eq(&later, &source.frame_at(0.58).unwrap()));
         assert_eq!(source.frame_at(0.0).unwrap().bytes, first.bytes);
     }
 
