@@ -5,6 +5,7 @@ use moli_browser_profile::BrowserProfilePaths;
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask,
     page::{SubresourceJsonPathEquals, SubresourceJsonPathRegex, SubresourceResponseWaitCriteria},
+    protocol_types::ViewportSurface,
     runtime::BrowserConfig,
 };
 use moli_fetch::{
@@ -56,6 +57,19 @@ impl AppConfig {
                     .browser
                     .set_script_execution_disabled(args.disable_js);
                 config.browser.set_author_styles_disabled(args.disable_css);
+                if args.viewport.is_some() || args.device_scale_factor.is_some() {
+                    let mut surface = ViewportSurface::default();
+                    if let Some(viewport) = args.viewport {
+                        surface.inner_width = viewport.width.get();
+                        surface.inner_height = viewport.height.get();
+                        surface.outer_width = viewport.width.get();
+                        surface.outer_height = viewport.height.get();
+                    }
+                    if let Some(factor) = args.device_scale_factor {
+                        surface.device_pixel_ratio = factor.get();
+                    }
+                    config.browser.set_viewport_surface(Some(surface));
+                }
                 config.fetch.dump_mode = args.dump;
                 config.fetch.strip = args.strip_options();
                 config.fetch.with_base = args.with_base;

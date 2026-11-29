@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use moli_fetch::FetchConfig;
 use moli_page_types::{
     LayoutConfiguration, LayoutPolicy, OptionalResourceFetchMask, SubresourceResourceType,
+    ViewportSurface,
 };
 
 #[derive(Debug, Clone)]
@@ -16,6 +17,7 @@ pub struct BrowserConfig {
     script_execution_disabled: bool,
     debugger_enabled: bool,
     author_styles_disabled: bool,
+    viewport_surface: Option<ViewportSurface>,
     wpt_extensions_enabled: bool,
 }
 
@@ -31,6 +33,7 @@ impl Default for BrowserConfig {
             script_execution_disabled: false,
             debugger_enabled: false,
             author_styles_disabled: false,
+            viewport_surface: None,
             wpt_extensions_enabled: false,
         }
     }
@@ -192,6 +195,15 @@ impl BrowserConfig {
 
     pub fn set_author_styles_disabled(&mut self, disabled: bool) {
         self.author_styles_disabled = disabled;
+    }
+
+    /// Window surface installed in fetched Documents; `None` keeps the default profile.
+    pub fn viewport_surface(&self) -> Option<ViewportSurface> {
+        self.viewport_surface
+    }
+
+    pub fn set_viewport_surface(&mut self, surface: Option<ViewportSurface>) {
+        self.viewport_surface = surface;
     }
 
     pub fn wpt_extensions_enabled(&self) -> bool {

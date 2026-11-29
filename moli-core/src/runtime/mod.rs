@@ -1353,6 +1353,7 @@ impl Browser {
                 document_settings: moli_page_types::DocumentSettings {
                     script_execution_disabled: self.config.script_execution_disabled(),
                     debugger_enabled: self.config.debugger_enabled(),
+                    viewport_surface: self.config.viewport_surface(),
                     ..Default::default()
                 },
                 indexed_db_manager: Some(self.partition.weak_indexed_db_manager()),
@@ -1502,6 +1503,7 @@ impl Browser {
                     document_settings: moli_page_types::DocumentSettings {
                         script_execution_disabled: self.config.script_execution_disabled(),
                         debugger_enabled: self.config.debugger_enabled(),
+                        viewport_surface: self.config.viewport_surface(),
                         ..Default::default()
                     },
                     ..Default::default()

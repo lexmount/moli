@@ -8,9 +8,9 @@ use std::{
 };
 
 use moli::cli::{
-    Cli, Commands, CommonArgs, DumpFormat, FetchArgs, FetchWaitUntil, LogLevel, RequestHeaderArg,
-    ResponseJsonPathArg, ResponseRegexArg, ServeArgs, StripModeChoice, StripOptions,
-    WebBotAuthProfileChoice, normalize_args_for_compat,
+    Cli, Commands, CommonArgs, DeviceScaleFactorArg, DumpFormat, FetchArgs, FetchWaitUntil,
+    LogLevel, RequestHeaderArg, ResponseJsonPathArg, ResponseRegexArg, ServeArgs, StripModeChoice,
+    StripOptions, ViewportArg, WebBotAuthProfileChoice, normalize_args_for_compat,
 };
 use moli::config::AppConfig;
 use moli_browser_profile::BrowserProfilePaths;
@@ -98,6 +98,8 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
             ],
             disable_js: true,
             disable_css: true,
+            viewport: None,
+            device_scale_factor: None,
             with_base: true,
             with_frames: true,
             trace_network: false,
@@ -226,6 +228,114 @@ fn rejects_zero_runtime_transfer_limits() {
         .unwrap_err();
 
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+}
+
+#[test]
+fn fetch_viewport_and_device_scale_factor_set_the_window_surface() {
+    let cli = Cli::try_parse_from(normalize_args_for_compat([
+        "moli",
+        "fetch",
+        "--viewport",
+        "1440x2560",
+        "--device-scale-factor",
+        "2",
+        "https://example.com",
+    ]))
+    .unwrap();
+    let Commands::Fetch(args) = &cli.command else {
+        panic!("expected fetch command");
+    };
+    assert_eq!(
+        args.viewport,
+        Some(ViewportArg {
+            width: NonZeroU32::new(1440).unwrap(),
+            height: NonZeroU32::new(2560).unwrap(),
+        })
+    );
+    assert_eq!(
+        args.device_scale_factor.map(DeviceScaleFactorArg::get),
+        Some(2.0)
+    );
+
+    let surface = AppConfig::from_cli(&cli)
+        .unwrap()
+        .browser
+        .viewport_surface()
+        .expect("fetch flags install a window surface");
+    let default = moli_core::protocol_types::ViewportSurface::default();
+    assert_eq!((surface.inner_width, surface.inner_height), (1440, 2560));
+    assert_eq!((surface.outer_width, surface.outer_height), (1440, 2560));
+    assert_eq!(surface.device_pixel_ratio, 2.0);
+    assert_eq!(
+        (surface.screen_width, surface.screen_height),
+        (default.screen_width, default.screen_height)
+    );
+    assert_eq!(surface.emulated_view, None);
+
+    let scale_only = Cli::try_parse_from(normalize_args_for_compat([
+        "moli",
+        "fetch",
+        "--device-scale-factor",
+        "1.5",
+        "https://example.com",
+    ]))
+    .unwrap();
+    let surface = AppConfig::from_cli(&scale_only)
+        .unwrap()
+        .browser
+        .viewport_surface()
+        .expect("a scale factor alone installs a window surface");
+    assert_eq!(
+        (surface.inner_width, surface.inner_height),
+        (default.inner_width, default.inner_height)
+    );
+    assert_eq!(surface.device_pixel_ratio, 1.5);
+
+    let defaults = Cli::try_parse_from(normalize_args_for_compat([
+        "moli",
+        "fetch",
+        "https://example.com",
+    ]))
+    .unwrap();
+    assert_eq!(
+        AppConfig::from_cli(&defaults)
+            .unwrap()
+            .browser
+            .viewport_surface(),
+        None
+    );
+}
+
+#[test]
+fn rejects_invalid_viewport_and_device_scale_factor() {
+    for (flag, value) in [
+        ("--viewport", "0x600"),
+        ("--viewport", "800x0"),
+        ("--viewport", "800"),
+        ("--viewport", "800x"),
+        ("--viewport", "800X600"),
+        ("--viewport", "800.5x600"),
+        ("--viewport", "-800x600"),
+        ("--device-scale-factor", "0"),
+        ("--device-scale-factor", "-1"),
+        ("--device-scale-factor", "NaN"),
+        ("--device-scale-factor", "inf"),
+        ("--device-scale-factor", "1e-50"),
+        ("--device-scale-factor", "1e39"),
+        ("--device-scale-factor", "two"),
+    ] {
+        // `=` keeps clap from reading a leading `-` as another flag.
+        let arg = format!("{flag}={value}");
+        let err = Cli::try_parse_from(normalize_args_for_compat([
+            "moli",
+            "fetch",
+            arg.as_str(),
+            "https://example.com",
+        ]))
+        .unwrap_err();
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation, "{arg}");
     }
 }
 
@@ -512,6 +622,8 @@ fn infers_fetch_mode_from_bare_url() {
             headers: vec![],
             disable_js: false,
             disable_css: false,
+            viewport: None,
+            device_scale_factor: None,
             with_base: false,
             with_frames: false,
             trace_network: false,
@@ -558,6 +670,8 @@ fn parses_bare_dump_with_explicit_fetch_command_and_defaults_to_html() {
             headers: vec![],
             disable_js: false,
             disable_css: false,
+            viewport: None,
+            device_scale_factor: None,
             with_base: false,
             with_frames: false,
             trace_network: false,
@@ -608,6 +722,8 @@ fn parses_header_flag_with_explicit_fetch_command() {
             }],
             disable_js: false,
             disable_css: false,
+            viewport: None,
+            device_scale_factor: None,
             with_base: false,
             with_frames: false,
             trace_network: false,
