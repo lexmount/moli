@@ -1,4 +1,5 @@
 use super::block_join::preserve_sibling_block_formatting;
+use super::deletion::is_editing_block_display;
 use super::{
     DomHandle, NodeType, PageScriptHost, RangeBoundarySide, XHTML_NS, collapse_editing_selection,
     expand_rich_replacement_boundary, fragment_insertion_point, is_inline_formatting,
@@ -11,6 +12,9 @@ use crate::context_bootstrap::selection::editing_caret::{
 use crate::dom::native::{ContentEditableState, Element};
 use crate::native_bridge::{SelectionBoundarySnapshot, element::ComputedStyleRead};
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
+use style::Zero;
+use style::properties::generated::longhands::position::computed_value::T as Position;
+use style::values::computed::Float;
 
 pub(super) mod table;
 
@@ -484,6 +488,126 @@ fn adjacent_line_content(
         }
         next = sibling(handle);
     }
+}
+
+pub(super) enum AfterTypingBreak {
+    End,
+    Block(DomHandle),
+}
+
+// Empty inline wrappers can follow a BR without creating a line of their own.
+// Find the end of the current block or the next block while that line is empty.
+pub(super) fn after_typing_break(
+    runtime: &PageScriptHost,
+    block: DomHandle,
+    line_break: DomHandle,
+) -> Option<AfterTypingBreak> {
+    let dom = runtime.dom_host();
+    if ComputedStyleRead::new(runtime, line_break)
+        .rendered_style_facts()?
+        .display
+        != ComputedDisplayKind::Inline
+    {
+        return None;
+    }
+    let mut container = dom.parent_node(line_break)?;
+    let mut next = dom.next_sibling(line_break);
+    loop {
+        let Some(handle) = next else {
+            if container == block {
+                return Some(AfterTypingBreak::End);
+            }
+            let style = ComputedStyleRead::new(runtime, container);
+            let display = style.rendered_style_facts()?.display;
+            if !is_inline_formatting(dom.node(container)?)
+                || !inline_has_no_box_content(style, display)
+            {
+                return None;
+            }
+            next = dom.next_sibling(container);
+            container = dom.parent_node(container)?;
+            continue;
+        };
+        let node = dom.node(handle)?;
+        if let Some(element) = node.as_element() {
+            let style = ComputedStyleRead::new(runtime, handle);
+            let facts = style.rendered_style_facts()?;
+            if facts.display != ComputedDisplayKind::None {
+                if is_editing_block_display(facts.display) {
+                    let values = style.computed_values()?;
+                    return (facts.visibility_visible
+                        && !facts.hides_contents
+                        && allows_inline_editing_content(element)
+                        && values.clone_float() == Float::None
+                        && !matches!(
+                            values.clone_position(),
+                            Position::Absolute | Position::Fixed
+                        ))
+                    .then_some(AfterTypingBreak::Block(handle));
+                }
+                if !is_inline_formatting(node) || !inline_has_no_box_content(style, facts.display) {
+                    return None;
+                }
+                container = handle;
+                next = dom.first_child(handle);
+                continue;
+            }
+        } else if node.node_type() != NodeType::Comment && !node.character_data_value()?.is_empty()
+        {
+            return None;
+        }
+        next = dom.next_sibling(handle);
+    }
+}
+
+fn inline_has_no_box_content(style: ComputedStyleRead<'_>, display: ComputedDisplayKind) -> bool {
+    if !matches!(
+        display,
+        ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
+    ) {
+        return false;
+    }
+    let Some((values, before, after)) = style.into_element_computed_values() else {
+        return false;
+    };
+    if [before, after]
+        .into_iter()
+        .flatten()
+        .any(|values| !values.clone_display().is_none() && values.clone_content().is_items())
+    {
+        return false;
+    }
+    if display == ComputedDisplayKind::Contents {
+        return true;
+    }
+    let padding = values.get_padding();
+    let margin = values.get_margin();
+    let border = values.get_border();
+    !values.clone_content().is_items()
+        && [
+            &padding.padding_top,
+            &padding.padding_right,
+            &padding.padding_bottom,
+            &padding.padding_left,
+        ]
+        .into_iter()
+        .all(|padding| padding.0.is_zero())
+        && [
+            &margin.margin_top,
+            &margin.margin_right,
+            &margin.margin_bottom,
+            &margin.margin_left,
+        ]
+        .into_iter()
+        .all(|margin| margin.is_zero() || margin.is_auto())
+        && [
+            (&border.border_top_width, border.border_top_style),
+            (&border.border_right_width, border.border_right_style),
+            (&border.border_bottom_width, border.border_bottom_style),
+            (&border.border_left_width, border.border_left_style),
+        ]
+        .into_iter()
+        .all(|(width, style)| width.0 == Default::default() || style.none_or_hidden())
 }
 
 pub(super) fn is_inline_container(display: ComputedDisplayKind) -> bool {

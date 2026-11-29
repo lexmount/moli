@@ -535,7 +535,7 @@ fn adjacent_deletion(
     }
 }
 
-fn block_edge_boundary(
+pub(super) fn block_edge_boundary(
     runtime: &PageScriptHost,
     mut block: DomHandle,
     forward: bool,
