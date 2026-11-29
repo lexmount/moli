@@ -3007,7 +3007,6 @@ css/css-properties-values-api/animate-invalid.html
 css/css-properties-values-api/at-property-cssom.html
 css/css-properties-values-api/at-property-non-matching-media-crash.html
 css/css-properties-values-api/at-property-optional-initial-value.html
-css/css-properties-values-api/at-property-shadow.html
 css/css-properties-values-api/at-property-stylesheets.html
 css/css-properties-values-api/at-property-viewport-units.html
 css/css-properties-values-api/at-property.html
@@ -4836,8 +4835,6 @@ dom/nodes/moveBefore/mutation-observer.html
 dom/nodes/moveBefore/nonce.html
 dom/nodes/moveBefore/object-crash-regression.html
 dom/nodes/moveBefore/popover-preserve.html
-dom/nodes/moveBefore/preserve-render-blocking-script.html
-dom/nodes/moveBefore/preserve-render-blocking-style.html
 dom/nodes/moveBefore/relevant-mutations.html
 dom/nodes/moveBefore/script-move-before.html
 dom/nodes/moveBefore/select-option-optgroup.html
@@ -6874,7 +6871,6 @@ html/infrastructure/fetching-resources/crossorigin-enumerated-ascii-case-insensi
 html/infrastructure/safe-passing-of-structured-data/cross-origin-transfer-resizable-arraybuffer.html
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-extra.html
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html
-html/infrastructure/safe-passing-of-structured-data/transfer-audiodata.html
 html/infrastructure/safe-passing-of-structured-data/transfer-videoframe.html
 html/infrastructure/terminology/plugins/text-plain.html
 html/infrastructure/urls/base-url/document-base-uri-synthetic-document.html
