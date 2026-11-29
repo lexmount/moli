@@ -162,6 +162,19 @@ pub struct FetchArgs {
     #[arg(long)]
     pub disable_css: bool,
 
+    /// Size the window in CSS pixels, as `WIDTHxHEIGHT`. It sets
+    /// `innerWidth`/`innerHeight` and media queries. With --lazy or --realtime
+    /// it is also the layout viewport: `screenshot` captures it and `pdf`
+    /// scales its width to the paper. Defaults to 1920x1080.
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_viewport_arg)]
+    pub viewport: Option<ViewportArg>,
+
+    /// Set `devicePixelRatio`. Screenshots are rendered at this many device
+    /// pixels per CSS pixel, and pages may choose high-resolution images.
+    /// Defaults to 1.
+    #[arg(long, value_name = "FACTOR", value_parser = parse_device_scale_factor_arg)]
+    pub device_scale_factor: Option<DeviceScaleFactorArg>,
+
     #[arg(long)]
     pub with_base: bool,
 
@@ -434,6 +447,43 @@ fn parse_request_header_arg(raw: &str) -> Result<RequestHeaderArg, String> {
         name: name.to_owned(),
         value: value.to_owned(),
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewportArg {
+    pub width: NonZeroU32,
+    pub height: NonZeroU32,
+}
+
+fn parse_viewport_arg(raw: &str) -> Result<ViewportArg, String> {
+    let invalid = || "viewport must be WIDTHxHEIGHT with positive integers".to_owned();
+    let (width, height) = raw.split_once('x').ok_or_else(invalid)?;
+    Ok(ViewportArg {
+        width: width.parse().map_err(|_| invalid())?,
+        height: height.parse().map_err(|_| invalid())?,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeviceScaleFactorArg(f64);
+
+impl DeviceScaleFactorArg {
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+// The parser admits only finite positive values, so equality is total.
+impl Eq for DeviceScaleFactorArg {}
+
+fn parse_device_scale_factor_arg(raw: &str) -> Result<DeviceScaleFactorArg, String> {
+    // Layout and paint use the factor as f32, so it must survive that cast.
+    match raw.parse::<f64>() {
+        Ok(factor) if (factor as f32).is_finite() && factor as f32 > 0.0 => {
+            Ok(DeviceScaleFactorArg(factor))
+        }
+        _ => Err("device scale factor must be a finite number greater than zero".to_owned()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]

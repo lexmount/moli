@@ -69,6 +69,8 @@ mod redirect_chain;
 mod subprocess;
 #[path = "fetch_cli/timing.rs"]
 mod timing;
+#[path = "fetch_cli/viewport.rs"]
+mod viewport;
 #[path = "fetch_cli/web_security.rs"]
 mod web_security;
 
