@@ -61,6 +61,16 @@ impl DocumentWriteParserMutationOwner<'_, '_, '_> {
 impl LiveDocumentParserOwner for DocumentWriteParserMutationOwner<'_, '_, '_> {}
 
 impl ParserMutationEffectConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
+    fn update_html_parser_open_elements(
+        &mut self,
+        document: DomHandle,
+        elements: &mut dyn Iterator<Item = DomHandle>,
+    ) {
+        if matches!(self.target, DocumentWriteParserMutationTarget::LiveDocument) {
+            unsafe { &mut *self.host_ptr }.update_html_parser_open_elements(document, elements);
+        }
+    }
+
     fn adjust_throw_on_dynamic_markup_insertion_counter(
         &mut self,
         document: DomHandle,
@@ -85,6 +95,11 @@ impl ParserMutationEffectConsumer for DocumentWriteParserMutationOwner<'_, '_, '
             );
     }
     fn finish_parser_dom_mutations(&mut self) -> std::ops::ControlFlow<()> {
+        if matches!(self.target, DocumentWriteParserMutationTarget::LiveFragment) {
+            // Fragment insertion can supply a target while the document parser
+            // is suspended. The fragment has a separate parser stack.
+            unsafe { &mut *self.host_ptr }.reprocess_pending_expect_links(None);
+        }
         if matches!(
             self.target,
             DocumentWriteParserMutationTarget::LiveDocument
@@ -621,6 +636,7 @@ impl DocumentRuntime {
         // Reaching EOF updates readiness on the parser's current stack, including
         // document.close(). DCL and load still belong to their queued tasks.
         self.set_document_ready_state(DocumentReadyState::Interactive);
+        unsafe { &mut *host_ptr }.clear_document_expect_links(self.document_handle());
         let Some(context) = unsafe { &*host_ptr }.page_default_context(scope) else {
             return;
         };

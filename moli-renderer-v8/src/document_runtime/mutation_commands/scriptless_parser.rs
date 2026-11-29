@@ -128,7 +128,12 @@ impl DocumentRuntime {
         }
         // Resource identities, layout invalidation and protocol DOM mutations are
         // native facts and remain observable without constructing JS wrappers.
-        crate::mutation_coordinator::notify_native_dom_mutation(host_ptr, self.dom_host(), effects);
+        crate::mutation_coordinator::notify_native_dom_mutation(
+            host_ptr,
+            self.dom_host(),
+            effects,
+            crate::mutation_coordinator::DomMutationSource::ParserTreeSink,
+        );
         let facts = super::super::devtools_mutations::capture_devtools_dom_mutation_facts(
             self.dom_host(),
             effects,

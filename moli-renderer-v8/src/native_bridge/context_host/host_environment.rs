@@ -2246,6 +2246,9 @@ impl PageScriptHost {
         document_handle: DomHandle,
         ready_state: DocumentReadyState,
     ) -> bool {
+        if ready_state != DocumentReadyState::Loading {
+            self.clear_document_expect_links(document_handle);
+        }
         if ready_state == DocumentReadyState::Complete {
             self.record_svg_document_begin(document_handle);
         }
