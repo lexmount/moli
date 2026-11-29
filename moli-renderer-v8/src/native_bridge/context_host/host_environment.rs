@@ -519,6 +519,12 @@ impl PageScriptHost {
         &mut self,
         loader: &DocumentResourceLoader,
     ) {
+        let languages_changed =
+            self.current_main_document_resource_loader()
+                .is_some_and(|current| {
+                    current.request_client().browser_identity().languages()
+                        != loader.request_client().browser_identity().languages()
+                });
         let loader = loader.clone();
         self.apply_page_network_policy_to_document_loader(&loader);
         let owner = self
@@ -529,6 +535,9 @@ impl PageScriptHost {
             loader,
         );
         self.invalidate_document_cookie_cache();
+        if languages_changed {
+            self.refresh_svg_language_conditions(self.document_handle());
+        }
     }
 
     /// Installs the storage-partition and browsing-context Web Storage stores.
