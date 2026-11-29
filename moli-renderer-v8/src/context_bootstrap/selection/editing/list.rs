@@ -76,7 +76,7 @@ pub(super) fn merge_adjacent_lists(
                     scope,
                     runtime_ptr,
                     right,
-                    left,
+                    (left, None),
                     &children,
                     true,
                     |scope| {
