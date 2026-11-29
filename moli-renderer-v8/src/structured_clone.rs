@@ -528,7 +528,7 @@ enum SharedMemorySource {
     WindowSender(Option<SharedMemoryAgentCluster>),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 struct ClonedBlobStore {
     next_id: u32,
     blobs: Vec<ClonedBlob>,

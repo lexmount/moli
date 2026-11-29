@@ -636,7 +636,8 @@ impl ProtocolSchedulerWork {
         Some(action.kind())
     }
 
-    /// Recognizes the synthetic stop-loading observation in test-support builds.
+    /// Test fixtures can enqueue a standalone stopped-loading observation.
+    /// Live navigation publishes stopped-loading alongside Load.
     pub fn is_root_frame_stopped_loading(&self) -> bool {
         #[cfg(feature = "test-support")]
         {
