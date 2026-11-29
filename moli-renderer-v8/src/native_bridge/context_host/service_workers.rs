@@ -7,8 +7,9 @@ use crate::service_worker_runtime::{
     ServiceWorkerClientsOpenWindowError, ServiceWorkerFetchDispatch, ServiceWorkerFetchRequest,
     ServiceWorkerFetchRequestMetadata, ServiceWorkerNavigationPreloadState,
     ServiceWorkerNavigationPreloadStateError, ServiceWorkerPushSubscriptionSnapshot,
-    ServiceWorkerRegistrationSnapshot, ServiceWorkerRequestDestination,
-    ServiceWorkerUnregisterStart, ServiceWorkerUpdateViaCache, ServiceWorkerVersionId,
+    ServiceWorkerRegistrationId, ServiceWorkerRegistrationSnapshot,
+    ServiceWorkerRequestDestination, ServiceWorkerUnregisterStart, ServiceWorkerUpdateViaCache,
+    ServiceWorkerVersionId,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::worker::{WorkerNetworkPolicy, WorkerScriptKind, WorkerSecureContextPolicy};
@@ -96,6 +97,7 @@ pub(crate) struct PendingServiceWorkerUnregister {
 
 pub(crate) struct ServiceWorkerRegistrationWatcher {
     pub(crate) owner: ServiceWorkerWindowOwner,
+    pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) scope_url: Url,
     pub(crate) storage_key: String,
     pub(crate) registration: v8::Weak<v8::Object>,
@@ -746,6 +748,7 @@ impl PageScriptHost {
 
     pub(crate) fn update_service_worker_registration(
         &mut self,
+        registration_id: ServiceWorkerRegistrationId,
         scope_url: Url,
         request_context: &ServiceWorkerWindowRequestContext,
         request_client: crate::network::ResourceRequestClient,
@@ -772,6 +775,7 @@ impl PageScriptHost {
         self.browser_context_runtime
             .service_worker_runtime()
             .start_update_registration_with_storage_key(
+                registration_id,
                 scope_url,
                 document_url,
                 storage_key,
@@ -929,9 +933,11 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         dispatch_scope: OwnerDispatchScope,
-        scope_url: Url,
+        snapshot: &ServiceWorkerRegistrationSnapshot,
         registration: v8::Local<'_, v8::Object>,
     ) {
+        let registration_id = snapshot.registration_id();
+        let scope_url = snapshot.scope_url();
         let Some(request_context) = self.service_worker_window_request_context(dispatch_scope)
         else {
             tracing::debug!(
@@ -949,7 +955,7 @@ impl PageScriptHost {
             .iter()
             .any(|watcher| {
                 watcher.owner == owner
-                    && watcher.scope_url == scope_url
+                    && watcher.registration_id == registration_id
                     && watcher.storage_key == storage_key
                     && !watcher.registration.is_empty()
             })
@@ -959,6 +965,7 @@ impl PageScriptHost {
         self.service_worker_registration_watchers
             .push(ServiceWorkerRegistrationWatcher {
                 owner,
+                registration_id,
                 scope_url: scope_url.clone(),
                 storage_key: storage_key.clone(),
                 registration: v8::Weak::new(scope, registration),
@@ -970,7 +977,7 @@ impl PageScriptHost {
         )) {
             self.browser_context_runtime
                 .watch_service_worker_registration_lifecycle(
-                    scope_url,
+                    scope_url.clone(),
                     storage_key,
                     owner.window_document_owner(),
                     self.service_worker_task_sender(),
@@ -986,7 +993,7 @@ impl PageScriptHost {
     pub(crate) fn service_worker_registration_watchers_for_lifecycle<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
-        scope_url: &Url,
+        registration_id: ServiceWorkerRegistrationId,
         storage_key: &str,
         document_owner: WindowDocumentOwner,
     ) -> Vec<(OwnerDispatchScope, v8::Local<'s, v8::Object>)> {
@@ -995,7 +1002,7 @@ impl PageScriptHost {
             .iter()
             .filter(|watcher| {
                 watcher.owner.window_document_owner() == document_owner
-                    && watcher.scope_url == *scope_url
+                    && watcher.registration_id == registration_id
                     && watcher.storage_key == storage_key
             })
             .filter_map(|watcher| {

@@ -1216,6 +1216,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
     // Two concurrent update() calls while v1 is installing must queue behind v1
     // (not coalesce onto v1's Register job) and coalesce with each other.
     service.start_update_registration_with_storage_key(
+        registration_id,
         scope_url.clone(),
         document_url.clone(),
         storage_key.clone(),
@@ -1230,6 +1231,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         first_update_queue.sender(),
     );
     service.start_update_registration_with_storage_key(
+        registration_id,
         scope_url,
         document_url,
         storage_key,
@@ -1329,6 +1331,7 @@ fn update_job_queued_after_unregister_rejects_even_with_controlled_client() {
         ServiceWorkerUnregisterStart::Queued
     );
     service.start_update_registration_with_storage_key(
+        registration_id,
         scope_url,
         document_url,
         storage_key,
@@ -1407,6 +1410,7 @@ fn update_job_rejects_when_intervening_register_changes_script_url() {
         second_queue.sender(),
     );
     service.start_update_registration_with_storage_key(
+        registration_id,
         scope_url,
         document_url,
         storage_key,
@@ -1512,6 +1516,7 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
         second_queue.sender(),
     );
     service.start_update_registration_with_storage_key(
+        registration_id,
         scope_url,
         document_url,
         storage_key,
@@ -1600,12 +1605,13 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
 
 #[test]
 fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesced_checks() {
+    let registration_id = ServiceWorkerRegistrationId(1);
     let make_force_update_job = |service: &ServiceWorkerRuntimeServiceOwner,
                                  script_url: Url,
                                  scope_url: Url,
                                  waiter_id: u64| {
         let mut job = test_queued_register_job(service, script_url, scope_url);
-        job.job_kind = ServiceWorkerRegistrationJobKind::Update;
+        job.job_kind = ServiceWorkerRegistrationJobKind::Update(registration_id);
         job.force_bypass_cache = true;
         job.skip_script_comparison = true;
         job.skip_waiting_after_install = true;
@@ -1618,7 +1624,6 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
     // (advance_registration_job_queue_locked validation rejection).
     {
         let service = new_service_worker_runtime_service();
-        let registration_id = ServiceWorkerRegistrationId(1);
         let first_version_id = ServiceWorkerVersionId(1);
         let scope_url = url("https://example.test/app/");
         let script_url = url("https://example.test/app/worker.js");
@@ -1671,11 +1676,9 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
         service.terminate_all_for_context_shutdown();
     }
 
-    // Case 2: queued force-update behind a queued unregister with a live controlled client
-    // (advance_registration_job_queue_locked unregister pop loop).
+    // Case 2: queued force-update behind a queued unregister with a live controlled client.
     {
         let service = new_service_worker_runtime_service();
-        let registration_id = ServiceWorkerRegistrationId(1);
         let first_version_id = ServiceWorkerVersionId(1);
         let scope_url = url("https://example.test/app/");
         let script_url = url("https://example.test/app/worker.js");
@@ -1774,7 +1777,6 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
             "force-update waiter must settle when registration does not exist"
         );
 
-        let registration_id = ServiceWorkerRegistrationId(1);
         let version_id = ServiceWorkerVersionId(1);
         let scope_url = url("https://example.test/app/");
         let active_script = url("https://example.test/app/worker-v2.js");
@@ -1846,7 +1848,6 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
     // must bind its waiter to the precreated version so both waiters settle on completion.
     {
         let service = new_service_worker_runtime_service();
-        let registration_id = ServiceWorkerRegistrationId(1);
         let active_version_id = ServiceWorkerVersionId(1);
         let scope_url = url("https://example.test/app/");
         let script_url = url("https://example.test/app/worker.js");
@@ -1915,7 +1916,6 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
     #[cfg(feature = "devtools")]
     {
         let service = new_service_worker_runtime_service();
-        let registration_id = ServiceWorkerRegistrationId(1);
         let first_version_id = ServiceWorkerVersionId(1);
         let scope_url = url("https://example.test/devtools-force/");
         let script_url = url("https://example.test/devtools-force/worker.js");
@@ -2000,7 +2000,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
                 .main_script_resource = Some(test_script_resource(&script_url));
             let mut first_update_job =
                 test_queued_register_job(&service, script_url.clone(), scope_url.clone());
-            first_update_job.job_kind = ServiceWorkerRegistrationJobKind::Update;
+            first_update_job.job_kind = ServiceWorkerRegistrationJobKind::Update(registration_id);
             first_update_job.callbacks = vec![ServiceWorkerRegisterJob::window(
                 200,
                 crate::window_document_identity::WindowDocumentOwner::for_test(1),
@@ -2022,6 +2022,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             ServiceWorkerUnregisterStart::Queued
         );
         service.start_update_registration_with_storage_key(
+            registration_id,
             scope_url,
             document_url,
             storage_key,
@@ -2080,8 +2081,8 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
         service.terminate_all_for_context_shutdown();
     }
 
-    // Subtest B: installing Register job -> queued Unregister -> matching Register job must
-    // queue behind Unregister rather than coalescing onto the installing worker.
+    // Subtest B: a matching Register queued after Unregister creates a new
+    // registration if the old one was cleared. An Update for the old ID still rejects.
     {
         let service = new_service_worker_runtime_service();
         let registration_id = ServiceWorkerRegistrationId(1);
@@ -2095,6 +2096,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
         let mut second_register_queue =
             crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
+        let mut update_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
 
         insert_starting_version_with_register_job(
             &service,
@@ -2112,7 +2114,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
         service.start_registration(
             script_url.clone(),
             scope_url.clone(),
-            document_url,
+            document_url.clone(),
             WorkerScriptKind::Classic,
             test_request_client(&service),
             WorkerNetworkPolicy::default(),
@@ -2133,6 +2135,22 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             "register behind queued unregister must not coalesce onto the installing version"
         );
         assert!(!second_register_queue.has_ready_task());
+        service.start_update_registration_with_storage_key(
+            registration_id,
+            scope_url,
+            document_url.clone(),
+            ServiceWorkerRegistrationKey::first_party_storage_key_for_url(&document_url),
+            test_request_client(&service),
+            WorkerNetworkPolicy::default(),
+            service.browser_context_runtime(),
+            None,
+            None,
+            None,
+            213,
+            crate::window_document_identity::WindowDocumentOwner::for_test(1),
+            update_queue.sender(),
+        );
+        assert!(!update_queue.has_ready_task());
 
         let first_run = exact_version_run(&service, first_version_id);
         service.finish_worker_start_completed(
@@ -2157,30 +2175,45 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             "second register must not coalesce onto v1 and instead start a fresh install after unregister"
         );
 
-        let state = service.inner.state.lock();
-        let registration = state
-            .registrations
-            .get(&registration_id)
+        let replacement = service
+            .matching_registration_for_client(&document_url)
             .expect("second register should start a fresh installation after unregister");
-        let new_version_id = registration
-            .installing_version_id
-            .expect("second register should create a new installing version after unregister");
-        let new_version = state
-            .versions
-            .get(&new_version_id)
-            .expect("new installing version should exist");
+        assert_ne!(replacement.registration_id(), registration_id);
+        let new_version_id = replacement
+            .installing()
+            .expect("second register should create a new installing version after unregister")
+            .version_id();
+        let new_run = exact_version_run(&service, new_version_id);
         assert_ne!(
-            new_version.run, first_run,
+            new_run, first_run,
             "second register must launch a fresh worker run after unregister clears v1"
         );
-        assert_eq!(
-            new_version.lifecycle_state,
-            ServiceWorkerVersionLifecycleState::Installing
+        assert!(replacement.waiting().is_none());
+        assert!(replacement.active().is_none());
+
+        service.finish_worker_start_completed(
+            new_version_id,
+            new_run.clone(),
+            script_url.to_string(),
         );
-        assert!(registration.waiting_version_id.is_none());
-        assert!(registration.active_version_id.is_none());
-        assert!(!registration.pending_unregistration);
-        drop(state);
+        service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
+            event_id: ServiceWorkerEventId(2),
+            owner: test_run_owner(new_version_id, &new_run),
+            kind: ServiceWorkerLifecycleEventKind::Install,
+            result: Ok(()),
+        });
+        assert!(
+            pop_register_completion(&mut second_register_queue)
+                .result
+                .is_ok()
+        );
+        assert_eq!(
+            pop_register_completion(&mut update_queue)
+                .result
+                .expect_err("queued update must reject after its registration is cleared")
+                .kind,
+            crate::service_worker_runtime::ServiceWorkerRegistrationErrorKind::Type
+        );
 
         service.terminate_all_for_context_shutdown();
     }
@@ -2388,7 +2421,7 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
         other => panic!("expected stopped rejection, got {other:?}"),
     }
 
-    // Negative control 4: Installing version in Starting still rejects with installing TypeError.
+    // Negative control 4: an installing version rejects with InvalidStateError.
     {
         let mut state = service.inner.state.lock();
         let version = state
@@ -2410,13 +2443,12 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
     match worker_rx.try_recv() {
         Ok(crate::worker::WorkerMessage::ServiceWorkerRegistrationUpdateResult(result)) => {
             assert_eq!(result.request_id, 304);
-            assert!(
-                result
-                    .result
-                    .expect_err("installing version must reject")
-                    .message
-                    .contains("installing")
+            let error = result.result.expect_err("installing version must reject");
+            assert_eq!(
+                error.kind,
+                crate::service_worker_runtime::ServiceWorkerRegistrationErrorKind::InvalidState
             );
+            assert!(error.message.contains("installing"));
         }
         other => panic!("expected installing rejection, got {other:?}"),
     }

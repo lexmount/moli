@@ -1,3 +1,4 @@
+use super::registration_jobs::newest_worker_for_update_locked;
 use super::*;
 
 fn running_or_ready_starting_host(
@@ -50,8 +51,7 @@ impl ServiceWorkerRuntimeService {
                         ),
                     )
                 }
-                // W3C Service Workers §4.3.7 step 4: a service worker cannot update
-                // its own registration while it is still installing.
+                // A service worker cannot update its registration while installing.
                 Some(version)
                     if version.lifecycle_state
                         == ServiceWorkerVersionLifecycleState::Installing =>
@@ -63,7 +63,7 @@ impl ServiceWorkerRuntimeService {
                     };
                     reject(
                         host,
-                        ServiceWorkerRegistrationError::type_error(
+                        ServiceWorkerRegistrationError::invalid_state(
                             "Failed to execute 'update' on 'ServiceWorkerRegistration': A service worker cannot update itself while installing.",
                         ),
                     )
@@ -74,22 +74,13 @@ impl ServiceWorkerRuntimeService {
                         let queued_job = state
                             .registrations
                             .get(&request.registration_id)
-                            .filter(|registration| !registration.pending_unregistration)
                             .and_then(|registration| {
-                                let pending_update_check_new_version_id = state
-                                    .pending_main_script_update_checks
-                                    .get(&registration.id)
-                                    .map(|pending_check| pending_check.new_version_id);
-                                let newest_version_id = registration
-                                    .installing_version_id
-                                    .filter(|version_id| {
-                                        Some(*version_id) != pending_update_check_new_version_id
-                                    })
-                                    .or(registration.waiting_version_id)
-                                    .or(registration.active_version_id)?;
-                                let newest_version = state.versions.get(&newest_version_id)?;
+                                let newest_version =
+                                    newest_worker_for_update_locked(&state, registration)?;
                                 Some(ServiceWorkerQueuedRegisterJob {
-                                    job_kind: ServiceWorkerRegistrationJobKind::Update,
+                                    job_kind: ServiceWorkerRegistrationJobKind::Update(
+                                        registration.id,
+                                    ),
                                     script_url: newest_version.script_url.clone(),
                                     scope_url: registration.scope_url.clone(),
                                     document_url: newest_version.launch_config.document_url.clone(),
@@ -133,8 +124,8 @@ impl ServiceWorkerRuntimeService {
                             }
                             None => reject(
                                 host,
-                                ServiceWorkerRegistrationError::type_error(
-                                    "Failed to execute 'update' on 'ServiceWorkerRegistration': No active or waiting service worker registration is available.",
+                                ServiceWorkerRegistrationError::invalid_state(
+                                    "Failed to execute 'update' on 'ServiceWorkerRegistration': No service worker is available.",
                                 ),
                             ),
                         }
