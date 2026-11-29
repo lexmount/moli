@@ -2227,9 +2227,13 @@ pub(super) fn set_svg_length_parsed_value<'s>(
         SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT,
         v8::Number::new(scope, parsed.value).into(),
     );
-    let value = resolve_svg_length_user_value_for_unit(scope, object, parsed.value, parsed.unit)
-        .or_else(|| resolve_svg_length_without_context(parsed.value, parsed.unit))
-        .unwrap_or(parsed.value);
+    let value = if let Some(raw) = &parsed.raw {
+        resolve_svg_length_math_for_object(scope, object, raw).unwrap_or(0.0)
+    } else {
+        resolve_svg_length_user_value_for_unit(scope, object, parsed.value, parsed.unit)
+            .or_else(|| resolve_svg_length_without_context(parsed.value, parsed.unit))
+            .unwrap_or(parsed.value)
+    };
     set_svg_length_value(scope, object, value, &parsed.serialize());
 }
 
@@ -2366,8 +2370,46 @@ pub(super) fn sync_svg_length_from_owner_attribute<'s>(
     else {
         return;
     };
-    let parsed = svg_animated_length_attribute_value(scope, owner, &attribute, &initial);
+    let mut parsed = svg_animated_length_attribute_value(scope, owner, &attribute, &initial);
+    if get_private_value(scope, length, SVG_LENGTH_READ_ONLY_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+        && let Ok((runtime_ptr, handle)) =
+            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
+    {
+        let runtime = unsafe { &*runtime_ptr };
+        if let Some(value) = sampled_svg_length_for_handle(runtime, handle, &attribute, |parse| {
+            match parsed.raw.as_deref() {
+                Some(raw) => parse(raw),
+                None => Some(SvgLength::new(parsed.value, parsed.unit)),
+            }
+        }) {
+            parsed = svg_parsed_length_from_svg_length(value);
+        }
+    }
     set_svg_length_parsed_value(scope, length, &parsed);
+}
+
+fn sampled_svg_length_for_handle(
+    runtime: &crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    attribute: &str,
+    base: impl FnOnce(&dyn Fn(&str) -> Option<SvgLength>) -> Option<SvgLength>,
+) -> Option<SvgLength> {
+    let parse = |raw: &str| {
+        svg_geometry::parse_length(raw).or_else(|| {
+            resolve_svg_length_math_for_handle(runtime, handle, attribute, raw)
+                .map(|value| SvgLength::new(value, SvgLengthUnit::Number))
+        })
+    };
+    runtime.sampled_svg_length(
+        handle,
+        attribute,
+        || base(&parse),
+        parse,
+        |length| {
+            resolve_svg_length_for_handle(runtime, handle, attribute, length.value, length.unit)
+        },
+    )
 }
 
 fn svg_animated_length_attribute_value<'s>(
@@ -3072,18 +3114,31 @@ pub(super) fn parse_svg_length_dom_value(raw: &str) -> Option<SvgParsedLength> {
         return parsed;
     }
 
-    // Use the same substitution grammar as a CSS length. The SVG DOM keeps
-    // the specified expression and leaves its substitution to the cascade.
+    // Preserve contextual values until they are read on an SVG element.
     let mut declarations = moli_css_parse::CssDeclarationBlock::default();
     declarations.set_property("width", raw, false);
-    declarations
-        .property_has_unparsed_value("width")
-        .then(|| SvgParsedLength {
-            value: 0.0,
-            unit_type: SVG_LENGTH_TYPE_UNKNOWN,
-            unit: SvgLengthUnit::Number,
-            raw: Some(raw.to_owned()),
-        })
+    let specified = if declarations.property_has_unparsed_value("width") {
+        raw.to_owned()
+    } else if moli_css_parse::starts_with_supported_math_function(raw) {
+        if let Some(serialized) = declarations.property_value("width") {
+            if moli_css_parse::starts_with_supported_math_function(&serialized) {
+                serialized
+            } else {
+                raw.trim().to_owned()
+            }
+        } else {
+            let number = moli_css_parse::resolve_css_number(raw, None)?;
+            format!("calc({})", svg_geometry::serialize_number(number))
+        }
+    } else {
+        return None;
+    };
+    Some(SvgParsedLength {
+        value: 0.0,
+        unit_type: SVG_LENGTH_TYPE_UNKNOWN,
+        unit: SvgLengthUnit::Number,
+        raw: Some(specified),
+    })
 }
 
 pub(super) fn svg_parsed_length_from_svg_length(length: SvgLength) -> SvgParsedLength {
@@ -3185,13 +3240,18 @@ pub(super) fn convert_svg_length_to_unit<'s>(
     object: v8::Local<'s, v8::Object>,
     unit_type: u32,
 ) -> bool {
-    // A pending substitution has an unknown unit and no scalar unit suffix.
-    // Other unknown units, such as ch, can still be converted normally.
+    // A contextual expression can be converted once its value is resolvable.
     if svg_length_number_slot(scope, object, SVG_LENGTH_UNIT_TYPE_SLOT)
         == Some(f64::from(SVG_LENGTH_TYPE_UNKNOWN))
         && svg_length_unit_slot(scope, object) == SvgLengthUnit::Number
     {
-        return false;
+        let value = get_private_value(scope, object, SVG_LENGTH_VALUE_AS_STRING_SLOT)
+            .and_then(|value| value.to_string(scope))
+            .map(|value| value.to_rust_string_lossy(scope))
+            .and_then(|raw| resolve_svg_length_math_for_object(scope, object, &raw));
+        if value.is_none() {
+            return false;
+        }
     }
     let unit = svg_length_unit_from_type(unit_type);
     let value = svg_length_value_in_user_units(scope, object);
@@ -3249,7 +3309,19 @@ fn resolve_svg_length_user_value_for_unit<'s>(
     let attribute = svg_length_owner_attribute(scope, object).unwrap_or_default();
     let (runtime_ptr, handle) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
-    let runtime = unsafe { &*runtime_ptr };
+    resolve_svg_length_for_handle(unsafe { &*runtime_ptr }, handle, &attribute, value, unit)
+}
+
+fn resolve_svg_length_for_handle(
+    runtime: &crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    attribute: &str,
+    value: f64,
+    unit: SvgLengthUnit,
+) -> Option<f64> {
+    if let Some(value) = resolve_absolute_svg_length(value, unit) {
+        return Some(value);
+    }
     let connected = runtime
         .dom_host()
         .node(handle)
@@ -3258,7 +3330,7 @@ fn resolve_svg_length_user_value_for_unit<'s>(
     let source = PageSvgLayoutSource::new(runtime, &reads);
     let basis = if connected && unit == SvgLengthUnit::Percentage {
         super::coordinates::viewport(runtime, &source, handle, SvgQueryViewport::AttributeLength)
-            .percentage_basis(&attribute)
+            .percentage_basis(attribute)
     } else {
         100.0
     };
@@ -3268,6 +3340,49 @@ fn resolve_svg_length_user_value_for_unit<'s>(
         Default::default()
     };
     resolve_svg_length(value, unit, basis, context)
+}
+
+fn resolve_svg_length_math_for_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    raw: &str,
+) -> Option<f64> {
+    let owner = svg_length_owner_element(scope, object)?;
+    let attribute = svg_length_owner_attribute(scope, object).unwrap_or_default();
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    resolve_svg_length_math_for_handle(unsafe { &*runtime_ptr }, handle, &attribute, raw)
+}
+
+fn resolve_svg_length_math_for_handle(
+    runtime: &crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    attribute: &str,
+    raw: &str,
+) -> Option<f64> {
+    use moli_css_parse::{CssNumericKind, UnitlessLength, resolve_css_numeric};
+
+    if !moli_css_parse::starts_with_supported_math_function(raw)
+        || !runtime.dom_host().is_connected_to_document(handle)
+    {
+        return None;
+    }
+    let reads = RefCell::new(StyleObservation::new(runtime));
+    let source = PageSvgLayoutSource::new(runtime, &reads);
+    let basis =
+        super::coordinates::viewport(runtime, &source, handle, SvgQueryViewport::AttributeLength)
+            .percentage_basis(attribute);
+    let context = source.length_context(handle, SvgLengthUnit::Number);
+    resolve_css_numeric(
+        raw,
+        CssNumericKind::LengthPercentage {
+            basis,
+            unitless: UnitlessLength::ZeroOnly,
+        },
+        context,
+    )
+    .and_then(|value| value.px_length())
+    .or_else(|| resolve_css_numeric(raw, CssNumericKind::Number, context)?.number())
 }
 
 fn svg_length_owner_element<'s>(
