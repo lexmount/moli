@@ -1,5 +1,6 @@
 use super::{BinaryDocumentFixtureServer, clean_output, run_moli, unique_temp_file_path};
 use anyhow::Result;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use moli_test_support::FixtureServer;
 use std::{
     ffi::{OsStr, OsString},
@@ -63,6 +64,33 @@ fn run_eval_source(
     args.extend(extra_args.iter().map(|arg| OsString::from(*arg)));
     args.push(OsString::from(url));
     run_moli(args)
+}
+
+#[test]
+fn outermost_svg_load_fires_before_its_window_load() -> Result<()> {
+    let page = r#"<!doctype html>
+        <body onload="document.body.setAttribute('data-svg-load', document.querySelector('svg').getAttribute('data-load'))">
+        <svg onload="this.setAttribute('data-load', [document.readyState, event.target === this, event instanceof Event, event.isTrusted, event.bubbles, event.cancelable].join(','))"></svg>"#;
+    let frame = format!(
+        "<!doctype html><iframe srcdoc=\"{}\"></iframe>",
+        page.replace('"', "&quot;")
+    );
+    for (html, document) in [
+        (page, "document"),
+        (
+            frame.as_str(),
+            "document.querySelector('iframe').contentDocument",
+        ),
+    ] {
+        let url = format!("data:text/html;base64,{}", STANDARD.encode(html));
+        let script = format!(
+            "const load = {document}.body.getAttribute('data-svg-load');
+             if (load !== 'complete,true,true,true,false,false') throw new Error(`SVG load: ${{load}}`);"
+        );
+        let output = run_eval(&url, &script, &[])?;
+        assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    }
+    Ok(())
 }
 
 #[test]

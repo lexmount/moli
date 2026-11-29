@@ -3092,6 +3092,12 @@ impl PageScriptHost {
         let window = self
             .lightweight_popup_window(scope, popup_id)
             .expect("authorized popup load event must retain its WindowProxy");
+        if !self.dispatch_svg_document_load_events(
+            scope,
+            super::OwnerDispatchScope::LightweightPopup(popup_id),
+        ) {
+            return;
+        }
         let event = lightweight_popup_event(scope, window, "load")
             .expect("authorized popup load event must materialize its Event");
         self.dispatch_lightweight_popup_window_event(scope, popup_id, "load", event);

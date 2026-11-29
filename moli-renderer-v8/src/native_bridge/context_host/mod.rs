@@ -195,6 +195,7 @@ mod shared_workers;
 mod signal_bridge;
 mod storage_events;
 mod stylesheet_subresource_loads;
+mod svg_load;
 mod text_track_default_modes;
 mod traversal_state;
 mod user_interaction_tasks;
