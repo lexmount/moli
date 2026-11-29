@@ -801,6 +801,113 @@ fn shared_array_buffers_fail_consistently_at_root_and_inside_message_graphs() {
 }
 
 #[tokio::test]
+async fn nested_frames_in_isolated_noopener_popup_use_the_popup_agent_cluster() {
+    let server = StaticHttpServer::spawn_with_responder(
+        3,
+        concat!(
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "Cross-Origin-Opener-Policy: same-origin\r\n",
+            "Cross-Origin-Embedder-Policy: require-corp\r\n",
+        ),
+        |_, request| {
+            match request.target.as_str() {
+                "/popup.html" => {
+                    r#"
+                    <!doctype html><script>
+                    const reports = new BroadcastChannel("popup-shared-memory-results");
+                    const inside = new BroadcastChannel("popup-shared-memory-from-popup");
+                    reports.onmessage = ({data}) => {
+                        if (data !== "frame:true") return;
+                        const buffer = new SharedArrayBuffer(4);
+                        Atomics.store(new Int32Array(buffer), 0, 42);
+                        inside.postMessage(buffer);
+                    };
+                    reports.postMessage(["popup", opener === null, crossOriginIsolated].join(":"));
+                    </script>
+                    <iframe src="/outer.html"></iframe>
+                "#
+                }
+                "/outer.html" => r#"<!doctype html><iframe src="/inner.html"></iframe>"#,
+                "/inner.html" => {
+                    r#"
+                    <!doctype html><script>
+                    const reports = new BroadcastChannel("popup-shared-memory-results");
+                    const inside = new BroadcastChannel("popup-shared-memory-from-popup");
+                    const outside = new BroadcastChannel("popup-shared-memory-from-host");
+                    inside.onmessage = ({data}) => {
+                        reports.postMessage("inside:" + Atomics.load(new Int32Array(data), 0));
+                    };
+                    inside.onmessageerror = () => reports.postMessage("inside:messageerror");
+                    outside.onmessage = () => reports.postMessage("outside:message");
+                    outside.onmessageerror = () => reports.postMessage("outside:messageerror");
+                    reports.postMessage("frame:" + crossOriginIsolated);
+                    </script>
+                "#
+                }
+                path => panic!("unexpected popup fixture request {path}"),
+            }
+            .to_owned()
+        },
+    )
+    .await;
+    let page_url = server.base_url();
+    let loader = static_http_loader([]);
+    let mut vm = new_broadcast_channel_page_test_vm_with_loader(page_url.as_str(), &loader);
+    vm.set_main_navigation_policy_container(
+        crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
+            &[
+                ("cross-origin-opener-policy".into(), b"same-origin".to_vec()),
+                (
+                    "cross-origin-embedder-policy".into(),
+                    b"require-corp".to_vec(),
+                ),
+            ],
+            &page_url,
+        ),
+    );
+
+    assert_eq!(
+        vm.eval(
+            r#"
+            const popupReports = [];
+            const reports = new BroadcastChannel("popup-shared-memory-results");
+            reports.onmessage = event => popupReports.push(event.data);
+            const outside = new BroadcastChannel("popup-shared-memory-from-host");
+            [open("/popup.html", "_blank", "noopener") === null, crossOriginIsolated].join("|");
+            "#,
+        )
+        .unwrap(),
+        "true|true",
+    );
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "popupReports.filter(report => report.startsWith('frame:')).join('|')",
+        "frame:true",
+        "the nested frame should register its listeners in an isolated context",
+    )
+    .await;
+    vm.eval("outside.postMessage(new SharedArrayBuffer(4))")
+        .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(popupReports.length)",
+        "4",
+        "popup and nested frame should report isolation and both shared-memory deliveries",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("popupReports.sort().join('|')").unwrap(),
+        "frame:true|inside:42|outside:messageerror|popup:true:true",
+    );
+    assert_eq!(
+        server.finish_targets().await,
+        ["/popup.html", "/outer.html", "/inner.html"],
+    );
+}
+
+#[tokio::test]
 async fn isolated_nested_worker_clones_shared_wasm_memory_without_copying_it() {
     let page_url = url::Url::parse("https://shared-wasm-memory.test/").unwrap();
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
