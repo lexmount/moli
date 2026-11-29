@@ -1139,6 +1139,61 @@ fn exec_command_typing_replaces_lone_preformatted_newlines() {
 }
 
 #[test]
+fn exec_command_typing_resolves_the_caret_after_a_break() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-type-after-break.test/",
+        "<!doctype html><style>.decorated { border-left: 1px solid } \
+         .generated::after { content: 'x' }</style><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  editor.innerHTML = "<p>a<br><span><i></i></span></p>";
+  const first = editor.firstChild;
+  const text = first.firstChild;
+  const wrapper = first.lastChild;
+  selection.collapse(wrapper.firstChild, 0);
+  const terminal = document.execCommand("insertText", false, "b")
+    && first.innerHTML === "ab<span><i></i></span>"
+    && first.lastChild === wrapper && selection.anchorNode === text && selection.anchorOffset === 2;
+
+  editor.innerHTML = "<section>a<br><span></span><p>c</p></section>";
+  const section = editor.firstChild;
+  const br = section.childNodes[1];
+  const nextText = section.lastChild.firstChild;
+  const tracked = document.createRange();
+  tracked.setStart(nextText, 1);
+  tracked.collapse(true);
+  selection.collapse(section, 2);
+  const next = document.execCommand("insertText", false, "b")
+    && br.parentNode === section && section.innerHTML === "a<br><span></span><p>bc</p>"
+    && selection.anchorNode === nextText && selection.anchorOffset === 1
+    && tracked.startContainer === nextText && tracked.startOffset === 2;
+
+  const kept = [
+    '<span class="decorated"></span><p>c</p>',
+    '<span class="generated"></span>',
+    '<span style="display:inline-block"></span>',
+    '<span></span><p contenteditable="false">c</p>',
+  ].every(suffix => {
+    editor.innerHTML = "<section>a<br>" + suffix + "</section>";
+    const block = editor.firstChild;
+    selection.collapse(block, 2);
+    return document.execCommand("insertText", false, "b")
+      && block.innerHTML === "a<br>b" + suffix && selection.anchorOffset === 1;
+  });
+  return JSON.stringify([terminal, next, kept]);
+})()
+"##,
+        )
+        .expect("typing should resolve the caret after a break");
+    assert_eq!(result, "[true,true,true]");
+}
+
+#[test]
 fn exec_command_insert_text_uses_the_document_range_without_focus() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-text.test/",
