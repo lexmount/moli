@@ -1448,8 +1448,12 @@ pub(super) fn svg_length_getter<'s>(
     sync_svg_length_from_owner_attribute(scope, length);
     match name {
         "unitType" => {
-            let unit = svg_length_unit_slot(scope, length);
-            rv.set(v8::Integer::new_from_unsigned(scope, svg_length_unit_type(unit)).into());
+            let unit = if svg_length_expression(scope, length).is_some() {
+                SVG_LENGTH_TYPE_UNKNOWN
+            } else {
+                svg_length_unit_type(svg_length_unit_slot(scope, length))
+            };
+            rv.set(v8::Integer::new_from_unsigned(scope, unit).into());
         }
         "value" => {
             let value = svg_length_value_in_user_units(scope, length);
@@ -1461,7 +1465,8 @@ pub(super) fn svg_length_getter<'s>(
             rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
         }
         "valueAsString" => {
-            let value = svg_specified_length(scope, length).serialize();
+            let value = svg_length_expression(scope, length)
+                .unwrap_or_else(|| svg_specified_length(scope, length).serialize());
             rv.set(
                 v8_string(scope, &value)
                     .unwrap_or_else(|| v8str(scope, "0"))
@@ -1644,11 +1649,14 @@ pub(super) fn svg_length_setter<'s>(
             if !require_writable_svg_length(scope, length) {
                 return;
             }
-            let Some(parsed) = svg_geometry::parse_length(&string_value) else {
+            if let Some(parsed) = svg_geometry::parse_length(&string_value) {
+                set_svg_length_from_specified_units(scope, length, parsed);
+            } else if let Some(text) = parse_svg_length_expression(&string_value) {
+                set_svg_length_expression(scope, length, &text);
+            } else {
                 throw_dom_exception(scope, "SyntaxError", 12, "Invalid SVG length value.");
                 return;
-            };
-            set_svg_length_from_specified_units(scope, length, parsed);
+            }
             reflect_svg_length_to_owner_attribute(scope, length);
             reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
         }

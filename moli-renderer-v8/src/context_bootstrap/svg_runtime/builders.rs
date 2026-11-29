@@ -766,7 +766,7 @@ pub(super) fn build_svg_animated_length_for_attribute<'s>(
     owner: v8::Local<'s, v8::Object>,
     attribute: &str,
 ) -> v8::Local<'s, v8::Object> {
-    let parsed = svg_animated_length_attribute_value(scope, owner, attribute);
+    let (parsed, _) = svg_animated_length_attribute_value(scope, owner, attribute);
     let base_val = build_svg_length(scope, parsed);
     let anim_val = build_svg_length(scope, parsed);
     for (value, read_only) in [(base_val, false), (anim_val, true)] {
@@ -1558,9 +1558,10 @@ pub(super) fn serialize_svg_value_list_item<'s>(
 ) -> Option<String> {
     match kind {
         SvgListKind::Transform => Some(svg_transform_state(scope, item).serialize()),
-        SvgListKind::Length => get_private_value(scope, item, SVG_LENGTH_VALUE_AS_STRING_SLOT)
-            .and_then(|value| value.to_string(scope))
-            .map(|value| value.to_rust_string_lossy(scope)),
+        SvgListKind::Length => Some(
+            svg_length_expression(scope, item)
+                .unwrap_or_else(|| svg_specified_length(scope, item).serialize()),
+        ),
         SvgListKind::Number => {
             let value = svg_number_slot(scope, item, SVG_NUMBER_VALUE_SLOT)?;
             Some(svg_geometry::serialize_number(value))
@@ -1797,12 +1798,22 @@ pub(super) fn set_svg_length_value_in_user_units<'s>(
     );
 }
 
-fn store_svg_length(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
+fn store_svg_length<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
     specified: SvgLength,
     value: f64,
 ) {
+    if get_private_value(scope, object, SVG_LENGTH_EXPRESSION_SLOT)
+        .is_some_and(|value| value.is_string())
+    {
+        set_private_value(
+            scope,
+            object,
+            SVG_LENGTH_EXPRESSION_SLOT,
+            v8::undefined(scope).into(),
+        );
+    }
     set_private_value(
         scope,
         object,
@@ -1850,18 +1861,72 @@ pub(super) fn sync_svg_length_from_owner_attribute<'s>(
     else {
         return;
     };
-    let parsed = svg_animated_length_attribute_value(scope, owner, &attribute);
-    set_svg_length_from_specified_units(scope, length, parsed);
+    let (mut parsed, mut expression) =
+        svg_animated_length_attribute_value(scope, owner, &attribute);
+    if get_private_value(scope, length, SVG_LENGTH_READ_ONLY_SLOT)
+        .is_some_and(|value| value.boolean_value(scope))
+        && let Ok((runtime_ptr, handle)) =
+            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
+        && let Some(value) =
+            sampled_svg_length_for_handle(unsafe { &*runtime_ptr }, handle, &attribute, |parse| {
+                match expression.as_deref() {
+                    Some(raw) => parse(raw),
+                    None => Some(parsed),
+                }
+            })
+    {
+        parsed = value;
+        expression = None;
+    }
+    if let Some(expression) = expression {
+        set_svg_length_expression(scope, length, &expression);
+    } else {
+        set_svg_length_from_specified_units(scope, length, parsed);
+    }
+}
+
+fn sampled_svg_length_for_handle(
+    runtime: &crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    attribute: &str,
+    base: impl FnOnce(&dyn Fn(&str) -> Option<SvgLength>) -> Option<SvgLength>,
+) -> Option<SvgLength> {
+    let parse = |raw: &str| {
+        svg_geometry::parse_length(raw).or_else(|| {
+            resolve_svg_length_math_for_handle(runtime, handle, attribute, raw)
+                .map(|value| SvgLength::new(value, SvgLengthUnit::Number))
+        })
+    };
+    runtime.sampled_svg_length(
+        handle,
+        attribute,
+        || base(&parse),
+        parse,
+        |length| {
+            resolve_svg_length_for_handle(runtime, handle, attribute, length.value, length.unit)
+        },
+    )
 }
 
 fn svg_animated_length_attribute_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
     attribute: &str,
-) -> SvgLength {
-    materialized_svg_base_value(scope, owner, attribute)
-        .and_then(|(state, spec, _)| spec.reflected_length(&state))
-        .unwrap_or_default()
+) -> (SvgLength, Option<String>) {
+    let Some((state, spec, _)) = materialized_svg_base_value(scope, owner, attribute) else {
+        return Default::default();
+    };
+    let expression = if matches!(state, SvgAttributeState::Invalid) {
+        svg_owner_attribute_value(scope, owner, attribute)
+            .as_deref()
+            .and_then(parse_svg_length_expression)
+    } else {
+        None
+    };
+    (
+        spec.reflected_length(&state).unwrap_or_default(),
+        expression,
+    )
 }
 
 pub(super) fn sync_svg_animated_rect_from_owner_attribute<'s>(
@@ -2277,6 +2342,10 @@ pub(super) fn reflect_svg_length_to_owner_attribute<'s>(
     else {
         return;
     };
+    if let Some(text) = svg_length_expression(scope, length) {
+        set_svg_owner_attribute_value(scope, owner, &attribute, &text);
+        return;
+    }
     let value = SvgValue::Length(svg_specified_length(scope, length));
     let runtime = unsafe { &mut *runtime_ptr };
     if let Some(spec) = runtime
@@ -2401,6 +2470,67 @@ pub(super) fn set_svg_owner_attribute_value<'s>(
     let _ = runtime.set_attribute(scope, runtime_ptr, handle, attribute, value);
 }
 
+// The typed scalar fields stay authoritative for ordinary lengths. Keep the
+// expression only for values that still need a substitution or a viewport.
+const SVG_LENGTH_EXPRESSION_SLOT: &str = "__moliSvgLengthExpression";
+
+pub(super) fn svg_length_expression<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    length: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    get_private_value(scope, length, SVG_LENGTH_EXPRESSION_SLOT)
+        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
+        .map(|value| value.to_rust_string_lossy(scope))
+}
+
+pub(super) fn set_svg_length_expression<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    length: v8::Local<'s, v8::Object>,
+    text: &str,
+) {
+    store_svg_length(scope, length, SvgLength::default(), 0.0);
+    if let Some(value) = v8_string(scope, text) {
+        set_private_value(scope, length, SVG_LENGTH_EXPRESSION_SLOT, value.into());
+    }
+}
+
+fn starts_with_math_function(text: &str) -> bool {
+    style::moli_declaration_block::with_detached_style_context(|context| {
+        cssparser::Parser::new(text)
+            .expect_function()
+            .is_ok_and(|name| {
+                style::values::specified::calc::CalcNode::math_function(context, name).is_ok()
+            })
+    })
+}
+
+pub(super) fn parse_svg_length_expression(raw: &str) -> Option<String> {
+    if !raw.contains('(') {
+        return None;
+    }
+    let property = style::moli_declaration_block::with_detached_style_context(|context| {
+        moli_css_parse::ParsedCssomProperty::parse("width", raw, false, context)
+    });
+    if property.as_ref().is_some_and(|p| p.has_unresolved_value()) {
+        return Some(raw.to_owned());
+    }
+    if !starts_with_math_function(raw) {
+        return None;
+    }
+    if let Some(property) = property {
+        let mut declarations = moli_css_parse::CssDeclarationBlock::default();
+        declarations.set_parsed_property(property);
+        if let Some(text) = declarations.property_value("width")
+            && starts_with_math_function(&text)
+        {
+            return Some(text);
+        }
+        return Some(raw.trim().to_owned());
+    }
+    let number = style::moli_numeric::resolve_css_number(raw, None)?;
+    Some(format!("calc({})", svg_geometry::serialize_number(number)))
+}
+
 pub(super) fn svg_length_unit_type(unit: SvgLengthUnit) -> u32 {
     match unit {
         SvgLengthUnit::Number => SVG_LENGTH_TYPE_NUMBER,
@@ -2457,6 +2587,9 @@ pub(super) fn svg_length_value_in_user_units<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> f64 {
+    if let Some(text) = svg_length_expression(scope, object) {
+        return resolve_svg_length_math_for_object(scope, object, &text).unwrap_or_default();
+    }
     let SvgLength {
         value: specified_value,
         unit,
@@ -2486,7 +2619,14 @@ pub(super) fn convert_svg_length_to_unit<'s>(
     object: v8::Local<'s, v8::Object>,
     unit: SvgLengthUnit,
 ) -> bool {
-    let value = svg_length_value_in_user_units(scope, object);
+    let value = if let Some(text) = svg_length_expression(scope, object) {
+        let Some(value) = resolve_svg_length_math_for_object(scope, object, &text) else {
+            return false;
+        };
+        value
+    } else {
+        svg_length_value_in_user_units(scope, object)
+    };
     let Some(factor) = svg_length_unit_factor(scope, object, unit).filter(|factor| *factor != 0.0)
     else {
         return false;
@@ -2538,7 +2678,19 @@ fn resolve_svg_length_user_value_for_unit<'s>(
     let attribute = svg_length_owner_attribute(scope, object).unwrap_or_default();
     let (runtime_ptr, handle) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
-    let runtime = unsafe { &*runtime_ptr };
+    resolve_svg_length_for_handle(unsafe { &*runtime_ptr }, handle, &attribute, value, unit)
+}
+
+fn resolve_svg_length_for_handle(
+    runtime: &crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    attribute: &str,
+    value: f64,
+    unit: SvgLengthUnit,
+) -> Option<f64> {
+    if let Some(value) = resolve_absolute_svg_length(value, unit) {
+        return Some(value);
+    }
     let connected = runtime
         .dom_host()
         .node(handle)
@@ -2547,7 +2699,7 @@ fn resolve_svg_length_user_value_for_unit<'s>(
     let source = PageSvgLayoutSource::new(runtime, &reads);
     let basis = if connected && unit == SvgLengthUnit::Percentage {
         super::coordinates::viewport(runtime, &source, handle, SvgQueryViewport::AttributeLength)
-            .percentage_basis(&attribute)
+            .percentage_basis(attribute)
     } else {
         100.0
     };
@@ -2557,6 +2709,47 @@ fn resolve_svg_length_user_value_for_unit<'s>(
         Default::default()
     };
     resolve_svg_length(value, unit, basis, context)
+}
+
+fn resolve_svg_length_math_for_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    raw: &str,
+) -> Option<f64> {
+    let owner = svg_length_owner_element(scope, object)?;
+    let attribute = svg_length_owner_attribute(scope, object).unwrap_or_default();
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    resolve_svg_length_math_for_handle(unsafe { &*runtime_ptr }, handle, &attribute, raw)
+}
+
+fn resolve_svg_length_math_for_handle(
+    runtime: &crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    attribute: &str,
+    raw: &str,
+) -> Option<f64> {
+    use style::moli_numeric::{CssNumericKind, UnitlessLength, resolve_css_numeric};
+
+    if !starts_with_math_function(raw) || !runtime.dom_host().is_connected_to_document(handle) {
+        return None;
+    }
+    let reads = RefCell::new(StyleObservation::new(runtime));
+    let source = PageSvgLayoutSource::new(runtime, &reads);
+    let basis =
+        super::coordinates::viewport(runtime, &source, handle, SvgQueryViewport::AttributeLength)
+            .percentage_basis(attribute);
+    let context = source.length_context(handle, SvgLengthUnit::Number);
+    resolve_css_numeric(
+        raw,
+        CssNumericKind::LengthPercentage {
+            basis,
+            unitless: UnitlessLength::ZeroOnly,
+        },
+        context,
+    )
+    .and_then(|value| value.px_length())
+    .or_else(|| resolve_css_numeric(raw, CssNumericKind::Number, context)?.number())
 }
 
 fn svg_length_owner_element<'s>(
