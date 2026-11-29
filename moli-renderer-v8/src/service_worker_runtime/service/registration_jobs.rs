@@ -550,7 +550,8 @@ impl ServiceWorkerRuntimeService {
         failed_version_id: ServiceWorkerVersionId,
     ) -> Vec<LifecycleProgress> {
         if registration_has_installed_version_locked(state, registration_id) {
-            let progress = remove_version_and_shutdown_host_locked(state, failed_version_id);
+            let mut progress = remove_version_and_shutdown_host_locked(state, failed_version_id);
+            progress.extend(self.advance_registration_job_queue_locked(state, registration_id));
             return progress;
         }
 
