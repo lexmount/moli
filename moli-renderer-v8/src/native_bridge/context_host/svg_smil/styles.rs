@@ -66,8 +66,13 @@ impl PageScriptHost {
                 && let Some(time) = *clocks
                     .entry(root)
                     .or_insert_with(|| self.svg_animation_sample_time(root))
-                && let Some(mut samples) =
-                    self.svg_animation_samples_at(root, target, time, animated_style_property)
+                && let Some(mut samples) = self.svg_animation_samples_at(
+                    root,
+                    target,
+                    time,
+                    |local_name| matches!(local_name, "animate" | "set"),
+                    animated_style_property,
+                )
             {
                 // The later interval wins. Preserve tree order when begins coincide.
                 samples.sort_by(|(_, _, a), (_, _, b)| a.begin.total_cmp(&b.begin));
