@@ -614,6 +614,7 @@ impl PageScriptHost {
             rendering: Box::default(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
             animation_service: crate::native_bridge::animation::state::AnimationService::default(),
+            expect_links: super::render_blocking_expect::ExpectLinkState::default(),
             svg_smil: RefCell::new(super::svg_smil::SvgSmilState::default()),
             scroll_observable_effect_batch:
                 super::interaction_batch::ScrollObservableEffectBatchState::default(),
@@ -853,6 +854,7 @@ impl PageScriptHost {
             .layout_policy()
             .is_realtime()
             .then(|| self.scroll_position(retired_document_handle));
+        self.clear_document_expect_links(retired_document_handle);
         let retired_image_event_count =
             self.retire_image_state_for_document(retired_document_handle);
         let released_media_load_delay_count =

@@ -197,6 +197,17 @@ impl StylesheetBlockingReadView for ContextDocumentParserOwner<'_, '_, '_> {
 }
 
 impl ParserMutationEffectConsumer for ContextDocumentParserOwner<'_, '_, '_> {
+    fn update_html_parser_open_elements(
+        &mut self,
+        document: DomHandle,
+        elements: &mut dyn Iterator<Item = DomHandle>,
+    ) {
+        if self.targets_current_document() {
+            self.host
+                .update_html_parser_open_elements(document, elements);
+        }
+    }
+
     fn adjust_throw_on_dynamic_markup_insertion_counter(
         &mut self,
         document: DomHandle,
