@@ -1,35 +1,17 @@
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::document_runtime::DomHandle;
 use crate::runtime::{RendererDocumentLifecycleIdentity, RendererWindowDocumentSource};
+use slotmap::{DenseSlotMap, Key};
 
-/// One PageVm-local payload keyed by a captured Window task target.
-///
-/// The stable Page queue carries `task_id`, target, and kind; V8/DOM-bearing
-/// payload remains in the Host that created it. This record is intentionally
-/// shared by task-source families so each migrated API does not rebuild its
-/// own current/take/discard ledger.
+/// The payload retained by the host after a task is published to a Page source.
 #[derive(Debug)]
-pub(super) struct PendingWindowTask<I, K, P, T> {
-    task_id: I,
+pub(crate) struct PendingWindowTask<K, P, T> {
     target: T,
     kind: K,
     payload: P,
 }
 
-impl<I: Copy, K: Copy, P, T: Copy> PendingWindowTask<I, K, P, T> {
-    pub(super) fn new(task_id: I, target: T, kind: K, payload: P) -> Self {
-        Self {
-            task_id,
-            target,
-            kind,
-            payload,
-        }
-    }
-
-    pub(super) const fn task_id(&self) -> I {
-        self.task_id
-    }
-
+impl<K: Copy, P, T: Copy> PendingWindowTask<K, P, T> {
     pub(super) const fn target(&self) -> T {
         self.target
     }
@@ -42,150 +24,124 @@ impl<I: Copy, K: Copy, P, T: Copy> PendingWindowTask<I, K, P, T> {
         &self.payload
     }
 
-    pub(super) fn into_payload(self) -> P {
+    pub(crate) fn into_payload(self) -> P {
         self.payload
     }
 }
 
-/// Reusable PageVm-local ledger for captured Window task targets.
-///
-/// Id allocation, immutable target capture, exact removal, and stale discard
-/// live here. Queue coalescing remains family policy expressed by the caller's
-/// `find_slot_index` predicate.
+/// PageVm-local storage for Window tasks. The Page source owns execution
+/// order, and the ledger key identifies the exact lifetime of one payload.
 #[derive(Debug)]
-pub(super) struct WindowTaskLedger<I, K, P, T> {
-    pending: Vec<PendingWindowTask<I, K, P, T>>,
-    next_task_id: u64,
+pub(crate) struct WindowTaskLedger<I: Key, K, P, T> {
+    pending: DenseSlotMap<I, PendingWindowTask<K, P, T>>,
 }
 
-impl<I, K, P, T> Default for WindowTaskLedger<I, K, P, T> {
+impl<I: Key, K, P, T> Default for WindowTaskLedger<I, K, P, T> {
     fn default() -> Self {
         Self {
-            pending: Vec::new(),
-            next_task_id: 1,
+            pending: DenseSlotMap::with_key(),
         }
     }
 }
 
-impl<I: Copy + Eq, K: Copy + Eq, P, T: Copy + Eq> WindowTaskLedger<I, K, P, T> {
-    pub(super) fn iter(&self) -> impl Iterator<Item = &PendingWindowTask<I, K, P, T>> {
-        self.pending.iter()
+impl<I: Key, K: Copy + Eq, P, T: Copy + Eq> WindowTaskLedger<I, K, P, T> {
+    pub(crate) fn insert(&mut self, target: T, kind: K, payload: P) -> I {
+        self.pending.insert(PendingWindowTask {
+            target,
+            kind,
+            payload,
+        })
     }
 
-    pub(super) fn retain(&mut self, keep: impl FnMut(&PendingWindowTask<I, K, P, T>) -> bool) {
-        self.pending.retain(keep);
-    }
-
-    pub(super) fn prepend(&mut self, pending: PendingWindowTask<I, K, P, T>) {
-        self.pending.insert(0, pending);
-    }
-
-    pub(super) fn take_where(
+    pub(super) fn insert_with_key(
         &mut self,
-        mut matches: impl FnMut(&PendingWindowTask<I, K, P, T>) -> bool,
-    ) -> Vec<PendingWindowTask<I, K, P, T>> {
-        let (taken, remaining) = std::mem::take(&mut self.pending)
-            .into_iter()
-            .partition(|pending| matches(pending));
-        self.pending = remaining;
-        taken
+        target: T,
+        kind: K,
+        payload: impl FnOnce(I) -> P,
+    ) -> I {
+        self.pending.insert_with_key(|key| PendingWindowTask {
+            target,
+            kind,
+            payload: payload(key),
+        })
     }
 
-    pub(super) fn allocate_task_id(&mut self, from_raw: impl FnOnce(u64) -> I) -> I {
-        let raw = self.next_task_id;
-        self.next_task_id = raw.checked_add(1).expect("Window task id overflow");
-        from_raw(raw)
+    pub(super) fn pending(&self, key: I) -> Option<&PendingWindowTask<K, P, T>> {
+        self.pending.get(key)
     }
 
-    pub(super) fn pending(&self, task_id: I) -> Option<&PendingWindowTask<I, K, P, T>> {
-        self.pending
-            .iter()
-            .find(|pending| pending.task_id() == task_id)
+    pub(super) fn iter(&self) -> impl Iterator<Item = &PendingWindowTask<K, P, T>> {
+        self.pending.values()
     }
 
     pub(super) fn targets(&self) -> impl Iterator<Item = T> + '_ {
-        self.pending.iter().map(PendingWindowTask::target)
+        self.iter().map(PendingWindowTask::target)
     }
 
-    pub(super) fn find_slot_index(
+    pub(super) fn find_key(
         &self,
         target: T,
         kind: K,
         payload_matches: impl Fn(&P) -> bool,
-    ) -> Option<usize> {
-        self.pending.iter().position(|pending| {
-            pending.target() == target
+    ) -> Option<I> {
+        self.pending.iter().find_map(|(key, pending)| {
+            (pending.target() == target
                 && pending.kind() == kind
-                && payload_matches(pending.payload())
+                && payload_matches(pending.payload()))
+            .then_some(key)
         })
     }
 
-    pub(super) fn push(&mut self, pending: PendingWindowTask<I, K, P, T>) {
-        self.pending.push(pending);
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&PendingWindowTask<K, P, T>) -> bool) {
+        self.pending.retain(|_, pending| keep(pending));
     }
 
-    pub(super) fn at(&self, index: usize) -> &PendingWindowTask<I, K, P, T> {
-        &self.pending[index]
+    pub(crate) fn clear(&mut self) {
+        self.pending.clear();
     }
 
-    pub(super) fn remove_at(&mut self, index: usize) -> PendingWindowTask<I, K, P, T> {
-        self.pending.remove(index)
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
     }
 
-    pub(super) fn replace(
+    pub(crate) fn remove(&mut self, key: I) -> Option<PendingWindowTask<K, P, T>> {
+        self.pending.remove(key)
+    }
+
+    pub(crate) fn remove_exact(
         &mut self,
-        index: usize,
-        pending: PendingWindowTask<I, K, P, T>,
-    ) -> PendingWindowTask<I, K, P, T> {
-        std::mem::replace(&mut self.pending[index], pending)
-    }
-
-    pub(super) fn remove(&mut self, task_id: I) -> Option<PendingWindowTask<I, K, P, T>> {
-        let index = self
-            .pending
-            .iter()
-            .position(|pending| pending.task_id() == task_id)?;
-        Some(self.pending.remove(index))
-    }
-
-    pub(super) fn remove_exact(
-        &mut self,
-        task_id: I,
+        key: I,
         target: T,
         kind: K,
-    ) -> Option<PendingWindowTask<I, K, P, T>> {
-        let pending = self.pending(task_id)?;
+    ) -> Option<PendingWindowTask<K, P, T>> {
+        let pending = self.pending(key)?;
         if pending.target() != target || pending.kind() != kind {
             return None;
         }
-        self.remove(task_id)
+        self.remove(key)
     }
 }
 
-pub(super) type PendingExactWindowDocumentTask<I, K, P> =
-    PendingWindowTask<I, K, P, WindowDocumentTaskTarget>;
 pub(super) type ExactWindowDocumentTaskLedger<I, K, P> =
     WindowTaskLedger<I, K, P, WindowDocumentTaskTarget>;
 
-impl<I: Copy + Eq, K: Copy + Eq> ExactWindowDocumentTaskLedger<I, K, ()> {
-    /// Admit at most one notification per target and kind. A closed route
-    /// must retire the reservation so a later attempt can enqueue again.
+impl<I: Key, K: Copy + Eq> ExactWindowDocumentTaskLedger<I, K, ()> {
+    /// Admit one notification per target and kind, and release its key if
+    /// the route closes before publication.
     pub(super) fn enqueue_notification(
         &mut self,
         target: WindowDocumentTaskTarget,
         kind: K,
-        from_raw: impl FnOnce(u64) -> I,
         send: impl FnOnce(I) -> bool,
     ) -> bool {
-        if self.find_slot_index(target, kind, |_| true).is_some() {
+        if self.find_key(target, kind, |_| true).is_some() {
             return true;
         }
-        let id = self.allocate_task_id(from_raw);
-        self.push(PendingExactWindowDocumentTask::new(id, target, kind, ()));
-        if send(id) {
+        let key = self.insert(target, kind, ());
+        if send(key) {
             return true;
         }
-        self.remove(id);
+        self.remove(key);
         false
     }
 }
@@ -375,5 +331,34 @@ impl PageScriptHost {
             document_handle,
             context,
         })
+    }
+}
+
+#[cfg(test)]
+mod ledger_tests {
+    use super::*;
+    use slotmap::DefaultKey;
+
+    #[test]
+    fn window_task_ledger_rejects_old_keys_and_checks_the_exact_target() {
+        let mut ledger = WindowTaskLedger::<DefaultKey, _, _, _>::default();
+        let first = ledger.insert(1, 'f', "first");
+        assert!(ledger.remove_exact(first, 2, 'f').is_none());
+        assert!(ledger.remove_exact(first, 1, 's').is_none());
+        assert_eq!(
+            ledger.remove_exact(first, 1, 'f').unwrap().into_payload(),
+            "first"
+        );
+
+        let replacement = ledger.insert(1, 'f', "replacement");
+        assert_ne!(replacement, first);
+        assert!(ledger.remove_exact(first, 1, 'f').is_none());
+        assert_eq!(
+            ledger
+                .remove_exact(replacement, 1, 'f')
+                .unwrap()
+                .into_payload(),
+            "replacement"
+        );
     }
 }

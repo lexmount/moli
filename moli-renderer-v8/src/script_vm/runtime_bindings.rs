@@ -3,15 +3,18 @@ use crate::{
     exception_reporting::log_unhandled_promise_rejection,
     native_bridge::{
         PageScriptHost, WindowExecutionContextBinding, WindowExecutionContextIdentity,
+        WindowTaskLedger,
     },
-    page_task_queue::{PagePromiseRejectionTurnAction, RendererPagePromiseRejectionTask},
+    page_task_queue::{
+        PagePromiseRejectionTurnAction, RendererPagePromiseRejectionTask,
+        RendererPagePromiseRejectionTaskId,
+    },
     util::context_host_ptr_from_global_bridge,
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use indexmap::IndexMap;
 use std::{
     cell::RefCell,
-    collections::HashMap,
     pin::pin,
     rc::{Rc, Weak},
     time::Instant,
@@ -39,8 +42,12 @@ struct ReportedPromiseRejection {
 #[derive(Default)]
 struct WindowPromiseRejections {
     upcoming: IndexMap<WindowExecutionContextIdentity, PendingPromiseRejections>,
-    queued: HashMap<u64, PromiseRejectionNotification>,
-    next_task_id: u64,
+    queued: WindowTaskLedger<
+        RendererPagePromiseRejectionTaskId,
+        (),
+        PromiseRejectionNotification,
+        WindowExecutionContextIdentity,
+    >,
 }
 
 #[derive(Clone)]
@@ -89,16 +96,12 @@ impl WindowPromiseRejections {
         let Some(sender) = host.page_dom_manipulation_sender() else {
             return;
         };
-        let id = self.next_task_id;
-        self.next_task_id = id
-            .checked_add(1)
-            .expect("promise rejection task ID overflow");
-        self.queued.insert(id, notification);
+        let id = self.queued.insert(execution_context, (), notification);
         if sender
             .send_promise_rejection(execution_context, id)
             .is_err()
         {
-            self.queued.remove(&id);
+            self.queued.remove(id);
         }
     }
 }
@@ -262,16 +265,17 @@ impl super::ScriptVm {
         &mut self,
         task: RendererPagePromiseRejectionTask,
     ) -> anyhow::Result<PagePromiseRejectionTurnAction> {
+        let identity = task.owner.execution_context;
         let notification = self
             .promise_reject_dispatch
             .rejections
             .borrow_mut()
             .queued
-            .remove(&task.id);
+            .remove_exact(task.id, identity, ())
+            .map(|pending| pending.into_payload());
         let Some(notification) = notification else {
             return Ok(PagePromiseRejectionTurnAction::Retired);
         };
-        let identity = task.owner.execution_context;
         self.with_default_context_scope(|scope, host_ptr| {
             if !unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity) {
                 return Ok(PagePromiseRejectionTurnAction::Retired);

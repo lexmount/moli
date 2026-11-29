@@ -55,6 +55,7 @@ impl ScriptVm {
                     scope,
                     host_ptr,
                     owner.target(),
+                    task_id,
                     callback,
                 ),
             )

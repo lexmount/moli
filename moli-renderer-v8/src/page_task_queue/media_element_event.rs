@@ -9,13 +9,15 @@ use super::{
     },
 };
 
-/// Host-local key for one payload in the HTML media-element event task source.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct RendererPageMediaElementEventTaskId(u64);
+slotmap::new_key_type! {
+    /// Host-local key for one payload in the HTML media-element event task source.
+    pub(crate) struct RendererPageMediaElementEventTaskId;
+}
 
+#[cfg(test)]
 impl RendererPageMediaElementEventTaskId {
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self(raw)
+    pub(crate) fn from_raw(raw: u64) -> Self {
+        slotmap::KeyData::from_ffi(raw).into()
     }
 }
 

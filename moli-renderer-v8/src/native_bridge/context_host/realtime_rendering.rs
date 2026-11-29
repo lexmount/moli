@@ -443,7 +443,7 @@ impl PageScriptHost {
         {
             frame.phase = FramePhase::Idle;
             frame.last_deadline = None;
-            state.rendering_events.borrow_mut().retain(|_| false);
+            state.rendering_events.borrow_mut().clear();
             tracing::debug!(
                 ?target,
                 ?id,

@@ -8,7 +8,7 @@ use crate::{
 };
 use moli_webidl_callback::WebIdlCallbackFunction;
 
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 
 pub(crate) enum PendingUserInteractionTaskPayload {
@@ -51,7 +51,7 @@ impl PageScriptHost {
         if event_kind.coalesces()
             && self
                 .user_interaction_tasks
-                .find_slot_index(target, kind, |payload| {
+                .find_key(target, kind, |payload| {
                     matches!(
                         payload,
                         PendingUserInteractionTaskPayload::EventTarget(pending_target)
@@ -94,14 +94,13 @@ impl PageScriptHost {
         kind: RendererPageUserInteractionTaskKind,
         payload: PendingUserInteractionTaskPayload,
     ) -> bool {
-        let task_id = self
-            .user_interaction_tasks
-            .allocate_task_id(RendererPageUserInteractionTaskId::from_raw);
+        let task_id = self.user_interaction_tasks.insert(target, kind, payload);
         if self
             .page_user_interaction_sender()
             .send(target, task_id, kind)
             .is_err()
         {
+            self.user_interaction_tasks.remove(task_id);
             tracing::debug!(
                 ?target,
                 ?task_id,
@@ -110,10 +109,6 @@ impl PageScriptHost {
             );
             return false;
         }
-        self.user_interaction_tasks
-            .push(PendingExactWindowDocumentTask::new(
-                task_id, target, kind, payload,
-            ));
         true
     }
 
@@ -139,7 +134,7 @@ impl PageScriptHost {
     ) -> Option<PendingUserInteractionTaskPayload> {
         self.user_interaction_tasks
             .remove_exact(task_id, target, kind)
-            .map(PendingExactWindowDocumentTask::into_payload)
+            .map(|pending| pending.into_payload())
     }
 
     pub(crate) fn discard_pending_user_interaction_task(

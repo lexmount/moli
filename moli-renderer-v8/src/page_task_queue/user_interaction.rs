@@ -8,14 +8,16 @@ use super::{
     },
 };
 
-/// Host-local key for one user-interaction event payload retained by
-/// `PageScriptHost`.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct RendererPageUserInteractionTaskId(u64);
+slotmap::new_key_type! {
+    /// Host-local key for one user-interaction event payload retained by
+    /// `PageScriptHost`.
+    pub(crate) struct RendererPageUserInteractionTaskId;
+}
 
+#[cfg(test)]
 impl RendererPageUserInteractionTaskId {
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self(raw)
+    pub(crate) fn from_raw(raw: u64) -> Self {
+        slotmap::KeyData::from_ffi(raw).into()
     }
 }
 

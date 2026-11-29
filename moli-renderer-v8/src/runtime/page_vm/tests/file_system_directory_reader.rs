@@ -59,6 +59,76 @@ document.body.appendChild(dropTarget);
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn directory_reader_rolls_back_admission_when_the_file_reading_route_closes() {
+    use crate::page_task_queue::{RendererPageFileReadingTaskId, RendererPageFileReadingTaskKind};
+    use crate::runtime::page_vm::PageVmRendererDocumentIsolateMode;
+    use crate::util::{get_private_value, v8str};
+    use moli_webapi::drag_data_values::FILE_SYSTEM_DIRECTORY_READER_ACTIVE_REQUEST_SLOT;
+
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let document_url = Url::parse("https://example.com/directory-reader-closed-route")?;
+        let (mut page_vm, resource_source, _owner_wake_rx) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+        install_directory_reader(&mut page_vm, 1)?;
+
+        drop(resource_source);
+        page_vm.runtime_hooks.renderer_document_isolate_mode =
+            PageVmRendererDocumentIsolateMode::RequireOwnerReservation;
+        page_vm
+            .vm_mut()
+            .with_default_context_scope_for_test(|scope, host| {
+                // SAFETY: the fixture owns this live Window host.
+                let host = unsafe { &*host };
+                let target = host
+                    .current_runtime_window_execution_context_identity(scope)
+                    .expect("current Window");
+                assert!(
+                    host.page_file_reading_sender()
+                        .send(
+                            target,
+                            RendererPageFileReadingTaskId::from_raw(1),
+                            RendererPageFileReadingTaskKind::DirectoryBatch,
+                        )
+                        .is_err(),
+                    "dropping the test residence must close the FileReading route"
+                );
+                Ok(())
+            })?;
+
+        page_vm
+            .vm_mut()
+            .eval("__directoryReader.readEntries(() => {}); 'submitted'")?;
+        page_vm
+            .vm_mut()
+            .with_default_context_scope_for_test(|scope, host| {
+                let global = scope.get_current_context().global(scope);
+                let name = v8str(scope, "__directoryReader");
+                let reader = v8::Local::<v8::Object>::try_from(
+                    global.get(scope, name.into()).expect("reader fixture"),
+                )?;
+                let active_request = get_private_value(
+                    scope,
+                    reader,
+                    FILE_SYSTEM_DIRECTORY_READER_ACTIVE_REQUEST_SLOT,
+                )
+                .expect("reader request slot");
+                assert!(
+                    active_request.is_null(),
+                    "failed send must clear the request"
+                );
+                // SAFETY: the fixture owns this live Window host.
+                assert!(!unsafe { &*host }.has_pending_file_reading_tasks());
+                Ok(())
+            })?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("closed FileReading route should roll back admission");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn directory_reader_uses_file_reading_batches_and_overlap_semantics() {
     run_page_vm_async_test(async move {
         let loader =

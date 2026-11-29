@@ -1,4 +1,4 @@
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::DomHandle,
@@ -77,36 +77,34 @@ impl PageScriptHost {
         new_state: RendererPageElementToggleEventState,
         source: Option<DomHandle>,
     ) -> bool {
-        let existing_index = self
+        let previous = self
             .element_toggle_events
-            .find_slot_index(target, kind, |pending| pending.element == element);
-        let original_old_state = existing_index
-            .map(|index| {
-                self.element_toggle_events
-                    .at(index)
-                    .payload()
-                    .original_old_state
-            })
-            .unwrap_or(old_state);
-        let task_id = self
-            .element_toggle_events
-            .allocate_task_id(RendererPageElementToggleEventTaskId::from_raw);
+            .find_key(target, kind, |pending| pending.element == element)
+            .and_then(|key| self.element_toggle_events.remove(key));
+        let original_old_state = previous.map_or(old_state, |pending| {
+            let payload = pending.into_payload();
+            payload.cancellation.cancel();
+            payload.original_old_state
+        });
         let cancellation = RendererPageElementToggleEventCancellation::new();
         let data =
             RendererPageElementToggleEventData::new(element, original_old_state, new_state, source);
+        let task_id = self.element_toggle_events.insert(
+            target,
+            kind,
+            PendingElementToggleEventPayload {
+                element,
+                original_old_state,
+                cancellation: cancellation.clone(),
+            },
+        );
 
         if self
             .page_element_toggle_event_sender()
-            .send(target, task_id, kind, data, cancellation.clone())
+            .send(target, task_id, kind, data, cancellation)
             .is_err()
         {
-            if let Some(index) = existing_index {
-                self.element_toggle_events
-                    .remove_at(index)
-                    .into_payload()
-                    .cancellation
-                    .cancel();
-            }
+            self.element_toggle_events.remove(task_id);
             tracing::debug!(
                 ?target,
                 ?task_id,
@@ -117,25 +115,6 @@ impl PageScriptHost {
             return false;
         }
 
-        let pending = PendingExactWindowDocumentTask::new(
-            task_id,
-            target,
-            kind,
-            PendingElementToggleEventPayload {
-                element,
-                original_old_state,
-                cancellation,
-            },
-        );
-        if let Some(index) = existing_index {
-            self.element_toggle_events
-                .replace(index, pending)
-                .into_payload()
-                .cancellation
-                .cancel();
-        } else {
-            self.element_toggle_events.push(pending);
-        }
         true
     }
 

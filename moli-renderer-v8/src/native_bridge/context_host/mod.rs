@@ -204,6 +204,7 @@ mod web_storage;
 mod webcrypto_tasks;
 mod websockets;
 mod window_document_tasks;
+pub(crate) use window_document_tasks::WindowTaskLedger;
 mod window_execution_context;
 mod window_security_tokens;
 mod window_world;

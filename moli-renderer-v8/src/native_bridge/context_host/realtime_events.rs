@@ -1,7 +1,6 @@
 use super::{
     PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget,
     rendering_updates::PendingRenderingUpdatePayload,
-    window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask},
 };
 use crate::{
     document_runtime::{DomHandle, EventTargetHandle},
@@ -25,14 +24,71 @@ impl RealtimeEventPayload {
     }
 }
 
-pub(super) type RealtimeRenderingEvents =
-    ExactWindowDocumentTaskLedger<u64, RendererPageRenderingUpdateTaskKind, RealtimeEventPayload>;
+/// FrameLifecycle owns the source turn. These entries retain their order
+/// within that turn while callbacks enqueue work for a later opportunity.
+#[derive(Default)]
+pub(super) struct RealtimeRenderingEvents {
+    pending: Vec<PreparedRealtimeRenderingEvent>,
+}
 
-type PendingEvent =
-    PendingExactWindowDocumentTask<u64, RendererPageRenderingUpdateTaskKind, RealtimeEventPayload>;
+/// An owned phase entry. No container borrow crosses dispatch.
+#[derive(PartialEq)]
+pub(crate) struct PreparedRealtimeRenderingEvent {
+    target: WindowDocumentTaskTarget,
+    kind: RendererPageRenderingUpdateTaskKind,
+    payload: RealtimeEventPayload,
+}
 
-/// An owned phase entry. No ledger borrow or page callback crosses the take.
-pub(crate) struct PreparedRealtimeRenderingEvent(PendingEvent);
+impl PreparedRealtimeRenderingEvent {
+    pub(super) fn target(&self) -> WindowDocumentTaskTarget {
+        self.target
+    }
+}
+
+impl RealtimeRenderingEvents {
+    fn queue(&mut self, event: PreparedRealtimeRenderingEvent) {
+        if !self.pending.contains(&event) {
+            self.pending.push(event);
+        }
+    }
+
+    fn take(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        kind: RendererPageRenderingUpdateTaskKind,
+    ) -> Vec<PreparedRealtimeRenderingEvent> {
+        self.pending
+            .extract_if(.., |event| event.target == target && event.kind == kind)
+            .collect()
+    }
+
+    fn restore(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        uncalled: Vec<PreparedRealtimeRenderingEvent>,
+    ) {
+        for mut event in uncalled.into_iter().rev() {
+            if event.target != target && !event.payload.follows_document_open() {
+                continue;
+            }
+            event.target = target;
+            // The older uncalled entry takes precedence over work enqueued
+            // during dispatch, including a new copy of the same event.
+            if let Some(index) = self.pending.iter().position(|pending| pending == &event) {
+                self.pending.remove(index);
+            }
+            self.pending.insert(0, event);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.pending.clear();
+    }
+
+    pub(super) fn retain(&mut self, keep: impl FnMut(&PreparedRealtimeRenderingEvent) -> bool) {
+        self.pending.retain(keep);
+    }
+}
 
 impl PageScriptHost {
     pub(super) fn queue_realtime_rendering_update(
@@ -99,19 +155,17 @@ impl PageScriptHost {
             return false;
         };
         if !self.page_rendering_update_sender().is_open() {
-            state.rendering_events.borrow_mut().retain(|_| false);
+            state.rendering_events.borrow_mut().clear();
             return false;
         }
         {
             let mut events = state.rendering_events.borrow_mut();
-            for payload in payloads {
-                if events
-                    .find_slot_index(target, kind, |pending| pending == payload)
-                    .is_none()
-                {
-                    let id = events.allocate_task_id(|id| id);
-                    events.push(PendingEvent::new(id, target, kind, *payload));
-                }
+            for &payload in payloads {
+                events.queue(PreparedRealtimeRenderingEvent {
+                    target,
+                    kind,
+                    payload,
+                });
             }
         }
         // The events are semantic demand. Only FrameLifecycle owns a Page
@@ -122,8 +176,8 @@ impl PageScriptHost {
 
     pub(crate) fn has_realtime_rendering_events(&self) -> bool {
         self.realtime_layout_state.as_ref().is_some_and(|state| {
-            state.rendering_events.borrow().iter().any(|pending| {
-                let target = pending.target();
+            state.rendering_events.borrow().pending.iter().any(|event| {
+                let target = event.target;
                 self.window_document_owner_is_current_for_dispatch_scope(
                     target.owner(),
                     target.dispatch_scope(),
@@ -142,13 +196,7 @@ impl PageScriptHost {
         };
         // Like Blink's ScriptedAnimationController::DispatchEvents, remove
         // the entire filtered batch before any callback can enqueue more.
-        state
-            .rendering_events
-            .borrow_mut()
-            .take_where(|pending| pending.target() == target && pending.kind() == kind)
-            .into_iter()
-            .map(PreparedRealtimeRenderingEvent)
-            .collect()
+        state.rendering_events.borrow_mut().take(target, kind)
     }
 
     pub(crate) fn restore_realtime_rendering_events(
@@ -166,24 +214,10 @@ impl PageScriptHost {
         {
             return;
         }
-        let mut events = state.rendering_events.borrow_mut();
-        for PreparedRealtimeRenderingEvent(pending) in uncalled.into_iter().rev() {
-            if pending.target() != target && !pending.payload().follows_document_open() {
-                continue;
-            }
-            // Retain the older uncalled entry's place ahead of newer work.
-            if let Some(index) = events.find_slot_index(target, pending.kind(), |payload| {
-                payload == pending.payload()
-            }) {
-                events.remove_at(index);
-            }
-            events.prepend(PendingEvent::new(
-                pending.task_id(),
-                target,
-                pending.kind(),
-                pending.into_payload(),
-            ));
-        }
+        state
+            .rendering_events
+            .borrow_mut()
+            .restore(target, uncalled);
     }
 
     pub(crate) fn dispatch_realtime_rendering_event(
@@ -191,18 +225,18 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         target: WindowDocumentTaskTarget,
-        PreparedRealtimeRenderingEvent(pending): PreparedRealtimeRenderingEvent,
+        event: PreparedRealtimeRenderingEvent,
     ) -> bool {
         // The driver obtains `target` from this running batch's Document
         // list. Only the explicit document.open transaction may rebind it.
         if !self.window_document_owner_is_current_for_dispatch_scope(
             target.owner(),
             target.dispatch_scope(),
-        ) || (pending.target() != target && !pending.payload().follows_document_open())
+        ) || (event.target != target && !event.payload.follows_document_open())
         {
             return false;
         }
-        let (element, end) = match pending.into_payload() {
+        let (element, end) = match event.payload {
             RealtimeEventPayload::PostParseAutofocus => {
                 return self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target);
             }
@@ -257,17 +291,18 @@ impl PageScriptHost {
             return;
         };
         let mut events = state.rendering_events.borrow_mut();
-        for pending in events.take_where(|pending| pending.target().owner() == retired) {
+        let retired_events: Vec<_> = events
+            .pending
+            .extract_if(.., |event| event.target.owner() == retired)
+            .collect();
+        for mut event in retired_events {
             // document.open preserves the Web Document's pending scroll
             // events. Parser completion and compatibility animation scans
             // belong to the retired content and must not be transferred.
-            if pending.payload().follows_document_open() {
-                events.push(PendingEvent::new(
-                    pending.task_id(),
-                    WindowDocumentTaskTarget::new(current, pending.target().dispatch_scope()),
-                    pending.kind(),
-                    pending.into_payload(),
-                ));
+            if event.payload.follows_document_open() {
+                event.target =
+                    WindowDocumentTaskTarget::new(current, event.target.dispatch_scope());
+                events.pending.push(event);
             }
         }
     }
@@ -276,12 +311,79 @@ impl PageScriptHost {
         let Some(state) = &self.realtime_layout_state else {
             return;
         };
-        state.rendering_events.borrow_mut().retain(|pending| {
-            let target = pending.target();
+        state.rendering_events.borrow_mut().retain(|event| {
+            let target = event.target;
             self.window_document_owner_is_current_for_dispatch_scope(
                 target.owner(),
                 target.dispatch_scope(),
             )
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        frame_owner_model::{
+            DocumentId, FrameDocumentTaskOwner, FrameSchedulerLaneId, LocalWindowId,
+        },
+        native_bridge::OwnerDispatchScope,
+    };
+
+    fn target(document: u64) -> WindowDocumentTaskTarget {
+        WindowDocumentTaskTarget::new(
+            WindowDocumentOwner::Frame(FrameDocumentTaskOwner::new(
+                FrameSchedulerLaneId(1),
+                LocalWindowId(2),
+                DocumentId(document),
+            )),
+            OwnerDispatchScope::Top,
+        )
+    }
+
+    #[test]
+    fn realtime_rendering_restores_uncalled_events_ahead_of_reentrant_work() {
+        let document = target(3);
+        let other_document = target(4);
+        let kind = RendererPageRenderingUpdateTaskKind::DocumentScrollEvents;
+        let event = |target, payload| PreparedRealtimeRenderingEvent {
+            target,
+            kind,
+            payload,
+        };
+        let first = RealtimeEventPayload::DocumentScroll { end: false };
+        let uncalled = RealtimeEventPayload::DocumentScroll { end: true };
+        let next_uncalled = RealtimeEventPayload::ElementScroll {
+            element: DomHandle::new(9),
+            end: false,
+        };
+        let reentrant = RealtimeEventPayload::ElementScroll {
+            element: DomHandle::new(9),
+            end: true,
+        };
+        let mut events = RealtimeRenderingEvents::default();
+        events.queue(event(document, first));
+        events.queue(event(other_document, first));
+        events.queue(event(document, uncalled));
+        events.queue(event(document, next_uncalled));
+
+        let batch = events.take(document, kind);
+        let payloads = |entries: &[PreparedRealtimeRenderingEvent]| {
+            entries
+                .iter()
+                .map(|event| event.payload)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(payloads(&batch), [first, uncalled, next_uncalled]);
+        events.queue(event(document, reentrant));
+        events.queue(event(document, uncalled));
+        events.restore(document, batch.into_iter().skip(1).collect());
+
+        assert_eq!(
+            payloads(&events.take(document, kind)),
+            [uncalled, next_uncalled, reentrant]
+        );
+        assert_eq!(payloads(&events.take(other_document, kind)), [first]);
     }
 }

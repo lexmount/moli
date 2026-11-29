@@ -5763,6 +5763,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_v8",
+ "slotmap",
  "smallvec",
  "strum 0.28.0",
  "stylo",

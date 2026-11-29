@@ -1,9 +1,12 @@
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::EventTargetHandle,
     frame_owner_model::FrameDocumentTaskOwner,
-    page_task_queue::{RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind},
+    page_task_queue::{
+        RendererPageRenderingUpdateEventId, RendererPageRenderingUpdateTaskId,
+        RendererPageRenderingUpdateTaskKind,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,7 +41,7 @@ pub(crate) enum PostParseAutofocusAdmission {
 }
 
 pub(super) type RenderingUpdateState = ExactWindowDocumentTaskLedger<
-    RendererPageRenderingUpdateTaskId,
+    RendererPageRenderingUpdateEventId,
     RendererPageRenderingUpdateTaskKind,
     PendingRenderingUpdatePayload,
 >;
@@ -189,7 +192,7 @@ impl PageScriptHost {
             }
             if self
                 .rendering_updates
-                .find_slot_index(
+                .find_key(
                     target,
                     RendererPageRenderingUpdateTaskKind::EnvironmentChange,
                     |_| true,
@@ -250,19 +253,14 @@ impl PageScriptHost {
         }
         if self
             .rendering_updates
-            .find_slot_index(target, kind, |pending| pending == &payload)
+            .find_key(target, kind, |pending| pending == &payload)
             .is_some()
         {
             return true;
         }
 
-        let task_id = self
-            .rendering_updates
-            .allocate_task_id(RendererPageRenderingUpdateTaskId::from_raw);
-        self.rendering_updates
-            .push(PendingExactWindowDocumentTask::new(
-                task_id, target, kind, payload,
-            ));
+        let key = self.rendering_updates.insert(target, kind, payload);
+        let task_id = RendererPageRenderingUpdateTaskId::Event(key);
         if self
             .page_rendering_update_sender()
             .send(target, task_id, kind)
@@ -271,7 +269,7 @@ impl PageScriptHost {
             return true;
         }
 
-        let removed = self.rendering_updates.remove_exact(task_id, target, kind);
+        let removed = self.rendering_updates.remove_exact(key, target, kind);
         debug_assert_eq!(
             removed.as_ref().map(|pending| pending.payload()),
             Some(&payload)
@@ -292,12 +290,12 @@ impl PageScriptHost {
         WindowDocumentTaskTarget,
         RendererPageRenderingUpdateTaskKind,
     )> {
-        if matches!(task_id, RendererPageRenderingUpdateTaskId::Frame(_)) {
+        let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
             let (id, target) = self.current_realtime_rendering_opportunity()?;
             return (id == task_id)
                 .then_some((target, RendererPageRenderingUpdateTaskKind::FrameLifecycle));
-        }
-        let pending = self.rendering_updates.pending(task_id)?;
+        };
+        let pending = self.rendering_updates.pending(key)?;
         let current_target = self.current_window_document_task_target_for_dispatch_scope(
             pending.target().dispatch_scope(),
         )?;
@@ -315,7 +313,10 @@ impl PageScriptHost {
         target: WindowDocumentTaskTarget,
         kind: RendererPageRenderingUpdateTaskKind,
     ) -> anyhow::Result<Option<bool>> {
-        let Some(payload) = self.rendering_updates.remove_exact(task_id, target, kind) else {
+        let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
+            return Ok(None);
+        };
+        let Some(payload) = self.rendering_updates.remove_exact(key, target, kind) else {
             return Ok(None);
         };
         Ok(Some(match payload.into_payload() {
@@ -341,10 +342,10 @@ impl PageScriptHost {
         &mut self,
         task_id: RendererPageRenderingUpdateTaskId,
     ) -> bool {
-        if matches!(task_id, RendererPageRenderingUpdateTaskId::Frame(_)) {
+        let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
             return self.discard_realtime_rendering_opportunity(task_id);
-        }
-        self.rendering_updates.remove(task_id).is_some()
+        };
+        self.rendering_updates.remove(key).is_some()
     }
 
     pub(super) fn dispatch_authorized_animation_start_scan(

@@ -31,9 +31,13 @@ pub(crate) struct FileReadingTask {
 }
 
 impl FileReadingTask {
-    fn rollback_admission(&self, scope: &mut v8::PinScope<'_, '_>) {
+    fn rollback_admission(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        task_id: RendererPageFileReadingTaskId,
+    ) {
         if let FileReadingCallback::Directory(task) = &self.callback {
-            task.rollback_admission(scope);
+            task.rollback_admission(scope, task_id);
         }
     }
 }
@@ -51,25 +55,20 @@ impl PageScriptHost {
         task: crate::blob::read::BlobReadTask,
     ) -> Option<moli_file_api::BlobReadCompletion> {
         let target = self.current_runtime_window_execution_context_identity(scope)?;
-        let task_id = self
-            .file_reading_tasks
-            .allocate_task_id(RendererPageFileReadingTaskId::from_raw);
         let sender = self.page_file_reading_sender();
-        let complete = crate::blob::read::completion_slot(&task.result, move || {
-            sender
-                .send(target, task_id, RendererPageFileReadingTaskKind::BlobRead)
-                .is_ok()
-        });
-        self.file_reading_tasks.push(PendingWindowTask::new(
-            task_id,
+        let kind = RendererPageFileReadingTaskKind::BlobRead;
+        let result = task.result.clone();
+        let task_id = self.file_reading_tasks.insert(
             target,
-            RendererPageFileReadingTaskKind::BlobRead,
+            kind,
             FileReadingTask {
                 context: v8::Global::new(scope, scope.get_current_context()),
                 callback: FileReadingCallback::BlobIo(task),
             },
-        ));
-        Some(complete)
+        );
+        Some(crate::blob::read::completion_slot(&result, move || {
+            sender.send(target, task_id, kind).is_ok()
+        }))
     }
 
     pub(crate) fn queue_file_reading_task(
@@ -81,15 +80,11 @@ impl PageScriptHost {
             return false;
         };
         let kind = task.kind();
-        let task_id = self
-            .file_reading_tasks
-            .allocate_task_id(RendererPageFileReadingTaskId::from_raw);
         let payload = FileReadingTask {
             context: v8::Global::new(scope, scope.get_current_context()),
             callback: FileReadingCallback::Read(task),
         };
-        self.file_reading_tasks
-            .push(PendingWindowTask::new(task_id, target, kind, payload));
+        let task_id = self.file_reading_tasks.insert(target, kind, payload);
         if self
             .page_file_reading_sender()
             .send(target, task_id, kind)
@@ -113,29 +108,24 @@ impl PageScriptHost {
         let Some(target) = self.current_runtime_window_execution_context_identity(scope) else {
             return false;
         };
-        let task_id = self
-            .file_reading_tasks
-            .allocate_task_id(RendererPageFileReadingTaskId::from_raw);
-        let admission = DirectoryReaderCallbackTask::admit(
+        let admission = DirectoryReaderCallbackTask::prepare(
             scope,
             self,
             reader,
             success_callback,
             error_callback,
-            task_id,
         );
         let DirectoryReaderCallbackAdmission::Task { kind, task } = admission else {
             return true;
         };
-        self.file_reading_tasks.push(PendingWindowTask::new(
-            task_id,
-            target,
-            kind,
+        let context = v8::Global::new(scope, scope.get_current_context());
+        let task_id = self.file_reading_tasks.insert_with_key(target, kind, |id| {
+            task.bind_request(scope, id);
             FileReadingTask {
-                context: v8::Global::new(scope, scope.get_current_context()),
+                context,
                 callback: FileReadingCallback::Directory(task),
-            },
-        ));
+            }
+        });
 
         if self
             .page_file_reading_sender()
@@ -146,7 +136,7 @@ impl PageScriptHost {
         }
 
         if let Some(pending) = self.file_reading_tasks.remove_exact(task_id, target, kind) {
-            pending.payload().rollback_admission(scope);
+            pending.payload().rollback_admission(scope, task_id);
         }
         tracing::debug!(
             ?target,
@@ -190,7 +180,7 @@ impl PageScriptHost {
         let Some(pending) = self.file_reading_tasks.remove(task_id) else {
             return false;
         };
-        pending.payload().rollback_admission(scope);
+        pending.payload().rollback_admission(scope, task_id);
         true
     }
 
@@ -199,6 +189,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         target: WindowExecutionContextIdentity,
+        task_id: RendererPageFileReadingTaskId,
         task: FileReadingTask,
     ) -> PageFileReadingTargetEffect {
         if !self.window_execution_context_identity_is_current(target) {
@@ -218,7 +209,7 @@ impl PageScriptHost {
                 task.settle(scope);
                 PageFileReadingTargetEffect::CallbackInvokedForCurrentOwner
             }
-            FileReadingCallback::Directory(task) => match task.invoke(scope, host_ptr) {
+            FileReadingCallback::Directory(task) => match task.invoke(scope, host_ptr, task_id) {
                 DirectoryReaderCallbackTaskEffect::CallbackInvoked => {
                     PageFileReadingTargetEffect::CallbackInvokedForCurrentOwner
                 }

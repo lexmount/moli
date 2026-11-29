@@ -7,7 +7,7 @@ use crate::{
 };
 use moli_webidl_callback::WebIdlCallbackFunction;
 
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 
 pub(super) type FileEntryFileCallbackState = ExactWindowDocumentTaskLedger<
@@ -29,14 +29,10 @@ impl PageScriptHost {
             return false;
         };
         let kind = RendererPageFileEntryFileCallbackTaskKind::Success;
+        let callback = FileEntryFileCallbackTask::new(scope, self, callback, file);
         let task_id = self
             .file_entry_file_callbacks
-            .allocate_task_id(RendererPageFileEntryFileCallbackTaskId::from_raw);
-        let callback = FileEntryFileCallbackTask::new(scope, self, callback, file);
-        self.file_entry_file_callbacks
-            .push(PendingExactWindowDocumentTask::new(
-                task_id, target, kind, callback,
-            ));
+            .insert(target, kind, callback);
 
         if self
             .page_file_entry_file_callback_sender()
@@ -80,7 +76,7 @@ impl PageScriptHost {
     ) -> Option<FileEntryFileCallbackTask> {
         self.file_entry_file_callbacks
             .remove_exact(task_id, target, kind)
-            .map(PendingExactWindowDocumentTask::into_payload)
+            .map(|pending| pending.into_payload())
     }
 
     pub(crate) fn discard_pending_file_entry_file_callback_task(
