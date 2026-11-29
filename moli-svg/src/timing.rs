@@ -168,6 +168,13 @@ pub struct SvgAnimationInterval {
     pub end: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SvgAnimationSample {
+    pub begin: f64,
+    pub iteration: f64,
+    pub progress: f64,
+}
+
 impl SvgAnimationTiming {
     pub fn intervals(&self, instances: &SvgAnimationInstanceTimes) -> Vec<SvgAnimationInterval> {
         let mut begins = self.begins.clone();
@@ -213,6 +220,14 @@ impl SvgAnimationTiming {
     }
 
     pub fn sample_progress(&self, instances: &SvgAnimationInstanceTimes, time: f64) -> Option<f64> {
+        self.sample(instances, time).map(|sample| sample.progress)
+    }
+
+    pub fn sample(
+        &self,
+        instances: &SvgAnimationInstanceTimes,
+        time: f64,
+    ) -> Option<SvgAnimationSample> {
         let interval = self
             .intervals(instances)
             .into_iter()
@@ -223,26 +238,29 @@ impl SvgAnimationTiming {
             return None;
         }
         let elapsed = time.min(interval.end) - interval.begin;
-        if self.simple_duration == 0.0 {
-            return Some(1.0);
-        }
-        if !self.simple_duration.is_finite() {
-            return Some(0.0);
-        }
-        let position = elapsed / self.simple_duration;
-        let boundary = position.round();
-        // Subtracting the interval's begin can put a complete iteration on
-        // either side of an integer. Compare the end in presentation time.
-        Some(
+        let (iteration, progress) = if self.simple_duration == 0.0 {
+            (0.0, 1.0)
+        } else if !self.simple_duration.is_finite() {
+            (0.0, 0.0)
+        } else {
+            let position = elapsed / self.simple_duration;
+            let boundary = position.round();
+            // Subtracting the interval's begin can put a complete iteration on
+            // either side of an integer. Compare the end in presentation time.
             if finished
                 && boundary > 0.0
                 && interval.begin + boundary * self.simple_duration == interval.end
             {
-                1.0
+                (boundary - 1.0, 1.0)
             } else {
-                position.fract()
-            },
-        )
+                (position.floor(), position.fract())
+            }
+        };
+        Some(SvgAnimationSample {
+            begin: interval.begin,
+            iteration,
+            progress,
+        })
     }
 }
 
@@ -317,18 +335,32 @@ mod tests {
     fn repeating_intervals_freeze_at_the_fractional_final_sample() {
         let timing = timing();
         let instances = SvgAnimationInstanceTimes::default();
-        for (time, progress) in [
-            (5.0, 0.5),
-            (10.0, 0.0),
-            (15.0, 0.5),
-            (25.0, 0.5),
-            (50.0, 0.5),
+        for (time, iteration, progress) in [
+            (5.0, 0.0, 0.5),
+            (10.0, 1.0, 0.0),
+            (15.0, 1.0, 0.5),
+            (25.0, 2.0, 0.5),
+            (50.0, 2.0, 0.5),
         ] {
-            assert_eq!(timing.sample_progress(&instances, time), Some(progress));
+            assert_eq!(
+                timing.sample(&instances, time),
+                Some(SvgAnimationSample {
+                    begin: 0.0,
+                    iteration,
+                    progress,
+                })
+            );
         }
         let mut timing = timing;
         timing.repeat_count = 2.0;
-        assert_eq!(timing.sample_progress(&instances, 20.0), Some(1.0));
+        assert_eq!(
+            timing.sample(&instances, 20.0),
+            Some(SvgAnimationSample {
+                begin: 0.0,
+                iteration: 1.0,
+                progress: 1.0,
+            })
+        );
         timing.freeze = false;
         assert_eq!(timing.sample_progress(&instances, 20.0), None);
     }
