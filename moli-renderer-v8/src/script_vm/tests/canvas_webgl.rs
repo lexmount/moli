@@ -967,6 +967,10 @@ fn html_canvas_to_data_url_tracks_canvas_dimensions() {
     base: base.toDataURL(),
     small: small.toDataURL(),
     large: large.toDataURL(),
+    jpeg: small.toDataURL({ toString() { return 'IMAGE/JPEG'; } }, {
+      valueOf() { throw new Error('quality must not be converted'); }
+    }),
+    unsupported: small.toDataURL('image/gif'),
     empty: (() => {
       const zero = document.createElement('canvas');
       zero.width = 0;
@@ -990,6 +994,15 @@ fn html_canvas_to_data_url_tracks_canvas_dimensions() {
     assert_ne!(small, large);
     assert_eq!(decode_png_dimensions_from_data_url(small), (17, 9));
     assert_eq!(decode_png_dimensions_from_data_url(large), (32, 18));
+    let jpeg = value["jpeg"]
+        .as_str()
+        .and_then(|url| url.strip_prefix("data:image/jpeg;base64,"))
+        .expect("JPEG data URL");
+    let jpeg = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, jpeg)
+        .expect("JPEG data URL contains base64");
+    let decoded = moli_image::decode_jpeg(&jpeg).expect("data URL contains JPEG pixels");
+    assert_eq!((decoded.width, decoded.height), (17, 9));
+    assert_eq!(value["unsupported"].as_str(), Some(small));
     assert_eq!(empty, "data:,");
 }
 
