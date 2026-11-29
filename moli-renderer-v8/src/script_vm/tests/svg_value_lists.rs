@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn svg_smil_transform_lists_compose_and_update_retained_matrices() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-smil-transform-list.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        document.body.innerHTML = `<svg>
+          <g id="composed" transform="translate(3 5)">
+            <animateTransform attributeName="transform" type="scale" from="2" to="4"
+                dur="2s" repeatCount="2" accumulate="sum" additive="sum" fill="freeze"/>
+            <animateTransform attributeName="transform" type="unsupported" from="7" to="11"
+                begin="0.5s" dur="4s"/>
+            <animateTransform attributeName="transform" type="rotate" from="0 10 20"
+                by="90 0 0" begin="1s" dur="2s" additive="sum"/>
+          </g>
+          <g id="paced">
+            <animateTransform attributeName="transform" values="0 0;0 10;30 10"
+                calcMode="paced" dur="4s" fill="freeze"/>
+          </g>
+        </svg>`;
+        const svg = document.querySelector('svg');
+        const transform = document.getElementById('composed').transform;
+        const paced = document.getElementById('paced').transform.animVal;
+        svg.pauseAnimations();
+        svg.setCurrentTime(1.5);
+        const list = transform.animVal;
+        const translation = list.getItem(0).matrix;
+        const scale = list.getItem(1).matrix;
+        const rotation = list.getItem(2);
+        const pacedMatrix = paced.getItem(0).matrix;
+        const initial = [list.numberOfItems, translation.e, scale.a, rotation.angle,
+                         pacedMatrix.e, pacedMatrix.f];
+        transform.baseVal.getItem(0).setTranslate(7, 11);
+        svg.setCurrentTime(2.5);
+        const updated = [translation.e, translation.f, scale.a, rotation.angle,
+                         pacedMatrix.e, pacedMatrix.f, list[1].matrix === scale];
+        svg.setCurrentTime(4);
+        const finished = [scale.a, list.numberOfItems, rotation.angle, pacedMatrix.e,
+                          transform.baseVal.numberOfItems, transform.baseVal[0].matrix.e];
+        return JSON.stringify([initial, updated, finished]);
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "[[3,3,3.5,22.5,5,10],[7,11,6.5,67.5,15,10,true],[8,2,67.5,30,1,7]]"
+    );
+}
+
+#[test]
 fn svg_smil_lists_and_view_box_keep_live_animated_values() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-smil-value-lists.test/");
     vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)

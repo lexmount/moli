@@ -20,6 +20,7 @@ mod events;
 mod lengths;
 mod styles;
 mod syncbase;
+mod transforms;
 mod value_sampling;
 
 pub(crate) use eventbase::{SvgEventInstance, SvgEventbaseListener};
@@ -493,19 +494,32 @@ impl PageScriptHost {
         target: DomHandle,
         attribute: &str,
     ) -> Option<Vec<(DomHandle, SvgAnimationSample)>> {
+        self.svg_animation_samples_for(target, attribute, |local_name| {
+            matches!(local_name, "animate" | "set")
+        })
+    }
+
+    fn svg_animation_samples_for(
+        &self,
+        target: DomHandle,
+        attribute: &str,
+        accepts_element: impl Fn(&str) -> bool,
+    ) -> Option<Vec<(DomHandle, SvgAnimationSample)>> {
         let dom = self.dom_host();
         if !dom.is_connected_to_document(target) {
             return None;
         }
         let root = self.svg_animation_fragment(target)?;
         let time = self.svg_animation_sample_time(root)?;
-        self.svg_animation_samples_at(root, target, time, |name| (name == attribute).then_some(()))
-            .map(|samples| {
-                samples
-                    .into_iter()
-                    .map(|(animation, (), sample)| (animation, sample))
-                    .collect()
-            })
+        self.svg_animation_samples_at(root, target, time, accepts_element, |name| {
+            (name == attribute).then_some(())
+        })
+        .map(|samples| {
+            samples
+                .into_iter()
+                .map(|(animation, (), sample)| (animation, sample))
+                .collect()
+        })
     }
 
     fn svg_animation_sample_time(&self, root: DomHandle) -> Option<f64> {
@@ -521,6 +535,7 @@ impl PageScriptHost {
         root: DomHandle,
         target: DomHandle,
         time: f64,
+        accepts_element: impl Fn(&str) -> bool,
         property: impl Fn(&str) -> Option<T>,
     ) -> Option<Vec<(DomHandle, T, SvgAnimationSample)>> {
         let state = self.svg_smil.borrow();
@@ -531,7 +546,7 @@ impl PageScriptHost {
                 .copied()
                 .filter_map(|animation| {
                     let node = self.dom_host().node(animation)?;
-                    if !matches!(node.local_name(), Some("animate" | "set")) {
+                    if !accepts_element(node.local_name()?) {
                         return None;
                     }
                     let property = property(
