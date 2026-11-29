@@ -10,6 +10,7 @@ use crate::{
     native_bridge::context_host::{
         ChildBrowsingContextNavigationRequest, LocationNavigationSource,
     },
+    runtime::RendererNavigationInitiator,
     util::v8str,
 };
 use moli_page_types::NavigationHistoryMutation;
@@ -929,13 +930,13 @@ pub(in crate::native_bridge) fn navigate_named_iframe_target_from_document<'s>(
     queued
 }
 
-pub(in crate::native_bridge) fn queue_deferred_named_iframe_target_navigation_from_document<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+pub(in crate::native_bridge) fn queue_deferred_named_iframe_target_navigation_from_document(
+    scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     target_name: &str,
     resolved_url: &str,
     source_document: Option<DomHandle>,
-    source_element: Option<v8::Local<'s, v8::Object>>,
+    initiator: RendererNavigationInitiator,
 ) -> Option<DomHandle> {
     let target_iframe = named_iframe_target_handle_for_navigation(
         scope,
@@ -944,15 +945,11 @@ pub(in crate::native_bridge) fn queue_deferred_named_iframe_target_navigation_fr
         source_document,
     )?;
     let runtime = unsafe { &mut *runtime_ptr };
-    let target_url = url::Url::parse(resolved_url).ok();
-    let target_is_same_origin_with_top = target_url
-        .as_ref()
-        .is_some_and(|url| moli_url::same_origin(runtime.document_url(), url));
-    let target_is_same_document_with_child = target_url.as_ref().is_some_and(|url| {
-        runtime
-            .child_browsing_context_current_url(target_iframe)
-            .is_some_and(|current| urls_refer_to_same_document(&current, url))
-    });
+    let target_url = url::Url::parse(resolved_url).ok()?;
+    let target_is_same_origin_with_top = moli_url::same_origin(runtime.document_url(), &target_url);
+    let target_is_same_document_with_child = runtime
+        .child_browsing_context_current_url(target_iframe)
+        .is_some_and(|current| urls_refer_to_same_document(&current, &target_url));
     if ((target_is_same_origin_with_top
         && runtime.child_browsing_context_is_same_origin_with_top(target_iframe))
         || target_is_same_document_with_child)
@@ -962,18 +959,32 @@ pub(in crate::native_bridge) fn queue_deferred_named_iframe_target_navigation_fr
             scope,
             window,
             resolved_url,
-            source_element,
+            None,
             false,
             None,
         )
     {
         return Some(target_iframe);
     }
-    let queued = runtime.queue_deferred_child_browsing_context_navigation_to_url(
-        scope,
-        target_iframe,
-        resolved_url,
-    );
+    let queued = if target_url.scheme() == "file" {
+        runtime.queue_deferred_child_browsing_context_navigation_request(
+            scope,
+            target_iframe,
+            ChildBrowsingContextNavigationRequest {
+                initiator,
+                url: target_url,
+                method: "GET".to_owned(),
+                body: None,
+                request_headers: Vec::new(),
+            },
+        )
+    } else {
+        runtime.queue_deferred_child_browsing_context_navigation_to_url(
+            scope,
+            target_iframe,
+            resolved_url,
+        )
+    };
     if queued && let Some(document) = source_document {
         runtime.set_pending_child_navigation_download_source(target_iframe, document);
     }
