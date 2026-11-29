@@ -9,8 +9,16 @@ use crate::conn::{BackgroundEventSender, BackgroundProtocolEvent, build_event};
 
 use super::{MainDocumentNavigationProgressEvent, MainDocumentNavigationProgressEventBatches};
 
+#[derive(Clone)]
 pub(crate) struct MainDocumentProgressGate {
     queue: MainDocumentProgressQueueHandle,
+}
+
+impl std::fmt::Debug for MainDocumentProgressGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MainDocumentProgressGate")
+            .finish_non_exhaustive()
+    }
 }
 
 pub(crate) struct MainDocumentProgressBackgroundEventBarrier<'a> {

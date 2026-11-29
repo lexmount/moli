@@ -77,10 +77,9 @@ impl PreparedDocumentCommitState {
     ) -> Result<LoadedNavigation<CommittedNavigationPage>, RendererPageReplacementError> {
         commit_prepared_document(
             driver,
-            state.owner.clone(),
+            state.clone(),
             token,
             navigation,
-            state.web_mcp_invocation.clone(),
             self.transaction.clone(),
         )
         .await
@@ -150,13 +149,13 @@ impl BackgroundPreparedNavigationCommit {
 impl ProtocolWorkflowState<'_> {
     fn start_prepared_document_commit(
         self,
-        owner: &CommandOwnerScope,
+        state: &NavigationDispatchState,
         token: &DocumentNavigationToken,
         mut navigation: ResponseCommitReady,
-        web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,
         transaction_slot: &AttachmentTransaction,
     ) -> Result<(ResponseCommitReady, NativeDocumentCommit), RendererPageReplacementError> {
         let conn = self.connection;
+        let owner = &state.owner;
         if !conn.accepts_pending_document_navigation_for_owner(owner, token) {
             return Err(RendererPageReplacementError::document_preserved(
                 PreparedDocumentCommitError::RequestNotCurrent.into(),
@@ -169,7 +168,7 @@ impl ProtocolWorkflowState<'_> {
         let mut configuration = conn
             .prepared_document_commit_configuration_for_owner(owner, navigation.final_url())
             .map_err(RendererPageReplacementError::document_preserved)?;
-        configuration.web_mcp_invocation = web_mcp_invocation;
+        configuration.web_mcp_invocation = state.web_mcp_invocation.clone();
         let expected = navigation.stable_page_target().cloned();
         let renderer_page = navigation.renderer_page_residence_identity();
         let candidate = conn
@@ -199,6 +198,7 @@ impl ProtocolWorkflowState<'_> {
             )
         })?;
         let inspector_endpoint = navigation.inspector_endpoint();
+        let network_progress = navigation.prepare_main_document_network_progress(conn, state);
         if !conn
             .runtime_session_owner_slot_mut_for_owner(owner)
             .is_some_and(|slot| {
@@ -207,6 +207,7 @@ impl ProtocolWorkflowState<'_> {
                     attachment,
                     fact,
                     Some(inspector_endpoint),
+                    network_progress,
                 )
             })
         {
@@ -278,22 +279,20 @@ impl ProtocolWorkflowState<'_> {
 
 async fn commit_prepared_document(
     driver: &mut ProtocolWorkflowDriver,
-    owner: CommandOwnerScope,
+    navigation_state: NavigationDispatchState,
     token: DocumentNavigationToken,
     navigation: ResponseCommitReady,
-    web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,
     transaction: AttachmentTransaction,
 ) -> Result<LoadedNavigation<CommittedNavigationPage>, RendererPageReplacementError> {
-    let admission_owner = owner.clone();
+    let owner = navigation_state.owner.clone();
     let admission_token = token.clone();
     let admission_transaction = transaction.clone();
     let (navigation, native) = driver
         .with_state(move |state| {
             state.start_prepared_document_commit(
-                &admission_owner,
+                &navigation_state,
                 &admission_token,
                 navigation,
-                web_mcp_invocation,
                 &admission_transaction,
             )
         })

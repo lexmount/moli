@@ -151,12 +151,15 @@ impl CompletedDocumentProgressTransfer {
         }
     }
 
-    fn into_progress_gate(
+    pub(crate) fn into_progress_gate(
         self,
         conn: &mut CdpConnection,
         state: &NavigationDispatchState,
         final_url: &Url,
     ) -> MainDocumentProgressGate {
+        if let MainDocumentBodyNetworkProgress::Prepared(gate) = self.network_progress {
+            return gate;
+        }
         let queue = completed_document_body_progress_queue(self, conn, state, final_url);
         MainDocumentProgressGate::from_queue(queue)
     }
@@ -956,13 +959,22 @@ impl CompletedMainDocumentNetworkEvents {
 pub(crate) enum MainDocumentBodyNetworkProgress {
     CompletedBody(Box<CompletedMainDocumentNetworkEvents>),
     StreamingBody,
+    Prepared(MainDocumentProgressGate),
+}
+
+/// The exact navigation owns an already captured prefix or still owes it
+/// when its native Document starts publishing lifecycle facts.
+#[derive(Debug)]
+pub(crate) enum PreparedMainDocumentNetworkProgress {
+    Captured(MainDocumentProgressGate),
+    AwaitingBody,
 }
 
 impl MainDocumentBodyNetworkProgress {
     pub(crate) fn into_completed_body_events(self) -> Option<CompletedMainDocumentNetworkEvents> {
         match self {
             Self::CompletedBody(events) => Some(*events),
-            Self::StreamingBody => None,
+            Self::StreamingBody | Self::Prepared(_) => None,
         }
     }
 
@@ -970,7 +982,7 @@ impl MainDocumentBodyNetworkProgress {
     pub(crate) fn as_completed_body(&self) -> Option<&CompletedMainDocumentNetworkEvents> {
         match self {
             Self::CompletedBody(events) => Some(events),
-            Self::StreamingBody => None,
+            Self::StreamingBody | Self::Prepared(_) => None,
         }
     }
 }

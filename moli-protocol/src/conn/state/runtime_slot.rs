@@ -748,12 +748,14 @@ impl TargetRuntimeSlot {
         attachment: RendererAgentAttachmentId,
         fact: std::sync::Arc<moli_core::page::RendererMainDocumentCommit>,
         inspector_endpoint: Option<moli_core::page::RendererPageInspectorEndpoint>,
+        network_progress: Option<crate::domains::network::PreparedMainDocumentNetworkProgress>,
     ) -> bool {
         self.page_slot.register_renderer_document_commit(
             token,
             attachment,
             fact,
             inspector_endpoint,
+            network_progress,
         )
     }
 

@@ -98,7 +98,7 @@ pub(crate) use main_document_progress::{
     MainDocumentProgressBackgroundEventBarrier, MainDocumentProgressGate,
     MaterializedDownloadDocumentProgress, MaterializedFailedDocumentProgress,
     MaterializedLoadedDocumentProgress, MaterializedNavigationLoadOutcome,
-    emit_child_document_navigation_network_background_events,
+    PreparedMainDocumentNetworkProgress, emit_child_document_navigation_network_background_events,
     emit_fetch_navigation_initial_request_for_pause_background_events,
     failed_navigation_progress_gate, materialize_loaded_navigation_progress,
     materialize_navigation_failure_preserving_committed_document,

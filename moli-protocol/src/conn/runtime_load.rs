@@ -33,7 +33,7 @@ use crate::conn::state::{
 use crate::domains::network::{
     CompletedDocumentProgressTransfer, CompletedDownloadProgressTransfer,
     CompletedMainDocumentNetworkEvents, MainDocumentBodyNetworkProgress,
-    MainDocumentBodyProgressSource,
+    MainDocumentBodyProgressSource, PreparedMainDocumentNetworkProgress,
 };
 
 mod captured_response;
@@ -544,6 +544,37 @@ impl ResponseCommitReady {
 
     pub(crate) fn main_document_commit(&self) -> Option<Arc<RendererMainDocumentCommit>> {
         self.main_document_commit.clone()
+    }
+
+    pub(crate) fn prepare_main_document_network_progress(
+        &mut self,
+        conn: &mut CdpConnection,
+        state: &NavigationDispatchState,
+    ) -> Option<PreparedMainDocumentNetworkProgress> {
+        if self.network_error_page.is_some()
+            || !matches!(
+                self.body_network_progress_state,
+                Some(MainDocumentBodyNetworkProgress::CompletedBody(_))
+            )
+        {
+            return None;
+        }
+        let Some(body) = self.body_capture.as_ref()?.captured_body.clone() else {
+            return state
+                .request_id
+                .as_ref()
+                .map(|_| PreparedMainDocumentNetworkProgress::AwaitingBody);
+        };
+        let progress = self
+            .body_network_progress_state
+            .take()
+            .expect("checked completed body progress");
+        let gate =
+            CompletedDocumentProgressTransfer::new_captured(body, self.synthetic_body, progress)
+                .into_progress_gate(conn, state, &self.final_url);
+        self.body_network_progress_state =
+            Some(MainDocumentBodyNetworkProgress::Prepared(gate.clone()));
+        Some(PreparedMainDocumentNetworkProgress::Captured(gate))
     }
 
     pub(crate) fn renderer_devtools_agent_token(

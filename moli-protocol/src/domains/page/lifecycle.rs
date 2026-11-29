@@ -351,6 +351,13 @@ pub(crate) fn emit_bound_renderer_document_lifecycle_background_events(
             RendererDocumentLifecycleEventKind::Milestone(
                 RendererDocumentLifecycleMilestone::Load,
             ) => {
+                if let Some(progress) = conn.prepared_main_document_progress_for_owner(
+                    owner,
+                    frame.document.expect("renderer lifecycle owns a Document"),
+                    &binding.loader_id,
+                ) {
+                    crate::domains::network::MainDocumentProgressBackgroundEventBarrier::drain_until_body_finished_visible(out, progress);
+                }
                 push_document_lifecycle_fact(out, &frame, DocumentLifecyclePhase::Load, timestamp);
                 for session_id in &session_ids {
                     let event_owner = session_id
@@ -378,7 +385,7 @@ pub(crate) fn emit_bound_renderer_document_lifecycle_background_events(
                 if binding.navigation.is_some()
                     && binding.document_open_replacement_epoch != Some(event.epoch)
                 {
-                    out.extend(conn.finish_root_load_observations(owner, &binding.loader_id));
+                    out.extend(conn.finish_root_load_observations(owner, binding));
                 }
             }
             RendererDocumentLifecycleEventKind::Started {

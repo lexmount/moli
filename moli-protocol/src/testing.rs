@@ -731,6 +731,77 @@ impl TestContext {
         std::mem::replace(&mut self.renderer_publication_rx, replacement)
     }
 
+    /// Drive the native reply while retaining the navigation's protocol
+    /// completion. Then project and deliver the exact document's real Load
+    /// publication before the caller resumes that completion.
+    pub(crate) async fn route_load_before_navigation_completion_for_test<T>(
+        &mut self,
+        loader_id: &str,
+        wait: impl std::future::Future<Output = T>,
+    ) -> T {
+        use moli_core::page::{
+            RendererDocumentLifecycleEventKind, RendererDocumentLifecycleMilestone,
+        };
+        use moli_core::{RendererOutputItem, RendererProtocolObservation};
+
+        let (hold, silent) = moli_core::renderer_output_transport_channel();
+        let native = std::mem::replace(&mut self.renderer_publication_rx, silent);
+        let completed =
+            tokio::time::timeout(TEST_SCHEDULER_INPUT_TIMEOUT, self.drive_owned_wait(wait))
+                .await
+                .expect("the native navigation reply before protocol completion");
+        self.renderer_publication_rx = native;
+        drop(hold);
+
+        let cursor = tokio::time::timeout(TEST_SCHEDULER_INPUT_TIMEOUT, async {
+            let mut source = None;
+            loop {
+                let message = self.renderer_publication_rx.recv().await.unwrap();
+                let mut load = None;
+                if let RendererOutputTransportMessage::Publication(publication) = &message {
+                    for record in publication.records() {
+                        match record.item() {
+                            RendererOutputItem::Observation(
+                                RendererProtocolObservation::MainDocumentCommit {
+                                    source_document,
+                                    commit,
+                                },
+                            ) if commit.loader_id == loader_id => source = Some(*source_document),
+                            RendererOutputItem::Observation(
+                                RendererProtocolObservation::DocumentLifecycle(event),
+                            ) if source.is_some_and(|source| {
+                                source.frame == event.frame
+                                    && source.document == event.document
+                                    && source.epoch == event.epoch
+                            }) && event.kind
+                                == RendererDocumentLifecycleEventKind::Milestone(
+                                    RendererDocumentLifecycleMilestone::Load,
+                                ) =>
+                            {
+                                load = Some(publication.cursor())
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                self.route_test_scheduler_work_queue(&mut VecDeque::from([
+                    TestSchedulerWork::RendererPublication(message),
+                ]))
+                .await;
+                if let Some(cursor) = load {
+                    return cursor;
+                }
+            }
+        })
+        .await
+        .expect("the new Document publishes its Load through the renderer journal");
+        self.route_direct_command_renderer_predecessor_for_test(RendererOutputFence::new_for_test(
+            cursor,
+        ))
+        .await;
+        completed
+    }
+
     /// Explicitly publish fixture geometry before geometry-dependent commands.
     pub(crate) async fn capture_fixture_layout(&mut self, session_id: Option<&str>) {
         let mut request = json!({"id":9_000_000,"method":"Page.captureScreenshot"});

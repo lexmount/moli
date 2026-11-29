@@ -568,9 +568,9 @@ impl MainDocumentLoadPublication {
         // The accepted Load already has its exact Document binding. Stopping
         // the frame is finite even when no owner action needs a live Page.
         let state = self.navigation_activity.state();
-        out.extend_background_events(
-            conn.finish_root_load_observations(&state.owner, &state.loader_id),
-        );
+        if let Some(binding) = self.renderer_document_binding.as_ref() {
+            out.extend_background_events(conn.finish_root_load_observations(&state.owner, binding));
+        }
         let renderer_document = self
             .renderer_document_binding
             .as_ref()
