@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn svg_smil_marker_orientation_keeps_live_values_in_sync() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-marker-animation.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        document.body.innerHTML = `<svg><defs>
+          <marker id="sample" orient="30deg">
+            <animate attributeName="orient" from="0deg" to="200grad" dur="4s"/>
+            <animate id="keyword" attributeName="orient" from="90deg" to="auto"
+                     begin="4s" dur="4s" fill="freeze"/>
+            <set attributeName="orient" to="auto-start-reverse" begin="9s" dur="1s"/>
+          </marker>
+          <marker id="additive" orient="-45deg">
+            <animate attributeName="orient" by="45deg" dur="4s" repeatCount="2"
+                     accumulate="sum" fill="freeze"/>
+          </marker>
+        </defs></svg>`;
+        const svg = document.querySelector('svg');
+        const marker = svg.querySelector('#sample');
+        const type = marker.orientType;
+        const angle = marker.orientAngle.animVal;
+        const base = marker.orientAngle.baseVal;
+        const summed = svg.querySelector('#additive').orientAngle.animVal;
+        svg.pauseAnimations();
+        const read = time => {
+          svg.setCurrentTime(time);
+          return [angle.value, angle.unitType, angle.valueAsString, type.animVal, summed.value];
+        };
+        const samples = [2, 3, 4, 6, 9.5, 10].map(read);
+        marker.querySelector('#keyword').remove();
+        return JSON.stringify([samples, read(10), base.value, type.baseVal, marker.orient,
+                               angle === marker.orientAngle.animVal]);
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[[[90,2,"90deg",2,-22.5],[135,4,"150grad",2,-11.25],[90,2,"90deg",2,0],[0,1,"0",1,22.5],[0,1,"0",3,45],[0,1,"0",1,45]],[30,2,"30deg",2,45],30,2,"30deg",true]"#
+    );
+}
+
+#[test]
 fn svg_marker_orient_reflects_native_attributes_with_webidl_receiver_checks() {
     let mut vm = new_parsed_test_vm(
         "https://svg-marker-orient.test/",
