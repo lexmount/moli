@@ -15,7 +15,11 @@ use crate::{document_runtime::DomHandle, dom::native::DomHost, native_bridge::do
 
 mod events;
 mod lengths;
+mod styles;
 mod syncbase;
+
+pub(crate) use lengths::parse_key_splines;
+pub(crate) use styles::SvgStyleAnimation;
 
 fn is_animation_element(dom: &DomHost, handle: DomHandle) -> bool {
     dom.node(handle).is_some_and(|node| {
@@ -39,6 +43,7 @@ struct FragmentEffects {
     version: u64,
     targets: HashMap<DomHandle, Vec<DomHandle>>,
     animations: Vec<DomHandle>,
+    has_style_animations: bool,
     syncbase: Option<syncbase::SyncbaseSchedule>,
 }
 
@@ -345,6 +350,7 @@ impl PageScriptHost {
         }
         let mut targets: HashMap<DomHandle, Vec<DomHandle>> = HashMap::new();
         let mut animations = Vec::new();
+        let mut has_style_animations = false;
         let mut nodes = vec![root];
         while let Some(handle) = nodes.pop() {
             if is_animation_element(dom, handle)
@@ -353,6 +359,12 @@ impl PageScriptHost {
                 animations.push(handle);
                 if let Some(target) = self.svg_animation_target(handle) {
                     targets.entry(target).or_default().push(handle);
+                    has_style_animations |= dom.element(handle).is_some_and(|element| {
+                        element
+                            .attribute_ns("", "attributeName")
+                            .and_then(styles::animated_style_property)
+                            .is_some()
+                    });
                 }
             }
             nodes.extend(dom.child_handles_reversed(handle));
@@ -368,6 +380,7 @@ impl PageScriptHost {
                 version,
                 targets,
                 animations,
+                has_style_animations,
                 syncbase,
             },
         );
@@ -406,10 +419,31 @@ impl PageScriptHost {
             return None;
         }
         let root = self.svg_animation_fragment(target)?;
+        let time = self.svg_animation_sample_time(root)?;
+        self.svg_animation_samples_at(root, target, time, |name| (name == attribute).then_some(()))
+            .map(|samples| {
+                samples
+                    .into_iter()
+                    .map(|(animation, (), sample)| (animation, sample))
+                    .collect()
+            })
+    }
+
+    fn svg_animation_sample_time(&self, root: DomHandle) -> Option<f64> {
         let time = self.with_svg_clock(root, |clock, now| {
             clock.has_started().then(|| clock.current_time(now))
         })?;
         self.resolve_svg_syncbase(root, time);
+        Some(time)
+    }
+
+    fn svg_animation_samples_at<T>(
+        &self,
+        root: DomHandle,
+        target: DomHandle,
+        time: f64,
+        property: impl Fn(&str) -> Option<T>,
+    ) -> Option<Vec<(DomHandle, T, SvgAnimationSample)>> {
         let state = self.svg_smil.borrow();
         let animations = state.effects.get(&root)?.targets.get(&target)?;
         Some(
@@ -417,18 +451,20 @@ impl PageScriptHost {
                 .iter()
                 .copied()
                 .filter_map(|animation| {
-                    let node = dom.node(animation)?;
-                    if !matches!(node.local_name(), Some("animate" | "set"))
-                        || node.data().as_element()?.attribute_ns("", "attributeName")
-                            != Some(attribute)
-                    {
+                    let node = self.dom_host().node(animation)?;
+                    if !matches!(node.local_name(), Some("animate" | "set")) {
                         return None;
                     }
+                    let property = property(
+                        node.data()
+                            .as_element()?
+                            .attribute_ns("", "attributeName")?,
+                    )?;
                     let instances = state.instance_times(root, animation);
                     let sample = self
                         .svg_animation_timing(animation)
                         .sample(&instances, time)?;
-                    Some((animation, sample))
+                    Some((animation, property, sample))
                 })
                 .collect(),
         )
@@ -491,9 +527,16 @@ fn sample_path(
         .ok()
 }
 
-fn animation_key_times(raw: Option<&str>, count: usize, discrete: bool) -> Option<Vec<f64>> {
+pub(crate) fn animation_key_times(
+    raw: Option<&str>,
+    count: usize,
+    discrete: bool,
+) -> Option<Vec<f64>> {
     if let Some(times) = raw {
+        let times = times.trim();
         let times = times
+            .strip_suffix(';')
+            .unwrap_or(times)
             .split(';')
             .map(|v| v.trim().parse::<f64>().ok())
             .collect::<Option<Vec<_>>>()?;
@@ -514,7 +557,7 @@ fn animation_key_times(raw: Option<&str>, count: usize, discrete: bool) -> Optio
     }
 }
 
-fn animation_value_segment(times: &[f64], progress: f64) -> (usize, f64) {
+pub(crate) fn animation_value_segment(times: &[f64], progress: f64) -> (usize, f64) {
     let index = times
         .iter()
         .rposition(|time| *time <= progress)
