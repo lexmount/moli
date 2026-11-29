@@ -1,5 +1,5 @@
 use super::*;
-use crate::{RasterDecodePlan, decode_raster_image, probe_raster_image};
+use crate::{RasterDecodePlan, RgbaImage, decode_raster_image, probe_raster_image};
 
 pub(crate) fn encode_lossless(image: &RgbaImage) -> Vec<u8> {
     image.validate().unwrap();

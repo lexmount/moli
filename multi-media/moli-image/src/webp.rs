@@ -4,9 +4,7 @@ use std::{mem::MaybeUninit, ptr::NonNull};
 
 use libwebp_sys::{self as webp, WebPFormatFeature::*};
 
-use crate::{
-    RasterDecodeError, RasterImageFormat, RasterImageMetadata, RgbaImage, rgba::checked_rgba_len,
-};
+use crate::{RasterDecodeError, RasterImageFormat, RasterImageMetadata, rgba::checked_rgba_len};
 
 struct Demux<'a> {
     ptr: NonNull<webp::WebPDemuxer>,
@@ -46,26 +44,25 @@ impl<'a> Demux<'a> {
         (get(WEBP_FF_CANVAS_WIDTH), get(WEBP_FF_CANVAS_HEIGHT))
     }
 
-    // Frame and EXIF payloads are views into the original RIFF buffer.
+    // Frame and metadata payloads are views into the original RIFF buffer.
     fn payload(&self, data: webp::WebPData) -> Option<&'a [u8]> {
         let start = data.bytes.addr().checked_sub(self.bytes.as_ptr().addr())?;
         self.bytes.get(start..)?.get(..data.size)
     }
 
-    fn exif(&self) -> Option<&'a [u8]> {
+    fn chunk(&self, name: &std::ffi::CStr) -> Option<&'a [u8]> {
         let mut chunk = MaybeUninit::uninit();
         // SAFETY: the iterator is initialized on success and released before
         // returning the slice borrowed from the input.
         unsafe {
-            if webp::WebPDemuxGetChunk(self.ptr.as_ptr(), c"EXIF".as_ptr(), 1, chunk.as_mut_ptr())
-                == 0
+            if webp::WebPDemuxGetChunk(self.ptr.as_ptr(), name.as_ptr(), 1, chunk.as_mut_ptr()) == 0
             {
                 return None;
             }
             let mut chunk = chunk.assume_init();
-            let exif = self.payload(chunk.chunk);
+            let payload = self.payload(chunk.chunk);
             webp::WebPDemuxReleaseChunkIterator(&mut chunk);
-            exif
+            payload
         }
     }
 
@@ -102,12 +99,18 @@ struct Frame<'a> {
 
 pub(super) fn metadata(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDecodeError> {
     let demux = Demux::new(bytes)?;
+    let exif = demux.chunk(c"EXIF");
+    let precision = if demux.chunk(c"ICCP").is_some() {
+        crate::RasterColorPrecision::Float32
+    } else {
+        crate::RasterColorPrecision::Unorm8
+    };
     Ok(RasterImageMetadata::from_codec(
         RasterImageFormat::WebP,
         demux.dimensions(),
-        demux.exif(),
-        crate::orientation::from_exif(demux.exif()),
-        crate::RasterColorPrecision::Unorm8,
+        precision,
+        crate::orientation::from_exif(exif),
+        exif,
     ))
 }
 
@@ -115,16 +118,19 @@ pub(super) fn decode(
     bytes: &[u8],
     source: RasterImageMetadata,
     output: (u32, u32),
-) -> Result<Option<RgbaImage>, RasterDecodeError> {
+    convert_profile: bool,
+) -> Result<Option<crate::color::DecodedColorPixels>, RasterDecodeError> {
     crate::raster::check_encoded_budget(bytes)?;
     let demux = Demux::new(bytes)?;
     let canvas = demux.dimensions();
-    if canvas != (source.width, source.height) {
+    let orientation = crate::orientation::from_exif(demux.chunk(c"EXIF"));
+    let oriented = crate::orientation::dimensions(canvas.0, canvas.1, orientation);
+    if oriented != (source.width, source.height) {
         return Err(RasterDecodeError::MetadataMismatch {
             expected_width: source.width,
             expected_height: source.height,
-            actual_width: canvas.0,
-            actual_height: canvas.1,
+            actual_width: oriented.0,
+            actual_height: oriented.1,
         });
     }
     checked_rgba_len(canvas.0, canvas.1)?;
@@ -138,12 +144,17 @@ pub(super) fn decode(
 
     // VP8L scales premultiplied pixels. Lossy VP8 scales YUV and alpha
     // separately, so filter those images after decoding like partial frames.
-    let scale =
-        output != canvas && frame.size == canvas && (!frame.has_alpha || data.starts_with(b"VP8L"));
-    if output != canvas && !scale {
+    let scale = output != oriented
+        && frame.size == canvas
+        && (!frame.has_alpha || data.starts_with(b"VP8L"));
+    if output != oriented && !scale {
         return Ok(None);
     }
-    let (width, height) = output;
+    let (width, height) = if scale {
+        crate::orientation::dimensions(output.0, output.1, orientation)
+    } else {
+        canvas
+    };
     let mut rgba = vec![0; checked_rgba_len(width, height)?];
     let stride = width as usize * 4;
     let offset = y as usize * stride + x as usize * 4;
@@ -172,7 +183,18 @@ pub(super) fn decode(
     if status != webp::VP8StatusCode::VP8_STATUS_OK {
         return Err(RasterDecodeError::WebP("invalid frame data"));
     }
-    Ok(Some(RgbaImage::try_new(width, height, rgba)?))
+    let (image, colors) = crate::color::RawColorImage {
+        width,
+        height,
+        samples: crate::color::ColorSamples::U8(rgba),
+        layout: moxcms::Layout::Rgba,
+        profile: demux
+            .chunk(c"ICCP")
+            .and_then(|icc| moxcms::ColorProfile::new_from_slice(icc).ok()),
+        cmyk: false,
+    }
+    .finish(convert_profile, orientation)?;
+    Ok(Some((image, colors)))
 }
 
 #[cfg(test)]
