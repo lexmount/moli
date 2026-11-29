@@ -25,12 +25,16 @@ impl ScriptVm {
     /// its checkpoint. This guard owns no ScriptVm/Host borrow across awaits.
     pub(crate) fn enter_animation_task_time(
         &self,
+        realtime_frame: bool,
     ) -> crate::animation_bindings::AnimationScriptTimeGuard {
-        self._context_host
-            .borrow()
-            .common
-            .animations
-            .enter_script_time(Instant::now())
+        let host = self._context_host.borrow();
+        let now = if realtime_frame {
+            host.realtime_frame_sample_time()
+                .unwrap_or_else(Instant::now)
+        } else {
+            Instant::now()
+        };
+        host.common.animations.enter_script_time(now)
     }
 
     pub(super) fn prepare_main_document_event<'event>(

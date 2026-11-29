@@ -198,6 +198,16 @@ impl ScriptVm {
         self._context_host.borrow().has_screencast_paint_for_test()
     }
 
+    #[cfg(feature = "molio")]
+    pub(crate) fn attach_screen_paint_consumer(
+        &self,
+        session: &crate::runtime::RendererScreencastPaintSession,
+    ) {
+        self._context_host
+            .borrow()
+            .attach_screen_paint_consumer(session);
+    }
+
     #[cfg(feature = "devtools")]
     pub(crate) fn paint_current_screen_layout(
         &mut self,
@@ -384,6 +394,10 @@ impl ScriptVm {
         let discovers_css_images = request.requests_paint() && !paused;
         let (document, publishes_layout, result) = {
             let context_host = self._context_host.borrow();
+            let _animation_time = context_host
+                .common
+                .animations
+                .enter_script_time(context_host.animation_time());
             let document = context_host.document_handle();
             let publication =
                 context_host.prepare_layout_publication(document, request.viewport, publication)?;

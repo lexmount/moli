@@ -583,6 +583,7 @@ impl PageVm {
     }
 
     pub(super) fn restore_viewport_frames(&mut self, state: Box<ViewportFrameState>) {
+        self.vm().attach_screen_paint_consumer(&state.paint_session);
         self.vm()
             .set_viewport_resource_wake(&state.subscription.resource_wake);
         self.vm().set_viewport_display_clock(Some((
