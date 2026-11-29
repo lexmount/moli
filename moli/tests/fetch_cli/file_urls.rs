@@ -96,6 +96,55 @@ fn fetch_cli_loads_a_file_document_with_relative_subresources() -> Result<()> {
 }
 
 #[test]
+fn fetch_cli_file_font_from_data_stylesheet_uses_document_authority() -> Result<()> {
+    let dir = unique_temp_dir("file-font")?;
+    let font_path = dir.join("fixture.woff2");
+    std::fs::write(
+        &font_path,
+        include_bytes!("../../../moli-layout/tests/fixtures/moli-ahem.woff2"),
+    )?;
+    let font = Url::from_file_path(font_path).expect("temporary path is absolute");
+    let css = format!(
+        r#"@font-face {{ font-family: FileFixture; src: url("{font}") format("woff2"); }}
+        #probe {{ display: inline-block; font: 20px FileFixture; }}"#,
+    );
+    let stylesheet = BASE64_STANDARD.encode(css);
+    let markup = format!(
+        r#"<!doctype html><link rel="stylesheet" href="data:text/css;base64,{stylesheet}"><p id="probe">AAAA</p>"#,
+    );
+    let local_path = dir.join("page.html");
+    std::fs::write(&local_path, &markup)?;
+    let local_document = Url::from_file_path(local_path).expect("temporary path is absolute");
+    let data_document = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(markup));
+    let probe = r#"(async () => {
+        const text = document.getElementById('probe');
+        void text.offsetWidth;
+        await document.fonts.ready;
+        const face = [...document.fonts].find(face => face.family === 'FileFixture');
+        const width = face?.status === 'loaded' ? text.getBoundingClientRect().width : '';
+        return [face?.status, width].join('|');
+    })()"#;
+
+    for (url, args, expected) in [
+        (
+            local_document.as_str(),
+            &["--lazy", "--font"][..],
+            "loaded|48\n",
+        ),
+        (
+            data_document.as_str(),
+            &["--lazy", "--font", "--disable-web-security"][..],
+            "error|\n",
+        ),
+    ] {
+        let output = run_fetch_eval(url, probe, args)?;
+        assert!(output.status.success(), "{}", clean_output(&output.stderr));
+        assert_eq!(clean_output(&output.stdout), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn fetch_cli_local_links_and_location_keep_file_subresource_authority() -> Result<()> {
     let target = write_local_page()?;
     let initial = target.join("initial.html")?;
