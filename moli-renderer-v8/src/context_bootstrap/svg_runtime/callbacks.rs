@@ -1851,6 +1851,11 @@ pub(super) fn svg_animated_number_getter<'s>(
         .map(|property| property.initial_value)
         .unwrap_or_default();
     let value = svg_number_slot(scope, animated, slot).unwrap_or(initial_value);
+    let value = if name == "animVal" {
+        sample_svg_animated_number(scope, animated, value).unwrap_or(value)
+    } else {
+        value
+    };
     rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
 }
 
@@ -1894,6 +1899,11 @@ pub(super) fn svg_animated_integer_getter<'s>(
     let value = get_private_value(scope, receiver, slot)
         .and_then(|value| value.int32_value(scope))
         .unwrap_or(initial_value);
+    let value = if name == "animVal" {
+        sample_svg_animated_integer(scope, receiver, value).unwrap_or(value)
+    } else {
+        value
+    };
     rv.set(v8::Integer::new(scope, value).into());
 }
 
