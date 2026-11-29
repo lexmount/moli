@@ -73,6 +73,7 @@ interfaces! {
     SourceBufferList: EventTarget;
     VideoColorSpace;
     VideoFrame;
+    AudioData;
     AudioListener;
     AudioParamMap;
     MediaStreamAudioDestinationNode: AudioNode;

@@ -3,13 +3,22 @@ mod support;
 use moli_v8_test_util::ensure_v8;
 use moli_v8_util::v8_string;
 use moli_webapi::{
-    css_values, dom_exception, dom_string_list, geolocation, interfaces, queuing_strategy, rtc,
+    audio_data, css_values, dom_exception, dom_string_list, geolocation, interfaces,
+    queuing_strategy, rtc,
 };
 use std::pin::pin;
 use support::{eval, finish_template, illegal_constructor, install_errors, publish};
 
 fn install_values(scope: &mut v8::PinScope<'_, '_>) {
     install_errors(scope);
+    let pcm = v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+        interfaces::AudioData,
+        audio_data::constructor
+    ))
+    .length(1)
+    .build(scope);
+    audio_data::install_template(scope, pcm);
+    finish_template(scope, interfaces::AudioData::DESCRIPTOR, pcm);
     let receiver = v8::FunctionTemplate::new(scope, illegal_constructor);
     rtc::install_template_bindings(scope, receiver, "RTCRtpReceiver");
     finish_template(scope, interfaces::RTCRtpReceiver::DESCRIPTOR, receiver);
@@ -103,6 +112,57 @@ fn with_values(test: impl for<'s, 'i> FnOnce(&mut v8::PinScope<'s, 'i>)) {
     let scope = &mut v8::ContextScope::new(scope, context);
     install_values(scope);
     test(scope);
+}
+
+#[test]
+fn audio_data_copies_native_ranges_after_conversion_and_detaches_only_valid_transfers() {
+    with_values(|scope| {
+        eval(
+            scope,
+            r#"
+            function throws(name, fn) {
+                let caught;
+                try { fn(); } catch (e) { caught = e; }
+                check(caught?.name === name, 'Expected ' + name + ', got ' + caught);
+            }
+            const bytes = new Uint8Array([99, 0, 255, 128, 64, 192, 16, 99]);
+            const init = {
+                format: 'u8', sampleRate: 2, numberOfFrames: 3, numberOfChannels: 2,
+                timestamp: -12, data: bytes.subarray(1, 7),
+                get transfer() {
+                    bytes[4] = 96;
+                    return [bytes.buffer];
+                }
+            };
+            const original = new AudioData(init);
+            check(bytes.buffer.byteLength === 0);
+            check(original.duration === 1500000);
+
+            const clone = original.clone();
+            original.close();
+            check(original.format === null && original.duration === 0);
+            check(original.timestamp === -12 && clone.timestamp === -12);
+            const options = {planeIndex: 1, frameOffset: 1, frameCount: 2, format: 'f32-planar'};
+            check(clone.allocationSize(options) === 8);
+            const out = new Float32Array([123, 123, 123, 123]);
+            clone.copyTo(out.subarray(1, 3), options);
+            check(out.join() === '123,-0.25,-0.875,123');
+            throws('RangeError', () => clone.copyTo(out.subarray(0, 1), options));
+            throws('RangeError', () => clone.allocationSize({planeIndex: 0, frameOffset: 3}));
+
+            const buffer = new Uint8Array(1);
+            const one = {format: 'u8', sampleRate: 2, numberOfFrames: 1, numberOfChannels: 1,
+                         timestamp: 0, data: buffer};
+            throws('DataCloneError', () => new AudioData({...one, transfer: [buffer.buffer, buffer.buffer]}));
+            throws('TypeError', () => new AudioData({...one, numberOfFrames: 2, transfer: [buffer.buffer]}));
+            check(buffer.byteLength === 1);
+            throws('InvalidStateError', () => clone.copyTo(out, {
+                get planeIndex() { clone.close(); return 0; }
+            }));
+            check(out.join() === '123,-0.25,-0.875,123');
+            "#,
+        );
+    });
 }
 
 #[test]

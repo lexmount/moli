@@ -157,6 +157,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::AudioData::DESCRIPTOR,
+        kind: ConstructorKind::AudioData,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::AudioListener::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
