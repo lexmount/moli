@@ -133,7 +133,7 @@ class CommonEchoFixtureTests(unittest.TestCase):
         for method in ("GET", "POST", "chicken"):
             self.assertEqual(self.request("content=not-served&pipe=unknown", method=method)[0], 500)
 
-    def test_discovery_recognizes_only_references_to_the_common_echo_handler(self) -> None:
+    def test_discovery_recognizes_supported_common_handlers(self) -> None:
         directory = "html/browsers/echo-tests"
         cases = {
             "absolute.html": (ECHO_PATH, True),
@@ -143,6 +143,9 @@ class CommonEchoFixtureTests(unittest.TestCase):
             "wrong-relative.html": ("../../common/echo.py", False),
             "wrong-root.html": ("/other/common/echo.py", False),
             "suffix.html": (ECHO_PATH + ".extra", False),
+            "slow.html": ("/common/slow.py", True),
+            "slow-relative.html": ("../../../common/slow.py", True),
+            "slow-wrong-root.html": ("/other/common/slow.py", False),
         }
         for name, (reference, _) in cases.items():
             path = self.root / directory / name
