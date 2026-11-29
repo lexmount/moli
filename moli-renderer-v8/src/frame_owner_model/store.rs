@@ -2491,6 +2491,24 @@ impl FrameOwnerStore {
             })
     }
 
+    pub(crate) fn stop_current_child_document_loading(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<bool> {
+        if !self.child_document_task_owner_is_current(child_handle, owner) {
+            return None;
+        }
+        let lifecycle = &mut self
+            .documents
+            .get_mut(&owner.document_id)?
+            .lifecycle_progress;
+        if !lifecycle.child_load_delivery_is_pending() || lifecycle.child_load_event_has_started() {
+            return None;
+        }
+        lifecycle.stop_loading_without_load_event()
+    }
+
     pub(crate) fn finish_current_child_document_load_delivery(
         &mut self,
         action: FrameDocumentLoadDeliveryAction,

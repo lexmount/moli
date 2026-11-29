@@ -140,18 +140,36 @@ async fn child_document_open_remains_disabled_after_window_stop_aborts_its_parse
         "<!doctype html><body>parent",
         &loader,
     );
-    vm.eval(r#"
+    vm.eval(
+        r#"
 globalThis.__stoppedParserResult = '';
 const f = document.createElement('iframe');
-f.srcdoc = '<!doctype html><p>kept</p><script>stop();setTimeout(()=>{document.open();document.write("replacement");parent.__stoppedParserResult=document.querySelector("p")?.textContent||"lost";},0)</scr'+'ipt><p>unparsed</p>';
+f.srcdoc = `<!doctype html><p>kept</p><script>
+const events = [document.readyState];
+document.addEventListener('readystatechange', () => events.push(document.readyState));
+for (const type of ['DOMContentLoaded', 'load', 'pageshow']) {
+    addEventListener(type, () => events.push(type));
+}
+stop();
+events.push('after:' + document.readyState);
+setTimeout(() => {
+    document.open();
+    document.write('replacement');
+    parent.__stoppedParserResult = JSON.stringify([
+        document.querySelector('p')?.textContent, events
+    ]);
+}, 0);
+</scr` + 'ipt><p>unparsed</p>';
 document.body.appendChild(f);
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
         "__stoppedParserResult",
-        "kept",
-        "stopped parser keeps document.open disabled in a later task",
+        r#"["kept",["loading","complete","after:complete"]]"#,
+        "stopped parser completes readiness without delivering load and keeps document.open disabled",
     )
     .await;
     assert_eq!(
