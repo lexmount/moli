@@ -299,6 +299,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
     ) {
+        self.clear_presented_video_frame(media);
         self.stop_media_clock(media);
         self.cancel_media_video_resource(media);
         let _ = self.dom_host_mut().advance_media_seek_token(media);
@@ -379,6 +380,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn retire_media_playback_for_document(&mut self, document: DomHandle) {
+        self.retire_video_frame_callbacks_for_document(document);
         let clocks = self
             .media_playback
             .elements

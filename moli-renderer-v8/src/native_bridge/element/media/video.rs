@@ -6,6 +6,56 @@ use super::super::{
     reflected_attribute, resolve_url_like_attribute, set_reflected_attribute,
 };
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLVideoElement.requestVideoFrameCallback")]
+struct RequestVideoFrameArgs {
+    #[webidl(required, converter = "callback_function")]
+    callback: webidl::WebIdlCallbackFunction,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLVideoElement.cancelVideoFrameCallback")]
+struct CancelVideoFrameArgs {
+    #[webidl(required, converter = "unsigned_long")]
+    handle: u32,
+}
+
+pub(in crate::native_bridge) fn request_video_frame_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<RequestVideoFrameArgs>(scope, &args) else {
+        return;
+    };
+    let Ok((host, media)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        return;
+    };
+    rv.set_uint32(unsafe { &mut *host }.request_video_frame_callback(
+        scope,
+        media,
+        parsed.callback,
+    ));
+}
+
+pub(in crate::native_bridge) fn cancel_video_frame_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<CancelVideoFrameArgs>(scope, &args) else {
+        return;
+    };
+    let Ok((host, media)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        return;
+    };
+    unsafe { &mut *host }.cancel_video_frame_callback(media, parsed.handle);
+}
+
 fn video_getter_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
