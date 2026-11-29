@@ -2,6 +2,93 @@ use super::*;
 use crate::network::ResourceRequestClient;
 
 #[test]
+fn svg_eventbase_respects_listener_order_and_rebinds_its_named_source() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-eventbase.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    assert_eq!(vm.eval(r#"
+        (() => {
+            document.body.innerHTML = '<div id="control"><span></span></div><div id="blocked"></div>';
+            const get = id => document.getElementById(id);
+            get('blocked').addEventListener('pulse', event => event.stopImmediatePropagation());
+            document.body.insertAdjacentHTML('beforeend', `<svg>
+                <rect id="rect" x="5">
+                    <set id="main-animation" attributeName="x" to="10" begin="control.pulse + 1s" end="control.stop"/>
+                    <set id="blocked-animation" attributeName="x" to="25" begin="blocked.pulse"/>
+                </rect>
+            </svg>`);
+            const svg = document.querySelector('svg');
+            const x = get('rect').x.animVal;
+            const start = id => { try { return get(id).getStartTime(); } catch { return null; } };
+            const fire = (node, bubbles = false, type = 'pulse') => node.dispatchEvent(new Event(type, {bubbles}));
+            svg.pauseAnimations();
+            svg.setCurrentTime(0);
+            fire(get('blocked'));
+            fire(get('control').firstElementChild);
+            if (start('blocked-animation') !== null || start('main-animation') !== null) return 'propagation';
+            get('control').addEventListener('pulse', event => event.stopImmediatePropagation());
+            document.body.insertAdjacentHTML('beforeend', '<div id="unrelated"></div>');
+            const previousControl = get('control');
+            fire(previousControl.firstElementChild, true);
+            if (start('main-animation') !== 1) return 'listener order';
+            svg.setCurrentTime(1.25);
+            if (x.value !== 10) return 'begin';
+            fire(previousControl, false, 'stop');
+            if (x.value !== 5) return 'end';
+            previousControl.remove();
+            document.body.insertAdjacentHTML('beforeend', '<div id="control"></div>');
+            svg.setCurrentTime(2);
+            fire(previousControl);
+            if (start('main-animation') !== null) return 'detached source';
+            fire(get('control'));
+            return start('main-animation') === 3 ? 'ok' : 'rebound source';
+        })()
+        "#).unwrap(), "ok");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 32)]
+async fn svg_repeat_eventbase_observes_its_boundary_without_a_dom_listener() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-qualified-repeat.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = `<svg><rect id="target" x="5">
+            <set id="source" attributeName="y" to="10" dur="1s" repeatCount="4"/>
+            <set id="dependent" attributeName="x" to="10" begin="source.repeat(2) - 250ms"/>
+        </rect></svg>`;
+        globalThis.svg = document.querySelector('svg');
+        globalThis.target = document.getElementById('target');
+        globalThis.dependent = document.getElementById('dependent');
+        svg.pauseAnimations();
+        "#,
+    )
+    .unwrap();
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    assert_eq!(
+        vm.eval("svg.setCurrentTime(2.5); target.x.animVal.value")
+            .unwrap(),
+        "5"
+    );
+    vm.eval("svg.setCurrentTime(0); svg.unpauseAnimations()")
+        .unwrap();
+    let context = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |_, host_ptr| {
+        unsafe { &*host_ptr }.advance_svg_clocks_for_test(std::time::Duration::from_millis(2_500));
+        Ok(())
+    })
+    .unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("[dependent.getStartTime(), target.x.animVal.value].join('|')")
+            .unwrap(),
+        "1.75|10"
+    );
+}
+
+#[test]
 fn svg_smil_paint_uses_the_sampled_color_and_cascades_to_descendants() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-animation-paint.test/");
     vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
