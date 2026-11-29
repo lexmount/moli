@@ -1,7 +1,9 @@
-use moli_svg::{SvgAnimationSample, SvgLength, SvgLengthUnit, parse_number_list};
+use moli_svg::{
+    SvgAnimationSample, SvgLength, SvgLengthUnit, parse_length_list, parse_number_list,
+};
 use style::bezier::Bezier;
 
-use super::{PageScriptHost, animation_key_times, animation_value_segment};
+use super::{PageScriptHost, SvgAnimatableValue, animation_key_times, animation_value_segment};
 use crate::document_runtime::DomHandle;
 
 impl PageScriptHost {
@@ -39,6 +41,101 @@ impl PageScriptHost {
             }
         }
         result
+    }
+
+    pub(crate) fn sampled_svg_length_list(
+        &self,
+        target: DomHandle,
+        attribute: &str,
+        base: impl FnOnce() -> Vec<SvgLength>,
+        resolve: impl Fn(SvgLength) -> Option<f64>,
+    ) -> Option<Vec<SvgLength>> {
+        let wrap = |values| SvgLengthListSample {
+            values,
+            resolve: &resolve,
+        };
+        self.sampled_svg_value(
+            target,
+            attribute,
+            || wrap(base()),
+            |raw| parse_length_list(raw).map(wrap),
+            |list| {
+                list.values
+                    .iter()
+                    .all(|value| value.value.is_finite())
+                    .then_some(list)
+            },
+        )
+        .map(|list| list.values)
+    }
+}
+
+#[derive(Clone)]
+struct SvgLengthListSample<'a> {
+    values: Vec<SvgLength>,
+    resolve: &'a dyn Fn(SvgLength) -> Option<f64>,
+}
+
+impl SvgAnimatableValue for SvgLengthListSample<'_> {
+    fn zero_like(&self) -> Self {
+        Self {
+            values: vec![SvgLength::new(0.0, SvgLengthUnit::Number); self.values.len()],
+            resolve: self.resolve,
+        }
+    }
+
+    fn add(&self, other: &Self) -> Option<Self> {
+        if self.values.len() != other.values.len() {
+            return None;
+        }
+        let values = self
+            .values
+            .iter()
+            .zip(&other.values)
+            .map(|(&base, &delta)| add_lengths(base, delta, self.resolve))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            values,
+            resolve: self.resolve,
+        })
+    }
+
+    fn scale(&self, factor: f64) -> Self {
+        let values = self
+            .values
+            .iter()
+            .map(|length| SvgLength::new(length.value * factor, length.unit))
+            .collect();
+        Self {
+            values,
+            resolve: self.resolve,
+        }
+    }
+
+    fn interpolate(&self, other: &Self, progress: f64) -> Option<Self> {
+        if self.values.is_empty() && !other.values.is_empty() {
+            return other.zero_like().interpolate(other, progress);
+        }
+        if self.values.len() != other.values.len() {
+            return None;
+        }
+        let values = self
+            .values
+            .iter()
+            .zip(&other.values)
+            .map(|(&from, &to)| {
+                let unit = if progress <= 0.5 { from.unit } else { to.unit };
+                interpolate_length(from, to, progress, unit, self.resolve)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            values,
+            resolve: self.resolve,
+        })
+    }
+
+    fn distance(&self, _other: &Self) -> Option<f64> {
+        None
     }
 }
 
@@ -107,7 +204,8 @@ fn sample_length_animation<'a>(
             }
         }
         if let Some(&to) = values.get(index + 1).filter(|_| !discrete) {
-            interpolate_length(from, to, progress, resolve)?
+            let unit = if progress < 0.5 { from.unit } else { to.unit };
+            interpolate_length(from, to, progress, unit, resolve)?
         } else {
             from
         }
@@ -126,7 +224,8 @@ fn interpolate_length(
     from: SvgLength,
     to: SvgLength,
     progress: f64,
-    resolve: &impl Fn(SvgLength) -> Option<f64>,
+    unit: SvgLengthUnit,
+    resolve: &(impl Fn(SvgLength) -> Option<f64> + ?Sized),
 ) -> Option<SvgLength> {
     if progress == 0.0 {
         return Some(from);
@@ -139,14 +238,13 @@ fn interpolate_length(
         return Some(SvgLength::new(value, from.unit));
     }
     let value = resolve(from)? * (1.0 - progress) + resolve(to)? * progress;
-    let unit = if progress < 0.5 { from.unit } else { to.unit };
     Some(length_in_unit(value, unit, resolve))
 }
 
 fn add_lengths(
     base: SvgLength,
     delta: SvgLength,
-    resolve: &impl Fn(SvgLength) -> Option<f64>,
+    resolve: &(impl Fn(SvgLength) -> Option<f64> + ?Sized),
 ) -> Option<SvgLength> {
     if base.unit == delta.unit {
         return Some(SvgLength::new(base.value + delta.value, delta.unit));
@@ -158,7 +256,7 @@ fn add_lengths(
 fn length_in_unit(
     user_value: f64,
     unit: SvgLengthUnit,
-    resolve: &impl Fn(SvgLength) -> Option<f64>,
+    resolve: &(impl Fn(SvgLength) -> Option<f64> + ?Sized),
 ) -> SvgLength {
     if let Some(scale) = resolve(SvgLength::new(1.0, unit)).filter(|scale| *scale > 0.0) {
         SvgLength::new(user_value / scale, unit)
