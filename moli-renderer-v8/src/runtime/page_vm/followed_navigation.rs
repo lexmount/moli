@@ -856,19 +856,18 @@ impl PageVm {
         pending_document_lifecycle_turn: &mut Option<PendingDocumentLifecycleTurn>,
         stage: PageVmInitStage,
     ) -> Result<PageVmFollowNavigationTurnOutcome> {
-        match self
-            .prepare_pending_location_navigation_one_turn_async(
-                pending_document_lifecycle_turn,
-                stage,
-            )
-            .await?
-        {
+        let preparation = Box::pin(self.prepare_pending_location_navigation_one_turn_async(
+            pending_document_lifecycle_turn,
+            stage,
+        ))
+        .await?;
+        match preparation {
             PageVmDocumentCommitPreparation::Uncommitted(outcome) => Ok(*outcome),
             PageVmDocumentCommitPreparation::Prepared(prepared) => {
-                self.finish_prepared_followed_location_navigation_for_test(
+                Box::pin(self.finish_prepared_followed_location_navigation_for_test(
                     pending_document_lifecycle_turn,
                     *prepared,
-                )
+                ))
                 .await
             }
         }
