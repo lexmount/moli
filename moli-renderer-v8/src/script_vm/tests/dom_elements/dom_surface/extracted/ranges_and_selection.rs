@@ -2476,6 +2476,71 @@ fn exec_command_toggles_and_converts_lists_without_losing_selection() {
 }
 
 #[test]
+fn exec_command_lists_split_inline_formatting_at_line_breaks() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-list-lines.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  const selection = getSelection();
+  function cellWith(markup) {
+    editor.innerHTML = "<table><tr><td>" + markup + "</td></tr></table>";
+    return editor.querySelector("td");
+  }
+
+  let cell = cellWith('f<b id="bold"><em class="accent">s<br>d</em></b>f');
+  const bold = cell.querySelector("#bold");
+  const leading = cell.firstChild;
+  const trailing = cell.lastChild;
+  const d = bold.firstChild.lastChild;
+  const retained = document.createRange();
+  retained.selectNodeContents(d);
+  selection.setBaseAndExtent(trailing, 1, leading, 0);
+  const selectionRange = selection.getRangeAt(0);
+  const complete = document.execCommand("insertOrderedList")
+    && cell.innerHTML === '<ol><li>f<b id="bold"><em class="accent">s</em></b></li>'
+      + '<li><b><em class="accent">d</em></b>f</li></ol>'
+    && cell.querySelector("#bold") === bold
+    && selection.getRangeAt(0) === selectionRange && selection.direction === "backward"
+    && selection.anchorNode === trailing && selection.anchorOffset === 1
+    && selection.focusNode === leading && selection.focusOffset === 0
+    && retained.startContainer === d && retained.toString() === "d";
+
+  cell = cellWith("f<b>s<br>d</b>f");
+  let s = cell.querySelector("b").firstChild;
+  selection.setBaseAndExtent(cell.firstChild, 0, s, 1);
+  const firstLine = document.execCommand("insertUnorderedList")
+    && cell.innerHTML === "<ul><li>f<b>s</b></li></ul><b>d</b>f"
+    && selection.focusNode === s && selection.focusOffset === 1;
+
+  cell = cellWith("f<b>s<br>d</b>f");
+  const second = cell.querySelector("b").lastChild;
+  selection.setBaseAndExtent(second, 0, cell.lastChild, 1);
+  const secondLine = document.execCommand("insertOrderedList")
+    && cell.innerHTML === "f<b>s</b><ol><li><b>d</b>f</li></ol>"
+    && selection.anchorNode === second && selection.anchorOffset === 0;
+
+  cell = cellWith('f<span style="display: inline-block"><b>s<br>d</b></span>f');
+  const atomic = cell.querySelector("span");
+  selection.selectAllChildren(cell);
+  const atomicIntact = document.execCommand("insertOrderedList")
+    && cell.querySelector("li > span") === atomic && atomic.innerHTML === "<b>s<br>d</b>";
+  return JSON.stringify({ complete, firstLine, secondLine, atomicIntact });
+})()
+"##,
+        )
+        .expect("list commands should preserve formatting at inline line breaks");
+    assert_eq!(
+        result,
+        r#"{"complete":true,"firstLine":true,"secondLine":true,"atomicIntact":true}"#,
+    );
+}
+
+#[test]
 fn exec_command_format_block_preserves_native_selection_and_editing_structure() {
     let mut vm = new_parsed_test_vm(
         "https://format-block.test/",

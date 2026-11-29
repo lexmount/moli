@@ -836,7 +836,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, 'p>,
         runtime_ptr: *mut Self,
         source: DomHandle,
-        destination: DomHandle,
+        (destination, before): (DomHandle, Option<DomHandle>),
         children: &[DomHandle],
         move_outer_edges: bool,
         move_children: impl FnOnce(&mut v8::PinScope<'s, 'p>) -> Option<()>,
@@ -849,7 +849,10 @@ impl PageScriptHost {
             0
         };
         let count = children.len() as u32;
-        let destination_offset = dom.child_handles(destination).count() as u32;
+        let destination_offset = match before {
+            Some(child) => dom.child_index(destination, child)? as u32,
+            None => dom.child_handles(destination).count() as u32,
+        };
         let ranges = &mut runtime.range_record_registry;
         let mut ids = ranges
             .live_record_ids_for_boundary_container(scope, source)
