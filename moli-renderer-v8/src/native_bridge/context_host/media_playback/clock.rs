@@ -1,10 +1,7 @@
 use super::*;
 use crate::{
     document_runtime::DocumentRuntime,
-    native_bridge::context_host::{
-        media_element_events::PendingMediaElementEvent,
-        media_element_events::PendingMediaElementEventPayload,
-    },
+    native_bridge::context_host::media_element_events::PendingMediaElementEventPayload,
 };
 use std::time::{Duration, Instant};
 
@@ -210,24 +207,23 @@ impl PageScriptHost {
         else {
             return;
         };
-        let task_id = self
-            .media_element_events
-            .allocate_task_id(RendererPageMediaElementEventTaskId::from_raw);
-        let Some(task) = self.capture_media_playback_task(
-            media,
-            PlaybackOperation::ClockTick(task_id),
-            Vec::new(),
-        ) else {
+        let Some(state) = self.media_playback_state_for(media) else {
             return;
         };
+        let document = state.document;
+        let epoch = state.epoch;
         let kind = RendererPageMediaElementEventTaskKind::Playback;
-        self.media_element_events
-            .push(PendingMediaElementEvent::new(
-                task_id,
-                target,
-                kind,
-                PendingMediaElementEventPayload::Playback(task),
-            ));
+        let task_id = self
+            .media_element_events
+            .insert_with_key(target, kind, |task_id| {
+                PendingMediaElementEventPayload::Playback(MediaPlaybackTask {
+                    media,
+                    document,
+                    epoch,
+                    operation: PlaybackOperation::ClockTick(task_id),
+                    promises: Vec::new(),
+                })
+            });
         let sender = self.page_media_element_event_sender().clone();
         let wakeup = loader.task_runner().spawn_abortable(async move {
             tokio::time::sleep(delay).await;
