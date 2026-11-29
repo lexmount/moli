@@ -1,6 +1,4 @@
-//! WebCodecs frontend state without a video codec backend. Validity and WebIDL
-//! conversion are implemented independently of support; all codecs currently
-//! report unsupported and configure closes asynchronously with NotSupportedError.
+//! WebCodecs state, task delivery and video codec bindings.
 
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
@@ -22,7 +20,10 @@ use crate::{
 
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
 
+mod audio_decoder;
 mod config;
+
+pub(super) use audio_decoder::constructor as audio_decoder_constructor;
 
 const STATE: &str = "__moliVideoCodecState";
 const QUEUE_SIZE: &str = "__moliVideoCodecQueueSize";
@@ -46,7 +47,7 @@ struct CodecSlots<'s> {
     #[webapi(slot = OUTPUT)]
     output: v8::Local<'s, v8::Object>,
     #[webapi(slot = FLUSHES)]
-    flushes: v8::Local<'s, v8::Array>,
+    flushes: v8::Local<'s, v8::Set>,
     #[webapi(slot = GENERATION)]
     generation: v8::Local<'s, v8::Object>,
     #[webapi(slot = KEY_REQUIRED, init = true)]
@@ -109,6 +110,7 @@ pub(super) fn install<'s>(
     name: &str,
 ) {
     match name {
+        "AudioDecoder" => audio_decoder::install(scope, template),
         "VideoDecoder" => {
             DecoderPrototype::initialize_template(scope, template);
             DecoderPrototype::initialize_prototype_template(
@@ -194,18 +196,22 @@ fn constructor<'s>(
     let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
         return;
     };
-    let error = V8TracedWebIdlCallbackFunction::new(scope, parsed.init.error).into_object();
-    let output = V8TracedWebIdlCallbackFunction::new(scope, parsed.init.output).into_object();
-    CodecSlots::new(
-        error,
-        output,
-        v8::Array::new(scope, 0),
-        v8::Object::new(scope),
-    )
-    .initialize(scope, args.this())
-    .expect("VideoCodec slots");
-    media_queries::initialize_simple_event_target(scope, args.this());
+    initialize_codec(scope, args.this(), parsed.init.error, parsed.init.output);
     rv.set(args.this().into());
+}
+
+fn initialize_codec<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    codec: v8::Local<'s, v8::Object>,
+    error: webidl::WebIdlCallbackFunction,
+    output: webidl::WebIdlCallbackFunction,
+) {
+    let error = V8TracedWebIdlCallbackFunction::new(scope, error).into_object();
+    let output = V8TracedWebIdlCallbackFunction::new(scope, output).into_object();
+    CodecSlots::new(error, output, v8::Set::new(scope), v8::Object::new(scope))
+        .initialize(scope, codec)
+        .expect("WebCodecs slots");
+    media_queries::initialize_simple_event_target(scope, codec);
 }
 fn target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -255,7 +261,7 @@ fn require_state<'s>(
     {
         throw_dom_exception_value(
             scope,
-            "VideoCodec is not in the required state.",
+            "The codec is not in the required state.",
             "InvalidStateError",
         );
         return false;
@@ -293,71 +299,113 @@ fn configure_encoder<'s>(
     configure(scope, target);
 }
 fn configure<'s>(scope: &mut v8::PinScope<'s, '_>, target: v8::Local<'s, v8::Object>) {
+    if begin_configure(scope, target) {
+        let payload = v8::undefined(scope).into();
+        queue_codec_task(scope, target, configuration_task, payload);
+    }
+}
+
+fn begin_configure<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) -> bool {
     if !require_state(scope, target, false) {
-        return;
+        return false;
     }
     set_private_value(scope, target, STATE, v8str(scope, "configured").into());
+    require_next_key_chunk(scope, target);
+    true
+}
+
+fn require_next_key_chunk<'s>(scope: &mut v8::PinScope<'s, '_>, target: v8::Local<'s, v8::Object>) {
     set_private_value(
         scope,
         target,
         KEY_REQUIRED,
         v8::Boolean::new(scope, true).into(),
     );
-    let generation = get_private_value(scope, target, GENERATION).expect("VideoCodec generation");
-    let data = v8::Array::new_with_elements(scope, &[target.into(), generation]);
+}
+
+fn queue_codec_task<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    callback: impl v8::MapFnTo<v8::FunctionCallback>,
+    payload: v8::Local<'s, v8::Value>,
+) {
+    let generation = get_private_value(scope, target, GENERATION).expect("codec generation");
+    let data = v8::Array::new_with_elements(scope, &[target.into(), generation, payload]);
     let context = target
         .get_creation_context(scope)
-        .expect("VideoCodec owner realm");
+        .expect("codec owner realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let task = v8::Function::builder(configuration_task)
+    let task = v8::Function::builder(callback)
         .data(data.into())
         .build(scope)
-        .expect("VideoCodec control task");
+        .expect("codec task");
     queue_task(scope, task);
 }
+
 fn queue_task<'s>(scope: &mut v8::PinScope<'s, '_>, task: v8::Local<'s, v8::Function>) {
     if crate::worker::queue_worker_codec_task(scope, task) {
         return;
     }
     let host =
-        context_host_ptr_from_global_bridge(scope).expect("VideoCodec Window or worker task owner");
+        context_host_ptr_from_global_bridge(scope).expect("codec Window or worker task owner");
     unsafe { &mut *host }.queue_internal_task(scope, task);
 }
+
+/// Ignore tasks from a generation canceled by reset() or close().
+fn codec_task_data<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    data: v8::Local<'s, v8::Value>,
+) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Value>)> {
+    let data = v8::Local::<v8::Array>::try_from(data).expect("codec task data");
+    let target = data
+        .get_index(scope, 0)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        .expect("codec task target");
+    let task_generation = data.get_index(scope, 1).expect("codec task generation");
+    let generation = get_private_value(scope, target, GENERATION).expect("codec generation");
+    if !generation.strict_equals(task_generation) || !has_state(scope, target, "configured") {
+        return None;
+    }
+    Some((
+        target,
+        data.get_index(scope, 2).expect("codec task payload"),
+    ))
+}
+
 fn configuration_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let data = v8::Local::<v8::Array>::try_from(args.data()).expect("VideoCodec control task data");
-    let target = data
-        .get_index(scope, 0)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .expect("VideoCodec control target");
-    let generation = data
-        .get_index(scope, 1)
-        .expect("VideoCodec control generation");
-    if !get_private_value(scope, target, GENERATION)
-        .expect("VideoCodec generation")
-        .strict_equals(generation)
-        || !has_state(scope, target, "configured")
-    {
+    let Some((target, _)) = codec_task_data(scope, args.data()) else {
         return;
-    }
-    let callback = get_private_object(scope, target, ERROR).expect("VideoCodec error callback");
+    };
     let error = new_dom_exception_value(
         scope,
         "Video codec backends are not implemented.",
         "NotSupportedError",
     );
-    reset_codec(scope, target, error);
-    set_private_value(scope, target, STATE, v8str(scope, "closed").into());
-    release_callbacks(scope, target);
-    invoke_error_callback(scope, callback, error);
+    close_with_error(scope, target, error);
 }
-fn invoke_error_callback<'s>(
+
+fn close_with_error<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    error: v8::Local<'s, v8::Value>,
+) {
+    let callback = get_private_object(scope, target, ERROR).expect("codec error callback");
+    close_codec(scope, target, error);
+    invoke_callback(scope, callback, error, "WebCodecsErrorCallback");
+}
+
+fn invoke_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     carrier: v8::Local<'s, v8::Object>,
-    error: v8::Local<'s, v8::Value>,
+    value: v8::Local<'s, v8::Value>,
+    name: &'static str,
 ) {
     let callback = V8TracedWebIdlCallbackFunction::from_object(carrier).prepare(scope);
     let relevant_context = callback.relevant_context(scope);
@@ -367,7 +415,7 @@ fn invoke_error_callback<'s>(
     let identity = host.and_then(|host| {
         unsafe { &*host }.window_execution_context_identity_for_access_check(relevant_context)
     });
-    let arguments = [error];
+    let arguments = [value];
     let invocation = CallbackInvocation::new(
         callback,
         v8::undefined(scope).into(),
@@ -384,10 +432,10 @@ fn invoke_error_callback<'s>(
     };
     if let CallbackInvocationOutcome::Threw(report) = CallbackInvoker::invoke(
         scope,
-        "WebCodecsErrorCallback",
-        "VideoCodec error callback threw",
+        name,
+        "WebCodecs callback threw",
         CallbackExceptionLogLevel::Debug,
-        "VideoCodec error callback",
+        name,
         invocation,
     ) {
         if let Some(host) = host {
@@ -409,22 +457,33 @@ fn decode<'s>(
     if !require_state(scope, target, true) {
         return;
     }
-    if get_private_value(scope, target, KEY_REQUIRED)
-        .expect("VideoCodec key required")
+    if accept_chunk_type(scope, target, parsed.chunk) {
+        increment_queue(scope, target);
+    }
+}
+
+fn accept_chunk_type<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    chunk: v8::Local<'s, v8::Object>,
+) -> bool {
+    if !get_private_value(scope, target, KEY_REQUIRED)
+        .expect("codec key required")
         .is_true()
     {
-        if !super::encoded_video_chunk::is_key_chunk(scope, parsed.chunk) {
-            throw_dom_exception_value(scope, "A key chunk is required.", "DataError");
-            return;
-        }
-        set_private_value(
-            scope,
-            target,
-            KEY_REQUIRED,
-            v8::Boolean::new(scope, false).into(),
-        );
+        return true;
     }
-    increment_queue(scope, target);
+    if !moli_webapi::encoded_chunk::is_key_chunk(scope, chunk) {
+        throw_dom_exception_value(scope, "A key chunk is required.", "DataError");
+        return false;
+    }
+    set_private_value(
+        scope,
+        target,
+        KEY_REQUIRED,
+        v8::Boolean::new(scope, false).into(),
+    );
+    true
 }
 fn encode<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -444,15 +503,27 @@ fn encode<'s>(
     }
 }
 fn increment_queue<'s>(scope: &mut v8::PinScope<'s, '_>, target: v8::Local<'s, v8::Object>) {
-    let size = get_private_value(scope, target, QUEUE_SIZE)
-        .expect("VideoCodec queue size")
+    let size = queue_size(scope, target);
+    set_queue_size(scope, target, size.saturating_add(1));
+}
+
+fn queue_size<'s>(scope: &mut v8::PinScope<'s, '_>, target: v8::Local<'s, v8::Object>) -> u32 {
+    get_private_value(scope, target, QUEUE_SIZE)
+        .expect("codec queue size")
         .uint32_value(scope)
-        .expect("VideoCodec queue size number");
+        .expect("codec queue size number")
+}
+
+fn set_queue_size<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    size: u32,
+) {
     set_private_value(
         scope,
         target,
         QUEUE_SIZE,
-        v8::Integer::new_from_unsigned(scope, size.saturating_add(1)).into(),
+        v8::Integer::new_from_unsigned(scope, size).into(),
     );
 }
 fn flush<'s>(
@@ -464,25 +535,30 @@ fn flush<'s>(
     if !require_state(scope, target, true) {
         return;
     }
-    let resolver = v8::PromiseResolver::new(scope).expect("VideoCodec flush resolver");
-    let flushes = get_private_value(scope, target, FLUSHES)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-        .expect("VideoCodec pending flushes");
-    moli_webapi_declare::define_array_data_property(
-        scope,
-        flushes,
-        flushes.length(),
-        resolver.into(),
-    )
-    .expect("VideoCodec pending flush array");
-    set_private_value(
-        scope,
-        target,
-        KEY_REQUIRED,
-        v8::Boolean::new(scope, true).into(),
-    );
+    let resolver = begin_flush(scope, target);
     rv.set(resolver.get_promise(scope).into());
 }
+
+fn pending_flushes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Set> {
+    v8::Local::try_from(get_private_value(scope, target, FLUSHES).expect("pending codec flushes"))
+        .expect("native pending codec flush set")
+}
+
+fn begin_flush<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::PromiseResolver> {
+    require_next_key_chunk(scope, target);
+    let resolver = v8::PromiseResolver::new(scope).expect("codec flush resolver");
+    pending_flushes(scope, target)
+        .add(scope, resolver.into())
+        .expect("pending codec flush");
+    resolver
+}
+
 fn reset<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -505,6 +581,14 @@ fn close<'s>(
         return;
     }
     let reason = new_dom_exception_value(scope, "VideoCodec was closed.", "AbortError");
+    close_codec(scope, target, reason);
+}
+
+fn close_codec<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    reason: v8::Local<'s, v8::Value>,
+) {
     reset_codec(scope, target, reason);
     set_private_value(scope, target, STATE, v8str(scope, "closed").into());
     release_callbacks(scope, target);
@@ -516,10 +600,9 @@ fn reset_codec<'s>(
 ) {
     set_private_value(scope, target, STATE, v8str(scope, "unconfigured").into());
     set_private_value(scope, target, GENERATION, v8::Object::new(scope).into());
-    let flushes = get_private_value(scope, target, FLUSHES)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-        .expect("VideoCodec pending flushes");
-    set_private_value(scope, target, FLUSHES, v8::Array::new(scope, 0).into());
+    let pending = pending_flushes(scope, target);
+    let flushes = pending.as_array(scope);
+    pending.clear();
     for index in 0..flushes.length() {
         let resolver = flushes
             .get_index(scope, index)
@@ -527,12 +610,8 @@ fn reset_codec<'s>(
             .expect("VideoCodec flush resolver");
         let _ = resolver.reject(scope, reason);
     }
-    let old_size = get_private_value(scope, target, QUEUE_SIZE)
-        .expect("VideoCodec queue size")
-        .uint32_value(scope)
-        .expect("VideoCodec queue size number");
-    set_private_value(scope, target, QUEUE_SIZE, v8::Integer::new(scope, 0).into());
-    if old_size != 0 {
+    if queue_size(scope, target) != 0 {
+        set_queue_size(scope, target, 0);
         schedule_dequeue(scope, target);
     }
 }
@@ -590,8 +669,8 @@ fn dequeue_task<'s>(
 struct CodecSupport<'s> {
     #[webapi(data_property)]
     config: v8::Local<'s, v8::Object>,
-    #[webapi(data_property, init = false)]
-    supported: (),
+    #[webapi(data_property)]
+    supported: bool,
 }
 fn decoder_support<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -609,7 +688,7 @@ fn decoder_support<'s>(
         .config
         .to_js_snapshot(scope, SnapshotPrototype::Ordinary)
         .expect("VideoDecoder config snapshot");
-    support(scope, config, rv);
+    support(scope, config, false, rv);
 }
 fn encoder_support<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -627,14 +706,15 @@ fn encoder_support<'s>(
         .config
         .to_js_snapshot(scope, SnapshotPrototype::Ordinary)
         .expect("VideoEncoder config snapshot");
-    support(scope, config, rv);
+    support(scope, config, false, rv);
 }
 fn support<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     config: v8::Local<'s, v8::Object>,
+    supported: bool,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let support = CodecSupport::new(config)
+    let support = CodecSupport::new(config, supported)
         .bind(scope)
         .expect("VideoCodec support dictionary");
     let resolver = v8::PromiseResolver::new(scope).expect("VideoCodec support resolver");
