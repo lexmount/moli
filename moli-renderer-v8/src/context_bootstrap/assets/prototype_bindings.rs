@@ -420,12 +420,11 @@ pub(super) fn install_constructor_template_bindings<'s>(
             moli_webapi::geometry::GeometryRealm::Worker
         },
     );
-    if spec.interface.name() == "EncodedAudioChunk" {
-        moli_webapi::encoded_chunk::audio::install_template(scope, template);
-    }
-
     if spec.interface.name() == "ImageData" {
         install_image_data_template_bindings(scope, template);
+    }
+    if spec.interface.name() == "EncodedAudioChunk" {
+        moli_webapi::encoded_chunk::audio::install_template(scope, template);
     }
     if spec.interface.name() == "VideoFrame" {
         super::super::video_frame::install_template(scope, template);
