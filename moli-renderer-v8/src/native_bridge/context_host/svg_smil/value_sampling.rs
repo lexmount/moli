@@ -4,6 +4,39 @@ use style::bezier::Bezier;
 use super::{PageScriptHost, animation_key_times, animation_value_segment, parse_key_splines};
 use crate::document_runtime::DomHandle;
 
+pub(crate) trait SvgAnimatableValue: Copy {
+    fn zero() -> Self;
+    fn add(self, other: Self) -> Option<Self>;
+    fn scale(self, factor: f64) -> Self;
+    fn interpolate(self, other: Self, progress: f64) -> Option<Self>;
+    fn distance(self, other: Self) -> Option<f64>;
+}
+
+impl<const N: usize> SvgAnimatableValue for [f64; N] {
+    fn zero() -> Self {
+        [0.0; N]
+    }
+
+    fn add(self, other: Self) -> Option<Self> {
+        Some(std::array::from_fn(|i| self[i] + other[i]))
+    }
+
+    fn scale(self, factor: f64) -> Self {
+        self.map(|value| value * factor)
+    }
+
+    fn interpolate(self, other: Self, progress: f64) -> Option<Self> {
+        Some(std::array::from_fn(|i| {
+            self[i] * (1.0 - progress) + other[i] * progress
+        }))
+    }
+
+    fn distance(self, other: Self) -> Option<f64> {
+        // SVG defines a distance for scalar numbers. Optional pairs use uniform timing.
+        (N == 1).then(|| (other[0] - self[0]).abs())
+    }
+}
+
 impl PageScriptHost {
     pub(crate) fn sampled_svg_numbers<const N: usize>(
         &self,
@@ -13,6 +46,23 @@ impl PageScriptHost {
         parse: impl Fn(&str) -> Option<[f64; N]>,
         normalize: impl Fn(f64) -> f64,
     ) -> Option<[f64; N]> {
+        self.sampled_svg_value(target, attribute_name, base, parse, |value: [f64; N]| {
+            let value = value.map(&normalize);
+            value
+                .iter()
+                .all(|component| component.is_finite())
+                .then_some(value)
+        })
+    }
+
+    pub(crate) fn sampled_svg_value<T: SvgAnimatableValue>(
+        &self,
+        target: DomHandle,
+        attribute_name: &str,
+        base: impl FnOnce() -> T,
+        parse: impl Fn(&str) -> Option<T>,
+        normalize: impl Fn(T) -> Option<T>,
+    ) -> Option<T> {
         let mut samples = self.svg_animation_samples(target, attribute_name)?;
         if samples.is_empty() {
             return None;
@@ -35,11 +85,9 @@ impl PageScriptHost {
             let value = if node.local_name() == Some("set") {
                 attribute("to").and_then(&parse)
             } else {
-                sample_numeric_animation(attribute, result.unwrap_or(base), sample, &parse)
+                sample_animation_value(attribute, result.unwrap_or(base), sample, &parse)
             };
-            if let Some(value) = value.map(|value| value.map(&normalize))
-                && value.iter().all(|component| component.is_finite())
-            {
+            if let Some(value) = value.and_then(&normalize) {
                 result = Some(value);
             }
         }
@@ -47,12 +95,12 @@ impl PageScriptHost {
     }
 }
 
-fn sample_numeric_animation<'a, const N: usize>(
+fn sample_animation_value<'a, T: SvgAnimatableValue>(
     attribute: impl Fn(&str) -> Option<&'a str>,
-    underlying: [f64; N],
+    underlying: T,
     sample: SvgAnimationSample,
-    parse: &impl Fn(&str) -> Option<[f64; N]>,
-) -> Option<[f64; N]> {
+    parse: &impl Fn(&str) -> Option<T>,
+) -> Option<T> {
     let mut additive = attribute("additive") == Some("sum");
     let mut accumulate = attribute("accumulate") == Some("sum");
     let values = if let Some(values) = attribute("values") {
@@ -79,9 +127,9 @@ fn sample_numeric_animation<'a, const N: usize>(
             parse(from)?
         } else {
             additive = true;
-            [0.0; N]
+            T::zero()
         };
-        vec![from, std::array::from_fn(|i| from[i] + by[i])]
+        vec![from, from.add(by)?]
     };
     let end = *values.last()?;
     let mut value = if values.len() == 1 {
@@ -93,44 +141,55 @@ fn sample_numeric_animation<'a, const N: usize>(
             "linear" | "discrete" | "spline" => {
                 animation_key_times(attribute("keyTimes"), values.len(), discrete)?
             }
-            "paced" if N == 1 => paced_numeric_key_times(&values)?,
-            // Optional pairs have no defined distance function. Their values
-            // use uniform timing while paced mode still ignores keyTimes.
-            "paced" => animation_key_times(None, values.len(), false)?,
+            "paced" => paced_key_times(&values)?,
             _ => return None,
         };
-        let (index, mut progress) = animation_value_segment(&times, sample.progress);
+        let (mut index, mut progress) = animation_value_segment(&times, sample.progress);
+        if !discrete && index == values.len() - 1 {
+            // The end of a frozen interval still samples its last pair. This
+            // preserves the pair's interpolation rules at the endpoint.
+            index -= 1;
+            progress = 1.0;
+        }
         if mode == "spline" {
             let splines = parse_key_splines(attribute("keySplines")?, values.len() - 1)?;
-            if let Some(&[x1, y1, x2, y2]) = splines.get(index) {
+            if progress < 1.0
+                && let Some(&[x1, y1, x2, y2]) = splines.get(index)
+            {
                 progress = Bezier::calculate_bezier_output(progress, 1e-7, x1, y1, x2, y2);
             }
         }
         let from = values[index];
         if let Some(to) = values.get(index + 1).filter(|_| !discrete) {
-            std::array::from_fn(|i| from[i] * (1.0 - progress) + to[i] * progress)
+            let Some(value) = from.interpolate(*to, progress) else {
+                // Mixed value types switch at the midpoint of the segment.
+                return Some(if progress < 0.5 { from } else { *to });
+            };
+            value
         } else {
             from
         }
     };
-    if accumulate && sample.iteration > 0.0 {
-        for (value, end) in value.iter_mut().zip(end) {
-            *value += end * sample.iteration;
-        }
+    if accumulate
+        && sample.iteration > 0.0
+        && let Some(accumulated) = value.add(end.scale(sample.iteration))
+    {
+        value = accumulated;
     }
-    if additive {
-        for (value, underlying) in value.iter_mut().zip(underlying) {
-            *value += underlying;
-        }
+    if additive && let Some(sum) = underlying.add(value) {
+        value = sum;
     }
     Some(value)
 }
 
-fn paced_numeric_key_times<const N: usize>(values: &[[f64; N]]) -> Option<Vec<f64>> {
+fn paced_key_times<T: SvgAnimatableValue>(values: &[T]) -> Option<Vec<f64>> {
     let mut distance = 0.0;
     let mut times = vec![0.0];
     for pair in values.windows(2) {
-        distance += (pair[1][0] - pair[0][0]).abs();
+        let Some(segment) = pair[0].distance(pair[1]) else {
+            return animation_key_times(None, values.len(), false);
+        };
+        distance += segment;
         times.push(distance);
     }
     if !distance.is_finite() {
