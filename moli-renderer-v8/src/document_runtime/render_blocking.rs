@@ -1,9 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::{DocumentRuntime, DomHandle};
-
-// HTML permits rendering to resume after an implementation-defined interval.
-const RENDER_BLOCKING_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub(super) struct RenderBlockingElement {
@@ -93,14 +90,8 @@ impl DocumentRuntime {
         self.timing.started_at()
     }
 
-    pub(crate) fn document_has_active_render_blockers(
-        &self,
-        document: DomHandle,
-        started_at: Instant,
-    ) -> bool {
-        if self.render_blocking_elements.is_empty()
-            || started_at.elapsed() >= RENDER_BLOCKING_TIMEOUT
-        {
+    pub(crate) fn document_has_active_render_blockers(&self, document: DomHandle) -> bool {
+        if self.render_blocking_elements.is_empty() {
             return false;
         }
         let waiting_for_body = self
