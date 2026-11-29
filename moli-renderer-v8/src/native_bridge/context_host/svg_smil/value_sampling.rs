@@ -4,36 +4,67 @@ use style::bezier::Bezier;
 use super::{PageScriptHost, animation_key_times, animation_value_segment, parse_key_splines};
 use crate::document_runtime::DomHandle;
 
-pub(crate) trait SvgAnimatableValue: Copy {
-    fn zero() -> Self;
-    fn add(self, other: Self) -> Option<Self>;
-    fn scale(self, factor: f64) -> Self;
-    fn interpolate(self, other: Self, progress: f64) -> Option<Self>;
-    fn distance(self, other: Self) -> Option<f64>;
+pub(crate) trait SvgAnimatableValue: Clone {
+    fn zero_like(&self) -> Self;
+    fn add(&self, other: &Self) -> Option<Self>;
+    fn scale(&self, factor: f64) -> Self;
+    fn interpolate(&self, other: &Self, progress: f64) -> Option<Self>;
+    fn distance(&self, other: &Self) -> Option<f64>;
 }
 
 impl<const N: usize> SvgAnimatableValue for [f64; N] {
-    fn zero() -> Self {
+    fn zero_like(&self) -> Self {
         [0.0; N]
     }
 
-    fn add(self, other: Self) -> Option<Self> {
+    fn add(&self, other: &Self) -> Option<Self> {
         Some(std::array::from_fn(|i| self[i] + other[i]))
     }
 
-    fn scale(self, factor: f64) -> Self {
+    fn scale(&self, factor: f64) -> Self {
         self.map(|value| value * factor)
     }
 
-    fn interpolate(self, other: Self, progress: f64) -> Option<Self> {
+    fn interpolate(&self, other: &Self, progress: f64) -> Option<Self> {
         Some(std::array::from_fn(|i| {
             self[i] * (1.0 - progress) + other[i] * progress
         }))
     }
 
-    fn distance(self, other: Self) -> Option<f64> {
+    fn distance(&self, other: &Self) -> Option<f64> {
         // SVG defines a distance for scalar numbers. Optional pairs use uniform timing.
         (N == 1).then(|| (other[0] - self[0]).abs())
+    }
+}
+
+impl SvgAnimatableValue for Vec<f64> {
+    fn zero_like(&self) -> Self {
+        vec![0.0; self.len()]
+    }
+
+    fn add(&self, other: &Self) -> Option<Self> {
+        (self.len() == other.len()).then(|| self.iter().zip(other).map(|(a, b)| a + b).collect())
+    }
+
+    fn scale(&self, factor: f64) -> Self {
+        self.iter().map(|value| value * factor).collect()
+    }
+
+    fn interpolate(&self, other: &Self, progress: f64) -> Option<Self> {
+        if self.is_empty() {
+            // An absent starting list supplies a zero for each destination component.
+            return Some(other.scale(progress));
+        }
+        (self.len() == other.len()).then(|| {
+            self.iter()
+                .zip(other)
+                .map(|(a, b)| a * (1.0 - progress) + b * progress)
+                .collect()
+        })
+    }
+
+    fn distance(&self, _other: &Self) -> Option<f64> {
+        None
     }
 }
 
@@ -85,7 +116,7 @@ impl PageScriptHost {
             let value = if node.local_name() == Some("set") {
                 attribute("to").and_then(&parse)
             } else {
-                sample_animation_value(attribute, result.unwrap_or(base), sample, &parse)
+                sample_animation_value(attribute, result.as_ref().unwrap_or(&base), sample, &parse)
             };
             if let Some(value) = value.and_then(&normalize) {
                 result = Some(value);
@@ -97,7 +128,7 @@ impl PageScriptHost {
 
 fn sample_animation_value<'a, T: SvgAnimatableValue>(
     attribute: impl Fn(&str) -> Option<&'a str>,
-    underlying: T,
+    underlying: &T,
     sample: SvgAnimationSample,
     parse: &impl Fn(&str) -> Option<T>,
 ) -> Option<T> {
@@ -118,7 +149,7 @@ fn sample_animation_value<'a, T: SvgAnimatableValue>(
             // To animations replace the value after interpolating from the lower-priority result.
             additive = false;
             accumulate = false;
-            underlying
+            underlying.clone()
         };
         vec![from, parse(to)?]
     } else {
@@ -127,13 +158,14 @@ fn sample_animation_value<'a, T: SvgAnimatableValue>(
             parse(from)?
         } else {
             additive = true;
-            T::zero()
+            by.zero_like()
         };
-        vec![from, from.add(by)?]
+        let to = from.add(&by)?;
+        vec![from, to]
     };
-    let end = *values.last()?;
+    let end = values.last()?;
     let mut value = if values.len() == 1 {
-        end
+        end.clone()
     } else {
         let mode = attribute("calcMode").unwrap_or("linear");
         let discrete = mode == "discrete";
@@ -159,24 +191,24 @@ fn sample_animation_value<'a, T: SvgAnimatableValue>(
                 progress = Bezier::calculate_bezier_output(progress, 1e-7, x1, y1, x2, y2);
             }
         }
-        let from = values[index];
+        let from = &values[index];
         if let Some(to) = values.get(index + 1).filter(|_| !discrete) {
-            let Some(value) = from.interpolate(*to, progress) else {
+            let Some(value) = from.interpolate(to, progress) else {
                 // Mixed value types switch at the midpoint of the segment.
-                return Some(if progress < 0.5 { from } else { *to });
+                return Some(if progress < 0.5 { from } else { to }.clone());
             };
             value
         } else {
-            from
+            from.clone()
         }
     };
     if accumulate
         && sample.iteration > 0.0
-        && let Some(accumulated) = value.add(end.scale(sample.iteration))
+        && let Some(accumulated) = value.add(&end.scale(sample.iteration))
     {
         value = accumulated;
     }
-    if additive && let Some(sum) = underlying.add(value) {
+    if additive && let Some(sum) = underlying.add(&value) {
         value = sum;
     }
     Some(value)
@@ -186,7 +218,7 @@ fn paced_key_times<T: SvgAnimatableValue>(values: &[T]) -> Option<Vec<f64>> {
     let mut distance = 0.0;
     let mut times = vec![0.0];
     for pair in values.windows(2) {
-        let Some(segment) = pair[0].distance(pair[1]) else {
+        let Some(segment) = pair[0].distance(&pair[1]) else {
             return animation_key_times(None, values.len(), false);
         };
         distance += segment;

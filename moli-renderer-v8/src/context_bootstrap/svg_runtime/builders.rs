@@ -1419,52 +1419,190 @@ pub(super) fn sync_svg_value_list_from_owner_attribute<'s>(
     sync_svg_value_list_from_attribute_value(scope, list, raw.as_deref(), kind);
 }
 
+fn svg_value_list_owner_attribute<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+) -> Option<(v8::Local<'s, v8::Object>, String)> {
+    let owner = crate::util::get_private_object(scope, list, SVG_VALUE_LIST_OWNER_ELEMENT_SLOT)?;
+    let attribute = get_private_value(scope, list, SVG_VALUE_LIST_OWNER_ATTRIBUTE_SLOT)?
+        .to_rust_string_lossy(scope);
+    (!attribute.is_empty()).then_some((owner, attribute))
+}
+
 pub(super) fn sync_svg_value_list_from_attribute_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
     raw: Option<&str>,
     kind: SvgListKind,
 ) {
+    if svg_value_list_is_read_only(scope, list)
+        && let Some(values) = sampled_svg_value_list(scope, list, raw, kind)
+    {
+        project_svg_value_list(scope, list, values, kind);
+        // The next unsampled read must restore the base list, even if its attribute is identical.
+        set_private_value(
+            scope,
+            list,
+            SVG_VALUE_LIST_SYNCED_ATTRIBUTE_VALUE_SLOT,
+            v8::undefined(scope).into(),
+        );
+        return;
+    }
     let raw_value = raw.unwrap_or_default();
     if svg_value_list_synced_attribute_value(scope, list).as_deref() == Some(raw_value) {
         return;
     }
+    project_svg_value_list(
+        scope,
+        list,
+        svg_value_list_values_from_attribute(raw, kind),
+        kind,
+    );
+    set_svg_value_list_synced_attribute_value(scope, list, raw_value);
+}
+
+fn project_svg_value_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+    values: Vec<SvgValueListItemValue>,
+    kind: SvgListKind,
+) {
     let Some(context) = list.get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let values = svg_value_list_values_from_attribute(raw, kind);
-    // Replacing a writable list attribute detaches its old items, even at
-    // unchanged indices. Read-only views and native number-list projections
+    // Replacing a writable list attribute detaches all its old items, even at
+    // unchanged indices. Only read-only views and native number-list projections
     // update their existing items in place.
-    let current = (matches!(kind, SvgListKind::Number) || svg_value_list_is_read_only(scope, list))
-        .then(|| svg_value_list_items(scope, list, kind));
-    let items = v8::Array::new(scope, values.len() as i32);
-    for (index, value) in values.into_iter().enumerate() {
-        let item = current
-            .and_then(|items| items.get_index(scope, index as u32))
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap_or_else(|| value.build(scope));
-        value.set(scope, item);
-        let _ = items.set_index(scope, index as u32, item.into());
+    if !matches!(kind, SvgListKind::Number) && !svg_value_list_is_read_only(scope, list) {
+        let items = v8::Array::new(scope, values.len() as i32);
+        for (index, value) in values.iter().enumerate() {
+            let item = value.build(scope);
+            let _ = items.set_index(scope, index as u32, item.into());
+        }
+        set_svg_value_list_items(scope, list, items, kind);
+        return;
     }
-    set_svg_value_list_items(scope, list, items, kind);
-    set_svg_value_list_synced_attribute_value(scope, list, raw_value);
+    let current = svg_value_list_items(scope, list, kind);
+    let resized = current.length() as usize != values.len();
+    let items = if resized {
+        v8::Array::new(scope, values.len() as i32)
+    } else {
+        current
+    };
+    for (index, value) in values.into_iter().enumerate() {
+        let existing = current
+            .get_index(scope, index as u32)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+        let item = existing.unwrap_or_else(|| value.build(scope));
+        value.set(scope, item);
+        if resized || existing.is_none() {
+            let _ = items.set_index(scope, index as u32, item.into());
+            if !resized {
+                set_svg_value_list_item_owner_list(scope, item, list);
+            }
+        }
+    }
+    if resized {
+        set_svg_value_list_items(scope, list, items, kind);
+    }
 }
 
-fn svg_number_list_values(raw: Option<&str>) -> Vec<f32> {
-    let Some(parsed) = raw.and_then(svg_geometry::parse_number_list) else {
-        return Vec::new();
-    };
-    let mut values = Vec::with_capacity(parsed.len());
-    for value in parsed {
-        let value = value as f32;
-        if !value.is_finite() {
-            return Vec::new();
-        }
-        values.push(value);
+fn parse_svg_number_list(raw: &str) -> Option<Vec<f64>> {
+    svg_geometry::parse_number_list(raw)?
+        .into_iter()
+        .map(rounded_svg_float_value)
+        .collect()
+}
+
+fn sampled_svg_value_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+    base: Option<&str>,
+    kind: SvgListKind,
+) -> Option<Vec<SvgValueListItemValue>> {
+    if matches!(kind, SvgListKind::Transform) {
+        return None;
     }
-    values
+    let (owner, attribute) = svg_value_list_owner_attribute(scope, list)?;
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    let runtime = unsafe { &*runtime_ptr };
+    match kind {
+        SvgListKind::Length => {
+            let lengths = runtime.sampled_svg_length_list(
+                handle,
+                &attribute,
+                || {
+                    base.and_then(svg_geometry::parse_length_list)
+                        .unwrap_or_default()
+                },
+                |length| {
+                    resolve_svg_length_for_handle(
+                        runtime,
+                        handle,
+                        &attribute,
+                        length.value,
+                        length.unit,
+                    )
+                },
+            )?;
+            Some(
+                lengths
+                    .into_iter()
+                    .map(SvgValueListItemValue::Length)
+                    .collect(),
+            )
+        }
+        SvgListKind::Number => {
+            let values = runtime.sampled_svg_value(
+                handle,
+                &attribute,
+                || base.and_then(parse_svg_number_list).unwrap_or_default(),
+                parse_svg_number_list,
+                |values| values.into_iter().map(rounded_svg_float_value).collect(),
+            )?;
+            Some(
+                values
+                    .into_iter()
+                    .map(SvgValueListItemValue::Number)
+                    .collect(),
+            )
+        }
+        SvgListKind::Point => {
+            let values = runtime.sampled_svg_value(
+                handle,
+                &attribute,
+                || {
+                    base.and_then(svg_geometry::parse_point_list)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .flat_map(|(x, y)| [x, y])
+                        .collect::<Vec<f64>>()
+                },
+                |raw| {
+                    let values = svg_geometry::parse_number_list(raw)?;
+                    (values.len().is_multiple_of(2) && values.iter().all(|value| value.is_finite()))
+                        .then_some(values)
+                },
+                |values| {
+                    values
+                        .iter()
+                        .all(|value| value.is_finite())
+                        .then_some(values)
+                },
+            )?;
+            Some(
+                values
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[x, y]| SvgValueListItemValue::Point([x, y, 0.0, 1.0]))
+                    .collect(),
+            )
+        }
+        SvgListKind::Transform => None,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1487,7 +1625,7 @@ impl SvgValueListItemValue {
 
     fn set<'s>(self, scope: &mut v8::PinScope<'s, '_>, item: v8::Local<'s, v8::Object>) {
         match self {
-            Self::Length(value) => set_svg_length_parsed_value(scope, item, value),
+            Self::Length(value) => set_svg_length_from_specified_units(scope, item, value),
             Self::Number(value) => {
                 set_private_value(
                     scope,
@@ -1515,9 +1653,10 @@ fn svg_value_list_values_from_attribute(
             .into_iter()
             .map(SvgValueListItemValue::Length)
             .collect(),
-        SvgListKind::Number => svg_number_list_values(Some(raw))
+        SvgListKind::Number => parse_svg_number_list(raw)
+            .unwrap_or_default()
             .into_iter()
-            .map(|value| SvgValueListItemValue::Number(f64::from(value)))
+            .map(SvgValueListItemValue::Number)
             .collect(),
         SvgListKind::Transform => svg_geometry::parse_transform_attribute(raw)
             .unwrap_or_default()
@@ -1770,28 +1909,28 @@ pub(super) fn svg_angle_unit(unit_type: u32) -> Option<SvgAngleUnit> {
 }
 
 impl SvgAnimatableValue for SvgMarkerOrient {
-    fn zero() -> Self {
+    fn zero_like(&self) -> Self {
         Self::Angle(SvgAngleValue::default())
     }
 
-    fn add(self, other: Self) -> Option<Self> {
-        let (Self::Angle(from), Self::Angle(mut to)) = (self, other) else {
+    fn add(&self, other: &Self) -> Option<Self> {
+        let (Self::Angle(from), Self::Angle(mut to)) = (*self, *other) else {
             return None;
         };
         to.specified += from.degrees() / to.degrees_per_unit();
         Some(Self::Angle(to))
     }
 
-    fn scale(self, factor: f64) -> Self {
-        let Self::Angle(mut angle) = self else {
-            return self;
+    fn scale(&self, factor: f64) -> Self {
+        let Self::Angle(mut angle) = *self else {
+            return *self;
         };
         angle.specified *= factor;
         Self::Angle(angle)
     }
 
-    fn interpolate(self, other: Self, progress: f64) -> Option<Self> {
-        let (Self::Angle(from), Self::Angle(to)) = (self, other) else {
+    fn interpolate(&self, other: &Self, progress: f64) -> Option<Self> {
+        let (Self::Angle(from), Self::Angle(to)) = (*self, *other) else {
             return None;
         };
         let degrees = from.degrees() * (1.0 - progress) + to.degrees() * progress;
@@ -1800,8 +1939,8 @@ impl SvgAnimatableValue for SvgMarkerOrient {
         Some(Self::Angle(result))
     }
 
-    fn distance(self, other: Self) -> Option<f64> {
-        let (Self::Angle(from), Self::Angle(to)) = (self, other) else {
+    fn distance(&self, other: &Self) -> Option<f64> {
+        let (Self::Angle(from), Self::Angle(to)) = (*self, *other) else {
             return None;
         };
         Some((to.degrees() - from.degrees()).abs())
@@ -1824,7 +1963,7 @@ pub(super) fn sample_svg_marker_orient<'s>(
                 .get_attribute(handle, "orient")
                 .as_deref()
                 .and_then(SvgMarkerOrient::parse)
-                .unwrap_or_else(SvgMarkerOrient::zero)
+                .unwrap_or_else(|| SvgMarkerOrient::Angle(SvgAngleValue::default()))
         },
         SvgMarkerOrient::parse,
         |value| value.angle().degrees().is_finite().then_some(value),
@@ -2057,10 +2196,11 @@ pub(super) fn sync_svg_animated_rect_from_owner_attribute<'s>(
     animated: v8::Local<'s, v8::Object>,
     owner: v8::Local<'s, v8::Object>,
 ) {
-    let values = svg_view_box_attribute_value(scope, owner);
-    for slot in [
-        SVG_ANIMATED_RECT_BASE_VAL_SLOT,
-        SVG_ANIMATED_RECT_ANIM_VAL_SLOT,
+    let base = svg_view_box_attribute_value(scope, owner);
+    let sampled = sampled_svg_view_box(scope, owner, base).unwrap_or(base);
+    for (slot, values) in [
+        (SVG_ANIMATED_RECT_BASE_VAL_SLOT, base),
+        (SVG_ANIMATED_RECT_ANIM_VAL_SLOT, sampled),
     ] {
         if let Some(rect) = get_private_value(scope, animated, slot)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
@@ -2068,6 +2208,24 @@ pub(super) fn sync_svg_animated_rect_from_owner_attribute<'s>(
             super::rect::set_svg_view_box_rect_values(scope, rect, values);
         }
     }
+}
+
+fn sampled_svg_view_box<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    base: [f64; 4],
+) -> Option<[f64; 4]> {
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    let runtime = unsafe { &*runtime_ptr };
+    runtime.sampled_svg_value(
+        handle,
+        "viewBox",
+        || base,
+        |raw| round_svg_view_box(parse_svg_view_box_components(raw)?),
+        // A signed `by` delta is valid. Check dimensions only after applying the effect.
+        valid_svg_view_box,
+    )
 }
 
 pub(super) fn sync_svg_view_box_rect_from_owner<'s>(
@@ -2118,6 +2276,26 @@ fn svg_view_box_attribute_value<'s>(
         }
         _ => [0.0; 4],
     }
+}
+
+fn parse_svg_view_box_components(raw: &str) -> Option<[f64; 4]> {
+    svg_geometry::parse_number_list(raw)?.try_into().ok()
+}
+
+fn valid_svg_view_box(values: [f64; 4]) -> Option<[f64; 4]> {
+    let [_, _, width, height] = values;
+    if width < 0.0 || height < 0.0 {
+        return None;
+    }
+    round_svg_view_box(values)
+}
+
+fn round_svg_view_box(values: [f64; 4]) -> Option<[f64; 4]> {
+    let values = values.map(|value| f64::from(value as f32));
+    values
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(values)
 }
 
 pub(super) fn sync_svg_animated_preserve_aspect_ratio_from_owner_attribute<'s>(
