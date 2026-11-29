@@ -1302,6 +1302,7 @@ css/css-mixins/mixin-shadow-dom.html
 css/css-nesting/cssom.html
 css/css-parser-api/idlharness.html
 css/css-properties-values-api/at-property-animation.html
+css/css-properties-values-api/at-property-shadow.html
 css/css-properties-values-api/at-property-typedom.html
 css/css-properties-values-api/at-property-viewport-units-dynamic.html
 css/css-properties-values-api/font-size-animation.html
@@ -2050,6 +2051,8 @@ dom/events/scrolling/scroll-event-fired-to-iframe.html
 dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html
 dom/lists/DOMTokenList-coverage-for-attributes.html
 dom/nodes/ParentNode-querySelector-escapes.html
+dom/nodes/moveBefore/preserve-render-blocking-script.html
+dom/nodes/moveBefore/preserve-render-blocking-style.html
 dom/observable/tentative/idlharness.html
 dom/ranges/tentative/OpaqueRange-auto-disconnect.html
 dom/ranges/tentative/OpaqueRange-basic.html
