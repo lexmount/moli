@@ -15,11 +15,12 @@ The `semantics` group contains isolated cross-engine contracts. It can
 run against Moli's native WebDriver endpoint or an external ChromeDriver;
 Moli uses standard W3C capabilities without Chrome vendor options.
 
-The `url-policy` group is a Moli hosted-product contract. It
-uses isolated Classic and BiDi sessions to verify the exact local-file
-navigation error envelopes, unchanged browsing contexts, and absence of BiDi
-navigation lifecycle events. It is deliberately skipped for desktop Chromium,
-whose browser-granted local-file capability is a different product policy.
+The Moli `url-policy` group uses Classic and BiDi to load a local document and
+its relative script with the default configuration. Separate processes launched
+with `--block-file-urls` and `--block-host-file-access` exercise the exact error
+envelopes, unchanged browsing contexts, and absence of BiDi navigation events.
+With `--endpoint`, point the group at a Moli instance with file URLs blocked
+to run the hosted checks. The group applies to Moli endpoints.
 
 The `navigation-errors` group is a cross-engine Chromium/WPT contract.
 It runs the same 37-case public-wire matrix against Moli or ChromeDriver:

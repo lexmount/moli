@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Awaitable, Callable
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import websockets
 
 from ..assertions import SmokeError, assert_equal, assert_true, record
 from ..client import ClassicClient, classic_value
-from ..config import WebDriverTarget
+from ..config import WebDriverTarget, reserve_port
 from ..scenarios import record_failure
+from ..serve import start_moli_serve, stop_moli_serve, wait_for_webdriver_server
 
 
-FILE_URL = "file:///moli-policy-must-not-open"
+FILE_FIXTURE_TITLE = "Relative file script loaded"
 NAVIGATION_POLICY_MESSAGE = (
     "Navigation to a local file URL requires an explicitly granted browser capability."
 )
@@ -21,17 +25,13 @@ BIDI_NAVIGATION_EVENTS = {
     "browsingContext.domContentLoaded",
     "browsingContext.load",
 }
-UrlPolicyScenario = Callable[
-    [WebDriverTarget, list[dict[str, Any]]],
-    Awaitable[None],
-]
-
-
 async def run_url_policy_group(
     target: WebDriverTarget,
     _fixture: str,
     results: list[dict[str, Any]],
     continue_on_failure: bool = False,
+    *,
+    managed_target: bool = False,
 ) -> None:
     if target.browser_name != "moli":
         record(
@@ -44,31 +44,78 @@ async def run_url_policy_group(
         )
         return
 
-    for name, scenario in (
-        ("classic_file_navigation_policy", _run_classic_file_navigation_policy),
-        ("bidi_file_navigation_policy", _run_bidi_file_navigation_policy),
+    with tempfile.TemporaryDirectory(prefix="moli-webdriver-file-policy-") as directory:
+        page = Path(directory).resolve() / "page.html"
+        page.write_text("<!doctype html><script src='fixture.js'></script>", encoding="utf-8")
+        page.with_name("fixture.js").write_text(
+            f"document.title = '{FILE_FIXTURE_TITLE}';", encoding="utf-8"
+        )
+        url = page.as_uri()
+        if not managed_target:
+            await _run_file_navigation_cases(target, url, "configured", results, continue_on_failure)
+            return
+
+        await _run_file_navigation_cases(target, url, None, results, continue_on_failure)
+        for policy in ("block-file-urls", "block-host-file-access"):
+            port = reserve_port()
+            blocked = await start_moli_serve(port, extra_args=(f"--{policy}",))
+            try:
+                endpoint = f"http://127.0.0.1:{port}"
+                await wait_for_webdriver_server(endpoint, blocked)
+                await _run_file_navigation_cases(
+                    replace(target, endpoint=endpoint), url, policy, results, continue_on_failure,
+                )
+            finally:
+                await stop_moli_serve(blocked)
+
+
+async def _run_file_navigation_cases(
+    target: WebDriverTarget,
+    url: str,
+    policy: str | None,
+    results: list[dict[str, Any]],
+    continue_on_failure: bool,
+) -> None:
+    suffix = (policy or "default").replace("-", "_")
+    for protocol, scenario in (
+        ("classic", _run_classic_file_navigation),
+        ("bidi", _run_bidi_file_navigation),
     ):
+        name = f"{protocol}_file_navigation_{suffix}"
         try:
-            await scenario(target, results)
+            await scenario(target, url, name, results, blocked=policy is not None)
         except Exception as error:
             if not continue_on_failure:
                 raise
             record_failure(results, "url-policy", name, error)
 
 
-async def _run_classic_file_navigation_policy(
+async def _run_classic_file_navigation(
     target: WebDriverTarget,
+    url: str,
+    name: str,
     results: list[dict[str, Any]],
+    *,
+    blocked: bool,
 ) -> None:
     client = ClassicClient(target.endpoint)
     session = client.post("/session", {"capabilities": {"alwaysMatch": {}}})
     session_id = classic_value(session)["sessionId"]
     assert_true(isinstance(session_id, str) and session_id, "Classic policy session id")
     try:
+        if not blocked:
+            client.post(f"/session/{session_id}/url", {"url": url})
+            current_url = classic_value(client.get(f"/session/{session_id}/url"))
+            assert_equal(current_url, url, "Classic default file navigation URL")
+            title = classic_value(client.get(f"/session/{session_id}/title"))
+            assert_equal(title, FILE_FIXTURE_TITLE, "Classic relative file script")
+            record(results, name, {"title": title})
+            return
+
         rejected = client.request(
             "POST",
             f"/session/{session_id}/url",
-            {"url": FILE_URL},
+            {"url": url},
             expected_status=500,
         )
         assert_equal(
@@ -86,7 +133,7 @@ async def _run_classic_file_navigation_policy(
         assert_equal(current_url, "about:blank", "Classic URL after rejected file navigation")
         record(
             results,
-            "classic_file_navigation_policy",
+            name,
             {
                 "httpStatus": rejected.status,
                 "error": "unknown error",
@@ -97,9 +144,13 @@ async def _run_classic_file_navigation_policy(
         client.delete(f"/session/{session_id}")
 
 
-async def _run_bidi_file_navigation_policy(
+async def _run_bidi_file_navigation(
     target: WebDriverTarget,
+    url: str,
+    name: str,
     results: list[dict[str, Any]],
+    *,
+    blocked: bool,
 ) -> None:
     ws_endpoint = target.endpoint.replace("http://", "ws://", 1).rstrip("/") + "/session"
     async with websockets.connect(ws_endpoint, max_size=2**24) as websocket:
@@ -125,14 +176,27 @@ async def _run_bidi_file_navigation_policy(
             )
             assert_equal(subscribe["type"], "success", "BiDi policy lifecycle subscription")
 
-            rejected, navigation_messages = await _call(
+            navigation, navigation_messages = await _call(
                 websocket,
                 4,
                 "browsingContext.navigate",
-                {"context": context, "url": FILE_URL, "wait": "complete"},
+                {"context": context, "url": url, "wait": "complete"},
             )
+            if not blocked:
+                assert_equal(navigation["type"], "success", "BiDi default file navigation")
+                assert_equal(navigation["result"]["url"], url, "BiDi default file navigation URL")
+                evaluated, _ = await _call(
+                    websocket, 5, "script.evaluate",
+                    {"expression": "document.title", "target": {"context": context}, "awaitPromise": False},
+                )
+                assert_equal(evaluated["type"], "success", "BiDi file script evaluation")
+                title = evaluated["result"]["result"]["value"]
+                assert_equal(title, FILE_FIXTURE_TITLE, "BiDi relative file script")
+                record(results, name, {"title": title})
+                return
+
             assert_equal(
-                rejected,
+                navigation,
                 {
                     "type": "error",
                     "id": 4,
@@ -163,7 +227,7 @@ async def _run_bidi_file_navigation_policy(
             )
             record(
                 results,
-                "bidi_file_navigation_policy",
+                name,
                 {
                     "error": "unknown error",
                     "context": context,

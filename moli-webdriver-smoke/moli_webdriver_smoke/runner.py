@@ -128,7 +128,7 @@ MOLI_GROUPS: tuple[SmokeGroup, ...] = (
     ),
     SmokeGroup(
         "url-policy",
-        "Hosted file-navigation rejection with exact Classic/BiDi errors, unchanged contexts, and no BiDi lifecycle events.",
+        "Default local file loading and hosted rejection through Classic and BiDi.",
         run_url_policy_group,
     ),
     SmokeGroup(
@@ -298,7 +298,13 @@ async def async_main(argv: list[str] | None = None) -> int:
         await wait_for_webdriver_server(endpoint, serve)
         for group in selection:
             try:
-                await group.runner(target, fixture.url, results, continue_on_failure)
+                if group.name == "url-policy":
+                    await run_url_policy_group(
+                        target, fixture.url, results, continue_on_failure,
+                        managed_target=serve is not None,
+                    )
+                else:
+                    await group.runner(target, fixture.url, results, continue_on_failure)
             except Exception as error:
                 if not continue_on_failure:
                     raise
