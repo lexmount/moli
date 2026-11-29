@@ -28,6 +28,18 @@ pub(crate) struct CanvasBlobFile {
     mime_type: &'static str,
 }
 
+impl CanvasBlobFile {
+    pub(super) fn into_data_url(self) -> String {
+        let mut url = format!("data:{};base64,", self.mime_type);
+        base64::Engine::encode_string(
+            &base64::engine::general_purpose::STANDARD,
+            self.bytes,
+            &mut url,
+        );
+        url
+    }
+}
+
 /// Immutable serialization input; no DOM or V8 residence crosses threads.
 pub(crate) struct CanvasBlobEncodeJob {
     pixels: Option<(Vec<u8>, u32, u32)>,
@@ -229,11 +241,9 @@ pub(crate) fn canvas_to_blob_callback<'s>(
     };
     // Quality is IDL `any`: only a primitive Number in [0, 1] selects a JPEG
     // quality. Objects, strings and non-finite values do not undergo ToNumber.
-    let quality = args.get(2);
-    let quality = quality
-        .is_number()
-        .then(|| quality.number_value(scope))
-        .flatten();
+    let quality = v8::Local::<v8::Number>::try_from(args.get(2))
+        .ok()
+        .map(|quality| quality.value());
     let canvas = args.this();
     if !super::backing_store::require_canvas_origin_clean(scope, canvas) {
         return;
