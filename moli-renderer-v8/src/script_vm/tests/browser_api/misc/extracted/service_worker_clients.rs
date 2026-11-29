@@ -1288,6 +1288,9 @@ async fn navigator_service_worker_client_message_round_trips_from_event_source()
           globalThis.__serviceWorkerClientMessageProbe = "pending";
           (async () => {
             const sw = navigator.serviceWorker;
+            if (sw.startMessages() !== undefined || sw.startMessages() !== undefined) {
+              throw new Error("startMessages() must return undefined on each call");
+            }
             const messages = [];
             sw.onmessage = event => {
               messages.push([
