@@ -815,10 +815,15 @@ Covered well:
   disabled peer does not, keep `Runtime.enable` from making Error stack cost
   track JavaScript stack depth, and require a user-gesture file-input activation
   to publish the session-scoped `Page.fileChooserOpened` event.
-- The default `url-policy` group opens a local document and executes its
-  relative script on a default Moli process. It starts a separate process with
-  `--block-host-file-access` for the hosted checks. With `--endpoint`, point the
-  group at a Moli instance with host file access blocked. The hosted checks require an exact
+- The managed `url-policy` group opens a local document, then submits a GET form
+  into a named iframe. Relative scripts verify both documents loaded. The
+  hosted process runs with `MOLI_BLOCK_HOST_FILE_ACCESS=1` and
+  `--disable-web-security`. Both processes exercise actual file fixtures through
+  CDP file input, drag and drop, and the browser and page download directory
+  commands. The hosted process must reject those commands before files are
+  attached, drop events are delivered, or directories are created.
+  With `--endpoint`, point the group at a Moli instance with host file access
+  blocked for the URL rejection checks. These checks require an exact
   session-routed `Page.navigate`
   `-32000` error with no lifecycle or document replacement, verifies page
   `fetch()` plus asynchronous/synchronous XHR error surfaces, and requires each
