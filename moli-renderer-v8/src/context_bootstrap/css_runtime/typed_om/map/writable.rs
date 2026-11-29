@@ -1,7 +1,7 @@
 use super::*;
 use moli_css_parse::{CssDeclaredNumericValue, CssDeclaredNumericValues, CssDeclaredUnitValue};
 use moli_webapi::css_values::new_style_property_map;
-use style::properties::PropertyId;
+use style::properties::{LonghandId, PropertyId};
 use style::typed_om::{NumericValue, TypedValue};
 
 const INLINE_MAP_SLOT: &str = "__moliInlineStylePropertyMap";
@@ -344,6 +344,10 @@ fn coerce_values<'s>(
     // through an omitted shorthand by serializing into valid CSS text.
     let property_id = PropertyId::parse_enabled_for_all_content(property).ok();
     let shorthand = property_id.as_ref().is_some_and(PropertyId::is_shorthand);
+    // paint-order's literal keywords can be matched by the grammar even
+    // though Stylo's packed paint order is represented by an opaque value.
+    let paint_order =
+        property_id.as_ref().and_then(PropertyId::longhand_id) == Some(LonghandId::PaintOrder);
     let svg_stroke_length = property_id
         .as_ref()
         .is_some_and(moli_css_parse::is_svg_stroke_length);
@@ -456,13 +460,15 @@ fn coerce_values<'s>(
                 );
             } else if web_api_interfaces::CSSKeywordValue::is_instance(scope, object)
                 && !is_css_wide_keyword(&text)
-                && !parsed
-                    .as_ref()
-                    .and_then(|v| v.values.as_ref())
-                    .and_then(moli_css_parse::TypedStyleValueList::native)
-                    .is_some_and(|v| {
-                        v.values.len() == 1 && matches!(&v.values[0], TypedValue::Keyword(_))
-                    })
+                && !paint_order
+                && !matches!(
+                    parsed
+                        .as_ref()
+                        .and_then(|value| value.values.as_ref())
+                        .and_then(moli_css_parse::TypedStyleValueList::native)
+                        .map(|list| list.values.as_slice()),
+                    Some([TypedValue::Keyword(_)])
+                )
             {
                 return Err(CoercionError::Invalid);
             }
