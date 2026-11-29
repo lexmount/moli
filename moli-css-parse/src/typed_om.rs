@@ -203,10 +203,36 @@ pub fn parse_typed_style_value(
             .map(TypedStyleValueList::Native)
             .or_else(|| images::from_declaration(declaration).map(TypedStyleValueList::Images))
             .or_else(|| easings::from_declaration(declaration).map(TypedStyleValueList::Easings))
+            .or_else(|| {
+                let longhand = id.longhand_id()?;
+                if !reifies_single_identifier(longhand) {
+                    return None;
+                }
+                identifier_value_list(&serialized).map(TypedStyleValueList::Native)
+            })
     });
     Some(ParsedTypedStyleValue {
         css_text: serialized,
         values,
+    })
+}
+
+// These declarations' serialized forms preserve the distinction between a
+// single identifier and an opaque value such as symbols() or two overflow sides.
+fn reifies_single_identifier(id: LonghandId) -> bool {
+    matches!(id, LonghandId::ListStyleType | LonghandId::TextOverflow)
+}
+
+fn identifier_value_list(css: &str) -> Option<TypedValueList> {
+    let keyword = Parser::new(css)
+        .parse_entirely(|input| {
+            Ok::<_, cssparser::ParseError<()>>(input.expect_ident_cloned()?.to_string())
+        })
+        .ok()?;
+    Some(TypedValueList {
+        values: [TypedValue::Keyword(KeywordValue(keyword))]
+            .into_iter()
+            .collect(),
     })
 }
 
@@ -264,16 +290,7 @@ fn specified_two_axis_values(
     ) {
         // Stylo serializes matching axes as one keyword after validating both.
         // Preserve a distinct pair as an opaque, property-associated value.
-        Parser::new(serialized)
-            .parse_entirely(|input| {
-                Ok::<_, cssparser::ParseError<()>>(input.expect_ident_cloned()?)
-            })
-            .ok()?;
-        return Some(TypedValueList {
-            values: [TypedValue::Keyword(KeywordValue(serialized.to_owned()))]
-                .into_iter()
-                .collect(),
-        });
+        return identifier_value_list(serialized);
     }
 
     let radius = match declaration {
@@ -370,6 +387,32 @@ pub fn reify_unparsed_style_value(
 mod tests {
     use super::*;
     use style::typed_om::{NumericValue, UnparsedSegment};
+
+    #[test]
+    fn scalar_identifiers_preserve_their_spelling_and_compound_boundaries() {
+        crate::ensure_stylo_browser_compat_prefs();
+        for (property, css, keyword) in [
+            ("list-style-type", "none", "none"),
+            ("list-style-type", r"Marker\ name", "Marker name"),
+            ("text-overflow", "ellipsis", "ellipsis"),
+        ] {
+            let parsed = parse_typed_style_value(property, css, None)
+                .unwrap_or_else(|| panic!("valid {property}: {css}"));
+            assert!(matches!(
+                native_values(parsed).values.as_slice(),
+                [TypedValue::Keyword(value)] if value.0 == keyword
+            ));
+        }
+        for (property, css) in [
+            ("list-style-type", r#""Marker name""#),
+            ("text-overflow", "clip ellipsis"),
+            ("paint-order", "fill stroke"),
+        ] {
+            let parsed = parse_typed_style_value(property, css, None)
+                .unwrap_or_else(|| panic!("valid {property}: {css}"));
+            assert!(parsed.values.is_none(), "{property}: {css}");
+        }
+    }
 
     #[test]
     fn matching_keyword_axes_reify_as_a_specified_keyword() {
