@@ -942,7 +942,7 @@ fn computed_style_exposes_reading_flow_and_order() {
 
 #[test]
 fn computed_width_resolves_percent_against_parent_and_child_frame_viewport() {
-    let mut vm = new_storage_test_vm("https://computed-width.test/");
+    let mut vm = new_storage_html_test_vm("https://computed-width.test/");
 
     let result = vm
         .eval(
@@ -952,18 +952,17 @@ fn computed_width_resolves_percent_against_parent_and_child_frame_viewport() {
   style.textContent = `
     #outside { width: 200px; }
     #inside { width: 50%; }`;
-  (document.documentElement || document.body || document).appendChild(style);
+  document.head.appendChild(style);
   const outside = document.createElement('div');
   outside.id = 'outside';
   const inside = document.createElement('div');
   inside.id = 'inside';
   outside.appendChild(inside);
-  const appendTarget = document.body || document.documentElement || document;
-  appendTarget.appendChild(outside);
+  document.body.appendChild(outside);
 
   const frame = document.createElement('iframe');
   frame.setAttribute('width', '100');
-  appendTarget.appendChild(frame);
+  document.body.appendChild(frame);
   const childDocument = frame.contentWindow.document;
   childDocument.open();
   childDocument.write('<body style="margin:0"><div style="width:100%"></div>');
