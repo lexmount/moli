@@ -36,6 +36,7 @@ use crate::{
 };
 
 mod measurement;
+pub(crate) use measurement::CompleteMeasureCache;
 use measurement::FullMeasurementTree;
 
 /// Prepared numeric relationships are indexed by the current construction
@@ -1889,7 +1890,7 @@ where
             return output;
         }
         if self.measure_baselines && inputs.run_mode == RunMode::ComputeSize {
-            return self.compute_child_layout_uncached(node_id, inputs, None);
+            return self.compute_cached_complete_measurement(id, inputs);
         }
         compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
             world.compute_child_layout_uncached(node_id, inputs, None)
@@ -2146,7 +2147,39 @@ where
         inputs: LayoutInput,
     ) -> LayoutOutput {
         debug_assert_eq!(inputs.run_mode, RunMode::ComputeSize);
-        self.with_baseline_measurement(true, |world| world.compute_child_layout(node_id, inputs))
+        let outermost = self.complete_measurements.is_none();
+        self.complete_measurements.get_or_insert_default();
+        let output = self
+            .with_baseline_measurement(true, |world| world.compute_child_layout(node_id, inputs));
+        if outermost {
+            self.complete_measurements = None;
+        }
+        output
+    }
+
+    fn compute_cached_complete_measurement(
+        &mut self,
+        id: LayoutBoxId,
+        inputs: LayoutInput,
+    ) -> LayoutOutput {
+        let Some(measurements) = &mut self.complete_measurements else {
+            return self.compute_child_layout_uncached(id.to_taffy(), inputs, None);
+        };
+        if let Some(output) = measurements
+            .get_mut(&id)
+            .and_then(|cache| cache.get(inputs))
+        {
+            return output;
+        }
+        // Calls with a live block context use compute_block_child_layout.
+        let output = self.compute_child_layout_uncached(id.to_taffy(), inputs, None);
+        self.complete_measurements
+            .as_mut()
+            .expect("complete measurement scope restored")
+            .entry(id)
+            .or_default()
+            .store(inputs, output.clone());
+        output
     }
 
     fn with_baseline_measurement<T>(
@@ -2252,7 +2285,11 @@ where
             return compute_grid_layout(self, node_id, inputs);
         }
         if kind.is_table_wrapper() {
-            return compute_table_layout(self, id, inputs);
+            // Isolate temporary cell styles and percentage height bases.
+            let outer_measurements = self.complete_measurements.take();
+            let output = compute_table_layout(self, id, inputs);
+            self.complete_measurements = outer_measurements;
+            return output;
         }
         if display.is_table() {
             return compute_block_layout(self, node_id, inputs, block_context);

@@ -26,13 +26,11 @@ use crate::{
 };
 
 mod block;
-mod cache;
 mod collapsed_borders;
 mod columns;
 mod rows;
 mod structure;
 
-pub(crate) use cache::TableMeasureCache;
 pub(crate) use collapsed_borders::CollapsedTableBorders;
 use collapsed_borders::{prepare_collapsed_table_borders, set_collapsed_border_geometry};
 use columns::{

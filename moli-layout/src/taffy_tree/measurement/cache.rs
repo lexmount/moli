@@ -1,20 +1,19 @@
-//! Pass-local table measurements, including baselines and content bounds.
+//! Exact, bounded measurements that retain baselines and content bounds.
 
 use taffy::{LayoutInput, LayoutOutput};
 
 const CAPACITY: usize = 8;
 
 /// Exact constraint matches avoid reusing a used size as a guarantee of
-/// percentage definiteness. Allocated only for measured tables, with a fixed
-/// entry limit independent of document size and the number of probes.
+/// percentage definiteness. Each measured box has a fixed entry limit.
 #[derive(Debug, Default)]
-pub(crate) struct TableMeasureCache {
+pub(crate) struct CompleteMeasureCache {
     entries: Vec<(LayoutInput, LayoutOutput)>,
     #[cfg(test)]
-    pub(super) computations: usize,
+    pub(crate) computations: usize,
 }
 
-impl TableMeasureCache {
+impl CompleteMeasureCache {
     pub(crate) fn get(&mut self, inputs: LayoutInput) -> Option<LayoutOutput> {
         let index = self.entries.iter().position(|(key, _)| *key == inputs)?;
         let entry = self.entries.remove(index);
@@ -59,7 +58,7 @@ mod tests {
 
     #[test]
     fn measured_baselines_survive_reuse_but_not_different_constraints() {
-        let mut cache = TableMeasureCache::default();
+        let mut cache = CompleteMeasureCache::default();
         let input = inputs(80.0);
         let output = LayoutOutput::from_sizes_and_baselines(
             Size {
@@ -121,7 +120,7 @@ mod tests {
 
     #[test]
     fn measurements_are_bounded_and_recently_used_entries_survive_eviction() {
-        let mut cache = TableMeasureCache::default();
+        let mut cache = CompleteMeasureCache::default();
         for index in 0..CAPACITY {
             cache.store(inputs(index as f32), LayoutOutput::HIDDEN);
         }
