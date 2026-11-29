@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn svg_smil_lists_and_view_box_keep_live_animated_values() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-smil-value-lists.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    let result = vm.eval(r#"(() => {
+        document.body.innerHTML = `<svg viewBox="0 0 300 200">
+          <animate attributeName="viewBox" by="10 -20 -100 -20" dur="4s" fill="freeze"/>
+          <text x="20" rotate="10">
+            <animate attributeName="x" from="20px" to="1in" dur="4s"/>
+            <animate attributeName="rotate" from="0 40 80" to="30 70 110" dur="4s"/>
+          </text>
+          <polygon points="0,0 100,50">
+            <animate attributeName="points" by="0,0 100,50" dur="4s"/>
+            <animate attributeName="points" to="10,20 30" begin="1s" dur="4s"/>
+          </polygon>
+        </svg>`;
+        const svg = document.querySelector('svg');
+        const text = svg.querySelector('text');
+        const polygon = svg.querySelector('polygon');
+        svg.pauseAnimations();
+        svg.setCurrentTime(2);
+        const rotation = text.rotate.animVal;
+        const retained = rotation.getItem(1);
+        const length = text.x.animVal[0];
+        const point = polygon.animatedPoints.getItem(1);
+        const rect = svg.viewBox.animVal;
+        const initial = [rotation.numberOfItems, rotation[0].value, retained.value,
+                         length.value, length.unitType, point.x, point.y,
+                         rect.x, rect.y, rect.width, rect.height];
+        text.rotate.baseVal.getItem(0).value = 25;
+        const afterBaseMutation = [rotation.numberOfItems, rotation[1] === retained, retained.value];
+        svg.setCurrentTime(3);
+        const later = [retained.value, length.value, length.unitType, point.x, point.y, rect.width];
+        svg.setCurrentTime(6);
+        const finished = [rotation.numberOfItems, rotation[0].value, retained.value,
+                          length.value, length.unitType, point.x, point.y,
+                          rect.x, rect.y, rect.width, rect.height, svg.viewBox.baseVal.width];
+        return JSON.stringify([initial, afterBaseMutation, later, finished]);
+    })()"#).unwrap();
+    assert_eq!(
+        result,
+        "[[3,15,55,58,5,150,75,5,-10,250,190],[3,true,55],[62.5,77,8,175,87.5,225],[1,25,62.5,20,1,100,50,10,-20,200,180,300]]"
+    );
+}
+
+#[test]
 fn svg_value_lists_preserve_items_and_validate_receivers() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-value-lists.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
