@@ -2185,8 +2185,14 @@ pub(super) fn finish_runtime_mutation_effects(
     }
 
     for document in svg_animation_documents {
-        if unsafe { &*host_ptr }.document_ready_state_for_handle(document) == "complete" {
-            unsafe { &mut *host_ptr }.queue_svg_animation_document_update(document);
+        let host = unsafe { &mut *host_ptr };
+        // Parser-inserted listeners can receive an event before the clock
+        // starts. Only the rendering update waits for Document completion.
+        host.refresh_svg_eventbase_listeners(document);
+        if !document_followups_deferred_to_parser_owner
+            && host.document_ready_state_for_handle(document) == "complete"
+        {
+            host.queue_svg_animation_document_update(document);
         }
     }
 
@@ -2551,6 +2557,7 @@ fn execute_committed_inline_classic_script(
 
 pub(super) fn prepare_runtime_mutation_effects(
     dom_host: &DomHost,
+    events: &HostEventTargetRegistry,
     effects: &DomMutationEffects,
     options: RuntimeMutationOptions,
 ) -> RuntimeMutationApplyResult {
@@ -2617,11 +2624,11 @@ pub(super) fn prepare_runtime_mutation_effects(
         changed_text_controls: Vec::new(),
         media_selection_resumes: Vec::new(),
         number_list_attribute_projections: Vec::new(),
-        svg_animation_documents: if document_followups_deferred_to_parser_owner {
-            Vec::new()
-        } else {
-            PageScriptHost::svg_animation_mutation_documents(dom_host, effects)
-        },
+        svg_animation_documents: PageScriptHost::svg_animation_mutation_documents(
+            dom_host,
+            effects,
+            |document| events.watches_svg_eventbase_references(document),
+        ),
     }
 }
 
@@ -2641,7 +2648,7 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);
-    let mut result = prepare_runtime_mutation_effects(dom_host, &effects, options);
+    let mut result = prepare_runtime_mutation_effects(dom_host, events, &effects, options);
     result.media_selection_resumes =
         unsafe { &mut *host_ptr }.reconcile_media_source_mutations(&effects);
     // Collection only copies weak registrations and captured attribute values.
