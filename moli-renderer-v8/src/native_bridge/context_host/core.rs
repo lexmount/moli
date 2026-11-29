@@ -611,6 +611,7 @@ impl PageScriptHost {
                 super::view_transition_updates::ViewTransitionUpdateState::default(),
             media_element_events: super::media_element_events::MediaElementEventState::default(),
             media_playback: super::media_playback::MediaPlaybackState::default(),
+            video_frame_callbacks: super::video_frame_callbacks::VideoFrameCallbackState::default(),
             webrtc_tasks: super::webrtc_tasks::WebRtcTaskState::default(),
             webtransport_tasks: super::webtransport_tasks::WebTransportTaskState::default(),
             element_toggle_events: super::element_toggle_events::ElementToggleEventState::default(),
