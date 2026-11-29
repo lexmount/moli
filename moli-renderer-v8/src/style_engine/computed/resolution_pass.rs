@@ -1,4 +1,6 @@
 use moli_selector::{StyloDomHostBinding, StyloElement};
+
+mod smil;
 use style::{
     Atom,
     animation::DocumentAnimationSet,

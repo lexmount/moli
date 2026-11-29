@@ -7,6 +7,7 @@ mod child_window_surface;
 mod collections;
 mod context_host;
 pub(crate) use context_host::WindowTaskLedger;
+pub(crate) use context_host::svg_smil;
 mod current_input;
 #[cfg(feature = "devtools")]
 pub use context_host::RendererScreencastPaintSession;
