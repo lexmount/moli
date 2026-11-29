@@ -189,7 +189,10 @@ impl RasterDecodePlan {
     pub fn decode_once(self, bytes: &[u8]) -> Result<Option<RgbaImage>, RasterDecodeError> {
         let mut image = match self.method {
             Method::PngRows => return self.png_rows(bytes),
-            Method::WebP => return crate::webp::decode(bytes, self.source, self.output),
+            Method::WebP => {
+                return crate::webp::decode(bytes, self.source, self.output, true)
+                    .map(|result| result.map(|(image, _)| image));
+            }
             Method::Full => decode_raster_image_with_metadata(bytes, self.source)?.image,
             Method::Jpeg(divisor) => {
                 crate::raster::check_encoded_budget(bytes)?;
@@ -261,6 +264,11 @@ impl RasterDecodePlan {
         crate::raster::check_encoded_budget(bytes)?;
         let mut reader = crate::png::read_png(bytes)?;
         let info = reader.info();
+        if crate::orientation::from_exif(info.exif_metadata.as_deref())
+            != image::metadata::Orientation::NoTransforms
+        {
+            return Ok(None);
+        }
         if (info.width, info.height) != (sw, sh) {
             return Err(RasterDecodeError::MetadataMismatch {
                 expected_width: sw,

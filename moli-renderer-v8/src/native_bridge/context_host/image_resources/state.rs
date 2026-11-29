@@ -40,20 +40,49 @@ struct ImageResourceSlot {
     // A new load event can still describe the same current image request.
     request_sequence: super::super::ImageLoadEventId,
     state: ImageResourceState,
-    retained_current: Option<(Arc<ReadyImageResource>, f64)>,
+    retained_current: Option<RetainedImageRequest>,
     scanned_preload: Option<SharedScannedImagePreloadLoad>,
 }
 
+// A replacement keeps currentSrc until it settles. A metadata response has
+// its own encoded source. For a decoded response only the existing display
+// owns the old pixels, so removing that display or reclaiming its budget can
+// release them without changing the pending request.
+#[derive(Clone)]
+enum RetainedImageRequest {
+    Encoded(Arc<ReadyImageResource>, f64),
+    Decoded {
+        image: Weak<DecodedImage>,
+        source_size: [f64; 2],
+        origin_clean: bool,
+    },
+}
+
 impl ImageResourceSlot {
-    fn current_ready(&self) -> Option<(&Arc<ReadyImageResource>, f64)> {
-        match &self.state {
-            ImageResourceState::Ready(resource) => {
-                Some((resource, self.identity.request_key.density()))
+    fn retain_current(&self) -> Option<RetainedImageRequest> {
+        let ImageResourceState::Ready(resource) = &self.state else {
+            return self.retained_current.clone();
+        };
+        let density = self.identity.request_key.density();
+        Some(if let Some(image) = &resource.decoded {
+            let (width, height) = intrinsic_dimensions_at_density(&resource.descriptor, density);
+            RetainedImageRequest::Decoded {
+                image: Arc::downgrade(image),
+                source_size: [width, height],
+                origin_clean: resource.descriptor.origin_clean,
             }
-            _ => self
-                .retained_current
-                .as_ref()
-                .map(|(resource, density)| (resource, *density)),
+        } else {
+            RetainedImageRequest::Encoded(Arc::clone(resource), density)
+        })
+    }
+
+    fn current_ready(&self) -> Option<(&ReadyImageResource, f64)> {
+        if let ImageResourceState::Ready(resource) = &self.state {
+            return Some((resource, self.identity.request_key.density()));
+        }
+        match self.retained_current.as_ref()? {
+            RetainedImageRequest::Encoded(resource, density) => Some((resource, *density)),
+            RetainedImageRequest::Decoded { .. } => None,
         }
     }
 }
@@ -363,8 +392,7 @@ impl ImageResourceStore {
                     slot.identity.document_handle == identity.document_handle
                         && slot.identity.document_owner == identity.document_owner
                 })
-                .and_then(ImageResourceSlot::current_ready)
-                .map(|(resource, density)| (Arc::clone(resource), density))
+                .and_then(ImageResourceSlot::retain_current)
         } else {
             None
         };
@@ -691,12 +719,20 @@ impl ImageResourceStore {
     pub(super) fn content_for_canvas(
         &self,
         element: DomHandle,
-    ) -> Result<Option<(DecodedImageContent, (f64, f64))>, CanvasImageReadError> {
+    ) -> Result<Option<(DecodedImageContent, [f64; 2])>, CanvasImageReadError> {
         let Some(slot) = self.slots.get(&element) else {
             return Ok(None);
         };
         if matches!(slot.state, ImageResourceState::Failed) {
             return Err(CanvasImageReadError);
+        }
+        if let Some(RetainedImageRequest::Decoded {
+            image, source_size, ..
+        }) = &slot.retained_current
+        {
+            return Ok(image
+                .upgrade()
+                .map(|image| (image.content.clone(), *source_size)));
         }
         let Some((resource, density)) = slot.current_ready() else {
             return Ok(None);
@@ -706,14 +742,8 @@ impl ImageResourceStore {
         if resource.descriptor.width == 0 || resource.descriptor.height == 0 {
             return Ok(None);
         }
-        let density = if density > 0.0 { density } else { 1.0 };
-        let (width, height) = match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(metadata) => metadata.presentation_dimensions(),
-            super::ImageDecodeMetadata::Svg(_) => {
-                (resource.descriptor.width, resource.descriptor.height)
-            }
-        };
-        let presentation_size = (f64::from(width) / density, f64::from(height) / density);
+        let (width, height) = intrinsic_dimensions_at_density(&resource.descriptor, density);
+        let presentation_size = [width, height];
         let source = match &resource.source {
              ReadySource::CanvasOnly(source) | ReadySource::Renderable(source) => source,
              ReadySource::MetadataOnly => return Ok(None),
@@ -799,7 +829,11 @@ impl ImageResourceStore {
     }
 
     pub(super) fn origin_clean(&self, element: DomHandle) -> Option<bool> {
-        let (resource, _) = self.slots.get(&element)?.current_ready()?;
+        let slot = self.slots.get(&element)?;
+        if let Some(RetainedImageRequest::Decoded { origin_clean, .. }) = &slot.retained_current {
+            return Some(*origin_clean);
+        }
+        let (resource, _) = slot.current_ready()?;
         Some(resource.descriptor.origin_clean)
     }
 
@@ -808,14 +842,22 @@ impl ImageResourceStore {
     }
 
     pub(super) fn natural_dimensions(&self, element: DomHandle) -> Option<(u32, u32)> {
-        let (resource, density) = self.slots.get(&element)?.current_ready()?;
+        let slot = self.slots.get(&element)?;
+        // A retained display can still paint while a replacement is pending.
+        // Its dimensions do not describe the new resource.
+        let ImageResourceState::Ready(resource) = &slot.state else {
+            return None;
+        };
+        let density = slot.identity.request_key.density();
         let (width, height) = match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(_) => {
-                intrinsic_dimensions(&resource.descriptor, density)
+            super::ImageDecodeMetadata::Raster(metadata) => {
+                raster_intrinsic_dimensions(metadata, density)
             }
+            // Keep SVG concrete object size rounding separate from the raster
+            // density-corrected integer projection and floating layout size.
             super::ImageDecodeMetadata::Svg(metadata) => {
                 let (width, height) = metadata.density_corrected_natural_size(density);
-                (width.round(), height.round())
+                (f64::from(width.round()), f64::from(height.round()))
             }
         };
         Some((width.max(0.0) as u32, height.max(0.0) as u32))
@@ -1069,24 +1111,36 @@ fn svg_canvas_sizes(
 }
 
 fn intrinsic_dimensions(descriptor: &ImageResponseDescriptor, density: f64) -> (f32, f32) {
-    let density = if density > 0.0 { density as f32 } else { 1.0 };
-    // `ImageResponseDescriptor::{width,height}` deliberately stores integer
-    // dimensions for the HTMLImageElement naturalWidth/naturalHeight surface.
-    // SVG layout cannot reuse those rounded values: a viewBox-only 96:12 SVG
-    // has a 300x37.5 concrete object size even though the DOM reports 300x38.
-    // Preserve the metadata's fractional concrete size until the DOM getter's
-    // explicit integer conversion boundary.
-    let (width, height) = match descriptor.decode_metadata {
-        super::ImageDecodeMetadata::Raster(metadata) => {
-            let (width, height) = metadata.presentation_dimensions();
-            (width as f32, height as f32)
-        }
+    let (width, height) = intrinsic_dimensions_at_density(descriptor, density);
+    (width as f32, height as f32)
+}
 
-        super::ImageDecodeMetadata::Svg(metadata) => {
-            (metadata.concrete_width, metadata.concrete_height)
+fn intrinsic_dimensions_at_density(
+    descriptor: &ImageResponseDescriptor,
+    density: f64,
+) -> (f64, f64) {
+    match descriptor.decode_metadata {
+        super::ImageDecodeMetadata::Raster(metadata) => {
+            raster_intrinsic_dimensions(metadata, density)
         }
-    };
-    (width / density, height / density)
+        super::ImageDecodeMetadata::Svg(metadata) => {
+            let density = if density > 0.0 { density as f32 } else { 1.0 };
+            // SVG keeps its fractional concrete size until the DOM getter.
+            (
+                f64::from(metadata.concrete_width / density),
+                f64::from(metadata.concrete_height / density),
+            )
+        }
+    }
+}
+
+fn raster_intrinsic_dimensions(
+    metadata: moli_image::RasterImageMetadata,
+    density: f64,
+) -> (f64, f64) {
+    let (width, height) = metadata.presentation_dimensions();
+    let density = if density > 0.0 { density } else { 1.0 };
+    (f64::from(width) / density, f64::from(height) / density)
 }
 
 /// A capability-checked input that can be read after releasing the host borrow.
@@ -1182,15 +1236,21 @@ mod tests {
             .unwrap();
         assert!(store.content_for_canvas(identity.element).is_err());
         drop(blocked);
-        let Some(DecodedImageContent::Svg {
-            document: first, ..
-        }) = store.content_for_canvas(identity.element).unwrap()
+        let Some((
+            DecodedImageContent::Svg {
+                document: first, ..
+            },
+            _,
+        )) = store.content_for_canvas(identity.element).unwrap()
         else {
             panic!("expected SVG content");
         };
-        let Some(DecodedImageContent::Svg {
-            document: again, ..
-        }) = store.content_for_canvas(identity.element).unwrap()
+        let Some((
+            DecodedImageContent::Svg {
+                document: again, ..
+            },
+            _,
+        )) = store.content_for_canvas(identity.element).unwrap()
         else {
             panic!("expected cached SVG content");
         };
