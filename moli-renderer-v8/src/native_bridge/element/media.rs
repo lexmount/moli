@@ -5,6 +5,8 @@ mod text_tracks;
 mod time_ranges;
 mod video;
 
+pub(super) use video::{cancel_video_frame_callback, request_video_frame_callback};
+
 pub(crate) use attributes::{
     MediaLoadEventPhase, apply_media_resource_selection, dispatch_media_load_event_phase,
     queue_media_canplay_after_text_tracks, queue_media_load_for_explicit_request,
