@@ -485,6 +485,7 @@ fn resource_store_failure_starts_next_queued_register_job() {
     let registration_id = ServiceWorkerRegistrationId(1);
     let first_version_id = ServiceWorkerVersionId(1);
     let scope_url = url("https://example.test/app/");
+    let document_url = url("https://example.test/app/page.html");
     let first_script_url = url("https://example.test/app/worker-v1.js");
     let second_script_url = url("https://example.test/app/worker-v2.js");
     let mut first_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
@@ -540,7 +541,10 @@ fn resource_store_failure_starts_next_queued_register_job() {
     assert_eq!(diagnostics.version_count, 1);
     assert_eq!(diagnostics.queued_register_job_count, 0);
     assert_eq!(diagnostics.starting_version_count, 1);
-    let snapshot = snapshot_for_registration(&service, registration_id);
+    let snapshot = service
+        .matching_registration_for_client(&document_url)
+        .expect("the queued register should start a new registration");
+    assert_ne!(snapshot.registration_id(), registration_id);
     assert_eq!(
         snapshot
             .installing()

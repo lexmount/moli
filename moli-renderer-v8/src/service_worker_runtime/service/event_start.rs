@@ -205,23 +205,8 @@ impl ServiceWorkerRuntimeService {
             return Vec::new();
         }
         let registration_key = registration.key();
-        let has_queued_jobs = state.job_coordinator.has_jobs(&registration_key);
-        if has_queued_jobs {
-            self.delete_registration_resources_for_key_locked(&registration_key);
-            let mut progress = execute_pending_clear_locked(
-                state,
-                registration_id,
-                ServiceWorkerPendingClearAction::KeepRegistrationForQueuedJob,
-            );
-            progress.extend(self.advance_registration_job_queue_locked(state, registration_id));
-            return progress;
-        }
         self.delete_registration_resources_for_key_locked(&registration_key);
-        execute_pending_clear_locked(
-            state,
-            registration_id,
-            ServiceWorkerPendingClearAction::DeleteRegistration,
-        )
+        execute_pending_clear_locked(state, registration_id)
     }
 
     pub(super) fn unregistration_progress_for_version_if_ready_locked(

@@ -204,7 +204,7 @@ impl ServiceWorkerRuntimeService {
         Some(registration_id)
     }
 
-    fn next_unused_registration_id_locked(
+    pub(super) fn next_unused_registration_id_locked(
         &self,
         state: &ServiceWorkerRuntimeState,
     ) -> ServiceWorkerRegistrationId {

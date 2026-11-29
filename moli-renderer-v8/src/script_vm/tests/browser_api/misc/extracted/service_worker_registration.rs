@@ -1742,6 +1742,180 @@ async fn service_worker_registration_update_uses_receiver_realm_when_borrowed() 
 }
 
 #[tokio::test]
+async fn service_worker_register_after_queued_unregister_keeps_the_controlled_page() {
+    assert_queued_reregistration_keeps_the_controlled_page(None).await;
+}
+
+#[tokio::test]
+async fn service_worker_register_after_queued_unregister_survives_a_failed_update_install() {
+    assert_queued_reregistration_keeps_the_controlled_page(Some(
+        r#"
+        self.addEventListener("install", event => {
+            event.waitUntil(Promise.reject(new Error("reject update install")));
+        });
+        "#,
+    ))
+    .await;
+}
+
+async fn assert_queued_reregistration_keeps_the_controlled_page(
+    update_script: Option<&'static str>,
+) {
+    let worker = r#"
+        self.addEventListener("activate", event => event.waitUntil(clients.claim()));
+    "#;
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/worker.js", "text/javascript", worker),
+        (
+            "/app/worker.js",
+            "text/javascript",
+            update_script.unwrap_or(worker),
+        ),
+        ("/app/worker.js", "text/javascript", worker),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+
+    vm.eval(
+        r#"
+        globalThis.registrationOrder = "pending";
+        (async () => {
+            const sw = navigator.serviceWorker;
+            const claimed = new Promise(resolve => {
+                sw.addEventListener("controllerchange", resolve, { once: true });
+            });
+            const options = { scope: "./", updateViaCache: "none" };
+            const registration = await sw.register("worker.js", options);
+            if (!sw.controller) await claimed;
+            const controller = sw.controller;
+            const order = [];
+            // Queue all three calls before the test server can answer the update.
+            const updating = registration.update().then(updated => {
+                order.push("update");
+                return updated;
+            });
+            const unregistering = registration.unregister().then(removed => {
+                order.push("unregister");
+                return removed;
+            });
+            const registering = sw.register("worker.js", options).then(registered => {
+                order.push("register");
+                return registered;
+            });
+            const [updated, removed, registered] =
+                await Promise.all([updating, unregistering, registering]);
+            registrationOrder = JSON.stringify({
+                order, removed, updatedInPlace: updated === registration,
+                registeredInPlace: registered === registration,
+                keptController: controller !== null && sw.controller === controller
+            });
+        })().catch(error => { registrationOrder = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(registrationOrder !== 'pending')",
+        "true",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("registrationOrder").unwrap(),
+        r#"{"order":["update","unregister","register"],"removed":true,"updatedInPlace":true,"registeredInPlace":true,"keptController":true}"#
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_registration_update_uses_the_original_registration_after_scope_reuse() {
+    let worker = "self.oninstall = event => event.waitUntil(self.skipWaiting());";
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/old-worker.js", "text/javascript", worker),
+        ("/app/new-worker.js", "text/javascript", worker),
+        ("/app/new-worker.js", "text/javascript", worker),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/page.html"),
+        &loader,
+    );
+
+    vm.eval(
+        r#"
+        globalThis.scopeReuse = "pending";
+        globalThis.updateReplacement = "pending";
+        (async () => {
+            const sw = navigator.serviceWorker;
+            const waitForActivation = registration => {
+                const worker = registration.installing || registration.waiting || registration.active;
+                if (worker.state === "activated") return;
+                return new Promise(resolve => {
+                    worker.addEventListener("statechange", () => {
+                        if (worker.state === "activated") resolve();
+                    });
+                });
+            };
+            const outcome = registration => registration.update().then(
+                () => "resolved",
+                error => error instanceof DOMException ? error.name : error.constructor.name
+            );
+            const original = await sw.register("/app/old-worker.js");
+            await waitForActivation(original);
+            const removed = await original.unregister();
+            const afterClear = await outcome(original);
+            globalThis.replacement = await sw.register("/app/new-worker.js");
+            await waitForActivation(replacement);
+            const fromLookup = await sw.getRegistration("/app/page.html");
+            scopeReuse = JSON.stringify({
+                removed, afterClear, afterReplacement: await outcome(original),
+                sameObject: original === replacement, lookupReusesObject: fromLookup === replacement,
+                oldActive: original.active !== null
+            });
+        })().catch(error => { scopeReuse = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(scopeReuse !== 'pending')",
+        "true",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("scopeReuse").unwrap(),
+        r#"{"removed":true,"afterClear":"InvalidStateError","afterReplacement":"InvalidStateError","sameObject":false,"lookupReusesObject":true,"oldActive":false}"#
+    );
+    vm.eval(
+        r#"
+        replacement.update().then(
+            updated => { updateReplacement = String(updated === replacement); },
+            error => { updateReplacement = String(error); }
+        );
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(updateReplacement !== 'pending')",
+        "true",
+    )
+    .await;
+    assert_eq!(vm.eval("updateReplacement").unwrap(), "true");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn service_worker_global_scope_registration_update_rejects_while_installing_and_updates_when_active()
  {
     let worker_v1 = r#"
@@ -1757,10 +1931,11 @@ async fn service_worker_global_scope_registration_update_rejects_while_installin
               () => { installUpdateOutcome = "resolved"; },
               error => {
                 installUpdateOutcome = (
-                  error instanceof TypeError
+                  error instanceof DOMException
+                  && error.name === "InvalidStateError"
                   && String(error.message).includes("installing")
                 )
-                  ? "TypeError"
+                  ? "InvalidStateError"
                   : String(error && error.name) + ":" + String(error && error.message);
               }
             ).then(() => self.skipWaiting())
@@ -1867,7 +2042,7 @@ async fn service_worker_global_scope_registration_update_rejects_while_installin
     assert_eq!(
         vm.eval("String(globalThis.__swWorkerSelfUpdateProbe)")
             .unwrap(),
-        r#"{"installUpdateOutcome":"TypeError","sameRegistration":true,"outcome":"resolved","afterVersion":"v2"}"#
+        r#"{"installUpdateOutcome":"InvalidStateError","sameRegistration":true,"outcome":"resolved","afterVersion":"v2"}"#
     );
 
     server
@@ -1984,7 +2159,7 @@ async fn service_worker_global_scope_top_level_update_succeeds_after_worker_rest
     .await;
     assert_eq!(
         vm.eval("String(globalThis.__swRestartStep1Probe)").unwrap(),
-        r#"{"version":"v1","outcome":"rejected","name":"TypeError","mentionsInstalling":true}"#
+        r#"{"version":"v1","outcome":"rejected","name":"InvalidStateError","mentionsInstalling":true}"#
     );
 
     // Stop the active worker so the next message restarts it while already installed.

@@ -25,7 +25,7 @@ use super::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ServiceWorkerRegistrationJobKind {
     Register,
-    Update,
+    Update(ServiceWorkerRegistrationId),
 }
 
 #[derive(Clone)]
@@ -597,16 +597,6 @@ impl ServiceWorkerJobCoordinator {
 
     pub(super) fn has_jobs(&self, key: &ServiceWorkerRegistrationKey) -> bool {
         self.queues.get(key).is_some_and(|queue| !queue.is_empty())
-    }
-
-    pub(super) fn peek_next_is_update(&self, key: &ServiceWorkerRegistrationKey) -> bool {
-        self.queues.get(key).is_some_and(|queue| {
-            matches!(
-                queue.front(),
-                Some(ServiceWorkerQueuedJob::Register(job))
-                    if job.job_kind == ServiceWorkerRegistrationJobKind::Update
-            )
-        })
     }
 
     pub(super) fn has_queued_unregistration(&self, key: &ServiceWorkerRegistrationKey) -> bool {

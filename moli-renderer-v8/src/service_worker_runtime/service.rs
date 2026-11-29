@@ -89,8 +89,8 @@ use super::jobs::{
 use super::matching::service_worker_scope_matches_url;
 use super::owner_wake::{ServiceWorkerRuntimeOwnerWake, ServiceWorkerRuntimeOwnerWakeSender};
 use super::pending_clear::{
-    ServiceWorkerPendingClearAction, execute_pending_clear_locked,
-    pending_clear_phase_for_registration_locked, registration_ready_to_delete_locked,
+    execute_pending_clear_locked, pending_clear_phase_for_registration_locked,
+    registration_ready_to_delete_locked,
 };
 use super::registration::{
     ServiceWorkerNavigationPreloadState, ServiceWorkerNavigationPreloadStateError,
@@ -795,6 +795,10 @@ mod tests {
         controlled_client_documents: impl IntoIterator<Item = Url>,
     ) -> ServiceWorkerControlState {
         let mut state = service.inner.state.lock();
+        service
+            .inner
+            .next_registration_id
+            .fetch_max(registration_id.as_u64() + 1, Ordering::Relaxed);
         let controlled_client_ids = controlled_client_documents
             .into_iter()
             .map(|document_url| {
@@ -1518,6 +1522,10 @@ mod tests {
         let run = RendererServiceWorkerRunIdentity::fresh();
         let host = new_loading_test_host(version_id, &run);
         let mut state = service.inner.state.lock();
+        service
+            .inner
+            .next_registration_id
+            .fetch_max(registration_id.as_u64() + 1, Ordering::Relaxed);
         let registration = state
             .registrations
             .entry(registration_id)
