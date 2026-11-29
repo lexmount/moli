@@ -1843,7 +1843,11 @@ fn force_update_install_skips_waiting_even_with_active_controllee() {
                 last_update_check_time_ms: None,
                 pending_register_jobs: HashMap::from([(
                     installing_version_id,
-                    ServiceWorkerPendingRegisterJob::new_with_options(Vec::new(), true),
+                    ServiceWorkerPendingRegisterJob::new_with_options(
+                        ServiceWorkerRegistrationJobKind::DevToolsUpdate,
+                        Vec::new(),
+                        true,
+                    ),
                 )]),
                 controlled_client_ids: HashSet::from([client_id]),
             },

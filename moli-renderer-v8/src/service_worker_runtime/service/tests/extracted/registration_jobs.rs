@@ -25,13 +25,13 @@ fn registration_lifecycle_watchers_are_partitioned_by_storage_key() {
             .clone();
         state.lifecycle_watchers.extend([
             ServiceWorkerLifecycleWatcher {
-                scope_url: scope_url.clone(),
+                registration_id,
                 storage_key: registration_storage_key.clone(),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(7),
                 completion_tx: test_completion_sender(),
             },
             ServiceWorkerLifecycleWatcher {
-                scope_url: scope_url.clone(),
+                registration_id,
                 storage_key: "different-partition".to_owned(),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(8),
                 completion_tx: test_completion_sender(),

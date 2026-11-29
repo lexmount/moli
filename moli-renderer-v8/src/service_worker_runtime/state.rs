@@ -877,7 +877,7 @@ impl ServiceWorkerReadyJob {
 
 #[derive(Clone, Debug)]
 pub(super) struct ServiceWorkerLifecycleWatcher {
-    pub(super) scope_url: Url,
+    pub(super) registration_id: ServiceWorkerRegistrationId,
     pub(super) storage_key: String,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) completion_tx: RendererPageServiceWorkerTaskSender,

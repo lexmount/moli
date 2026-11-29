@@ -83,8 +83,8 @@ use super::jobs::{
     ServiceWorkerAbortedJob, ServiceWorkerLaunchParams, ServiceWorkerMainScriptUpdateCheckStart,
     ServiceWorkerPendingMainScriptUpdateCheck, ServiceWorkerPendingRegisterJob,
     ServiceWorkerQueuedJob, ServiceWorkerQueuedRegisterJob, ServiceWorkerRegisterJob,
-    ServiceWorkerRegistrationKey, ServiceWorkerUnregisterJob, ServiceWorkerUnregisterStart,
-    ServiceWorkerVersionLaunchConfig,
+    ServiceWorkerRegistrationJobKind, ServiceWorkerRegistrationKey, ServiceWorkerUnregisterJob,
+    ServiceWorkerUnregisterStart, ServiceWorkerVersionLaunchConfig,
 };
 use super::matching::service_worker_scope_matches_url;
 use super::owner_wake::{ServiceWorkerRuntimeOwnerWake, ServiceWorkerRuntimeOwnerWakeSender};
@@ -604,7 +604,7 @@ fn lifecycle_notifications_for_registration_locked(
         .lifecycle_watchers
         .iter()
         .filter(|watcher| {
-            watcher.scope_url == registration.scope_url
+            watcher.registration_id == registration_id
                 && watcher.storage_key == registration.storage_key
         })
         .cloned()
@@ -1308,6 +1308,7 @@ mod tests {
         scope_url: Url,
     ) -> ServiceWorkerQueuedRegisterJob {
         ServiceWorkerQueuedRegisterJob {
+            kind: ServiceWorkerRegistrationJobKind::Register,
             script_url,
             document_url: scope_url.join("page.html").expect("document url"),
             storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
@@ -1344,6 +1345,7 @@ mod tests {
         let document_url = scope_url.join("page.html").expect("document url");
         let browser_context_runtime = service.browser_context_runtime();
         let queued_job = ServiceWorkerQueuedRegisterJob {
+            kind: ServiceWorkerRegistrationJobKind::Register,
             script_url: script_url.clone(),
             scope_url: scope_url.clone(),
             document_url,
@@ -1592,6 +1594,7 @@ mod tests {
         state.job_coordinator.enqueue_register(
             registration_key.clone(),
             ServiceWorkerQueuedRegisterJob {
+                kind: ServiceWorkerRegistrationJobKind::Register,
                 script_url,
                 scope_url: scope_url.clone(),
                 document_url: scope_url.join("page.html").expect("document url"),

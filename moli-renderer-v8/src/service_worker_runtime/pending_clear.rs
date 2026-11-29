@@ -77,6 +77,9 @@ pub(super) fn execute_pending_clear_locked(
             if state.registrations.remove(&registration_id).is_none() {
                 return Vec::new();
             }
+            state
+                .lifecycle_watchers
+                .retain(|watcher| watcher.registration_id != registration_id);
         }
         ServiceWorkerPendingClearAction::KeepRegistrationForQueuedJob => {
             if !state.registrations.contains_key(&registration_id) {

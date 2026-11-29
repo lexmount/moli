@@ -467,7 +467,7 @@ impl PageScriptHost {
             pending_service_worker_unregisters: HashMap::new(),
             pending_service_worker_ready: HashMap::new(),
             service_worker_registration_watchers: Vec::new(),
-            service_worker_lifecycle_watched_scopes: HashSet::new(),
+            service_worker_lifecycle_watched_registrations: HashSet::new(),
             service_worker_popup_clients: HashMap::new(),
             pending_service_worker_clients_open_window_popups: HashMap::new(),
             pending_window_messages: VecDeque::new(),

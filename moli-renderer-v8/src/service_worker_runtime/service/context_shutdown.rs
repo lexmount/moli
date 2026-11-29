@@ -144,9 +144,7 @@ fn abort_pending_register_jobs_for_context_shutdown_locked(
                 .pending_register_jobs
                 .drain()
                 .filter_map(|(_, mut pending_job)| {
-                    let callbacks = pending_job.abort_before_install(
-                        ServiceWorkerRegistrationError::abort(SERVICE_WORKER_JOB_ABORTED_ERROR),
-                    );
+                    let callbacks = pending_job.abort_before_install();
                     if callbacks.is_empty() {
                         None
                     } else {
