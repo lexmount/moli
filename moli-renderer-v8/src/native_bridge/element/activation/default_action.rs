@@ -21,9 +21,9 @@ use crate::{
     RendererPendingFileChooserActivation, RendererPopupDisposition,
     document_runtime::{DomHandle, EventTargetHandle},
     frame_owner_model::DocumentId,
-    native_bridge::context_host::ChildBrowsingContextBootstrap,
+    native_bridge::context_host::{ChildBrowsingContextBootstrap, LocationNavigationSource},
     native_bridge::{CurrentInputEvent, InputNavigationPolicy, navigation_policy_from_event},
-    runtime::RendererDocumentLifecycleIdentity,
+    runtime::{RendererDocumentLifecycleIdentity, RendererNavigationInitiator},
 };
 use moli_page_types::NavigationHistoryMutation;
 
@@ -2035,6 +2035,7 @@ pub(in crate::native_bridge) fn navigate_form_target_browsing_context(
     resolved_url: &str,
     history: NavigationHistoryMutation,
     user_initiated: bool,
+    initiator: RendererNavigationInitiator,
 ) -> bool {
     let special_target = target_name.and_then(SpecialBrowsingContextTarget::parse);
     let exposes_opener = {
@@ -2108,7 +2109,11 @@ pub(in crate::native_bridge) fn navigate_form_target_browsing_context(
         ) {
             return true;
         }
-        if !queue_top_level_location_navigation(runtime_ptr, resolved_url, history, None) {
+        let source = LocationNavigationSource {
+            initiator,
+            initial_document_environment: None,
+        };
+        if !queue_top_level_location_navigation(runtime_ptr, resolved_url, history, Some(source)) {
             return false;
         }
         crate::context_bootstrap::web_mcp::bind_root_navigation(

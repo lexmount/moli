@@ -116,6 +116,35 @@ fn fetch_cli_local_links_and_location_keep_file_subresource_authority() -> Resul
 }
 
 #[test]
+fn fetch_cli_local_get_form_keeps_file_subresource_authority() -> Result<()> {
+    let target = write_local_page()?;
+    let initial = target.join("form.html")?;
+    std::fs::write(
+        initial.to_file_path().expect("fixture is a file URL"),
+        r#"<!doctype html><form action="page.html" method="get">
+            <input name="source" value="form"><button>Submit</button></form>"#,
+    )?;
+    let script = target.join("scripts/page.js")?;
+    std::fs::write(
+        script.to_file_path().expect("fixture is a file URL"),
+        "document.getElementById('script').textContent = 'submitted ' + location.search;",
+    )?;
+    let output = run_fetch_eval(
+        initial.as_str(),
+        "document.querySelector('button').click(); undefined",
+        &["--dump", "html"],
+    )?;
+
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    let markup = clean_output(&output.stdout);
+    assert!(
+        markup.contains(r#"<p id="script">submitted ?source=form</p>"#),
+        "{markup}"
+    );
+    Ok(())
+}
+
+#[test]
 fn fetch_cli_web_document_has_no_file_authority_with_web_security_disabled() -> Result<()> {
     let page = write_local_page()?;
     let pixel = page.join("images/pixel.png")?;
