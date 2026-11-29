@@ -21,6 +21,7 @@ pub(super) fn animated_style_property(name: &str) -> Option<LonghandId> {
         "flood-color" => LonghandId::FloodColor,
         "lighting-color" => LonghandId::LightingColor,
         "opacity" => LonghandId::Opacity,
+        "display" => LonghandId::Display,
         "fill-opacity" => LonghandId::FillOpacity,
         "stroke-opacity" => LonghandId::StrokeOpacity,
         "stop-opacity" => LonghandId::StopOpacity,

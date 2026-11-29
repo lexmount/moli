@@ -12,6 +12,7 @@ use crate::{
     },
     document_runtime::DocumentRuntime,
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+    native_bridge::svg_smil::{SvgEventInstance, SvgEventbaseListener},
     util::{get_private_object, get_private_value, serialize_v8_iter_array},
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
@@ -235,13 +236,14 @@ struct EventListenerSnapshot {
 enum EventDispatchEntry {
     Listener(EventListenerSnapshot),
     Handler { id: u64 },
+    SvgEventbase { id: u64 },
 }
 
 impl EventDispatchEntry {
     fn id(&self) -> u64 {
         match self {
             Self::Listener(listener) => listener.id,
-            Self::Handler { id } => *id,
+            Self::Handler { id } | Self::SvgEventbase { id } => *id,
         }
     }
 }
@@ -294,7 +296,16 @@ pub(crate) struct HostEventTargetRegistry {
     handler_properties:
         HashMap<EventTargetHandle, indexmap::IndexMap<EventType, EventHandlerPropertyEntry>>,
     event_type_registration_ids: HashMap<EventTargetHandle, indexmap::IndexMap<EventType, u64>>,
+    svg_eventbase_listeners:
+        HashMap<EventTargetHandle, indexmap::IndexMap<EventType, Vec<RegisteredSvgEventbase>>>,
+    svg_eventbase_documents: HashSet<DomHandle>,
     next_listener_id: u64,
+}
+
+struct RegisteredSvgEventbase {
+    id: u64,
+    document: DomHandle,
+    instance: SvgEventInstance,
 }
 
 impl Default for HostEventTargetRegistry {
@@ -303,6 +314,8 @@ impl Default for HostEventTargetRegistry {
             listeners: HashMap::new(),
             handler_properties: HashMap::new(),
             event_type_registration_ids: HashMap::new(),
+            svg_eventbase_listeners: HashMap::new(),
+            svg_eventbase_documents: HashSet::new(),
             next_listener_id: 1,
         }
     }
@@ -937,6 +950,7 @@ impl HostEventTargetRegistry {
             .keys()
             .chain(self.handler_properties.keys())
             .chain(self.event_type_registration_ids.keys())
+            .chain(self.svg_eventbase_listeners.keys())
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
@@ -963,7 +977,73 @@ impl HostEventTargetRegistry {
         }
         self.event_type_registration_ids
             .retain(|target, _| !targets_to_clear.contains(target));
+        self.svg_eventbase_listeners
+            .retain(|target, _| !targets_to_clear.contains(target));
         retired
+    }
+
+    pub(crate) fn watches_svg_eventbase_references(&self, document: DomHandle) -> bool {
+        self.svg_eventbase_documents.contains(&document)
+    }
+
+    pub(crate) fn replace_svg_eventbase_listeners(
+        &mut self,
+        document: DomHandle,
+        listeners: Vec<SvgEventbaseListener>,
+        watches_references: bool,
+    ) {
+        if watches_references {
+            self.svg_eventbase_documents.insert(document);
+        } else if !self.svg_eventbase_documents.remove(&document) {
+            return;
+        }
+
+        let mut previous = HashMap::new();
+        self.svg_eventbase_listeners.retain(|target, types| {
+            let EventTargetHandle::Node(target) = *target else {
+                return true;
+            };
+            types.retain(|name, entries| {
+                entries.retain(|entry| {
+                    if entry.document != document {
+                        return true;
+                    }
+                    previous.insert(
+                        SvgEventbaseListener {
+                            target,
+                            name: name.clone(),
+                            instance: entry.instance,
+                        },
+                        entry.id,
+                    );
+                    false
+                });
+                !entries.is_empty()
+            });
+            !types.is_empty()
+        });
+
+        let mut seen = HashSet::new();
+        for listener in listeners {
+            if !seen.insert(listener.clone()) {
+                continue;
+            }
+            // Keep the listener's place relative to author callbacks as
+            // unrelated DOM mutations refresh the event base bindings.
+            let id = previous
+                .remove(&listener)
+                .unwrap_or_else(|| self.allocate_listener_id());
+            self.svg_eventbase_listeners
+                .entry(EventTargetHandle::Node(listener.target))
+                .or_default()
+                .entry(listener.name)
+                .or_default()
+                .push(RegisteredSvgEventbase {
+                    document,
+                    id,
+                    instance: listener.instance,
+                });
+        }
     }
 
     fn describe_listener(
@@ -1243,6 +1323,10 @@ impl HostEventTargetRegistry {
                 .get(&target)
                 .and_then(|target_listeners| target_listeners.get(event_type))
                 .is_some_and(|entries| entries.iter().any(|entry| !entry.removed))
+            || self
+                .svg_eventbase_listeners
+                .get(&target)
+                .is_some_and(|types| types.contains_key(event_type))
     }
 
     pub(crate) fn has_listener_in_dispatch_path(
@@ -1259,6 +1343,11 @@ impl HostEventTargetRegistry {
                     .iter()
                     .any(|entry| !entry.removed && (entry.capture || include_bubbling))
             })
+            || (include_bubbling
+                && self
+                    .svg_eventbase_listeners
+                    .get(&target)
+                    .is_some_and(|types| types.contains_key(event_type)))
     }
 
     fn allocate_listener_id(&mut self) -> u64 {
@@ -1422,6 +1511,18 @@ impl HostEventTargetRegistry {
         {
             snapshot.push(EventDispatchEntry::Handler { id });
         }
+        if !matches!(filter, ListenerFilter::Capturing)
+            && let Some(entries) = self
+                .svg_eventbase_listeners
+                .get(&target)
+                .and_then(|types| types.get(event_type))
+        {
+            snapshot.extend(
+                entries
+                    .iter()
+                    .map(|entry| EventDispatchEntry::SvgEventbase { id: entry.id }),
+            );
+        }
         snapshot.sort_by_key(EventDispatchEntry::id);
 
         if snapshot.is_empty() {
@@ -1445,6 +1546,17 @@ impl HostEventTargetRegistry {
                 return Ok(DispatchStatus::StopImmediate);
             }
             match entry {
+                EventDispatchEntry::SvgEventbase { id } => {
+                    if let Some(instance) = self
+                        .svg_eventbase_listeners
+                        .get(&target)
+                        .and_then(|types| types.get(event_type))
+                        .and_then(|entries| entries.iter().find(|entry| entry.id == id))
+                        .map(|entry| entry.instance)
+                    {
+                        unsafe { &mut *host_ptr }.trigger_svg_event_instance(instance);
+                    }
+                }
                 EventDispatchEntry::Handler { id } => {
                     let still_registered = self
                         .handler_properties

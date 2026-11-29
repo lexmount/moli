@@ -871,6 +871,7 @@ impl ParserMutationEffectsOwner for DocumentRuntime {
     fn prepare_parser_mutation_effects(&mut self, effects: &DomMutationEffects) -> Self::Prepared {
         prepare_runtime_mutation_effects(
             self.dom_host(),
+            &self.events,
             effects,
             RuntimeMutationOptions::parser_tree_sink(),
         )

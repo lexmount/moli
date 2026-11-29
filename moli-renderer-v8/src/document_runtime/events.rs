@@ -504,6 +504,16 @@ impl DocumentRuntime {
         self.events.has_listener(target, event_type)
     }
 
+    pub(crate) fn replace_svg_eventbase_listeners(
+        &mut self,
+        document: DomHandle,
+        listeners: Vec<crate::native_bridge::svg_smil::SvgEventbaseListener>,
+        watches_references: bool,
+    ) {
+        self.events
+            .replace_svg_eventbase_listeners(document, listeners, watches_references);
+    }
+
     #[cfg(test)]
     pub(crate) fn dispatch_document_event(
         &mut self,
