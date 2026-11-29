@@ -362,6 +362,21 @@ impl ResourceLoadRegistry {
         published
     }
 
+    pub(crate) fn cancel_loads_of_kind(&self, kind: ResourceLoadKind) {
+        let registrations = self
+            .inner
+            .state
+            .lock()
+            .loads
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|registration| registration.kind == kind)
+            .collect::<Vec<_>>();
+        for registration in registrations {
+            registration.cancel();
+        }
+    }
+
     pub(crate) fn begin_detach(&self) -> ResourceLoadRetirement {
         let registrations = {
             let mut state = self.inner.state.lock();

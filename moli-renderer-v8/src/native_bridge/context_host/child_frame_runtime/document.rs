@@ -73,9 +73,12 @@ impl PageScriptHost {
             .is_some_and(|document| document.active_parser_was_aborted())
     }
 
-    pub(crate) fn abort_child_document_parser_for_navigation(&mut self, handle: DomHandle) {
+    pub(in crate::native_bridge::context_host) fn abort_child_document_parser_for_navigation(
+        &mut self,
+        handle: DomHandle,
+    ) -> bool {
         if !self.child_document_parser_is_active(handle) {
-            return;
+            return false;
         }
         if let Some(document) = self.child_browsing_context_document_handle(handle)
             && let Some(document) = self
@@ -86,6 +89,7 @@ impl PageScriptHost {
             document.mark_active_parser_aborted();
         }
         self.cancel_child_document_script_work(handle);
+        true
     }
 
     pub(crate) fn child_browsing_context_document_wrapper<'s>(
