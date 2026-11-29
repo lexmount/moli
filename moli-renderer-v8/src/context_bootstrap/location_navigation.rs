@@ -1059,15 +1059,9 @@ fn navigate_location_object_with_options<'s>(
     if popup_id.is_none()
         && let Some(handle) = child_handle
     {
-        let file_source = if resolved.scheme() == "file" {
-            let Some(LocationNavigationSource::Document { initiator, .. }) = navigation_source
-            else {
-                return;
-            };
-            Some(initiator)
-        } else {
-            None
-        };
+        if resolved.scheme() == "file" && navigation_source.is_none() {
+            return;
+        }
         let is_javascript_url = resolved.scheme() == "javascript";
         let host_ptr = context_host_ptr_for_navigation_owner(scope, owner);
         let replaces_initial_empty_document = !is_javascript_url
@@ -1107,11 +1101,7 @@ fn navigate_location_object_with_options<'s>(
             let initiator_url =
                 explicit_initiator_url.or_else(|| location_navigation_initiator_url(scope, host));
             let initiator = location_navigation_initiator_scope(scope, host);
-            let queued = if let Some(initiator) = file_source {
-                host.queue_child_file_navigation_without_seed_update(
-                    scope, handle, resolved, initiator,
-                )
-            } else if is_javascript_url {
+            let queued = if is_javascript_url {
                 host.queue_child_browsing_context_navigation_without_seed_update(
                     scope,
                     handle,

@@ -1587,7 +1587,11 @@ async fn file_script_consumers_bypass_pending_shared_loads() -> Result<()> {
         retired.request_client().fetch_cacheable_script_text_stream(request.clone()),
         ungranted
             .request_client()
-            .fetch_cacheable_script_text_stream_with_load(request, callback_load),
+            .fetch_cacheable_script_text_stream_with_load(
+                request,
+                callback_load,
+                FetchCancelHandle::new(),
+            ),
         async { client.complete_cached_script_text_load(&key, pending.load(), &applied, Ok(loaded)) },
     );
     for result in [from_retired, from_ungranted_callback] {

@@ -1599,7 +1599,10 @@ impl ResourceRequestClient {
     ) -> Result<(NetworkFetchResult<StreamingRawResponse>, bool)> {
         if request.url.scheme() == "file" {
             let response = self.fetch_file_stream(request, cancel_handle).await?;
-            return Ok((NetworkFetchResult::without_request_observation(response), false));
+            return Ok((
+                NetworkFetchResult::without_request_observation(response),
+                false,
+            ));
         }
         if let Some(response) = self.local_text_response(&request) {
             let response = streaming_raw_response_from_local_response(response?);

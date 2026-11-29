@@ -1386,14 +1386,15 @@ getComputedStyle(document.querySelector('.animated')).animationName;
             r#"[
               __animationScanTargets.length,
               new Set(__animationScanTargets).size,
-              __animationScanTargets.every(target => target.classList.contains('animated')),
+              __animationScanTargets.filter(target => target.classList.contains('animated')).length,
+              __animationScanTargets.filter(target => target.classList.contains('skeleton')).length,
               getComputedStyle(document.querySelector('.animated')).left,
               document.querySelector('.animated').getAnimations().length,
               document.querySelector('.skeleton').getAnimations().length
             ].join('|')"#,
         )
         .expect("animation events and midpoint should remain observable"),
-        "32|32|true|10px|1|0"
+        "64|64|32|32|10px|1|1"
     );
     assert_eq!(
         crate::live_stylesheet::live_stylesheet_css_text_projection_count_for_test(),

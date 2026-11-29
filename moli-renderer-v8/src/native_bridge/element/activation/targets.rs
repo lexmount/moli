@@ -546,6 +546,7 @@ fn form_navigation_initiator(
         loader.fetch_context().request_origin(),
         policy.referrer_policy.clone(),
         policy,
+        loader.request_client().has_document_file_access(),
     ))
 }
 
