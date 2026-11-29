@@ -340,6 +340,16 @@ pub(crate) use self::encoded_video_chunk::{
     EncodedVideoChunkClonePayload, EncodedVideoChunkType,
     encoded_video_chunk_clone_payload_from_object,
 };
+pub(crate) fn build_encoded_audio_chunk_from_clone_payload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    payload: moli_webapi::encoded_chunk::ChunkClonePayload,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if !exposed_interfaces::is_realm_interface_exposed(scope, "EncodedAudioChunk") {
+        return None;
+    }
+    moli_webapi::encoded_chunk::audio::build_from_clone_payload(scope, payload)
+}
+
 // Exposure belongs to the renderer; the shared binding only allocates native values.
 pub(crate) fn build_encoded_video_chunk_from_clone_payload<'s>(
     scope: &mut v8::PinScope<'s, '_>,

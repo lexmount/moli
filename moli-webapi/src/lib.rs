@@ -37,6 +37,7 @@ pub mod dom_rect_list;
 pub mod dom_string_list;
 pub mod drag_data_values;
 pub mod element_visibility;
+pub mod encoded_chunk;
 pub mod encoded_video_chunk;
 pub mod event_target;
 pub mod events;

@@ -63,3 +63,34 @@ fn encoded_video_chunk_accepts_registered_native_proxy_receivers() {
     );
     assert_eq!(vm.eval("try { new Proxy(nativeChunk, {}).copyTo(dest); 'accepted' } catch(error) { error.name }").unwrap(), "TypeError");
 }
+
+#[test]
+fn encoded_audio_chunk_snapshots_and_clones_native_bytes() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://encoded-audio-chunk.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const input = Uint8Array.of(4, 5, 6);
+  const chunk = new EncodedAudioChunk(
+    {type: "delta", timestamp: -7, duration: 11, data: input}
+  );
+  input.fill(99);
+  const clone = structuredClone(chunk);
+  const result = new Uint8Array(5);
+  clone.copyTo(result.subarray(1, 4));
+  return JSON.stringify([
+    clone instanceof EncodedAudioChunk,
+    clone.type,
+    clone.timestamp,
+    clone.duration,
+    clone.byteLength,
+    Array.from(result)
+  ]);
+})()
+"#,
+        )
+        .unwrap(),
+        r#"[true,"delta",-7,11,3,[0,4,5,6,0]]"#
+    );
+}

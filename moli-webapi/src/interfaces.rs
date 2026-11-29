@@ -97,6 +97,7 @@ interfaces! {
     RTCSctpTransport: EventTarget;
     RTCStatsReport;
     RTCTrackEvent: Event;
+    EncodedAudioChunk;
     EncodedVideoChunk;
     LargestContentfulPaint: PerformanceEntry;
     PerformanceEventTiming: PerformanceEntry;

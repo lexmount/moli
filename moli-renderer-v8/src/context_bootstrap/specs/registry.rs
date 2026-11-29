@@ -1164,6 +1164,10 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::EncodedAudioChunk::DESCRIPTOR,
+        kind: ConstructorKind::EncodedAudioChunk,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::EncodedVideoChunk::DESCRIPTOR,
         kind: ConstructorKind::EncodedVideoChunk,
     },

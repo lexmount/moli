@@ -77,6 +77,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     Blob,
     DataTransfer,
     ImageData,
+    EncodedAudioChunk,
     EncodedVideoChunk,
     Path2D,
     OffscreenCanvas,
