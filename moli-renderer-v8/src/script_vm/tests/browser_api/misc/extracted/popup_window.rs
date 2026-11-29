@@ -3203,3 +3203,32 @@ fn window_open_retains_lightweight_popup_position_on_named_reuse() {
         "[[51,51,73,73],[51,51,73,73],true,[0,0]]"
     );
 }
+
+#[test]
+fn popup_live_document_custom_element_callback_can_replace_the_active_parser() {
+    let mut vm = new_storage_test_vm("https://popup-live-ce-open.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), d = w.document;
+  try {
+    const registry = new CustomElementRegistry();
+    registry.initialize(d);
+    registry.define('popup-stream-opener', class extends HTMLElement {
+      connectedCallback() {
+        d.open();
+        d.write('<!doctype html><p>replacement</p>');
+        d.close();
+      }
+    });
+    d.open();
+    d.write('<!doctype html><body><popup-stream-opener></popup-stream-opener><p>stale tail</p>');
+    return JSON.stringify([d.body.textContent, d.readyState]);
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["replacement","complete"]"#);
+}

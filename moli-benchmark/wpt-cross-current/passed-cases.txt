@@ -6726,7 +6726,13 @@ html/dom/documents/dom-tree-accessors/document.title-07.html
 html/dom/documents/dom-tree-accessors/document.title-08.html
 html/dom/documents/dom-tree-accessors/document.title-09.html
 html/dom/documents/dom-tree-accessors/document.title-not-in-html-svg.html
+html/dom/documents/dom-tree-accessors/nameditem-01.html
 html/dom/documents/dom-tree-accessors/nameditem-03.html
+html/dom/documents/dom-tree-accessors/nameditem-04.html
+html/dom/documents/dom-tree-accessors/nameditem-05.html
+html/dom/documents/dom-tree-accessors/nameditem-06.html
+html/dom/documents/dom-tree-accessors/nameditem-07.html
+html/dom/documents/dom-tree-accessors/nameditem-08.html
 html/dom/documents/resource-metadata-management/document-compatmode-01.html
 html/dom/documents/resource-metadata-management/document-compatmode-02.html
 html/dom/documents/resource-metadata-management/document-compatmode-03.html
