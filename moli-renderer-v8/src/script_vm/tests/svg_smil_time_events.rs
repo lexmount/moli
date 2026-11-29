@@ -1,6 +1,101 @@
 use super::*;
 use crate::network::ResourceRequestClient;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn svg_smil_conditional_processing_selects_and_updates_the_timed_subtree() {
+    let loader_for_languages = |languages: &str| {
+        let mut config = moli_fetch::FetchConfig::default();
+        config.set_browser_identity(moli_browser_profile::BrowserIdentityProfile::new(
+            "Moli SVG test",
+            languages,
+        ));
+        ResourceRequestClient::new(&config).unwrap()
+    };
+
+    let loader = loader_for_languages("fr-CA, en;q=0.8");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://svg-conditional-processing.test/",
+        &loader,
+    );
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    assert_eq!(
+        vm.eval(r##"
+          (() => {
+          document.body.innerHTML = `<button id="control"></button><svg>
+            <rect id="target" x="5" y="7" width="100"/>
+            <g systemLanguage="fr">
+              <set id="blocked" href="#target" attributeName="y" to="70" dur="20s"/>
+            </g>
+            <set id="unsupported" requiredExtensions="http://www.w3.org/1999/xhtml urn:unsupported"
+                 href="#target" attributeName="y" to="75" begin="indefinite" dur="20s"/>
+            <set href="#target" attributeName="width" to="200" begin="blocked.begin"/>
+            <switch id="choice">
+              <title>Language alternatives</title>
+              <set id="fallback" href="#target" attributeName="x" to="15" begin="control.pulse" dur="20s"/>
+              <set id="prefix" systemLanguage="fr-CA-x-local" href="#target"
+                   attributeName="x" to="25" begin="control.pulse" dur="20s"/>
+              <set id="exact" systemLanguage=" Fr-ca "
+                   requiredExtensions="http://www.w3.org/1999/xhtml http://www.w3.org/1998/Math/MathML"
+                   href="#target" attributeName="x" to="35" begin="control.pulse" dur="20s"/>
+              <set id="english" systemLanguage="en" href="#target"
+                   attributeName="x" to="45" begin="control.pulse" dur="20s"/>
+            </switch>
+          </svg>`;
+          globalThis.get = id => document.getElementById(id);
+          globalThis.fire = () => get('control').dispatchEvent(new Event('pulse'));
+          globalThis.timingEvents = [];
+          for (const animation of document.querySelectorAll('set')) {
+              animation.addEventListener('beginEvent', () => timingEvents.push(animation.id));
+          }
+          const svg = document.querySelector('svg');
+          svg.pauseAnimations();
+          svg.setCurrentTime(2);
+          get('unsupported').beginElement();
+          fire();
+          const target = get('target');
+          return [target.x.animVal.value, target.y.animVal.value, target.width.animVal.value,
+                  get('blocked').targetElement === target].join('|');
+          })()
+        "##).unwrap(),
+        "35|7|100|true"
+    );
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("timingEvents.join(',')").unwrap(), "exact");
+    assert_eq!(
+        vm.eval(
+            r#"
+          (() => {
+            const target = get('target');
+            const blocker = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            blocker.setAttribute('systemLanguage', 'fr-CA');
+            get('choice').prepend(blocker);
+            fire();
+            const duringBlock = target.x.animVal.value;
+            blocker.remove();
+            const afterRemoval = target.x.animVal.value;
+            get('exact').setAttributeNS('urn:test', 'test:systemLanguage', '');
+            fire();
+            const namespaced = target.x.animVal.value;
+            get('exact').systemLanguage.clear();
+            fire();
+            return [duringBlock, afterRemoval, namespaced, target.x.animVal.value].join('|');
+          })()
+        "#
+        )
+        .unwrap(),
+        "5|5|35|25"
+    );
+    let english = loader_for_languages("en");
+    vm.replace_document_resource_runtime(&english);
+    assert_eq!(
+        vm.eval("fire(); get('target').x.animVal.value").unwrap(),
+        "45"
+    );
+}
+
 #[test]
 fn svg_eventbase_respects_listener_order_and_rebinds_its_named_source() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-eventbase.test/");
