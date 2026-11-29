@@ -33,6 +33,47 @@ fn native_values(parsed: Projection) -> Vec<TypedValue> {
 }
 
 #[test]
+fn scalar_identifiers_preserve_their_spelling_and_compound_boundaries() {
+    crate::ensure_stylo_browser_compat_prefs();
+    for (property, css, keyword) in [
+        ("list-style-type", "none", "none"),
+        ("list-style-type", r"Marker\ name", "Marker name"),
+        ("text-overflow", "ellipsis", "ellipsis"),
+        ("paint-order", "normal", "normal"),
+        ("paint-order", "fill", "fill"),
+        ("paint-order", "stroke", "stroke"),
+        ("paint-order", "markers", "markers"),
+    ] {
+        let parsed = parse(property, css).unwrap_or_else(|| panic!("valid {property}: {css}"));
+        assert!(matches!(
+            native_values(parsed).as_slice(),
+            [TypedValue::Keyword(value)] if value.0 == keyword
+        ));
+    }
+    for (property, css) in [
+        ("list-style-type", r#""Marker name""#),
+        ("text-overflow", "clip ellipsis"),
+    ] {
+        let parsed = parse(property, css).unwrap_or_else(|| panic!("valid {property}: {css}"));
+        assert!(parsed.values.is_none(), "{property}: {css}");
+    }
+    let pair = parse("paint-order", "fill stroke").unwrap();
+    assert!(pair.values.is_none());
+    assert_eq!(pair.css_text, "fill");
+    let block = crate::parse_declaration_block("paint-order: fill stroke");
+    block.with_declarations(|declarations| {
+        use style::properties::{LonghandId, PropertyDeclaration, PropertyDeclarationId};
+        let (PropertyDeclaration::PaintOrder(value), _) = declarations
+            .get(PropertyDeclarationId::Longhand(LonghandId::PaintOrder))
+            .unwrap()
+        else {
+            panic!("paint-order declaration");
+        };
+        assert_eq!(value.specified_components_to_css_string(), "fill stroke");
+    });
+}
+
+#[test]
 fn matching_keyword_axes_reify_as_a_specified_keyword() {
     for (property, same_axes, keyword, different_axes) in [
         ("border-image-repeat", "round round", "round", "round space"),
