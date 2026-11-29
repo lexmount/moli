@@ -26,6 +26,10 @@ impl<'s> webidl::WebIdlConverter<'s> for Description<'s> {
     }
 }
 impl Description<'_> {
+    pub(super) fn to_vec(&self, scope: &mut v8::PinScope<'_, '_>) -> Vec<u8> {
+        self.0.to_vec(scope)
+    }
+
     pub(super) fn is_detached(&self, scope: &mut v8::PinScope<'_, '_>) -> bool {
         match &self.0 {
             webidl::AllowSharedBufferSource::Buffer(buffer) => buffer.was_detached(),
@@ -50,7 +54,7 @@ pub(super) fn description_snapshot<'s>(
     _: SnapshotPrototype,
 ) -> Option<v8::Local<'s, v8::Value>> {
     // Copy only after all dictionary getters and validity checks complete.
-    let bytes = value.0.to_vec(scope);
+    let bytes = value.to_vec(scope);
     array_buffer_from_bytes(scope, bytes).map(Into::into)
 }
 
