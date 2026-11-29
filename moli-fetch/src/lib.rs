@@ -1,8 +1,8 @@
-//! HTTP transport primitives for Moli.
+//! Fetch transport primitives for Moli.
 //!
 //! This crate provides fetch configuration, request/response models, async HTTP
-//! execution, streaming HTML responses, and cookie-aware helper utilities used
-//! by higher-level browser code.
+//! execution, authorized file streaming, and cookie-aware helper utilities
+//! used by higher-level browser code.
 
 mod auth_retry;
 mod blocking;
@@ -16,6 +16,7 @@ mod cross_origin_resource_policy;
 mod dns;
 mod error;
 mod fetch_url_list;
+mod file_loader;
 mod headers;
 mod network_fetch_result;
 mod proxy;

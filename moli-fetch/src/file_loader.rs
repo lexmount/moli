@@ -2,12 +2,13 @@
 use std::{fs::File, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use moli_fetch::{FetchCancelHandle, FetchCancelled, ResponseHead, StreamingRawResponse};
 use tokio::{
     io::AsyncReadExt,
     sync::{mpsc, oneshot},
 };
 use url::Url;
+
+use crate::{FetchCancelHandle, FetchCancelled, ResponseHead, StreamingRawResponse};
 
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const QUEUED_CHUNKS: usize = 2;
