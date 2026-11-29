@@ -585,13 +585,13 @@ impl RendererBrowserContextRuntime {
 
     pub(crate) fn watch_service_worker_registration_lifecycle(
         &self,
-        scope_url: Url,
+        registration_id: crate::service_worker_runtime::ServiceWorkerRegistrationId,
         storage_key: String,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
         self.service_worker_runtime().watch_registration_lifecycle(
-            scope_url,
+            registration_id,
             storage_key,
             document_owner,
             completion_tx,

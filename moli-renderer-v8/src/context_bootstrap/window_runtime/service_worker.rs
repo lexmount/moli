@@ -1055,12 +1055,35 @@ fn navigator_service_worker_update_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    // The registration owns update promises and rejection values, including
-    // calls through an update method borrowed from another Window.
+    let caller_context = scope
+        .get_incumbent_context()
+        .unwrap_or_else(|| scope.get_current_context());
     let Some(context) = args.this().get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
+    let host_ptr = context_host_ptr_from_global_bridge(scope).filter(|&host_ptr| {
+        let host = unsafe { &*host_ptr };
+        host.window_execution_context_identity_for_v8_context(scope, context)
+            .is_some_and(|identity| host.window_execution_context_identity_is_current(identity))
+    });
+    let Some(host_ptr) = host_ptr else {
+        let error = crate::context_bootstrap::new_dom_exception_value(
+            scope,
+            "The ServiceWorker registration's Document is no longer active.",
+            "InvalidStateError",
+        );
+        // A retired Window's microtask queue can no longer run Promise reactions.
+        let scope = &mut v8::ContextScope::new(scope, caller_context);
+        let Some(resolver) = v8::PromiseResolver::new(scope) else {
+            return;
+        };
+        rv.set(resolver.get_promise(scope).into());
+        let _ = resolver.reject(scope, error);
+        return;
+    };
+
+    // A live registration owns the Promise even when its update method was borrowed.
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
@@ -1081,14 +1104,6 @@ fn navigator_service_worker_update_callback<'s>(
             scope,
             resolver,
             "Failed to execute 'update' on 'ServiceWorkerRegistration': registration scope is unavailable.",
-        );
-        return;
-    };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        reject_service_worker_promise_with_type_error(
-            scope,
-            resolver,
-            "Failed to execute 'update' on 'ServiceWorkerRegistration': failed to get native bridge.",
         );
         return;
     };

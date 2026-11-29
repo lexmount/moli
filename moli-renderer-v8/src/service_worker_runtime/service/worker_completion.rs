@@ -1054,5 +1054,8 @@ fn prune_empty_registration_after_start_failure_locked(
         });
     if should_remove {
         state.registrations.remove(&registration_id);
+        state
+            .lifecycle_watchers
+            .retain(|watcher| watcher.registration_id != registration_id);
     }
 }

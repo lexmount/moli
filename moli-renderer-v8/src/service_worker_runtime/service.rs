@@ -605,7 +605,7 @@ fn lifecycle_notifications_for_registration_locked(
         .lifecycle_watchers
         .iter()
         .filter(|watcher| {
-            watcher.scope_url == registration.scope_url
+            watcher.registration_id == registration_id
                 && watcher.storage_key == registration.storage_key
         })
         .cloned()

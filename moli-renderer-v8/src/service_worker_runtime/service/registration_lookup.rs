@@ -108,17 +108,27 @@ impl ServiceWorkerRuntimeService {
 
     pub(crate) fn watch_registration_lifecycle(
         &self,
-        scope_url: Url,
+        registration_id: ServiceWorkerRegistrationId,
         storage_key: String,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
-        self.inner
-            .state
-            .lock()
+        let mut state = self.inner.state.lock();
+        let Some(registration) = state.registrations.get(&registration_id) else {
+            return;
+        };
+        if registration.storage_key != storage_key
+            || state.lifecycle_watchers.iter().any(|watcher| {
+                watcher.registration_id == registration_id
+                    && watcher.document_owner == document_owner
+            })
+        {
+            return;
+        }
+        state
             .lifecycle_watchers
             .push(ServiceWorkerLifecycleWatcher {
-                scope_url,
+                registration_id,
                 storage_key,
                 document_owner,
                 completion_tx,
