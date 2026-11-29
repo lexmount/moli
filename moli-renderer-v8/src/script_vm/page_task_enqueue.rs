@@ -245,8 +245,30 @@ impl ScriptVm {
     /// Dispatch the Window `load` body without crossing the load-to-pageshow
     /// lifecycle checkpoint.
     pub(super) fn dispatch_window_load_event_body(&mut self) -> Result<()> {
+        let document = self.document_runtime.document_handle();
+        let roots = self
+            ._context_host
+            .borrow()
+            .svg_document_load_roots(document);
+        let observes_svg_load = !roots.is_empty()
+            && (self.current_main_world().is_some()
+                || roots.into_iter().any(|root| {
+                    let target = EventTargetHandle::Node(root);
+                    self.prepare_main_document_event(target, target, "load")
+                        .is_some()
+                }));
+        if observes_svg_load
+            && !self.with_default_context_scope(|scope, host_ptr| {
+                Ok(unsafe { &mut *host_ptr }.dispatch_svg_document_load_events(
+                    scope,
+                    crate::native_bridge::OwnerDispatchScope::Top,
+                ))
+            })?
+        {
+            return Ok(());
+        }
         self.record_main_document_lifecycle_timing(DocumentLifecycleTiming::LoadStart)?;
-        let document = EventTargetHandle::Node(self.document_runtime.document_handle());
+        let document = EventTargetHandle::Node(document);
         if let Some(event) =
             self.prepare_main_document_event(EventTargetHandle::Window, document, "load")
         {
