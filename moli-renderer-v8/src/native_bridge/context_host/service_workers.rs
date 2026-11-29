@@ -1016,23 +1016,13 @@ impl PageScriptHost {
     }
 
     fn compact_service_worker_registration_watchers(&mut self) {
+        // A wrapper can be rebuilt while the document's subscription stays active.
         let mut watchers = std::mem::take(&mut self.service_worker_registration_watchers);
         watchers.retain(|watcher| {
             !watcher.registration.is_empty()
                 && self.service_worker_window_owner_is_current(watcher.owner)
         });
-        let current_subscriptions = watchers
-            .iter()
-            .map(|watcher| {
-                (
-                    watcher.registration_id,
-                    watcher.owner.window_document_owner(),
-                )
-            })
-            .collect::<std::collections::HashSet<_>>();
         self.service_worker_registration_watchers = watchers;
-        self.service_worker_lifecycle_watched_registrations
-            .retain(|subscription| current_subscriptions.contains(subscription));
     }
 
     pub(crate) fn unregister_service_worker_control(
