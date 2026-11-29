@@ -454,6 +454,7 @@ pub(crate) use self::media_queries::{
     simple_event_target_handler_setter_callback, simple_object_event_listeners_snapshot,
     simple_object_event_set_handler, simple_object_has_event_listeners,
 };
+pub(crate) use self::message_ports::current_message_port_registry;
 use self::message_ports::schedule_scope_callback;
 pub(crate) use self::message_ports::{
     MessagePortDeliveryRunResult, MessagePortRealmBinding, TransferredMessagePort,
@@ -530,10 +531,10 @@ pub(crate) use self::shared::{
     CHILD_BROWSING_CONTEXT_HANDLE_SLOT, WINDOW_CUSTOM_ELEMENTS_SLOT, WINDOW_NAME_SLOT,
 };
 pub(crate) use self::shared::{
-    RuntimeMessageSourceSecurity, prepare_value_for_window_post_message,
-    runtime_message_allowed_for_current_target, structured_clone_value,
-    structured_clone_value_with_options, structured_deserialize_value_for_message_event,
-    structured_serialize_value_for_post_message, wasm_module_message_allowed_for_target,
+    RuntimeMessageSourceSecurity, SharedMemoryAgentCluster, prepare_value_for_window_post_message,
+    runtime_message_allowed_for_current_target, runtime_message_allowed_for_target,
+    structured_clone_value, structured_clone_value_with_options,
+    structured_deserialize_value_for_message_event, structured_serialize_value_for_post_message,
 };
 pub(crate) use self::shared::{
     console_arg_remote_object_json, current_console_stack,

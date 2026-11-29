@@ -343,7 +343,7 @@ pub(in crate::context_bootstrap) fn close_message_port_object<'s>(
     set_message_port_bool_slot(scope, port, MESSAGE_PORT_CLOSED_SLOT, true);
 }
 
-pub(in crate::context_bootstrap) fn current_message_port_registry(
+pub(crate) fn current_message_port_registry(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<SharedMessagePortRegistry> {
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {

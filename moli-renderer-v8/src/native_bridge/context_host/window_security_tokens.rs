@@ -63,10 +63,24 @@ impl PageScriptHost {
                 opaque_origin,
             ));
         }
-        Some(RuntimeMessageSourceSecurity::window(
-            access.serialized_origin(),
-            None,
-        ))
+        let security = RuntimeMessageSourceSecurity::window(access.serialized_origin(), None);
+        let cross_origin_isolated = match dispatch {
+            OwnerDispatchScope::Top => self.cross_origin_isolated(),
+            OwnerDispatchScope::Child(handle) => self
+                .child_browsing_context_policy_container_snapshot(handle)
+                .is_some_and(|policy| policy.cross_origin_isolated),
+            OwnerDispatchScope::LightweightPopup(popup_id) => {
+                self.lightweight_popup_cross_origin_isolated(popup_id)
+            }
+        };
+        Some(
+            if cross_origin_isolated && let Some(bootstrap) = &self.child_default_context_bootstrap
+            {
+                security.with_shared_memory_cluster_owner(bootstrap.resource_owner_id)
+            } else {
+                security
+            },
+        )
     }
 
     pub(crate) fn main_default_world_security_token_key(&self) -> Option<String> {

@@ -1556,8 +1556,7 @@ fn dispatch_window_message_in_current_target_context(
 
     let target_security = message
         .data
-        .metadata
-        .contains_wasm_module
+        .requires_runtime_message_security()
         .then(|| window_message_endpoint_security(host, target_endpoint))
         .flatten();
     if window_message_requires_messageerror(&message, target_security.as_ref()) {
@@ -1701,7 +1700,7 @@ fn window_message_requires_messageerror(
     let Some(target) = target else {
         return false;
     };
-    !crate::context_bootstrap::wasm_module_message_allowed_for_target(&message.data, target)
+    !crate::context_bootstrap::runtime_message_allowed_for_target(&message.data, target)
 }
 
 fn window_message_wasm_eval_csp_violation(

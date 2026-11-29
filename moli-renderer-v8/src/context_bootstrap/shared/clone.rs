@@ -1,5 +1,6 @@
 use crate::{
     context_bootstrap::message_port_id_from_object,
+    resource_owner::ResourceOwnerId,
     structured_clone::{
         PreparedStructuredClone, RuntimeMessageAgentCluster, RuntimeMessageOpaqueOrigin,
         StructuredCloneMetadata, V8StructuredClonePayload, WireTransfer, WireTransfers,
@@ -86,6 +87,13 @@ pub(crate) struct RuntimeMessageSourceSecurity {
     origin: Option<String>,
     opaque_origin: Option<std::sync::Arc<RuntimeMessageOpaqueOrigin>>,
     agent_cluster: RuntimeMessageAgentCluster,
+    shared_memory_cluster_owner: Option<ResourceOwnerId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SharedMemoryAgentCluster {
+    owner: ResourceOwnerId,
+    origin: String,
 }
 
 impl RuntimeMessageSourceSecurity {
@@ -97,7 +105,24 @@ impl RuntimeMessageSourceSecurity {
             origin: Some(origin),
             opaque_origin,
             agent_cluster: RuntimeMessageAgentCluster::WindowOrDedicatedWorker,
+            shared_memory_cluster_owner: None,
         }
+    }
+
+    pub(crate) fn with_shared_memory_cluster_owner(mut self, owner: ResourceOwnerId) -> Self {
+        self.shared_memory_cluster_owner = Some(owner);
+        self
+    }
+
+    pub(crate) fn shared_memory_agent_cluster(&self) -> Option<SharedMemoryAgentCluster> {
+        Some(SharedMemoryAgentCluster {
+            owner: self.shared_memory_cluster_owner?,
+            origin: self
+                .origin
+                .as_ref()
+                .filter(|origin| *origin != "null")?
+                .clone(),
+        })
     }
 
     pub(crate) fn serialized_origin(&self) -> Option<&str> {
@@ -111,13 +136,16 @@ impl RuntimeMessageSourceSecurity {
     pub(crate) fn worker(
         script_url: Option<&url::Url>,
         creator: Option<Self>,
-        owner: crate::resource_owner::ResourceOwnerId,
+        owner: ResourceOwnerId,
         agent_cluster: RuntimeMessageAgentCluster,
     ) -> Self {
         if script_url.is_some_and(|url| url.scheme() != "data")
             && let Some(mut creator) = creator
         {
             creator.agent_cluster = agent_cluster;
+            if agent_cluster != RuntimeMessageAgentCluster::WindowOrDedicatedWorker {
+                creator.shared_memory_cluster_owner = Some(owner);
+            }
             return creator;
         }
         let origin = script_url.map(moli_url::origin_ascii_serialization);
@@ -127,6 +155,7 @@ impl RuntimeMessageSourceSecurity {
             origin,
             opaque_origin,
             agent_cluster,
+            shared_memory_cluster_owner: Some(owner),
         }
     }
 
@@ -143,12 +172,18 @@ impl RuntimeMessageSourceSecurity {
                 return security;
             }
         } else if let Some(state) = crate::worker::get_worker_state(scope) {
-            return state.borrow().message_source_security.clone();
+            let state = state.borrow();
+            let mut security = state.message_source_security.clone();
+            if !state.cross_origin_isolated() {
+                security.shared_memory_cluster_owner = None;
+            }
+            return security;
         }
         Self {
             origin: None,
             opaque_origin: None,
             agent_cluster: RuntimeMessageAgentCluster::WindowOrDedicatedWorker,
+            shared_memory_cluster_owner: None,
         }
     }
 }
@@ -207,7 +242,12 @@ pub(crate) fn prepare_value_for_window_post_message<'s>(
         TransferListOperation::PostMessage("Window"),
         None,
     )?;
-    let mut prepared = prepare_for_window_post_message(scope, value, &transfers.wire_transfers())?;
+    let mut prepared = prepare_for_window_post_message(
+        scope,
+        value,
+        &transfers.wire_transfers(),
+        source_security.shared_memory_agent_cluster(),
+    )?;
     attach_runtime_message_source(prepared.metadata_mut(), source_security);
     Some(prepared)
 }
@@ -236,7 +276,7 @@ pub(crate) fn current_runtime_message_origin(scope: &mut v8::PinScope<'_, '_>) -
     RuntimeMessageSourceSecurity::current(scope).origin
 }
 
-pub(crate) fn wasm_module_message_allowed_for_target(
+fn wasm_module_message_allowed_for_target(
     payload: &V8StructuredClonePayload,
     target: &RuntimeMessageSourceSecurity,
 ) -> bool {
@@ -261,14 +301,23 @@ pub(crate) fn wasm_module_message_allowed_for_target(
     }
 }
 
+pub(crate) fn runtime_message_allowed_for_target(
+    payload: &V8StructuredClonePayload,
+    target: &RuntimeMessageSourceSecurity,
+) -> bool {
+    payload.shared_memory_allowed_for_target(target)
+        && wasm_module_message_allowed_for_target(payload, target)
+}
+
 pub(crate) fn runtime_message_allowed_for_current_target(
     scope: &mut v8::PinScope<'_, '_>,
     payload: &V8StructuredClonePayload,
 ) -> bool {
-    if !payload.metadata.contains_wasm_module || !payload.metadata.origin_check_required {
-        return true;
-    }
-    wasm_module_message_allowed_for_target(payload, &RuntimeMessageSourceSecurity::current(scope))
+    !payload.requires_runtime_message_security()
+        || runtime_message_allowed_for_target(
+            payload,
+            &RuntimeMessageSourceSecurity::current(scope),
+        )
 }
 
 fn attach_runtime_message_source(
@@ -694,6 +743,7 @@ mod tests {
                     origin: Some("https://example.test".to_owned()),
                     opaque_origin: None,
                     agent_cluster: target_agent_cluster,
+                    shared_memory_cluster_owner: None,
                 },
             ));
         }

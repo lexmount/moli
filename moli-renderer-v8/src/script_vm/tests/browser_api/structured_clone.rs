@@ -793,11 +793,83 @@ fn shared_array_buffers_fail_consistently_at_root_and_inside_message_graphs() {
           shared.byteLength
         ].join('|');
       })()
-    "#).expect("unsupported shared buffers must report DataCloneError at every depth");
+    "#).expect("non-isolated shared buffers must report DataCloneError at every depth");
     assert_eq!(
         result,
         "DataCloneError|DataCloneError|DataCloneError|DataCloneError|8"
     );
+}
+
+#[tokio::test]
+async fn isolated_nested_worker_clones_shared_wasm_memory_without_copying_it() {
+    let page_url = url::Url::parse("https://shared-wasm-memory.test/").unwrap();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        page_url.as_str(),
+        &loader,
+    );
+    vm.set_main_navigation_policy_container(
+        crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
+            &[
+                ("cross-origin-opener-policy".into(), b"same-origin".to_vec()),
+                (
+                    "cross-origin-embedder-policy".into(),
+                    b"require-corp".to_vec(),
+                ),
+            ],
+            &page_url,
+        ),
+    );
+    vm.eval(
+        r#"
+        const memory = new WebAssembly.Memory({initial: 1, maximum: 2, shared: true});
+        const view = new Int32Array(memory.buffer);
+        const source = (text) => URL.createObjectURL(new Blob([text], {type: "text/javascript"}));
+        const parent = new Worker(source(`
+          onmessage = ({data}) => {
+            const url = URL.createObjectURL(new Blob([\`
+              onmessage = ({data: {memory, view}}) => {
+                Atomics.store(view, 0, 42);
+                postMessage({sameBuffer: memory.buffer === view.buffer,
+                             pages: memory.grow(1), isolated: crossOriginIsolated});
+              };
+            \`], {type: "text/javascript"}));
+            const child = new Worker(url);
+            child.onmessage = ({data}) => { postMessage(data); child.terminate(); };
+            child.postMessage(data);
+          };
+        `));
+        const outside = new Worker("data:text/javascript,onmessageerror=()=>postMessage('blocked')");
+        let nested = new Promise(resolve => parent.onmessage = ({data}) => resolve(data));
+        let rejected = new Promise(resolve => outside.onmessage = ({data}) => resolve(data));
+        parent.postMessage({memory, view});
+        outside.postMessage(memory.buffer);
+        const cloned = structuredClone(memory.buffer);
+        const channel = new MessageChannel();
+        const portData = new Promise(resolve => channel.port2.onmessage = ({data}) => resolve(data));
+        channel.port1.postMessage(cloned);
+        Promise.all([nested, rejected, portData]).then(([data, blocked, viaPort]) => {
+          globalThis.sharedWasmMemoryResult = [
+            data.sameBuffer, data.pages, data.isolated, blocked, Atomics.load(view, 0),
+            cloned !== view.buffer, Atomics.load(new Int32Array(viaPort), 0),
+            memory.buffer.byteLength
+          ].join("|");
+          parent.terminate();
+          outside.terminate();
+          channel.port1.close();
+          channel.port2.close();
+        });
+        "#,
+    )
+    .expect("shared memory should clone in the isolated sender");
+    super::service_worker_drain::drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.sharedWasmMemoryResult)",
+        "true|1|true|blocked|42|true|42|131072",
+    )
+    .await;
 }
 
 #[test]

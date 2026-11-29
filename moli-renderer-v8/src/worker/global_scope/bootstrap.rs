@@ -122,10 +122,7 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
 
     let (secure_context, cross_origin_isolated) = {
         let state = state.borrow();
-        (
-            state.secure_context,
-            state.secure_context && state.policy_context.cross_origin_isolated,
-        )
+        (state.secure_context, state.cross_origin_isolated())
     };
     WorkerGlobalBootstrapPropertiesDeclaration::new(
         global,
