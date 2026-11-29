@@ -18234,7 +18234,7 @@ notes = "Imported upstream WPT disabled fieldset descendant and first-legend val
 [[test]]
 id = "upstream-html-semantics-forms-the-fieldset-element-disabled-003"
 upstream = "web-platform-tests/html/semantics/forms/the-fieldset-element/disabled-003.html"
-upstream_commit = "59c8d70847593453e2e611b184d6e9072a527ba0"
+upstream_commit = "8e9f3e2199fca135a62526a75410ecf10d3f9e3d"
 local_path = "upstream/html/semantics/forms/the-fieldset-element/disabled-003.html"
 type = "testharness"
 global = "window"
@@ -18244,9 +18244,9 @@ timeout_ms = 5000
 suite = "broad"
 source = "upstream-wpt"
 source_path = "html/semantics/forms/the-fieldset-element/disabled-003.html"
-source_commit = "59c8d70847593453e2e611b184d6e9072a527ba0"
+source_commit = "8e9f3e2199fca135a62526a75410ecf10d3f9e3d"
 tags = ["forms", "html", "fieldset", "focus"]
-notes = "Imported upstream WPT disabled nested fieldset focus cleanup coverage."
+notes = "Imported upstream WPT disabled nested fieldset focus cleanup coverage with rendering-update timing."
 
 [[test]]
 id = "upstream-html-semantics-forms-the-fieldset-element-fieldset-checkvalidity"
