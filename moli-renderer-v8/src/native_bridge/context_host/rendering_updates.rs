@@ -9,6 +9,10 @@ use crate::{
         RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget,
     },
 };
+use std::time::Duration;
+
+// HTML permits rendering to resume after an implementation-defined interval.
+const RENDER_BLOCKING_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PendingEnvironmentChange {
@@ -633,10 +637,10 @@ impl PageScriptHost {
         task_id: RendererPageRenderingUpdateTaskId,
         target: WindowDocumentTaskTarget,
     ) -> Option<bool> {
-        let documents = self.document_reveal_targets_for_rendering_update(target);
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
             return None;
         };
+        let documents = self.document_reveal_targets_for_rendering_update(target);
         self.rendering_updates.remove_exact(
             key,
             RenderingUpdateTarget::Generation(target),
@@ -800,6 +804,11 @@ impl PageScriptHost {
         let Some(document) = self.current_rendering_update_document(target) else {
             return false;
         };
+        if !self.document_has_active_render_blockers(document)
+            && !self.document_has_expect_link_blocker(document)
+        {
+            return false;
+        }
         let started_at = match target.dispatch_scope() {
             OwnerDispatchScope::Top => Some(self.main_document_render_blocking_start()),
             OwnerDispatchScope::Child(frame) => self
@@ -810,9 +819,7 @@ impl PageScriptHost {
                 self.lightweight_popup_document_started_at(id)
             }
         };
-        started_at.is_some_and(|started_at| {
-            self.document_has_active_render_blockers(document, started_at)
-        })
+        started_at.is_some_and(|started_at| started_at.elapsed() < RENDER_BLOCKING_TIMEOUT)
     }
 
     fn document_needs_reveal(&self, document: crate::document_runtime::DomHandle) -> bool {

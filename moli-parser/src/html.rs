@@ -1961,6 +1961,12 @@ impl DocumentSink {
         self.committed_dom_mutations.set(true);
     }
 
+    pub(super) fn update_html_parser_open_elements(&self, elements: &[ParseHandle]) {
+        self.target.borrow().update_html_parser_open_elements(
+            &mut elements.iter().filter_map(ParseHandle::dom_node_id),
+        );
+    }
+
     pub(super) fn finish_parser_dom_mutations(&self) -> std::ops::ControlFlow<()> {
         // Do not retain the target borrow while invoking JavaScript. The tree
         // builder calls this after updating its open-element stack, so nested
