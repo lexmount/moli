@@ -263,6 +263,29 @@ fn window_script_failure_error_event_is_trusted_without_trusting_synthetic_event
 }
 
 #[test]
+fn same_realm_onerror_throw_does_not_reenter_error_reporting() {
+    let mut vm = new_storage_test_vm("https://onerror-recursion.test/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              let calls = 0;
+              window.onerror = () => {
+                calls++;
+                throw new Error("nested onerror failure");
+              };
+              window.reportError(new Error("initial failure"));
+              return String(calls);
+            })()
+            "#,
+        )
+        .expect("same-realm onerror recursion probe should evaluate");
+
+    assert_eq!(result, "1");
+}
+
+#[test]
 fn cross_realm_event_listener_object_errors_report_to_listener_window() {
     let mut vm = new_storage_test_vm("https://event-listener-cross-realm.test/");
 

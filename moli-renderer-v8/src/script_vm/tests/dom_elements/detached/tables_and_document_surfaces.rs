@@ -1560,3 +1560,49 @@ fn detached_document_view_uses_document_prototype_accessors() {
         "true:function:true:true:true||true||true,undefined,false,false,false,false|true,undefined,false,false,false,false|true,undefined,false,false,false,false||true||true||true||undefined||false||false"
     );
 }
+
+#[test]
+fn detached_iframe_windows_do_not_create_document_browsing_contexts() {
+    let mut vm = new_storage_test_vm("https://detached-iframe-visibility.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const errors = [];
+  const check = (condition, message) => { if (!condition) errors.push(message); };
+  const factories = [
+    ["createHTMLDocument", () => document.implementation.createHTMLDocument("")],
+    ["DOMParser", () => new DOMParser().parseFromString("<body></body>", "text/html")],
+    ["createDocument", () => document.implementation.createDocument("urn:test", "root", null)]
+  ];
+  for (const [name, create] of factories) {
+    for (const first of ["document", "window"]) {
+      const outer = create();
+      const frame = outer.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
+      frame.srcdoc = "<p>hello</p>";
+      outer.documentElement.appendChild(frame);
+      const label = `${name}/${first}`;
+      check(outer.defaultView === null, `${label}: windowless owner`);
+      if (first === "document") {
+        check(frame.contentDocument === null, `${label}: no child Document before contentWindow`);
+      }
+      check(frame.contentWindow === null, `${label}: no child Window`);
+      check(frame.contentDocument === null, `${label}: no child Document after contentWindow`);
+      check(outer.defaultView === null, `${label}: getter cannot create a browsing context`);
+      check(outer.hidden && outer.visibilityState === "hidden", `${label}: owner stays hidden`);
+      const nested = outer.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
+      frame.appendChild(nested);
+      check(nested.contentDocument === null, `${label}: nested has no child Document`);
+      check(nested.contentWindow === null, `${label}: nested has no child Window`);
+      check(outer.hidden && outer.visibilityState === "hidden", `${label}: nested getters keep owner hidden`);
+    }
+  }
+  return JSON.stringify(errors);
+})()
+"#,
+        )
+        .expect("detached iframe visibility probe should evaluate");
+
+    assert_eq!(result, "[]");
+}
