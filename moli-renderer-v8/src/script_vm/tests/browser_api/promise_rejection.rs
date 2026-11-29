@@ -1,5 +1,111 @@
 use super::*;
 
+use crate::{
+    runtime::{PageSelectedTaskTestSelector, PageVmTaskExecutorTestHarness},
+    v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind},
+};
+use std::time::Duration;
+
+async fn assert_promise_rejection_task_times_out(
+    vm: &mut PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+) {
+    let _budget = V8ExecutionWatchdog::override_timeout_for_test(
+        V8ExecutionWatchdogKind::LifecycleEvent,
+        Duration::from_millis(500),
+    );
+    let error = vm
+        .run_selected_task_executor_turn(
+            PageSelectedTaskTestSelector::DomManipulation(
+                PageDomManipulationTestFamily::PromiseRejection,
+            ),
+            loader,
+        )
+        .await
+        .expect_err("slow promise rejection listener should be terminated");
+    assert_eq!(
+        error.to_string(),
+        "promise rejection notification exceeded 500ms and was terminated"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unhandled_rejection_watchdog_aborts_batch_and_allows_later_tasks() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://rejection-watchdog.test/");
+    vm.eval(
+        r#"
+globalThis.rejectionNotifications = [];
+addEventListener("unhandledrejection", event => {
+  event.preventDefault();
+  rejectionNotifications.push(event.reason);
+  if (event.reason === "slow") {
+    // Bound the test's runtime even if the watchdog is missing.
+    const until = Date.now() + 2000;
+    while (Date.now() < until) {}
+  }
+});
+Promise.reject("slow");
+globalThis.skipped = Promise.reject("skipped");
+"#,
+    )
+    .unwrap();
+    assert_promise_rejection_task_times_out(&mut vm, &loader).await;
+    assert_eq!(
+        vm.eval("JSON.stringify(rejectionNotifications)").unwrap(),
+        r#"["slow"]"#
+    );
+
+    vm.eval("skipped.catch(() => {})").unwrap();
+    assert!(
+        !run_window_promise_rejection_task_for_test(&mut vm, &loader).await,
+        "a skipped notification must not queue rejectionhandled"
+    );
+
+    vm.eval("Promise.reject('next')").unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert_eq!(
+        vm.eval("JSON.stringify(rejectionNotifications)").unwrap(),
+        r#"["slow","next"]"#
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rejectionhandled_watchdog_allows_later_tasks() {
+    let (mut vm, loader) = new_promise_rejection_test_page("https://handled-watchdog.test/");
+    vm.eval(
+        r#"
+globalThis.handledNotifications = [];
+onunhandledrejection = event => event.preventDefault();
+onrejectionhandled = event => {
+  handledNotifications.push(event.reason);
+  if (event.reason === "slow") {
+    const until = Date.now() + 2000;
+    while (Date.now() < until) {}
+  }
+};
+globalThis.late = Promise.reject("slow");
+"#,
+    )
+    .unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    vm.eval("late.catch(() => {})").unwrap();
+    assert_promise_rejection_task_times_out(&mut vm, &loader).await;
+    assert_eq!(
+        vm.eval("JSON.stringify(handledNotifications)").unwrap(),
+        r#"["slow"]"#
+    );
+
+    vm.eval("globalThis.nextRejection = Promise.reject('next')")
+        .unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    vm.eval("nextRejection.catch(() => {})").unwrap();
+    assert!(run_window_promise_rejection_task_for_test(&mut vm, &loader).await);
+    assert_eq!(
+        vm.eval("JSON.stringify(handledNotifications)").unwrap(),
+        r#"["slow","next"]"#
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn main_window_unhandled_rejection_dispatches_to_main_window() {
     let (mut vm, loader) = new_promise_rejection_test_page("https://main-promise-rejection.test/");
