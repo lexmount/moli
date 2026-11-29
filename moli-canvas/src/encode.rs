@@ -15,13 +15,40 @@ pub fn encode_data_url(bytes: &[u8], width: u32, height: u32) -> Option<String> 
     let png_bytes = moli_image::encode_png_rgba8(width, height, bytes)
         .ok()?
         .bytes;
-    let mut data_url = String::from("data:image/png;base64,");
+    Some(data_url("image/png", png_bytes))
+}
+
+pub fn encode_jpeg_data_url(
+    mut bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    quality: Option<f64>,
+) -> Option<String> {
+    if width == 0 || height == 0 {
+        return Some("data:,".to_owned());
+    }
+    let quality = quality
+        .filter(|quality| (0.0..=1.0).contains(quality))
+        .map(|quality| (quality * 100.0).round() as u8)
+        .unwrap_or(92);
+    // JPEG has no alpha channel. Composite onto opaque black before encoding.
+    crate::premultiply_rgba8_in_place(&mut bytes)?;
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    let image = moli_image::RgbaImage::try_new(width, height, bytes).ok()?;
+    let encoded = moli_image::encode_jpeg(&image, quality).ok()?;
+    Some(data_url("image/jpeg", encoded.bytes))
+}
+
+fn data_url(mime_type: &str, encoded: Vec<u8>) -> String {
+    let mut data_url = format!("data:{mime_type};base64,");
     base64::Engine::encode_string(
         &base64::engine::general_purpose::STANDARD,
-        png_bytes,
+        encoded,
         &mut data_url,
     );
-    Some(data_url)
+    data_url
 }
 
 pub fn data_image_intrinsic_dimensions(src: &str) -> Option<(u32, u32)> {

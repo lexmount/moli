@@ -33,6 +33,13 @@ struct HtmlCanvasToBlobArgs {
     callback: webidl::WebIdlCallbackFunction,
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLCanvasElement.toDataURL")]
+struct CanvasToDataUrlArgs {
+    #[webidl(converter = "dom_string", default = "image/png".to_owned())]
+    mime_type: String,
+}
+
 fn canvas_context_slot(kind: CanvasContextKind) -> &'static str {
     match kind {
         CanvasContextKind::TwoD => CANVAS_CONTEXT_2D_SLOT,
@@ -276,7 +283,14 @@ pub(crate) fn canvas_to_data_url_callback<'s>(
         rv.set(v8::undefined(scope).into());
         return;
     };
-    let Some(data_url) = canvas_like_to_data_url(scope, args.this()) else {
+    let Some(parsed) = webidl::parse_args::<CanvasToDataUrlArgs>(scope, &args) else {
+        return;
+    };
+    let quality = v8::Local::<v8::Number>::try_from(args.get(1))
+        .ok()
+        .map(|quality| quality.value());
+    let Some(data_url) = canvas_like_to_data_url(scope, args.this(), &parsed.mime_type, quality)
+    else {
         rv.set(v8::undefined(scope).into());
         return;
     };

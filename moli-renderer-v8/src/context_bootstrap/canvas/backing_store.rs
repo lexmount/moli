@@ -8,7 +8,7 @@ use crate::{
     document_runtime::DomHandle,
     native_bridge::{PageScriptHost, node_runtime_and_handle_from_object_or_detached},
 };
-use moli_canvas::{byte_len as canvas_byte_len, encode_data_url};
+use moli_canvas::{byte_len as canvas_byte_len, encode_data_url, encode_jpeg_data_url};
 use moli_webapi_declare::WebApiObject;
 
 use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
@@ -137,13 +137,19 @@ pub(crate) fn reset_html_canvas_backing_store_for_dimension_assignment<'s>(
 pub(crate) fn canvas_like_to_data_url<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
+    mime_type: &str,
+    quality: Option<f64>,
 ) -> Option<String> {
     if !canvas_like_origin_clean(scope, canvas) {
         webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
         return None;
     }
     let (bytes, width, height) = canvas_like_pixels_copy(scope, canvas)?;
-    encode_data_url(&bytes, width, height)
+    if mime_type.eq_ignore_ascii_case("image/jpeg") {
+        encode_jpeg_data_url(bytes, width, height, quality)
+    } else {
+        encode_data_url(&bytes, width, height)
+    }
 }
 
 pub(crate) fn canvas_like_to_blob<'s>(
