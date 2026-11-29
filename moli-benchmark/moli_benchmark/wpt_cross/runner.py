@@ -628,7 +628,7 @@ async def _run_one_case(
             error=commit_error,
         )
     navigation_observed = committed_url is not None
-    expected_case_path = _normalized_case_path(case_path)
+    expected_case_path = _normalized_case_path(url)
     last_payload_case_path: str | None = None
     while time.perf_counter() < deadline:
         try:
@@ -714,7 +714,7 @@ async def _run_one_case(
     ):
         error = (
             f"ignored harness payload for `{last_payload_case_path}` while "
-            f"waiting for `{case_path}`"
+            f"waiting for `{expected_case_path}`"
         )
     return classify_payload(
         payload=payload if isinstance(payload, dict) else None,

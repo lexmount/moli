@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
 ANY_JS_WRAPPER_QUERY_KEY = "moli-wpt-any"
 ANY_JS_WINDOW_GLOBAL = "window"
@@ -14,6 +14,20 @@ SCRIPT_JS_WINDOW_GLOBAL = "window"
 SCRIPT_JS_DEDICATED_WORKER_GLOBAL = "dedicatedworker"
 WINDOW_JS_SOURCE_SCRIPT_SUFFIX = ".window.js"
 WORKER_JS_SOURCE_SCRIPT_SUFFIX = ".worker.js"
+
+SCRIPT_WRAPPER_SOURCES = (
+    (".any.worker.html", ANY_JS_SOURCE_SCRIPT_SUFFIX),
+    (".any.html", ANY_JS_SOURCE_SCRIPT_SUFFIX),
+    (".window.html", WINDOW_JS_SOURCE_SCRIPT_SUFFIX),
+    (".worker.html", WORKER_JS_SOURCE_SCRIPT_SUFFIX),
+)
+
+
+def generated_wrapper_source(path: str) -> str | None:
+    for wrapper, source in SCRIPT_WRAPPER_SOURCES:
+        if path.endswith(wrapper):
+            return path.removesuffix(wrapper) + source
+    return None
 
 
 def is_any_js_case_path(case_path: str) -> bool:
@@ -81,30 +95,51 @@ def normalize_script_js_case_path(case_path: str) -> str:
     return case_path
 
 
+def _with_wrapper_query(case_path: str, key: str, value: str) -> str:
+    parts = urlsplit(case_path.lstrip("/"))
+    authored_query = query_without_wrapper(parts.query, key)
+    marker = urlencode({key: value})
+    query = f"{authored_query}&{marker}" if authored_query else marker
+    return urlunsplit(("", "", parts.path, query, parts.fragment))
+
+
+def generated_script_page(case_path: str) -> str:
+    """Map a runner case identifier to its generated WPT page URL."""
+    parts = urlsplit(case_path)
+    path = parts.path
+    if path.endswith(ANY_JS_SOURCE_SCRIPT_SUFFIX):
+        global_name = any_js_wrapper_global(parts.query)
+        if global_name == ANY_JS_WINDOW_GLOBAL:
+            suffix = ".any.html"
+        elif global_name == ANY_JS_DEDICATED_WORKER_GLOBAL:
+            suffix = ".any.worker.html"
+        else:
+            return case_path
+        path = path.removesuffix(ANY_JS_SOURCE_SCRIPT_SUFFIX) + suffix
+        query = query_without_any_js_wrapper(parts.query)
+    else:
+        global_name = script_js_wrapper_global(parts.query)
+        if global_name == SCRIPT_JS_WINDOW_GLOBAL and path.endswith(WINDOW_JS_SOURCE_SCRIPT_SUFFIX):
+            path = path.removesuffix(WINDOW_JS_SOURCE_SCRIPT_SUFFIX) + ".window.html"
+        elif global_name == SCRIPT_JS_DEDICATED_WORKER_GLOBAL and path.endswith(WORKER_JS_SOURCE_SCRIPT_SUFFIX):
+            path = path.removesuffix(WORKER_JS_SOURCE_SCRIPT_SUFFIX) + ".worker.html"
+        else:
+            return case_path
+        query = query_without_script_js_wrapper(parts.query)
+    return urlunsplit(("", "", path, query, parts.fragment))
+
+
 def any_js_case_path_for_global(case_path: str, global_name: str) -> str:
     """Return a wrapper case path for a specific ``.any.js`` global."""
-
-    case_path = case_path.lstrip("/")
-    parts = urlsplit(case_path)
-    query_items = [
-        (key, value)
-        for key, value in parse_qsl(parts.query, keep_blank_values=True)
-        if key != ANY_JS_WRAPPER_QUERY_KEY
-    ]
-    query_items.append((ANY_JS_WRAPPER_QUERY_KEY, global_name))
-    return urlunsplit(("", "", parts.path, urlencode(query_items), parts.fragment))
+    return _with_wrapper_query(case_path, ANY_JS_WRAPPER_QUERY_KEY, global_name)
 
 
 def script_js_case_path_for_global(case_path: str, global_name: str) -> str:
-    case_path = case_path.lstrip("/")
-    parts = urlsplit(case_path)
-    query_items = [
-        (key, value)
-        for key, value in parse_qsl(parts.query, keep_blank_values=True)
-        if key != SCRIPT_JS_WRAPPER_QUERY_KEY
-    ]
-    query_items.append((SCRIPT_JS_WRAPPER_QUERY_KEY, global_name))
-    return urlunsplit(("", "", parts.path, urlencode(query_items), parts.fragment))
+    return _with_wrapper_query(case_path, SCRIPT_JS_WRAPPER_QUERY_KEY, global_name)
+
+
+def legacy_variant_query(query: str) -> str:
+    return urlencode(parse_qsl(query, keep_blank_values=True))
 
 
 def any_js_worker_script_path(case_path: str) -> str:
@@ -134,18 +169,17 @@ def any_js_source_script_path(worker_script_path: str) -> str:
 
 
 def query_without_any_js_wrapper(query: str) -> str:
-    query_items = [
-        (key, value)
-        for key, value in parse_qsl(query, keep_blank_values=True)
-        if key != ANY_JS_WRAPPER_QUERY_KEY
-    ]
-    return urlencode(query_items)
+    return query_without_wrapper(query, ANY_JS_WRAPPER_QUERY_KEY)
 
 
 def query_without_script_js_wrapper(query: str) -> str:
-    query_items = [
-        (key, value)
-        for key, value in parse_qsl(query, keep_blank_values=True)
-        if key != SCRIPT_JS_WRAPPER_QUERY_KEY
-    ]
-    return urlencode(query_items)
+    return query_without_wrapper(query, SCRIPT_JS_WRAPPER_QUERY_KEY)
+
+
+def query_without_wrapper(query: str, wrapper_key: str) -> str:
+    # Test URLs distinguish a bare flag from an empty value and may compare
+    # the received query with the spelling in META: variant.
+    return "&".join(
+        part for part in query.split("&")
+        if unquote_plus(part.partition("=")[0]) != wrapper_key
+    )

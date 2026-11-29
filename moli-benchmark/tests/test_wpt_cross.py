@@ -184,6 +184,10 @@ class WptCrossTests(WptCrossTestCase):
         self.assertIn("unexpected URL", result.error or "")
         self.assertEqual(client.send.await_count, 1)
     def test_run_one_case_ignores_stale_payload_until_navigation_is_bound(self) -> None:
+        case_path = "new-case.any.js?flag=&moli-wpt-any=window"
+        navigation_path = "/new-case.any.html?flag"
+        url = f"http://localhost{navigation_path}"
+
         class FakeClient:
             def __init__(self) -> None:
                 self.commands: list[tuple[str, dict | None, str | None]] = []
@@ -226,9 +230,7 @@ class WptCrossTests(WptCrossTestCase):
                     command[0] == "Runtime.evaluate"
                     for command in self.commands[:command_id]
                 )
-                payload_case = (
-                    "/old-case.html" if evaluation_count == 1 else "/new-case.html"
-                )
+                payload_case = "/old-case.html" if evaluation_count == 1 else navigation_path
                 payload = {
                     "case_path": payload_case,
                     "source": "completion-callback",
@@ -245,7 +247,7 @@ class WptCrossTests(WptCrossTestCase):
                                 "frame": {
                                     "id": "FRAME-1",
                                     "loaderId": "LOADER-1",
-                                    "url": "http://localhost/new-case.html",
+                                    "url": url,
                                 }
                             },
                         }
@@ -273,13 +275,14 @@ class WptCrossTests(WptCrossTestCase):
             _run_one_case(
                 client=client,  # type: ignore[arg-type]
                 session_id="SESSION-1",
-                case_path="new-case.html",
-                url="http://localhost/new-case.html",
+                case_path=case_path,
+                url=url,
                 timeout_seconds=1.0,
             )
         )
 
         self.assertEqual(result.status, "pass")
+        self.assertEqual(result.case_path, case_path)
         self.assertEqual(result.subtests_pass, 1)
         self.assertEqual(
             sum(command[0] == "Runtime.evaluate" for command in client.commands),

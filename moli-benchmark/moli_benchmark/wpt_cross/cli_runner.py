@@ -117,8 +117,8 @@ def _run_cli_subprocess(
     )
 
 
-def _bridge_key_for_case(case_path: str) -> str:
-    return case_path if case_path.startswith("/") else "/" + case_path
+def _bridge_key_for_url(url: str) -> str:
+    return urlsplit(url)._replace(scheme="", netloc="", fragment="").geturl()
 
 
 class _BenchPayloadParser(HTMLParser):
@@ -317,7 +317,7 @@ def _run_cli_case_worker(job: _CliCaseWorkerInput) -> CaseResult:
             url = server.url_for_case(job.case_path, mixed_content=True)
         else:
             url = server.url_for_case(job.case_path, external=job.external)
-        bridge_key = _bridge_key_for_case(job.case_path)
+        bridge_key = _bridge_key_for_url(url)
         server.results.clear(bridge_key)
         argv = driver.cli_fetch_command(binary, url, job.timeout_seconds)
         if driver.name == "moli":
@@ -356,9 +356,9 @@ def run_engine_on_cases_cli(
     """Run all ``cases`` through ``driver`` in CLI report-bridge mode.
 
     ``cases`` is ``[(case_path, url)]`` or
-    ``[(case_path, url, timeout_seconds)]`` where ``case_path`` matches the
-    bridge payload's ``case_path`` (i.e. ``location.pathname`` = leading-slash
-    WPT-relative path).
+    ``[(case_path, url, timeout_seconds)]``. The fixture server resolves the
+    case identifier to a navigation URL. The report bridge uses that URL's
+    path and query as its key.
 
     ``case_timeout_seconds`` is passed to the engine's CLI as its in-page wait
     deadline; the runner adds ``process_timeout_margin_seconds`` on top for
