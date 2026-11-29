@@ -117,14 +117,10 @@ impl ServiceWorkerRuntimeService {
         let Some(registration) = state.registrations.get(&registration_id) else {
             return;
         };
-        if registration.storage_key != storage_key
-            || state.lifecycle_watchers.iter().any(|watcher| {
-                watcher.registration_id == registration_id
-                    && watcher.document_owner == document_owner
-            })
-        {
+        if registration.storage_key != storage_key {
             return;
         }
+        // Each Page deduplicates subscriptions for its own document owners.
         state
             .lifecycle_watchers
             .push(ServiceWorkerLifecycleWatcher {
