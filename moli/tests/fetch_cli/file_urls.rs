@@ -194,6 +194,69 @@ fn fetch_cli_local_get_form_keeps_file_subresource_authority() -> Result<()> {
 }
 
 #[test]
+fn fetch_cli_named_iframe_get_form_uses_document_file_authority() -> Result<()> {
+    let dir = unique_temp_dir("file-form-target")?;
+    let target_path = dir.join("next.html");
+    std::fs::write(
+        &target_path,
+        r#"<!doctype html><p id="target-page">Loaded</p><script src="marker.js"></script>"#,
+    )?;
+    std::fs::write(
+        dir.join("marker.js"),
+        "parent.postMessage('submitted ' + location.search, '*');",
+    )?;
+    let target = Url::from_file_path(target_path).expect("temporary path is absolute");
+    let markup = format!(
+        r#"<!doctype html><iframe name="out"></iframe>
+        <form action="{target}" target="out" method="get">
+            <input name="source" value="form"><button>Submit</button></form>
+        <script>
+            addEventListener('message', event => {{ window.result = event.data; }});
+            document.querySelector('form').addEventListener('formdata', () => {{ window.submitted = true; }});
+            document.querySelector('button').click();
+        </script>"#,
+    );
+    let page_path = dir.join("form.html");
+    std::fs::write(&page_path, &markup)?;
+    let local_page = Url::from_file_path(page_path).expect("temporary path is absolute");
+    let data_page = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(markup));
+    let probe = r#"(() => {
+        const target = document.querySelector('iframe').contentDocument?.getElementById('target-page');
+        return [window.submitted, window.result ?? (target ? 'document loaded' : 'blocked')].join('|');
+    })()"#;
+
+    for (url, extra_args, expected) in [
+        (
+            local_page.as_str(),
+            &[][..],
+            "true|submitted ?source=form\n",
+        ),
+        (
+            data_page.as_str(),
+            &["--disable-web-security"][..],
+            "true|blocked\n",
+        ),
+    ] {
+        let mut args = vec![
+            "moli",
+            "fetch",
+            "--log-level",
+            "error",
+            "--wait-until",
+            "idle",
+            "--eval",
+            probe,
+        ];
+        args.extend_from_slice(extra_args);
+        args.push(url);
+        let output = run_moli(args)?;
+        assert!(output.status.success(), "{}", clean_output(&output.stderr));
+        assert_eq!(clean_output(&output.stdout), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn fetch_cli_web_document_has_no_file_authority_with_web_security_disabled() -> Result<()> {
     let page = write_local_page()?;
     let pixel = page.join("images/pixel.png")?;

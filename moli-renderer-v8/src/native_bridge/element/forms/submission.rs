@@ -677,7 +677,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
                         target_name,
                         &resolved_url,
                         source_document,
-                        None,
+                        initiator,
                     );
                     if let Some(target_handle) = navigated {
                         unsafe { &mut *runtime_ptr }.mark_pending_form_submission_child_navigation(
