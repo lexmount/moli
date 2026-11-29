@@ -751,15 +751,17 @@ def _preload_count_handler_reference_patterns(directory: str) -> tuple[re.Patter
 
 
 @lru_cache(maxsize=None)
-def _common_echo_handler_reference_patterns(directory: str) -> tuple[re.Pattern[str], ...]:
-    resource = "common/echo.py"
-    relative = posixpath.relpath(resource, directory)
+def _common_handler_reference_patterns(directory: str) -> tuple[re.Pattern[str], ...]:
+    references = []
+    for resource in ("common/echo.py", "common/slow.py"):
+        relative = posixpath.relpath(resource, directory)
+        references.extend(("/" + resource, relative, "./" + relative))
     return tuple(
         re.compile(
             rf"(?<![A-Za-z0-9_./-]){re.escape(reference)}"
             rf"{WPTSERVE_HANDLER_TRAILING_BOUNDARY}"
         )
-        for reference in ("/" + resource, relative, "./" + relative)
+        for reference in references
     )
 
 
@@ -1011,7 +1013,7 @@ def _supported_wptserve_handler_references(
     if rel is not None and rel.startswith("fetch/api/"):
         supported += _empty_location_handler_reference_patterns(posixpath.dirname(rel))
     if rel is not None:
-        supported += _common_echo_handler_reference_patterns(posixpath.dirname(rel) or ".")
+        supported += _common_handler_reference_patterns(posixpath.dirname(rel) or ".")
         supported += _fetch_content_type_handler_reference_patterns(posixpath.dirname(rel) or ".")
         supported += _document_charset_handler_reference_patterns(posixpath.dirname(rel) or ".")
         supported += _iframe_stash_handler_reference_patterns(posixpath.dirname(rel) or ".")

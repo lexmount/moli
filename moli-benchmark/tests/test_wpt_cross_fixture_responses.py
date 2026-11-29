@@ -69,6 +69,25 @@ class WptCrossFixtureResponsesTests(WptCrossTestCase):
             ],
         )
 
+    def test_fixture_server_models_common_slow_handler(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "resources").mkdir()
+        (root / "resources/testharness.js").touch()
+        server = self.enterContext(WptFixtureServer(root))
+        url = f"{server.base_url}/common/slow.py"
+        with patch("moli_benchmark.wpt_cross.server.time.sleep") as sleep:
+            with urlopen(url, timeout=2) as response:
+                self.assertEqual((response.status, response.read()), (200, b""))
+                self.assertIsNone(response.headers["Content-Type"])
+            sleep.assert_called_once_with(2.0)
+            sleep.reset_mock()
+
+            for method in ("GET", "HEAD", "POST", "OPTIONS", "PUT", "YO"):
+                request = Request(url + "?delay=125&delay=900&pipe=status(202)", method=method)
+                with urlopen(request, timeout=2) as response:
+                    self.assertEqual((response.status, response.read()), (202, b""))
+            self.assertEqual([call.args for call in sleep.call_args_list], [(0.125,)] * 6)
+
     def test_fixture_server_models_delayed_module_script_handler(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)

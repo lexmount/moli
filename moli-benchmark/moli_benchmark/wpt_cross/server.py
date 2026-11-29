@@ -89,6 +89,7 @@ MAX_REQUEST_BODY_LINE_BYTES = 64 * 1024
 COMMON_REDIRECT_PATH = "/common/redirect.py"
 FETCH_EMPTY_LOCATION_PATH = "/fetch/api/resources/redirect-empty-location.py"
 COMMON_ECHO_PATH = "/common/echo.py"
+COMMON_SLOW_PATH = "/common/slow.py"
 CLEAR_SITE_DATA_ECHO_PATH = "/clear-site-data/support/echo-clear-site-data.py"
 CLEAR_SITE_DATA_CONTROLLED_PATH = "/clear-site-data/support/controlled-endpoint.py"
 CLEAR_SITE_DATA_ECHO_BODY = b"""<!doctype html>
@@ -953,12 +954,16 @@ def _wasm_webapi_status_code(query: str) -> int | None:
     return 599
 
 
-def _wpt_delay_seconds(query: str) -> float | None:
-    """Return the delay requested by WPT fixtures with an ``ms`` parameter."""
+def _wpt_delay_seconds(
+    query: str, *, parameter: str = "ms", default_ms: float = 500.0,
+) -> float | None:
+    """Return the delay requested by a WPT fixture, in seconds."""
 
-    values = [value for name, value in parse_qsl(query, keep_blank_values=True) if name == "ms"]
+    values = [
+        value for name, value in parse_qsl(query, keep_blank_values=True) if name == parameter
+    ]
     try:
-        delay_ms = float(values[0]) if values else 500.0
+        delay_ms = float(values[0]) if values else default_ms
     except ValueError:
         return None
     if not math.isfinite(delay_ms) or delay_ms < 0:
@@ -2231,7 +2236,7 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 return
             if self._serve_service_worker_request_resource():
                 return
-            if self._serve_common_echo_resource():
+            if self._serve_common_echo_resource() or self._serve_common_slow_resource():
                 return
             if self._serve_common_redirect_resource():
                 return
@@ -2285,7 +2290,7 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 return
             if self._serve_service_worker_request_resource():
                 return
-            if self._serve_common_echo_resource():
+            if self._serve_common_echo_resource() or self._serve_common_slow_resource():
                 return
             if self._serve_common_redirect_resource():
                 return
@@ -2380,7 +2385,7 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 return
             if self._serve_service_worker_request_resource():
                 return
-            if self._serve_common_echo_resource():
+            if self._serve_common_echo_resource() or self._serve_common_slow_resource():
                 return
             if self._serve_common_redirect_resource():
                 return
@@ -2445,7 +2450,7 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 return
             if self._serve_service_worker_request_resource():
                 return
-            if self._serve_common_echo_resource():
+            if self._serve_common_echo_resource() or self._serve_common_slow_resource():
                 return
             if self._serve_common_redirect_resource():
                 return
@@ -2777,6 +2782,23 @@ requestExecutor("{executor_uuid}", {start_on_js});
             )
             return True
 
+        def _serve_common_slow_resource(self) -> bool:
+            parsed = urlsplit(self.path)
+            if unquote(parsed.path) != COMMON_SLOW_PATH:
+                return False
+            self.close_connection = True
+            delay = _wpt_delay_seconds(parsed.query, parameter="delay", default_ms=2000.0)
+            if delay is None:
+                self.send_error(500)
+                return True
+            try:
+                time.sleep(delay)
+            except (OverflowError, OSError):
+                self.send_error(500)
+                return True
+            self._send_python_handler_response(COMMON_SLOW_PATH, parsed.query, b"")
+            return True
+
         def _serve(self, *, emit_body: bool) -> None:
             if self._serve_resource_timing_font():
                 return
@@ -2808,7 +2830,7 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 return
             if self._serve_service_worker_request_resource():
                 return
-            if self._serve_common_echo_resource():
+            if self._serve_common_echo_resource() or self._serve_common_slow_resource():
                 return
             if self._serve_common_redirect_resource():
                 return
@@ -3760,6 +3782,8 @@ requestExecutor("{executor_uuid}", {start_on_js});
                     return self._serve_service_worker_request_resource
                 if path == COMMON_ECHO_PATH:
                     return self._serve_common_echo_resource
+                if path == COMMON_SLOW_PATH:
+                    return self._serve_common_slow_resource
                 if path == COMMON_REDIRECT_PATH:
                     return self._serve_common_redirect_resource
                 if path == IFRAME_STASH_PATH:
