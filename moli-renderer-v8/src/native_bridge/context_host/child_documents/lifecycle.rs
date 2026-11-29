@@ -484,13 +484,7 @@ impl PageScriptHost {
             document_load_delay_token = ?expected.document_load_delay_token(),
             "settled child navigation without load dispatch"
         );
-        self.note_lightweight_popup_child_frame_load_finished(child_handle);
-        let released_parent = self
-            .frame_owner_store
-            .cancel_child_frame_parent_document_load(child_handle);
-        if let Some(completion) = released_parent {
-            self.reconcile_parent_lifecycle_after_descendant_completion(completion);
-        }
+        self.finish_child_frame_parent_load(child_handle);
         true
     }
 
@@ -503,12 +497,66 @@ impl PageScriptHost {
                 .current_child_document_task_owner(child_handle)
                 .is_none()
         );
+        self.finish_child_frame_parent_load(child_handle);
+    }
+
+    fn finish_child_frame_parent_load(&mut self, child_handle: DomHandle) {
         self.note_lightweight_popup_child_frame_load_finished(child_handle);
         let released_parent = self
             .frame_owner_store
             .cancel_child_frame_parent_document_load(child_handle);
         if let Some(completion) = released_parent {
             self.reconcile_parent_lifecycle_after_descendant_completion(completion);
+        }
+    }
+
+    pub(crate) fn stop_current_child_document_loading(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) -> bool {
+        let Some(ready_state_changed) = self
+            .frame_owner_store
+            .stop_current_child_document_loading(child_handle, owner)
+        else {
+            return false;
+        };
+        if !self.abort_child_document_parser_for_navigation(child_handle) {
+            self.cancel_child_document_script_work_for_owner(child_handle, owner);
+        }
+        self.frame_document_stylesheets
+            .remove_document(owner.document_owner());
+        if let Some(loader) = self.document_resource_loader_for_owner(owner) {
+            loader.cancel_loads_of_kind(crate::network::loads::ResourceLoadKind::Stylesheet);
+        }
+        self.cancel_stylesheet_subresource_fetches_for_document_owner(owner);
+        if let Some(document) = self.child_browsing_context_document_handle(child_handle) {
+            self.clear_document_render_blockers(document);
+        }
+        if self.current_child_navigation_load(child_handle).is_none() {
+            self.finish_child_frame_parent_load(child_handle);
+        }
+        ready_state_changed
+    }
+
+    pub(crate) fn dispatch_stopped_child_document_readiness(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) {
+        if !self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child_handle, owner)
+        {
+            return;
+        }
+        if let Some(document) =
+            self.existing_child_browsing_context_document_wrapper(scope, child_handle)
+        {
+            dispatch_child_document_readiness_event(scope, document, DocumentReadyState::Complete);
+        } else if let Some(document) = self.child_browsing_context_document_handle(child_handle) {
+            self.set_dom_document_ready_state_for_handle(document, DocumentReadyState::Complete);
         }
     }
 
@@ -902,18 +950,7 @@ impl PageScriptHost {
         state: DocumentReadyState,
     ) -> FrameDocumentLifecycleTaskEffect {
         if let Some(document) = self.child_browsing_context_document_wrapper(scope, child_handle) {
-            if !set_child_document_ready_state(scope, document, state) {
-                return FrameDocumentLifecycleTaskEffect::ConsumedWithoutEvent;
-            }
-            let _ = dispatch_detached_simple_event(
-                scope,
-                document,
-                "readystatechange",
-                false,
-                false,
-                false,
-            );
-            return FrameDocumentLifecycleTaskEffect::EventDispatched;
+            return dispatch_child_document_readiness_event(scope, document, state);
         }
         if let Some(handle) = self.child_browsing_context_document_handle(child_handle) {
             let _ = self.set_dom_document_ready_state_for_handle(handle, state);
@@ -1364,6 +1401,19 @@ impl PageScriptHost {
             Self::dispatch_child_document_unload_without_beforeunload(scope, host_ptr, handle);
         }
     }
+}
+
+fn dispatch_child_document_readiness_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+    state: DocumentReadyState,
+) -> FrameDocumentLifecycleTaskEffect {
+    if !set_child_document_ready_state(scope, document, state) {
+        return FrameDocumentLifecycleTaskEffect::ConsumedWithoutEvent;
+    }
+    let _ =
+        dispatch_detached_simple_event(scope, document, "readystatechange", false, false, false);
+    FrameDocumentLifecycleTaskEffect::EventDispatched
 }
 
 fn set_child_document_ready_state<'s>(

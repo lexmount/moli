@@ -12,7 +12,8 @@ use super::{
     navigation_window::{navigation_unload_event_active, window_navigation_for_holder},
 };
 use crate::native_bridge::{
-    OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
+    OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget,
+    WindowExecutionContextBinding,
 };
 use crate::util::{get_private_value, set_private_value};
 
@@ -79,11 +80,15 @@ impl WindowNavigationStop {
             if unsafe { &*host_ptr }.current_window_document_task_target_for_dispatch_scope(
                 self.target.dispatch_scope(),
             ) == Some(self.target)
-                && let OwnerDispatchScope::Child(handle) = self.target.dispatch_scope()
+                && let (OwnerDispatchScope::Child(handle), WindowDocumentOwner::Frame(owner)) =
+                    (self.target.dispatch_scope(), self.target.owner())
             {
-                unsafe { &mut *host_ptr }
-                    .cancel_planned_form_navigation_to(self.target.dispatch_scope());
-                unsafe { &mut *host_ptr }.cancel_pending_child_browsing_context_navigation(handle);
+                let host = unsafe { &mut *host_ptr };
+                host.cancel_planned_form_navigation_to(self.target.dispatch_scope());
+                host.cancel_pending_child_browsing_context_navigation(handle);
+                if host.stop_current_child_document_loading(handle, owner) {
+                    host.dispatch_stopped_child_document_readiness(scope, handle, owner);
+                }
             }
             return;
         };
@@ -107,14 +112,18 @@ impl WindowNavigationStop {
             for child in &self.children {
                 child.stop(scope, host_ptr);
             }
+            let mut stopped_child = None;
             // document.open() can replace Document task ownership without
             // replacing this Window. A genuinely retired LocalWindow must not
             // cancel a new Window installed behind the same frame handle.
             if binding.is_current(unsafe { &*host_ptr }) {
                 unsafe { &mut *host_ptr }
                     .abort_window_fetches_and_xhrs_for_document(scope, self.target.owner());
-                if let OwnerDispatchScope::Child(handle) = self.target.dispatch_scope() {
-                    unsafe { &mut *host_ptr }.abort_child_document_parser_for_navigation(handle);
+                if let (OwnerDispatchScope::Child(handle), WindowDocumentOwner::Frame(owner)) =
+                    (self.target.dispatch_scope(), self.target.owner())
+                    && unsafe { &mut *host_ptr }.stop_current_child_document_loading(handle, owner)
+                {
+                    stopped_child = Some((handle, owner));
                 }
                 stop_navigation_for_window(scope, window);
             }
@@ -124,6 +133,10 @@ impl WindowNavigationStop {
                 WINDOW_STOP_ACTIVE_SLOT,
                 v8::Boolean::new(scope, false).into(),
             );
+            if let Some((handle, owner)) = stopped_child {
+                unsafe { &mut *host_ptr }
+                    .dispatch_stopped_child_document_readiness(scope, handle, owner);
+            }
         });
     }
 }
