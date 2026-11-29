@@ -740,6 +740,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
                 &resolved_url,
                 top_level_history(&resolved_url),
                 user_initiated,
+                initiator,
             ),
             FormSubmissionMethod::Post {
                 resolved_url,
