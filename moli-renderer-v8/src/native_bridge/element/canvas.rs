@@ -279,13 +279,13 @@ pub(crate) fn canvas_to_data_url_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    let Some(parsed) = webidl::parse_args::<CanvasToDataUrlArgs>(scope, &args) else {
+        return;
+    };
     let Ok((_runtime_ptr, _handle)) =
         node_runtime_and_handle_from_object_or_detached(scope, args.this())
     else {
         rv.set(v8::undefined(scope).into());
-        return;
-    };
-    let Some(parsed) = webidl::parse_args::<CanvasToDataUrlArgs>(scope, &args) else {
         return;
     };
     let quality = v8::Local::<v8::Number>::try_from(args.get(1))

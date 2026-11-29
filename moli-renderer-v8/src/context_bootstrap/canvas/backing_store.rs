@@ -7,7 +7,7 @@ use crate::{
     document_runtime::DomHandle,
     native_bridge::{PageScriptHost, node_runtime_and_handle_from_object_or_detached},
 };
-use moli_canvas::{AlphaMode, PixelBuffer, encode_data_url, encode_jpeg_data_url};
+use moli_canvas::{AlphaMode, PixelBuffer};
 use moli_webapi_declare::WebApiObject;
 
 use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
@@ -365,12 +365,13 @@ pub(crate) fn canvas_like_to_data_url<'s>(
     if !require_canvas_origin_clean(scope, canvas) {
         return None;
     }
-    let (bytes, width, height) = canvas_like_pixels_copy(scope, canvas)?;
-    if mime_type.eq_ignore_ascii_case("image/jpeg") {
-        encode_jpeg_data_url(bytes, width, height, quality)
-    } else {
-        encode_data_url(&bytes, width, height)
-    }
+    let pixels = canvas_like_pixels_copy(scope, canvas);
+    let encode = super::CanvasBlobEncodeJob::new(pixels, mime_type, quality);
+    Some(
+        encode
+            .encode()
+            .map_or_else(|| "data:,".to_owned(), super::CanvasBlobFile::into_data_url),
+    )
 }
 
 pub(super) fn canvas_owner_from_context<'s>(
