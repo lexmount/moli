@@ -2,19 +2,19 @@ use super::*;
 use crate::web_api_interfaces;
 pub(super) use moli_webapi::animation::{
     ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_FINISHED_RESOLVE_SLOT,
-    ANIMATION_ONFINISH_SLOT, ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT,
-    KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT, animation_constructor_callback,
+    ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT,
+    KEYFRAME_EFFECT_END_TIME_SLOT, KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT,
     animation_effect_getter, animation_start_time_getter, keyframe_effect_constructor_callback,
     require_animation_receiver,
 };
+use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use crate::native_bridge::node_runtime_and_handle_from_object;
-use crate::util::{
-    call_script_visible_function, get_private_object, get_private_value, set_private_value,
-};
+use crate::util::{get_private_object, get_private_value, set_private_value};
 
 mod element_registry;
+mod timeline;
 
 const ANIMATION_MICROTASK_ANIMATION_SLOT: &str = "__moliAnimationMicrotaskAnimation";
 const ANIMATION_MICROTASK_TOKEN_SLOT: &str = "__moliAnimationMicrotaskToken";
@@ -69,8 +69,36 @@ pub(super) fn install_animation_template_bindings<'s>(
         "Element" => {
             ElementAnimationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
+        "Document" => {
+            timeline::DocumentTimelineAttributeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
+        "AnimationTimeline" => {
+            timeline::AnimationTimelinePrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         _ => {}
     }
+}
+
+pub(super) fn animation_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let default_timeline = if args.is_construct_call() && args.get(1).is_undefined() {
+        timeline::current_document_timeline(scope)
+    } else {
+        None
+    };
+    moli_webapi::animation::animation_constructor_with_default_timeline(
+        scope,
+        args,
+        rv,
+        default_timeline,
+    );
 }
 
 pub(super) fn animation_effect_setter<'s>(
@@ -133,7 +161,15 @@ pub(super) fn animation_finish_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    animation_finish(scope, args.this(), true);
+    if animation_end_time(scope, args.this()).is_infinite() {
+        moli_v8_util::throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            "An animation with an infinite end time cannot finish.",
+        );
+        return;
+    }
+    animation_finish(scope, args.this());
     rv.set_undefined();
 }
 
@@ -169,15 +205,31 @@ fn element_animate_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let effect = if args.get(0).is_null_or_undefined() && args.get(1).is_null_or_undefined() {
+    let options = args.get(1);
+    let effect = if args.get(0).is_null_or_undefined() && options.is_null_or_undefined() {
         v8::null(scope).into()
     } else {
-        new_keyframe_effect_for_target(scope, args.this(), args.get(0))
-            .map(v8::Local::<v8::Value>::from)
-            .unwrap_or_else(|| v8::null(scope).into())
+        let Some(effect) = new_keyframe_effect_for_target(scope, args.this(), args.get(0), options)
+        else {
+            return;
+        };
+        effect.into()
     };
-    let timeline = v8::null(scope);
-    let Some(animation) = constructor.new_instance(scope, &[effect, timeline.into()]) else {
+    let timeline_option = if let Ok(options) = v8::Local::<v8::Object>::try_from(options) {
+        let Some(timeline) = options.get(scope, v8str(scope, "timeline").into()) else {
+            return;
+        };
+        timeline
+    } else {
+        v8::undefined(scope).into()
+    };
+    let timeline = if timeline_option.is_undefined() {
+        timeline::element_timeline(scope, args.this())
+            .map_or_else(|| v8::null(scope).into(), Into::into)
+    } else {
+        timeline_option
+    };
+    let Some(animation) = constructor.new_instance(scope, &[effect, timeline]) else {
         rv.set_undefined();
         return;
     };
@@ -217,10 +269,11 @@ fn new_keyframe_effect_for_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     keyframes: v8::Local<'s, v8::Value>,
+    options: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let constructor = global_constructor_object(scope, "KeyframeEffect")
         .and_then(|constructor| v8::Local::<v8::Function>::try_from(constructor).ok())?;
-    constructor.new_instance(scope, &[target.into(), keyframes])
+    constructor.new_instance(scope, &[target.into(), keyframes, options])
 }
 
 fn new_running_animation<'s>(
@@ -257,6 +310,9 @@ fn animation_play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s,
     set_animation_play_state(scope, animation, "running");
     element_registry::register(scope, animation);
     let token = bump_animation_finish_token(scope, animation);
+    if animation_end_time(scope, animation).is_infinite() {
+        return;
+    }
     let payload = AnimationFinishMicrotaskPayloadDeclaration::new(animation, token as f64)
         .bind(scope)
         .expect("Animation finish microtask payload declaration should bind");
@@ -434,12 +490,9 @@ fn set_target_style_property<'s>(
     let _ = style.set(scope, property.into(), value.into());
 }
 
-fn animation_finish<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    invoke_onfinish: bool,
-) {
-    if animation_play_state(scope, animation) == "finished" {
+fn animation_finish<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
+    let current_time = animation_end_time(scope, animation);
+    if animation_play_state(scope, animation) == "finished" || current_time.is_infinite() {
         return;
     }
     element_registry::unregister(scope, animation);
@@ -450,18 +503,32 @@ fn animation_finish<'s>(
     {
         let _ = resolve.call(scope, v8::undefined(scope).into(), &[animation.into()]);
     }
-    if invoke_onfinish
-        && let Some(callback) = get_private_value(scope, animation, ANIMATION_ONFINISH_SLOT)
-            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+    if web_api_interfaces::Animation::is_instance(scope, animation)
+        && let Some(context) = animation.get_creation_context(scope)
     {
-        let _ = call_script_visible_function(
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let timeline_time = get_private_object(scope, animation, ANIMATION_TIMELINE_SLOT)
+            .and_then(|timeline| timeline::current_time(scope, timeline));
+        let Some(event) = construct_native_animation_playback_event(
             scope,
-            callback,
-            animation.into(),
-            &[],
-            "Animation.onfinish callback",
-        );
+            "finish",
+            Some(current_time),
+            timeline_time,
+        ) else {
+            return;
+        };
+        events::mark_event_trusted(scope, event);
+        let _ = dispatch_simple_event_target_event(scope, animation, "finish", event);
     }
+}
+
+fn animation_end_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> f64 {
+    get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
+        .and_then(|effect| private_number(scope, effect, KEYFRAME_EFFECT_END_TIME_SLOT))
+        .unwrap_or(0.0)
 }
 
 fn animation_finish_microtask_callback<'s>(
@@ -485,7 +552,7 @@ fn animation_finish_microtask_callback<'s>(
     {
         return;
     }
-    animation_finish(scope, animation, true);
+    animation_finish(scope, animation);
 }
 
 fn set_animation_effect_value<'s>(

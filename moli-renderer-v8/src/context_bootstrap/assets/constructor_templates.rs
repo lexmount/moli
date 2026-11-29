@@ -113,6 +113,9 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::AnimationEvent => {
             build_value_event_template(scope, ValueEventKind::Animation)
         }
+        ConstructorKind::AnimationPlaybackEvent => {
+            build_value_event_template(scope, ValueEventKind::AnimationPlayback)
+        }
         ConstructorKind::TransitionEvent => {
             build_value_event_template(scope, ValueEventKind::Transition)
         }
