@@ -18,8 +18,7 @@ pub(super) enum RgbColorSpace {
 }
 
 fn has_srgb_encoding(info: &VideoFrameInfo) -> bool {
-    info.format.rgb()
-        && matches!(info.color_space.primaries, None | Some(Primaries::Bt709))
+    matches!(info.color_space.primaries, None | Some(Primaries::Bt709))
         && matches!(
             info.color_space.transfer,
             None | Some(Transfer::Iec61966_2_1)
@@ -108,7 +107,12 @@ pub(super) fn convert_with_rgb_to_xyz(
     let specs = info.format.planes();
     let depth = info.format.depth();
     let max = ((1u32 << depth) - 1) as f64;
+    let planar_rgb = matches!(info.color_space.matrix, Some(Matrix::Rgb))
+        && specs.len() >= 3
+        && specs[1].width == 1
+        && specs[1].height == 1;
     let identity_color = rgb_to_xyz.is_none()
+        && (info.format.rgb() || planar_rgb)
         && matches!(destination, RgbColorSpace::Srgb)
         && has_srgb_encoding(info);
     for y in 0..rect.height {
@@ -143,30 +147,40 @@ pub(super) fn convert_with_rgb_to_xyz(
                     if info.format.has_alpha() { p[3] } else { 255 },
                 )
             } else {
-                let (kr, kb) = match info.color_space.matrix {
-                    Some(Matrix::Bt470Bg | Matrix::Smpte170M) => (0.299, 0.114),
-                    Some(Matrix::Bt2020Ncl) => (0.2627, 0.0593),
-                    _ => (0.2126, 0.0722),
-                };
                 let factor = (1u32 << (depth - 8)) as f64;
                 let full = info.color_space.full_range.unwrap_or(false);
-                let luma = if full {
-                    sample(0, 0) / max
-                } else {
-                    (sample(0, 0) - 16.0 * factor) / (219.0 * factor)
+                let component = |plane| {
+                    let value = sample(plane, 0);
+                    if full {
+                        value / max
+                    } else {
+                        (value - 16.0 * factor) / (219.0 * factor)
+                    }
                 };
-                let chroma = if info.format == PixelFormat::NV12 {
-                    [sample(1, 0), sample(1, 1)]
+                let rgb = if planar_rgb {
+                    // H.273 identity matrix stores G, B and R in the three planes.
+                    [component(2), component(0), component(1)]
                 } else {
-                    [sample(1, 0), sample(2, 0)]
+                    let (kr, kb) = match info.color_space.matrix {
+                        Some(Matrix::Bt470Bg | Matrix::Smpte170M) => (0.299, 0.114),
+                        Some(Matrix::Bt2020Ncl) => (0.2627, 0.0593),
+                        _ => (0.2126, 0.0722),
+                    };
+                    let luma = component(0);
+                    let chroma = if info.format == PixelFormat::NV12 {
+                        [sample(1, 0), sample(1, 1)]
+                    } else {
+                        [sample(1, 0), sample(2, 0)]
+                    };
+                    let [u, v] = chroma
+                        .map(|v| (v - 128.0 * factor) / if full { max } else { 224.0 * factor });
+                    let r = luma + 2.0 * (1.0 - kr) * v;
+                    let b = luma + 2.0 * (1.0 - kb) * u;
+                    let g = (luma - kr * r - kb * b) / (1.0 - kr - kb);
+                    [r, g, b]
                 };
-                let [u, v] =
-                    chroma.map(|v| (v - 128.0 * factor) / if full { max } else { 224.0 * factor });
-                let r = luma + 2.0 * (1.0 - kr) * v;
-                let b = luma + 2.0 * (1.0 - kb) * u;
-                let g = (luma - kr * r - kb * b) / (1.0 - kr - kb);
                 (
-                    [r, g, b],
+                    rgb,
                     if info.format.has_alpha() {
                         (sample(3, 0) / max * 255.0).round().clamp(0.0, 255.0) as u8
                     } else {
