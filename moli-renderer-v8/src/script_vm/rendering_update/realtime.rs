@@ -18,6 +18,7 @@ impl ScriptVm {
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
     ) -> Result<bool> {
+        let _animation_time = self.enter_animation_task_time(true);
         self.with_default_context_scope(|scope, host_ptr| {
             if !unsafe { &*host_ptr }.begin_realtime_rendering_opportunity(id, root)? {
                 return Ok(false);
@@ -38,7 +39,8 @@ impl ScriptVm {
     ) -> Result<bool> {
         // One monotonic sample per opportunity, then each target Window's
         // internal time origin. Neither performance nor Date is read from JS.
-        let epoch_ms = moli_time::monotonic_timestamp_seconds() * 1000.0;
+        let now = unsafe { &*host_ptr }.animation_time();
+        let epoch_ms = moli_time::monotonic_timestamp_seconds_at(now) * 1000.0;
         let mut invoked = Self::run_realtime_pre_animation_phases(scope, host_ptr, id, root)?;
         let mut next_document_index = 0;
         while let Some(target) =

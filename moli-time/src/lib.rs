@@ -31,7 +31,7 @@ pub fn unix_epoch_millis() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn monotonic_epoch_duration() -> Duration {
+fn monotonic_epoch_duration(now: Instant) -> Duration {
     static START: OnceLock<(Instant, Duration)> = OnceLock::new();
     let (start, epoch_base) = START.get_or_init(|| {
         (
@@ -41,15 +41,23 @@ fn monotonic_epoch_duration() -> Duration {
                 .unwrap_or_default(),
         )
     });
-    epoch_base.saturating_add(start.elapsed())
+    if let Some(elapsed) = now.checked_duration_since(*start) {
+        epoch_base.saturating_add(elapsed)
+    } else {
+        epoch_base.saturating_sub(start.duration_since(now))
+    }
 }
 
 pub fn monotonic_timestamp_seconds() -> f64 {
-    monotonic_epoch_duration().as_secs_f64()
+    monotonic_timestamp_seconds_at(Instant::now())
+}
+
+pub fn monotonic_timestamp_seconds_at(now: Instant) -> f64 {
+    monotonic_epoch_duration(now).as_secs_f64()
 }
 
 pub fn monotonic_timestamp_micros() -> u64 {
-    monotonic_epoch_duration()
+    monotonic_epoch_duration(Instant::now())
         .as_micros()
         .try_into()
         .unwrap_or(u64::MAX)

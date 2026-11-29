@@ -316,6 +316,8 @@ impl PageScriptHost {
                 consumed: None,
             });
             frame.publish_display_tick_request();
+            drop(frame);
+            self.refresh_realtime_rendering_opportunity();
         }
     }
 
@@ -400,6 +402,9 @@ impl PageScriptHost {
             || resize_pending
             || environment_pending
             || events_pending;
+        #[cfg(feature = "molio")]
+        let sample_all_intersections =
+            sample_all_intersections || self.viewport_animation_pending(&frame);
         let pending = frame.scheduled().filter(|pending| pending.target == target);
         if sample_all_intersections
             && pending.is_some_and(|pending| pending.sample_all_intersections)
@@ -540,6 +545,35 @@ impl PageScriptHost {
         Ok(true)
     }
 
+    #[cfg(feature = "molio")]
+    fn viewport_animation_pending(&self, frame: &RealtimeFrameState) -> bool {
+        frame.display_clock.is_some()
+            && self.animation_transition_state().has_advancing_effects(
+                frame.sampled_now(),
+                |target| {
+                    let dom = self.dom_host();
+                    dom.is_connected(target)
+                        && matches!(
+                            self.owner_dispatch_scope_for_node(target),
+                            Some(OwnerDispatchScope::Top | OwnerDispatchScope::Child(_))
+                        )
+                        && dom
+                            .owner_document_handle(target)
+                            .is_some_and(|document| self.document_is_fully_active(document))
+                },
+            )
+    }
+
+    pub(crate) fn realtime_frame_sample_time(&self) -> Option<Instant> {
+        Some(
+            self.realtime_layout_state
+                .as_ref()?
+                .frame
+                .borrow()
+                .sampled_now(),
+        )
+    }
+
     pub(crate) fn realtime_intersection_sample(&self) -> (Instant, bool) {
         let frame = self
             .realtime_layout_state
@@ -548,7 +582,18 @@ impl PageScriptHost {
             .frame
             .borrow();
         let running = frame.running().expect("running Realtime frame");
-        (frame.sampled_now(), running.sample_all_intersections)
+        (self.animation_time(), running.sample_all_intersections)
+    }
+
+    pub(super) fn note_realtime_animation_sample(&self) {
+        let Some(state) = &self.realtime_layout_state else {
+            return;
+        };
+        if let FramePhase::Running(running) = &mut state.frame.borrow_mut().phase {
+            running.sample_all_intersections = true;
+            running.source_changed = true;
+            crate::observer_runtime::request_realtime_resize_observer_checks(self);
+        }
     }
 
     pub(crate) fn realtime_opportunity_has_source_changes(&self) -> bool {

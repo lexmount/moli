@@ -218,6 +218,26 @@ impl PageScriptHost {
         })
     }
 
+    pub(super) fn move_animation_ticks_off_hidden_frames(&self) {
+        let Some(state) = &self.realtime_layout_state else {
+            return;
+        };
+        let mut targets = Vec::new();
+        state.rendering_events.borrow_mut().pending.retain(|event| {
+            if let RealtimeEventPayload::AnimationTransitionScan { style_changed } = event.payload {
+                // A style scan may have coalesced a due timeline tick. Keep
+                // its style work for the next visible frame and service the
+                // timeline without waiting for that frame.
+                targets.push(event.target);
+                return style_changed;
+            }
+            true
+        });
+        for target in targets {
+            self.queue_animation_timeline_tick_for_owner(target);
+        }
+    }
+
     pub(crate) fn take_realtime_rendering_events(
         &self,
         target: WindowDocumentTaskTarget,

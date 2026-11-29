@@ -85,8 +85,12 @@ impl PageScriptHost {
         activity: moli_page_types::DocumentActivity,
     ) -> bool {
         let changed = self.document_activity != activity;
+        let became_hidden = self.document_activity.visible && !activity.visible;
         self.document_activity = activity;
         if changed {
+            if became_hidden {
+                self.move_animation_ticks_off_hidden_frames();
+            }
             self.refresh_realtime_rendering_opportunity();
         }
         changed

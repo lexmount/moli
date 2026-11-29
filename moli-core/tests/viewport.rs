@@ -1326,6 +1326,63 @@ async fn viewport_frames_follow_realtime_animation_and_document_replacement() ->
 }
 
 #[tokio::test]
+async fn viewport_frames_follow_web_animation_without_script_frames() -> Result<()> {
+    fn box_width(frame: &RendererViewportFrame) -> Option<f32> {
+        frame
+            .snapshot
+            .as_ref()?
+            .fragments
+            .iter()
+            .filter_map(|fragment| fragment.solid_fill())
+            .find(|(_, color, _)| {
+                color.red == 1. && color.green == 0. && color.blue == 0. && color.alpha == 1.
+            })
+            .map(|(rect, _, _)| rect.width)
+    }
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            "<!doctype html><div id=box style='width:20px;height:20px;background:red'></div>",
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let first = frame(&mut frames, |frame| box_width(frame) == Some(20.)).await?;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        const motion = box.animate([{width:'20px'}, {width:'120px'}], {
+            duration: 1000, fill: 'forwards'
+        });
+        window.finishedMotion = new Promise(resolve => {
+            motion.addEventListener('finish', event => resolve(event.currentTime), {once:true});
+        });
+        true;
+    "#,
+    )
+    .await?;
+    let middle = frame(&mut frames, |frame| {
+        frame.sequence > first.sequence
+            && box_width(frame).is_some_and(|width| width > 20. && width < 120.)
+    })
+    .await?;
+    let last = frame(&mut frames, |frame| {
+        frame.sequence > middle.sequence && box_width(frame) == Some(120.)
+    })
+    .await?;
+    assert_eq!(last.document, first.document);
+    assert_eq!(last.viewport_revision, first.viewport_revision);
+    let finished = page
+        .evaluate_runtime_expression_with_await_async("finishedMotion", true)
+        .await?;
+    assert_eq!(finished["value"], 1000.);
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_committed_document_uses_its_own_cookie_site() -> Result<()> {
     let server = moli_test_support::FixtureServer::spawn().await?;
     let browser =
