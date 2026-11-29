@@ -3,7 +3,6 @@
 
 use super::super::{
     decode_budget::{DecodeJobPermit, DecodedBytesPermit},
-    media_element_events::PendingMediaElementEvent,
     media_element_events::PendingMediaElementEventPayload,
 };
 use super::*;
@@ -80,7 +79,7 @@ struct DecodeControl {
 }
 
 struct VideoDecoderState {
-    source: moli_media::WebmVideo,
+    source: moli_media::VideoSource,
     _charge: Arc<Mutex<DecodedBytesPermit>>,
     _permit: Arc<Mutex<DecodeJobPermit>>,
 }
@@ -106,6 +105,7 @@ impl VideoDecoderWorker {
     fn new(
         runner: crate::network::RendererResourceTaskRunner,
         sender: crate::page_task_queue::RendererPageMediaElementEventSender,
+        container: moli_media::VideoContainer,
         bytes: Arc<[u8]>,
         permit: DecodeJobPermit,
         charge: DecodedBytesPermit,
@@ -143,7 +143,8 @@ impl VideoDecoderWorker {
                     let result: Result<VideoSnapshot, moli_media::VideoError> = (|| {
                         if source.is_none() {
                             source = Some(VideoDecoderState {
-                                source: moli_media::WebmVideo::open_with_control(
+                                source: moli_media::VideoSource::open_container_with_control(
+                                    container,
                                     input.as_deref().ok_or(moli_media::VideoError::Empty)?,
                                     &mut control,
                                 )?,
@@ -287,10 +288,10 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
         sequence: crate::native_bridge::MediaLoadSequenceId,
-        bytes: &[u8],
+        (container, bytes): (moli_media::VideoContainer, &[u8]),
         origin_clean: bool,
         network_id: Option<u64>,
-    ) -> Result<bool, moli_media::VideoError> {
+    ) -> Result<(), moli_media::VideoError> {
         if !self.pending_media_load_sequence_is_current(media, sequence) {
             return Err(moli_media::VideoError::Empty);
         }
@@ -299,9 +300,6 @@ impl PageScriptHost {
             .node(media)
             .and_then(crate::dom::native::Node::as_element)
             .ok_or(moli_media::VideoError::Empty)?;
-        if !element.is_html_element("video") || !bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-            return Ok(false);
-        }
         if bytes.len() > moli_media::MAX_ENCODED_VIDEO_BYTES {
             return Err(moli_media::VideoError::Limit);
         }
@@ -329,6 +327,7 @@ impl PageScriptHost {
         let worker = VideoDecoderWorker::new(
             loader.task_runner(),
             self.page_media_element_event_sender().clone(),
+            container,
             Arc::from(bytes),
             permit,
             charge,
@@ -354,7 +353,7 @@ impl PageScriptHost {
             failed: false,
         });
         self.request_media_video_frame(media, position, false);
-        Ok(true)
+        Ok(())
     }
 
     pub(crate) fn request_media_video_frame(
@@ -387,9 +386,6 @@ impl PageScriptHost {
             self.cancel_media_video_resource(media);
             return;
         }
-        let id = self
-            .media_element_events
-            .allocate_task_id(RendererPageMediaElementEventTaskId::from_raw);
         let completion = Arc::new(Mutex::new(None));
         let cancelled = Arc::new(AtomicBool::new(false));
         let state = self
@@ -398,22 +394,21 @@ impl PageScriptHost {
             .get_mut(&media)
             .expect("current media");
         let video = state.video.as_mut().expect("current video");
-        let task = MediaVideoDecodeTask {
-            media,
-            document: state.document,
-            epoch: state.epoch,
+        let id = self.media_element_events.insert_with_key(
             target,
-            id,
-            position,
-            completion: completion.clone(),
-        };
-        self.media_element_events
-            .push(PendingMediaElementEvent::new(
-                id,
-                target,
-                RendererPageMediaElementEventTaskKind::Playback,
-                PendingMediaElementEventPayload::VideoDecode(task),
-            ));
+            RendererPageMediaElementEventTaskKind::Playback,
+            |id| {
+                PendingMediaElementEventPayload::VideoDecode(MediaVideoDecodeTask {
+                    media,
+                    document: state.document,
+                    epoch: state.epoch,
+                    target,
+                    id,
+                    position,
+                    completion: completion.clone(),
+                })
+            },
+        );
         video.pending = Some(PendingDecode {
             id,
             cancelled: cancelled.clone(),

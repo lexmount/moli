@@ -172,6 +172,11 @@ impl PageScriptHost {
             return Err("response does not contain audio or video data".to_owned());
         }
         self.mark_media_resource_fetched(media, sequence);
+        let container = self
+            .dom_host()
+            .is_html_element_named(media, "video")
+            .then(|| moli_media::software_video_container(response.body_bytes()))
+            .flatten();
         #[cfg(all(
             feature = "media-ext",
             any(target_os = "linux", target_os = "macos"),
@@ -179,7 +184,7 @@ impl PageScriptHost {
         ))]
         if self.pending_media_load_sequence_is_current(media, sequence) && self.manages_video(media)
         {
-            if crate::network_host::is_mp4_video_response(response) {
+            if container.is_none() && crate::network_host::is_mp4_video_response(response) {
                 return self
                     .start_buffered_video(
                         scope,
@@ -195,10 +200,16 @@ impl PageScriptHost {
             self.reset_video_playback(scope, media);
         }
         let bytes = response.body_bytes();
-        if self
-            .begin_media_video_resource(scope, media, sequence, bytes, origin_clean, network_id)
-            .map_err(|error| error.to_string())?
-        {
+        if let Some(container) = container {
+            self.begin_media_video_resource(
+                scope,
+                media,
+                sequence,
+                (container, bytes),
+                origin_clean,
+                network_id,
+            )
+            .map_err(|error| error.to_string())?;
             return Ok(true);
         }
         let duration = moli_media::ogg_vorbis_duration(bytes).map_err(|error| error.to_string())?;
