@@ -15,6 +15,70 @@ fn assert_svg_animated_number_probe(vm: &mut ScriptVm, expected_checks: usize) {
 }
 
 #[test]
+fn svg_smil_numbers_and_integers_sample_live_attributes() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-smil-numbers.test/");
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        .unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        document.body.innerHTML = `<svg>
+          <filter>
+            <feConvolveMatrix order="3" targetX="1" divisor="20">
+              <animate attributeName="targetX" from="1" to="4" dur="4s"/>
+              <animate attributeName="order" from="3" by="-2 4" dur="4s" fill="freeze"/>
+              <animate attributeName="divisor" by="12.5" dur="4s" repeatCount="2"
+                       accumulate="sum" fill="freeze"/>
+            </feConvolveMatrix>
+            <feGaussianBlur stdDeviation="4 10">
+              <animate attributeName="stdDeviation" to="20 30" dur="4s"/>
+              <animate id="add" attributeName="stdDeviation" by="8" begin="1s" dur="4s"/>
+              <animate attributeName="stdDeviation" to="50 invalid" begin="1s" dur="4s"/>
+            </feGaussianBlur>
+            <feGaussianBlur id="paced">
+              <animate attributeName="stdDeviation" values="0 0;6 10;0 12" dur="4s"
+                       calcMode="paced" keyTimes="0;0.8;1"/>
+            </feGaussianBlur>
+          </filter>
+          <linearGradient><stop offset="25%">
+            <animate attributeName="offset" to="75%" dur="4s"/>
+          </stop></linearGradient>
+        </svg>`;
+        const svg = document.querySelector('svg');
+        const matrix = svg.querySelector('feConvolveMatrix');
+        const blur = svg.querySelector('feGaussianBlur');
+        const offset = svg.querySelector('stop').offset;
+        const number = matrix.divisor;
+        const integer = matrix.targetX;
+        const x = blur.stdDeviationX;
+        const y = blur.stdDeviationY;
+        svg.pauseAnimations();
+        svg.setCurrentTime(2);
+        const paced = svg.querySelector('#paced');
+        const active = [integer.animVal, matrix.orderX.animVal, matrix.orderY.animVal,
+                        number.animVal, x.animVal, y.animVal, offset.animVal,
+                        paced.stdDeviationX.animVal, paced.stdDeviationY.animVal];
+        const bases = [integer.baseVal, matrix.orderX.baseVal, matrix.orderY.baseVal,
+                       number.baseVal, x.baseVal, y.baseVal, offset.baseVal];
+        blur.setAttribute('stdDeviation', '6');
+        const changedBase = [x.animVal, y.animVal, x.baseVal, y.baseVal];
+        svg.querySelector('#add').remove();
+        const withoutAdd = [x.animVal, y.animVal];
+        svg.setCurrentTime(6);
+        const repeated = [integer.animVal, matrix.orderX.animVal, matrix.orderY.animVal,
+                          number.animVal, x.animVal, y.animVal, offset.animVal];
+        svg.setCurrentTime(10);
+        return JSON.stringify([active, bases, changedBase, withoutAdd, repeated, number.animVal]);
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "[[3,2,5,26.25,14,22,0.5,6,10],[1,3,3,20,4,10,0.25],[15,20,6,6],[13,18],[1,1,7,38.75,6,6,0.25],45]"
+    );
+}
+
+#[test]
 fn svg_animated_number_receivers_and_float_reflection() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-number-reflection.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
