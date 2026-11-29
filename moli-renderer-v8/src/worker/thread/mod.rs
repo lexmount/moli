@@ -2354,6 +2354,9 @@ async fn worker_main(
             Evaluation(WorkerBootstrapEvaluationResult),
         }
 
+        // Keep queued messages inline in this short-lived dispatch value to
+        // avoid an allocation when receiving each message from the channel.
+        #[expect(clippy::large_enum_variant)]
         enum WorkerLoopWake {
             FileReading,
             Message(Option<WorkerMessage>),

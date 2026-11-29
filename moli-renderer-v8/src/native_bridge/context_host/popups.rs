@@ -1322,7 +1322,8 @@ impl PageScriptHost {
                 parsed_url.clone(),
                 LightweightPopupNavigationDocumentTarget::NewDocument,
             )?;
-            let request = self.popup_file_navigation_request(scope, Request::get_with_url(parsed_url));
+            let request =
+                self.popup_file_navigation_request(scope, Request::get_with_url(parsed_url));
             self.start_lightweight_popup_document_load(
                 navigation_task,
                 request,
@@ -3103,8 +3104,9 @@ impl PageScriptHost {
         let target_url = request.url.clone();
         let popup_id = task.popup_id();
         let request = if request.request_origin().is_none() {
-            let initiator =
-                self.navigation_initiator_for_owner(super::OwnerDispatchScope::LightweightPopup(popup_id))?;
+            let initiator = self.navigation_initiator_for_owner(
+                super::OwnerDispatchScope::LightweightPopup(popup_id),
+            )?;
             request
                 .with_request_origin(initiator.origin())
                 .with_initiator_url(initiator.url())

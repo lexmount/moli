@@ -1,13 +1,13 @@
 use super::super::geometry::read_bounding_client_rect;
-use super::super::url_attributes::parsed_url_attribute_value;
 use super::super::reflection::element_reflection_receiver_or_throw;
+use super::super::url_attributes::parsed_url_attribute_value;
 use super::super::{
     canonical_cross_origin_value, canonical_loading_value, canonical_preload_value,
     construct_simple_event, dispatch_public_event, has_reflected_attribute,
     html_element_getter_receiver, html_element_setter_receiver, html_media_element_getter_receiver,
-    html_media_element_setter_receiver, property_dom_string_value,
-    property_usv_string_value, reflected_attribute, remove_reflected_attribute,
-    resolve_url_like_attribute, set_reflected_attribute, set_reflected_boolean_attribute,
+    html_media_element_setter_receiver, property_dom_string_value, property_usv_string_value,
+    reflected_attribute, remove_reflected_attribute, resolve_url_like_attribute,
+    set_reflected_attribute, set_reflected_boolean_attribute,
     should_block_dangling_markup_subresource,
 };
 use crate::document_runtime::{DocumentSubresourceCspKind, DomHandle};
