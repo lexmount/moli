@@ -1824,13 +1824,30 @@ pub(super) fn svg_animated_number_list_getter<'s>(
 pub(super) fn svg_animated_enumeration_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some((owner, property)) = svg_animated_enumeration_property(scope, instance.target())
     else {
         return;
     };
+    if property.attribute == "orient"
+        && callback_data_item(
+            scope,
+            &args,
+            SVG_ANIMATED_ACCESSOR_NAMES,
+            "SVGAnimatedEnumeration attributes",
+        ) == Some("animVal")
+        && let Some(orient) = sample_svg_marker_orient(scope, owner)
+    {
+        let value = match orient {
+            SvgMarkerOrient::Auto => SVG_MARKER_ORIENT_AUTO,
+            SvgMarkerOrient::AutoStartReverse => SVG_MARKER_ORIENT_AUTO_START_REVERSE,
+            SvgMarkerOrient::Angle(_) => SVG_MARKER_ORIENT_ANGLE,
+        };
+        rv.set(v8::Integer::new_from_unsigned(scope, value).into());
+        return;
+    }
     let value = svg_owner_attribute_value(scope, owner, property.attribute)
         .as_deref()
         .and_then(|raw| {

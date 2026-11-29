@@ -2,6 +2,7 @@ use std::cell::RefCell;
 
 use super::callbacks::*;
 use super::*;
+use crate::native_bridge::svg_smil::SvgAnimatableValue;
 use crate::util::get_private_object;
 use crate::web_api_interfaces;
 use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
@@ -1768,11 +1769,78 @@ pub(super) fn svg_angle_unit(unit_type: u32) -> Option<SvgAngleUnit> {
     }
 }
 
+impl SvgAnimatableValue for SvgMarkerOrient {
+    fn zero() -> Self {
+        Self::Angle(SvgAngleValue::default())
+    }
+
+    fn add(self, other: Self) -> Option<Self> {
+        let (Self::Angle(from), Self::Angle(mut to)) = (self, other) else {
+            return None;
+        };
+        to.specified += from.degrees() / to.degrees_per_unit();
+        Some(Self::Angle(to))
+    }
+
+    fn scale(self, factor: f64) -> Self {
+        let Self::Angle(mut angle) = self else {
+            return self;
+        };
+        angle.specified *= factor;
+        Self::Angle(angle)
+    }
+
+    fn interpolate(self, other: Self, progress: f64) -> Option<Self> {
+        let (Self::Angle(from), Self::Angle(to)) = (self, other) else {
+            return None;
+        };
+        let degrees = from.degrees() * (1.0 - progress) + to.degrees() * progress;
+        let mut result = if progress > 0.5 { to } else { from };
+        result.specified = degrees / result.degrees_per_unit();
+        Some(Self::Angle(result))
+    }
+
+    fn distance(self, other: Self) -> Option<f64> {
+        let (Self::Angle(from), Self::Angle(to)) = (self, other) else {
+            return None;
+        };
+        Some((to.degrees() - from.degrees()).abs())
+    }
+}
+
+pub(super) fn sample_svg_marker_orient<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> Option<SvgMarkerOrient> {
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    let runtime = unsafe { &*runtime_ptr };
+    runtime.sampled_svg_value(
+        handle,
+        "orient",
+        || {
+            runtime
+                .dom_host()
+                .get_attribute(handle, "orient")
+                .as_deref()
+                .and_then(SvgMarkerOrient::parse)
+                .unwrap_or_else(SvgMarkerOrient::zero)
+        },
+        SvgMarkerOrient::parse,
+        |value| value.angle().degrees().is_finite().then_some(value),
+    )
+}
+
 pub(super) fn svg_angle_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> SvgAngleValue {
     if let Some(owner) = get_private_object(scope, object, SVG_ANGLE_OWNER_ELEMENT_SLOT) {
+        if get_private_value(scope, object, SVG_ANGLE_READ_ONLY_SLOT).is_some_and(|v| v.is_true())
+            && let Some(orient) = sample_svg_marker_orient(scope, owner)
+        {
+            return orient.angle();
+        }
         return match materialized_svg_base_value(scope, owner, "orient") {
             Some((SvgAttributeState::Valid(SvgValue::Orient(orient)), ..)) => orient.angle(),
             _ => SvgAngleValue::default(),
