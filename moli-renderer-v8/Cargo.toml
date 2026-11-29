@@ -48,6 +48,7 @@ num-traits = "0.2.19"
 precomputed-hash = "0.1"
 read-fonts = "0.41.0"
 percent-encoding = "2.3"
+rusty_flac = "0.5.2"
 selectors = "0.41"
 stylo = "0.22"
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "mp3"] }
