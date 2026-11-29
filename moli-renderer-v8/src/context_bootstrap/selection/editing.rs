@@ -7,7 +7,8 @@ use crate::context_bootstrap::{live_ranges_character_data_edit, selection_value_
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{ContentEditableState, DomHost, DomStringValue, Node, NodeType};
 use crate::native_bridge::document::XHTML_NS;
-use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
+use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot, element::ComputedStyleRead};
+use crate::style_engine::ComputedDisplayKind;
 use crate::util::node_wrapper_from_handle;
 
 mod alignment;
@@ -327,6 +328,44 @@ fn typing_placeholder(
             .then_some(node)
         })
         .or_else(|| lone_editor_break_with(dom, point.container, |_| false))
+        .or_else(|| {
+            let parent = if is_text(runtime, point.container) {
+                dom.parent_node(point.container)?
+            } else {
+                point.container
+            };
+            line_break::preserves_newlines(runtime, parent)
+                .then(|| lone_preformatted_break(runtime, block))
+                .flatten()
+        })
+}
+
+fn lone_preformatted_break(runtime: &PageScriptHost, block: DomHandle) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    lone_editor_placeholder(
+        dom,
+        block,
+        |handle, node| {
+            is_inline_formatting(node)
+                && ComputedStyleRead::new(runtime, handle)
+                    .rendered_style_facts()
+                    .is_some_and(|style| {
+                        matches!(
+                            style.display,
+                            ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
+                        )
+                    })
+        },
+        |handle, node| {
+            matches!(node.node_type(), NodeType::Text | NodeType::CDataSection)
+                && node.character_data_value().is_some_and(|data| {
+                    matches!(data.utf16_units().as_ref(), [0x0a | 0x0d] | [0x0d, 0x0a])
+                })
+                && dom
+                    .parent_node(handle)
+                    .is_some_and(|parent| line_break::preserves_newlines(runtime, parent))
+        },
+    )
 }
 
 pub(crate) fn replace_editable_selection_fragment(
@@ -501,7 +540,25 @@ fn lone_editor_break_with(
     block: DomHandle,
     is_wrapper: impl Fn(&Node) -> bool,
 ) -> Option<DomHandle> {
-    let mut line_break = None;
+    let attribute_free = |node: &Node| {
+        node.as_element()
+            .is_some_and(|element| element.attributes().is_empty())
+    };
+    lone_editor_placeholder(
+        dom,
+        block,
+        |_, node| attribute_free(node) && is_wrapper(node),
+        |_, node| attribute_free(node) && node.is_html_element_named("br"),
+    )
+}
+
+fn lone_editor_placeholder(
+    dom: &DomHost,
+    block: DomHandle,
+    is_wrapper: impl Fn(DomHandle, &Node) -> bool,
+    is_placeholder: impl Fn(DomHandle, &Node) -> bool,
+) -> Option<DomHandle> {
+    let mut placeholder = None;
     let mut pending = dom.child_handles(block).collect::<Vec<_>>();
     while let Some(child) = pending.pop() {
         let node = dom.node(child)?;
@@ -510,18 +567,17 @@ fn lone_editor_break_with(
         {
             continue;
         }
-        let element = node
-            .as_element()
-            .filter(|element| element.attributes().is_empty())?;
-        if element.is_html_element("br") && line_break.is_none() {
-            line_break = Some(child);
-        } else if is_wrapper(node) {
+        if is_placeholder(child, node) {
+            if placeholder.replace(child).is_some() {
+                return None;
+            }
+        } else if is_wrapper(child, node) {
             pending.extend(dom.child_handles(child));
         } else {
             return None;
         }
     }
-    line_break
+    placeholder
 }
 
 fn create_editing_element(
