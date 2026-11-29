@@ -126,9 +126,7 @@ pub(super) fn live_style_read_context<'s>(
         return None;
     }
     // A screen layout pass can update the viewport of a child document.
-    Some(style_object_computation_context(
-        scope, style, runtime, handle, mode,
-    ))
+    Some(style_object_computation_context(scope, style))
 }
 
 pub(super) fn read_live_style_property<'s>(
