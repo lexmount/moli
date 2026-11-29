@@ -1,8 +1,9 @@
 use moli_webapi::{
-    audio_data::{self, AudioDataClonePayload},
+    audio_data::{self, AudioDataClonePayload, AudioDataInfo, AudioSampleFormat},
     encoded_chunk::{self, ChunkClonePayload},
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
+use symphonia::core::audio::GenericAudioBufferRef;
 
 use super::{
     ONDEQUEUE, OUTPUT, QUEUE_SIZE, STATE, accept_chunk_type, begin_configure, begin_flush,
@@ -20,6 +21,7 @@ use crate::{
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
 
 mod aac;
+mod mp3;
 mod pcm;
 mod state;
 
@@ -30,6 +32,7 @@ enum Decoder {
         number_of_channels: u32,
     },
     Aac(aac::Decoder),
+    Mp3(mp3::Decoder),
 }
 
 impl Decoder {
@@ -48,8 +51,32 @@ impl Decoder {
                 .decode(chunk)
                 .map(Some)
                 .map_err(|()| "Unable to decode the AAC frame."),
+            Self::Mp3(decoder) => decoder
+                .decode(chunk)
+                .map_err(|()| "Unable to decode the MP3 frame."),
         }
     }
+}
+
+fn decoded_audio(
+    audio: &GenericAudioBufferRef<'_>,
+    timestamp: i64,
+    discarded_frames: usize,
+) -> Result<AudioDataClonePayload, ()> {
+    let channels = audio.spec().channels().count();
+    let mut bytes = Vec::new();
+    audio.copy_bytes_to_vec_interleaved_as::<f32>(&mut bytes);
+    bytes.drain(..discarded_frames * channels * size_of::<f32>());
+    Ok(AudioDataClonePayload {
+        info: AudioDataInfo {
+            format: AudioSampleFormat::F32,
+            sample_rate: audio.spec().rate() as f32,
+            number_of_frames: u32::try_from(audio.frames() - discarded_frames).map_err(|_| ())?,
+            number_of_channels: u32::try_from(channels).map_err(|_| ())?,
+            timestamp,
+        },
+        bytes,
+    })
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -146,6 +173,8 @@ impl DecoderConfig<'_> {
         } else if aac::supports_codec(&self.codec.0) {
             let description = self.description.as_ref().map(|data| data.to_vec(scope));
             aac::Decoder::new(description).map(Decoder::Aac)
+        } else if mp3::supports_codec(&self.codec.0) {
+            Some(Decoder::Mp3(mp3::Decoder::default()))
         } else {
             None
         }
