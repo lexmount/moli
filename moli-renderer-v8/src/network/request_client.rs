@@ -29,7 +29,7 @@ use super::{
         script_text_cache_key, script_text_request_is_memory_cacheable,
     },
     context::DocumentResourceLoaderAuthority,
-    file_loader, loads,
+    loads,
     navigation::DocumentFetchContextSeed,
     policy::PageNetworkPolicy,
 };
@@ -263,12 +263,10 @@ impl ResourceRequestClient {
             navigation || resource,
             "file URL is not accessible from this request"
         );
-        file_loader::stream_file(
-            request.url,
-            self.resource_runtime.client().http_max_response_size(),
-            cancel,
-        )
-        .await
+        self.resource_runtime
+            .client()
+            .fetch_authorized_file_stream(request.url, cancel)
+            .await
     }
 
     /// Captures page request configuration for an owned operation. Headers,

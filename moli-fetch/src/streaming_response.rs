@@ -241,7 +241,7 @@ impl StreamingRawResponse {
     }
 
     /// Create a response from a producer that can wait for body capacity.
-    pub fn new_with_bounded_body(
+    pub(crate) fn new_with_bounded_body(
         head: ResponseHead,
         body_chunks: mpsc::Receiver<Vec<u8>>,
         cancel_handle: FetchCancelHandle,

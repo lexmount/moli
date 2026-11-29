@@ -124,6 +124,17 @@ impl FetchClientHandle {
             .await
     }
 
+    /// Streams a local file URL that the caller has authorized, using the
+    /// configured response size limit.
+    pub async fn fetch_authorized_file_stream(
+        &self,
+        url: url::Url,
+        cancel_handle: FetchCancelHandle,
+    ) -> Result<StreamingRawResponse> {
+        crate::file_loader::stream_file(url, self.config.http_max_response_size(), cancel_handle)
+            .await
+    }
+
     pub async fn fetch_raw_stream_with_cancel_and_network_metadata(
         &self,
         request: Request,
@@ -227,10 +238,6 @@ impl FetchClientHandle {
 
     pub fn tls_verify_host(&self) -> bool {
         self.config.tls_verify_host()
-    }
-
-    pub fn http_max_response_size(&self) -> Option<usize> {
-        self.config.http_max_response_size()
     }
 
     pub fn local_file_policy(&self) -> moli_url_policy::LocalFilePolicy {
