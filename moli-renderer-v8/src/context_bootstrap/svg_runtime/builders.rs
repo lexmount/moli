@@ -2,6 +2,7 @@ use std::{borrow::Cow, cell::RefCell};
 
 use super::callbacks::*;
 use super::*;
+use crate::native_bridge::svg_smil::SvgAnimatableValue;
 use crate::web_api_interfaces;
 use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
 use moli_layout::svg::solver::{SvgLayoutSource, SvgQueryViewport};
@@ -615,6 +616,22 @@ pub(super) fn set_svg_animated_enumeration_values(
         SVG_ANIMATED_ENUMERATION_ANIM_VAL_SLOT,
         value.into(),
     );
+}
+
+pub(super) fn sample_svg_animated_orient_type<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animated: v8::Local<'s, v8::Object>,
+) -> Option<u32> {
+    let property = svg_animated_enumeration_property(scope, animated)?;
+    if !matches!(property.kind, SvgAnimatedEnumerationKind::MarkerOrient) {
+        return None;
+    }
+    let owner = crate::util::get_private_object(
+        scope,
+        animated,
+        SVG_ANIMATED_ENUMERATION_OWNER_ELEMENT_SLOT,
+    )?;
+    sample_svg_marker_orient(scope, owner).map(SvgMarkerOrientation::orient_type)
 }
 
 pub(super) fn parse_svg_animated_enumeration(
@@ -1916,6 +1933,132 @@ impl Default for SvgParsedAngle {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SvgMarkerAngle {
+    degrees: f64,
+    unit_type: u32,
+}
+
+#[derive(Clone, Copy)]
+enum SvgMarkerOrientation {
+    Angle(SvgMarkerAngle),
+    Auto,
+    AutoStartReverse,
+}
+
+impl SvgMarkerOrientation {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "auto" => Some(Self::Auto),
+            "auto-start-reverse" => Some(Self::AutoStartReverse),
+            angle => {
+                let parsed = parse_svg_angle_value(angle)?;
+                parsed
+                    .value
+                    .is_finite()
+                    .then_some(Self::Angle(SvgMarkerAngle {
+                        degrees: parsed.value,
+                        unit_type: parsed.unit_type,
+                    }))
+            }
+        }
+    }
+
+    fn angle(self) -> Option<SvgMarkerAngle> {
+        match self {
+            Self::Angle(angle) => Some(angle),
+            Self::Auto | Self::AutoStartReverse => None,
+        }
+    }
+
+    fn parsed_angle(self) -> SvgParsedAngle {
+        self.angle().map_or_else(SvgParsedAngle::default, |angle| {
+            // This parser only uses SVGAngle's unknown unit for explicit turns.
+            let is_turn = angle.unit_type == SVG_ANGLE_TYPE_UNKNOWN;
+            svg_angle_from_specified_value(
+                angle.degrees / svg_angle_degrees_per_unit(angle.unit_type, is_turn),
+                angle.unit_type,
+                is_turn,
+            )
+        })
+    }
+
+    fn orient_type(self) -> u32 {
+        match self {
+            Self::Angle(_) => SVG_MARKER_ORIENT_ANGLE,
+            Self::Auto => SVG_MARKER_ORIENT_AUTO,
+            Self::AutoStartReverse => SVG_MARKER_ORIENT_AUTO_START_REVERSE,
+        }
+    }
+}
+
+impl SvgAnimatableValue for SvgMarkerOrientation {
+    fn zero() -> Self {
+        Self::Angle(SvgMarkerAngle {
+            degrees: 0.0,
+            unit_type: SVG_ANGLE_TYPE_UNSPECIFIED,
+        })
+    }
+
+    fn add(self, other: Self) -> Option<Self> {
+        let to = other.angle()?;
+        Some(Self::Angle(SvgMarkerAngle {
+            degrees: self.angle()?.degrees + to.degrees,
+            ..to
+        }))
+    }
+
+    fn scale(self, factor: f64) -> Self {
+        self.angle().map_or(self, |angle| {
+            Self::Angle(SvgMarkerAngle {
+                degrees: angle.degrees * factor,
+                ..angle
+            })
+        })
+    }
+
+    fn interpolate(self, other: Self, progress: f64) -> Option<Self> {
+        let from = self.angle()?;
+        let to = other.angle()?;
+        let degrees = from.degrees * (1.0 - progress) + to.degrees * progress;
+        // Interpolation uses degrees. SVGAngle exposes the nearer keyframe's unit.
+        let unit = if progress > 0.5 { to } else { from };
+        Some(Self::Angle(SvgMarkerAngle { degrees, ..unit }))
+    }
+
+    fn distance(self, other: Self) -> Option<f64> {
+        Some((other.angle()?.degrees - self.angle()?.degrees).abs())
+    }
+}
+
+fn sample_svg_marker_orient<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> Option<SvgMarkerOrientation> {
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    let runtime = unsafe { &*runtime_ptr };
+    runtime.sampled_svg_value(
+        handle,
+        "orient",
+        || {
+            runtime
+                .dom_host()
+                .get_attribute(handle, "orient")
+                .as_deref()
+                .and_then(SvgMarkerOrientation::parse)
+                .unwrap_or_else(SvgMarkerOrientation::zero)
+        },
+        SvgMarkerOrientation::parse,
+        |value| {
+            value
+                .angle()
+                .is_none_or(|angle| angle.degrees.is_finite())
+                .then_some(value)
+        },
+    )
+}
+
 pub(super) fn parse_svg_orient_angle_value(raw: &str) -> Option<SvgParsedAngle> {
     if matches!(
         raw.trim().to_ascii_lowercase().as_str(),
@@ -2143,6 +2286,13 @@ pub(super) fn sync_svg_angle_from_owner_attribute<'s>(
     else {
         return;
     };
+    if attribute == "orient"
+        && svg_angle_is_read_only(scope, angle)
+        && let Some(value) = sample_svg_marker_orient(scope, owner)
+    {
+        set_svg_angle_parsed_value(scope, angle, &value.parsed_angle());
+        return;
+    }
     let parsed = svg_owner_attribute_value(scope, owner, &attribute)
         .as_deref()
         .and_then(parse_svg_orient_angle_value)
