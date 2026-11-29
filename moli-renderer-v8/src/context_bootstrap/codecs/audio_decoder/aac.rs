@@ -1,9 +1,6 @@
 use std::io::Cursor;
 
-use moli_webapi::{
-    audio_data::{AudioDataClonePayload, AudioDataInfo, AudioSampleFormat},
-    encoded_chunk::ChunkClonePayload,
-};
+use moli_webapi::{audio_data::AudioDataClonePayload, encoded_chunk::ChunkClonePayload};
 use symphonia::{
     core::{
         codecs::{
@@ -66,19 +63,7 @@ impl Decoder {
             |packet| packet.as_packet_ref(),
         );
         let audio = decoder.decode_ref(&packet).map_err(|_| ())?;
-        let mut bytes = Vec::new();
-        audio.copy_bytes_to_vec_interleaved_as::<f32>(&mut bytes);
-        Ok(AudioDataClonePayload {
-            info: AudioDataInfo {
-                format: AudioSampleFormat::F32,
-                sample_rate: audio.spec().rate() as f32,
-                number_of_frames: u32::try_from(audio.frames()).map_err(|_| ())?,
-                number_of_channels: u32::try_from(audio.spec().channels().count())
-                    .map_err(|_| ())?,
-                timestamp: chunk.timestamp,
-            },
-            bytes,
-        })
+        super::decoded_audio(&audio, chunk.timestamp, 0)
     }
 }
 
