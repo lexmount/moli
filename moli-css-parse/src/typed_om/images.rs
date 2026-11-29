@@ -97,6 +97,12 @@ pub fn computed_typed_style_value_list(
                 },
             ))
         }
+        id if super::reifies_single_identifier(id) => {
+            let declaration = computed.computed_or_resolved_declaration(id, None);
+            let mut css = String::new();
+            declaration.to_css(&mut css).ok()?;
+            super::identifier_value_list(&css).map(TypedStyleValueList::Native)
+        }
         _ => None,
     }
 }
