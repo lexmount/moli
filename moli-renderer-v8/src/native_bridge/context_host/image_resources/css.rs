@@ -396,6 +396,7 @@ mod tests {
         let descriptor = ImageResponseDescriptor::raster(moli_image::RasterImageMetadata {
             format: moli_image::RasterImageFormat::Png,
             color_precision: moli_image::RasterColorPrecision::Unorm8,
+            preferred_density_corrected_dimensions: None,
             width: 1,
             height: 1,
         });
@@ -447,6 +448,7 @@ mod tests {
         let descriptor = ImageResponseDescriptor::raster(moli_image::RasterImageMetadata {
             format: moli_image::RasterImageFormat::Png,
             color_precision: moli_image::RasterColorPrecision::Unorm8,
+            preferred_density_corrected_dimensions: None,
             width: 1,
             height: 1,
         });

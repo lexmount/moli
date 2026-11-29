@@ -217,16 +217,14 @@ pub(crate) fn decode_png_colors_with_orientation(
     .finish(convert_profile, orientation)?)
 }
 
-pub(crate) fn png_metadata(
-    bytes: &[u8],
-) -> Result<(u32, u32, crate::RasterColorPrecision), PngDecodeError> {
+pub(crate) fn png_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, PngDecodeError> {
     png_metadata_with_orientation(bytes, PngOrientation::FromExif)
 }
 
 pub(crate) fn png_metadata_with_orientation(
     bytes: &[u8],
     orientation: PngOrientation,
-) -> Result<(u32, u32, crate::RasterColorPrecision), PngDecodeError> {
+) -> Result<crate::RasterImageMetadata, PngDecodeError> {
     let decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
         png::Limits {
@@ -235,24 +233,26 @@ pub(crate) fn png_metadata_with_orientation(
     );
     let reader = decoder.read_info()?;
     let info = reader.info();
-    let (width, height) = crate::orientation::dimensions(
-        info.width,
-        info.height,
-        orientation.resolve(info.exif_metadata.as_deref()),
-    );
+    let exif = match orientation {
+        PngOrientation::FromExif => info.exif_metadata.as_deref(),
+        PngOrientation::Ignore => None,
+    };
     checked_rgba_len(info.width, info.height)?;
     let high_precision = info.bit_depth == png::BitDepth::Sixteen
         || info.icc_profile.is_some()
         || info.coding_independent_code_points.is_some()
         || (info.srgb.is_none() && (info.gama_chunk.is_some() || info.chrm_chunk.is_some()));
-    Ok((
-        width,
-        height,
-        if high_precision {
-            crate::RasterColorPrecision::Float32
-        } else {
-            crate::RasterColorPrecision::Unorm8
-        },
+    let color_precision = if high_precision {
+        crate::RasterColorPrecision::Float32
+    } else {
+        crate::RasterColorPrecision::Unorm8
+    };
+    Ok(crate::RasterImageMetadata::from_codec(
+        crate::RasterImageFormat::Png,
+        (info.width, info.height),
+        color_precision,
+        crate::orientation::from_exif(exif),
+        exif,
     ))
 }
 

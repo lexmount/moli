@@ -1,5 +1,6 @@
 use std::io::{BufReader, Cursor};
 
+use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::{
@@ -60,9 +61,38 @@ pub struct RasterImageMetadata {
     pub width: u32,
     pub height: u32,
     pub color_precision: RasterColorPrecision,
+    /// Presentation size from EXIF before applying the selected source density.
+    pub preferred_density_corrected_dimensions: Option<(u32, u32)>,
 }
 
 impl RasterImageMetadata {
+    pub(crate) fn from_codec(
+        format: RasterImageFormat,
+        (width, height): (u32, u32),
+        color_precision: RasterColorPrecision,
+        orientation: Orientation,
+        exif: Option<&[u8]>,
+    ) -> Self {
+        let preferred_density_corrected_dimensions = exif
+            .and_then(|exif| {
+                crate::exif::preferred_density_corrected_dimensions(exif, width, height)
+            })
+            .map(|(width, height)| crate::orientation::dimensions(width, height, orientation));
+        let (width, height) = crate::orientation::dimensions(width, height, orientation);
+        Self {
+            format,
+            width,
+            height,
+            color_precision,
+            preferred_density_corrected_dimensions,
+        }
+    }
+
+    pub fn presentation_dimensions(self) -> (u32, u32) {
+        self.preferred_density_corrected_dimensions
+            .unwrap_or((self.width, self.height))
+    }
+
     /// Retained layout pixels plus any high precision Canvas colors.
     pub fn decoded_byte_len(self) -> usize {
         let rgba = crate::rgba::checked_rgba_len(self.width, self.height)
@@ -132,7 +162,7 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
     } else {
         None
     };
-    let (width, height, color_precision) = match (admitted, png_icon) {
+    let metadata = match (admitted, png_icon) {
         (RasterImageFormat::Png, _) => png_metadata(bytes)?,
         (RasterImageFormat::Jpeg, _) => jpeg_metadata(bytes)?,
         (RasterImageFormat::Ico, Some(icon)) => icon.metadata()?,
@@ -146,12 +176,11 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
             let mut reader = ImageReader::with_format(BufReader::new(Cursor::new(bytes)), format);
             reader.limits(decode_limits());
             let mut decoder = reader.into_decoder().map_err(RasterDecodeError::Metadata)?;
-            let (width, height) = decoder.dimensions();
-            let (width, height) = crate::orientation::dimensions(
-                width,
-                height,
-                decoder.orientation().map_err(RasterDecodeError::Metadata)?,
-            );
+            let dimensions = decoder.dimensions();
+            let exif = decoder
+                .exif_metadata()
+                .map_err(RasterDecodeError::Metadata)?;
+            let orientation = decoder.orientation().map_err(RasterDecodeError::Metadata)?;
             let color_precision = if decoder
                 .icc_profile()
                 .map_err(RasterDecodeError::Metadata)?
@@ -161,15 +190,16 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
             } else {
                 RasterColorPrecision::Unorm8
             };
-            (width, height, color_precision)
+            RasterImageMetadata::from_codec(
+                admitted,
+                dimensions,
+                color_precision,
+                orientation,
+                exif.as_deref(),
+            )
         }
     };
-    let metadata = RasterImageMetadata {
-        format: admitted,
-        width,
-        height,
-        color_precision,
-    };
+    let (width, height) = (metadata.width, metadata.height);
     crate::rgba::checked_rgba_len(width, height)?;
     if metadata.decoded_byte_len() > crate::budget::MAX_DECODED_COLOR_BYTES {
         return Err(RgbaImageError::BufferBudgetExceeded {
@@ -329,6 +359,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 color_precision: RasterColorPrecision::Unorm8,
+                preferred_density_corrected_dimensions: None,
             }
         );
         assert_eq!(raster_image_dimensions(&encoded.bytes).unwrap(), (2, 2));
@@ -420,6 +451,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 color_precision: RasterColorPrecision::Unorm8,
+                preferred_density_corrected_dimensions: None,
             }
         );
         assert!(supports_image_mime_essence("image/bmp"));
@@ -497,6 +529,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 color_precision: RasterColorPrecision::Unorm8,
+                preferred_density_corrected_dimensions: None,
             }
         );
         let decoded_jpeg = decode_raster_image(&jpeg.bytes).unwrap();
@@ -513,6 +546,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 color_precision: RasterColorPrecision::Unorm8,
+                preferred_density_corrected_dimensions: None,
             }
         );
         let decoded_gif = decode_raster_image(gif).unwrap();
@@ -529,6 +563,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 color_precision: RasterColorPrecision::Unorm8,
+                preferred_density_corrected_dimensions: None,
             }
         );
         assert_eq!(decode_raster_image(&webp).unwrap().image, sample());

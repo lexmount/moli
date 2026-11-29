@@ -192,17 +192,24 @@ fn canvas_context_draw_image_callback<'s>(
         .borrow()
         .transform();
     let (image, source_size, source_rectangle, destination_rectangle) = match snapshot {
-        SourceSnapshot::Pixels(image, density) => {
+        SourceSnapshot::Pixels(image, [width, height]) => {
             let size = [
                 f64::from(image.pixels.width()),
                 f64::from(image.pixels.height()),
             ];
-            let (source, destination) =
-                coordinates.rectangles(size[0] / density, size[1] / density);
+            let ([x, y, source_width, source_height], destination) =
+                coordinates.rectangles(width, height);
+            let scale_x = size[0] / width;
+            let scale_y = size[1] / height;
             (
                 image,
                 size,
-                source.map(|value| value * density),
+                [
+                    x * scale_x,
+                    y * scale_y,
+                    source_width * scale_x,
+                    source_height * scale_y,
+                ],
                 destination,
             )
         }

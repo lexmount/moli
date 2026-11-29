@@ -1,6 +1,9 @@
 use libjpeg_turbo_rs::{DecodeLimits, Decoder, FrameHeader, PixelFormat, Subsampling};
 
-use crate::{MAX_DECODED_RGBA_BYTES, MAX_ENCODED_IMAGE_BYTES, RgbaImage, RgbaImageError};
+use crate::{
+    MAX_DECODED_RGBA_BYTES, MAX_ENCODED_IMAGE_BYTES, RasterImageFormat, RasterImageMetadata,
+    RgbaImage, RgbaImageError,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodedJpeg {
@@ -127,9 +130,7 @@ pub(crate) fn decode_jpeg_colors(
     .finish(convert_profile, jpeg_orientation(bytes))?)
 }
 
-pub(crate) fn jpeg_metadata(
-    bytes: &[u8],
-) -> Result<(u32, u32, crate::RasterColorPrecision), JpegDecodeError> {
+pub(crate) fn jpeg_metadata(bytes: &[u8]) -> Result<RasterImageMetadata, JpegDecodeError> {
     let (width, height, precision, components) =
         match Decoder::new_header_only(bytes, jpeg_decode_limits()) {
             Ok(decoder) => {
@@ -154,8 +155,14 @@ pub(crate) fn jpeg_metadata(
     } else {
         crate::RasterColorPrecision::Unorm8
     };
-    let (width, height) = crate::orientation::dimensions(width, height, jpeg_orientation(bytes));
-    Ok((width, height, color_precision))
+    let exif = jpeg_exif(bytes);
+    Ok(RasterImageMetadata::from_codec(
+        RasterImageFormat::Jpeg,
+        (width, height),
+        color_precision,
+        crate::orientation::from_exif(exif),
+        exif,
+    ))
 }
 
 fn jpeg_decode_limits() -> DecodeLimits {
@@ -178,7 +185,11 @@ fn has_icc_header(bytes: &[u8]) -> bool {
 }
 
 fn jpeg_orientation(bytes: &[u8]) -> image::metadata::Orientation {
-    crate::orientation::from_exif(header_app_data(bytes, 0xe1, b"Exif\0\0"))
+    crate::orientation::from_exif(jpeg_exif(bytes))
+}
+
+fn jpeg_exif(bytes: &[u8]) -> Option<&[u8]> {
+    header_app_data(bytes, 0xe1, b"Exif\0\0")
 }
 
 // Read APP metadata through the first scan, including segments after SOF.
@@ -308,7 +319,13 @@ mod tests {
         let headers = &bytes[..scan + 2 + usize::from(scan_len)];
         assert_eq!(
             jpeg_metadata(headers).unwrap(),
-            (8, 8, crate::RasterColorPrecision::Unorm8)
+            RasterImageMetadata {
+                format: RasterImageFormat::Jpeg,
+                width: 8,
+                height: 8,
+                color_precision: crate::RasterColorPrecision::Unorm8,
+                preferred_density_corrected_dimensions: None,
+            }
         );
         let image = decode_jpeg(&bytes).unwrap();
         assert_eq!(image.rgba, [128, 128, 128, 255].repeat(8 * 8));

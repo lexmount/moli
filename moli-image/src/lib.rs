@@ -9,6 +9,7 @@ mod budget;
 mod color;
 #[cfg(test)]
 mod color_tests;
+mod exif;
 mod ico;
 mod jpeg;
 mod orientation;

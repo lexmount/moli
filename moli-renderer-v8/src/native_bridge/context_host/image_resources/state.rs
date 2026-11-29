@@ -445,7 +445,7 @@ impl ImageResourceStore {
     pub(super) fn content_for_canvas(
         &self,
         element: DomHandle,
-    ) -> Result<Option<(DecodedImageContent, f64)>, CanvasImageReadError> {
+    ) -> Result<Option<(DecodedImageContent, [f64; 2])>, CanvasImageReadError> {
         let Some(slot) = self.slots.get(&element) else {
             return Ok(None);
         };
@@ -460,9 +460,10 @@ impl ImageResourceStore {
         if resource.descriptor.width == 0 || resource.descriptor.height == 0 {
             return Ok(None);
         }
-        let density = if density > 0.0 { density } else { 1.0 };
+        let (width, height) = intrinsic_dimensions_at_density(resource, density);
+        let source_size = [width, height];
         if let Some(content) = resource.content_source() {
-            return Ok(Some((content, density)));
+            return Ok(Some((content, source_size)));
         }
         let Some(source) = resource.canvas_source.as_ref() else {
             return Ok(None);
@@ -476,7 +477,9 @@ impl ImageResourceStore {
             })?;
         let _ = source.decoded.set(decoded);
         self.visual_generation.bump();
-        Ok(resource.content_source().map(|content| (content, density)))
+        Ok(resource
+            .content_source()
+            .map(|content| (content, source_size)))
     }
 
     #[cfg(test)]
@@ -519,10 +522,14 @@ impl ImageResourceStore {
     pub(super) fn natural_dimensions(&self, element: DomHandle) -> Option<(u32, u32)> {
         let (resource, density) = self.slots.get(&element)?.current_ready()?;
         let (width, height) = match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(_) => intrinsic_dimensions(resource, density),
+            super::ImageDecodeMetadata::Raster(metadata) => {
+                raster_intrinsic_dimensions(metadata, density)
+            }
+            // Keep SVG concrete object size rounding separate from the raster
+            // density-corrected integer projection and floating layout size.
             super::ImageDecodeMetadata::Svg(metadata) => {
                 let (width, height) = metadata.density_corrected_natural_size(density);
-                (width.round(), height.round())
+                (f64::from(width.round()), f64::from(height.round()))
             }
         };
         Some((width.max(0.0) as u32, height.max(0.0) as u32))
@@ -579,23 +586,33 @@ impl ImageResourceStore {
 }
 
 pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) -> (f32, f32) {
-    let density = if density > 0.0 { density as f32 } else { 1.0 };
-    // `ImageResponseDescriptor::{width,height}` deliberately stores integer
-    // dimensions for the HTMLImageElement naturalWidth/naturalHeight surface.
-    // SVG layout cannot reuse those rounded values: a viewBox-only 96:12 SVG
-    // has a 300x37.5 concrete object size even though the DOM reports 300x38.
-    // Preserve the metadata's fractional concrete size until the DOM getter's
-    // explicit integer conversion boundary.
-    let (width, height) = match resource.descriptor.decode_metadata {
-        super::ImageDecodeMetadata::Raster(_) => (
-            resource.descriptor.width as f32,
-            resource.descriptor.height as f32,
-        ),
-        super::ImageDecodeMetadata::Svg(metadata) => {
-            (metadata.concrete_width, metadata.concrete_height)
+    let (width, height) = intrinsic_dimensions_at_density(resource, density);
+    (width as f32, height as f32)
+}
+
+fn intrinsic_dimensions_at_density(resource: &ReadyImageResource, density: f64) -> (f64, f64) {
+    match resource.descriptor.decode_metadata {
+        super::ImageDecodeMetadata::Raster(metadata) => {
+            raster_intrinsic_dimensions(metadata, density)
         }
-    };
-    (width / density, height / density)
+        super::ImageDecodeMetadata::Svg(metadata) => {
+            let density = if density > 0.0 { density as f32 } else { 1.0 };
+            // SVG keeps its fractional concrete size until the DOM getter.
+            (
+                f64::from(metadata.concrete_width / density),
+                f64::from(metadata.concrete_height / density),
+            )
+        }
+    }
+}
+
+fn raster_intrinsic_dimensions(
+    metadata: moli_image::RasterImageMetadata,
+    density: f64,
+) -> (f64, f64) {
+    let (width, height) = metadata.presentation_dimensions();
+    let density = if density > 0.0 { density } else { 1.0 };
+    (f64::from(width) / density, f64::from(height) / density)
 }
 
 #[cfg(test)]
@@ -709,7 +726,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .1,
-            2.0
+            [0.5, 0.5]
         );
         assert_eq!(
             store
