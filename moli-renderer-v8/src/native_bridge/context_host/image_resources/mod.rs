@@ -277,7 +277,7 @@ impl super::PageScriptHost {
     pub(crate) fn image_content_for_canvas(
         &self,
         element: DomHandle,
-    ) -> Result<Option<(DecodedImageContent, (f64, f64))>, state::CanvasImageReadError> {
+    ) -> Result<Option<(DecodedImageContent, [f64; 2])>, state::CanvasImageReadError> {
         let selected = crate::native_bridge::element::image_selected_request_key(self, element);
         if self
             .image_resources
