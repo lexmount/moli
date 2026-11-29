@@ -785,15 +785,12 @@ impl PageScriptHost {
             &initial_url,
             opener_sandbox_policy.is_some_and(|policy| policy.forces_opaque_origin),
         );
-        let initiator_name = opener
-            .and_then(|window| lightweight_popup_id_from_window(scope, window))
-            .and_then(|id| self.lightweight_popup_record(id))
-            .map(|record| &record.name)
-            .unwrap_or_else(|| self.browsing_context_name());
         // Named reuse was resolved before creating this Window: browser-owned
         // Pages use named_related_window; standalone popups use the local map.
-        let browsing_context_name = if opener.is_some() {
-            crate::runtime::RendererBrowsingContextName::new_auxiliary(initiator_name)
+        let browsing_context_name = if let Some(opener) = opener_endpoint {
+            crate::runtime::RendererBrowsingContextName::new_auxiliary(
+                self.window_browsing_context_name(opener.dispatch_scope())?,
+            )
         } else {
             crate::runtime::RendererBrowsingContextName::default()
         };
@@ -1470,12 +1467,21 @@ impl PageScriptHost {
             .is_some_and(|document| document.state.policy_container.cross_origin_isolated)
     }
 
-    pub(super) fn lightweight_popup_browsing_context_group(
+    pub(super) fn window_browsing_context_name(
         &self,
-        popup_id: u64,
-    ) -> Option<crate::runtime::RendererBrowsingContextGroup> {
-        self.lightweight_popup_record(popup_id)
-            .map(|record| record.name.group())
+        dispatch: OwnerDispatchScope,
+    ) -> Option<&crate::runtime::RendererBrowsingContextName> {
+        let popup_id = match dispatch {
+            OwnerDispatchScope::Top => None,
+            OwnerDispatchScope::Child(handle) => self.child_window_top_level_popup_id(handle),
+            OwnerDispatchScope::LightweightPopup(popup_id) => Some(popup_id),
+        };
+        match popup_id {
+            Some(popup_id) => self
+                .lightweight_popup_record(popup_id)
+                .map(|record| &record.name),
+            None => Some(self.browsing_context_name()),
+        }
     }
 
     fn lightweight_popup_base_url(

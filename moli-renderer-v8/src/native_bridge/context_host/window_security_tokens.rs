@@ -76,15 +76,7 @@ impl PageScriptHost {
         if !cross_origin_isolated {
             return Some(security);
         }
-        let popup_id = match dispatch {
-            OwnerDispatchScope::Top => None,
-            OwnerDispatchScope::Child(handle) => self.child_window_top_level_popup_id(handle),
-            OwnerDispatchScope::LightweightPopup(popup_id) => Some(popup_id),
-        };
-        let group = match popup_id {
-            Some(popup_id) => self.lightweight_popup_browsing_context_group(popup_id)?,
-            None => self.browsing_context_name().group(),
-        };
+        let group = self.window_browsing_context_name(dispatch)?.group();
         Some(security.with_shared_memory_browsing_context_group(group))
     }
 
@@ -381,7 +373,7 @@ impl PageScriptHost {
         top.is_same_origin(&child)
     }
 
-    fn child_window_top_level_popup_id(&self, mut handle: DomHandle) -> Option<u64> {
+    pub(super) fn child_window_top_level_popup_id(&self, mut handle: DomHandle) -> Option<u64> {
         for _ in 0..=self.child_browsing_contexts.len() {
             let Some(parent) = self.child_browsing_context_parent_handle(handle) else {
                 break;
