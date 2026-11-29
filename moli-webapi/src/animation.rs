@@ -1,6 +1,9 @@
 //! Animation and KeyframeEffect value state. DOM style updates and animation
 //! playback/dispatch stay with the embedding runtime.
-use crate::interfaces as web_api_interfaces;
+use crate::{
+    event_target::{SIMPLE_EVENT_TARGET_LISTENERS_SLOT, simple_object_event_set_handler},
+    interfaces as web_api_interfaces,
+};
 use moli_v8_util::{
     get_private_value, global_constructor_object, set_private_value, throw_type_error, v8_string,
     v8str,
@@ -26,7 +29,7 @@ const ANIMATION_TIMELINE_SLOT: &str = "__moliAnimationTimeline";
 
 pub const ANIMATION_START_TIME_SLOT: &str = "__moliAnimationStartTime";
 
-pub const ANIMATION_ONFINISH_SLOT: &str = "__moliAnimationOnfinish";
+const ANIMATION_ONFINISH_SLOT: &str = "__moliAnimationOnfinish";
 
 pub const ANIMATION_FINISH_TOKEN_SLOT: &str = "__moliAnimationFinishToken";
 
@@ -44,6 +47,8 @@ struct AnimationPromiseEntryDeclaration {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Animation)]
 struct AnimationObjectDeclaration<'s> {
+    #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
+    listeners: (),
     #[webapi(slot = ANIMATION_ID_SLOT, constructor_default = "")]
     id: &'static str,
     #[webapi(slot = ANIMATION_PLAY_STATE_SLOT, constructor_default = "idle")]
@@ -479,7 +484,13 @@ fn animation_onfinish_setter<'s>(
     if !require_animation_receiver(scope, args.this(), "onfinish setter") {
         return;
     }
-    set_animation_onfinish_value(scope, args.this(), args.get(0));
+    simple_object_event_set_handler(
+        scope,
+        args.this(),
+        "finish",
+        ANIMATION_ONFINISH_SLOT,
+        args.get(0),
+    );
     rv.set_undefined();
 }
 
@@ -494,17 +505,4 @@ fn set_animation_timeline_value<'s>(
         value
     };
     set_private_value(scope, animation, ANIMATION_TIMELINE_SLOT, value);
-}
-
-fn set_animation_onfinish_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-) {
-    let value = if value.is_null_or_undefined() || value.is_function() {
-        value
-    } else {
-        v8::null(scope).into()
-    };
-    set_private_value(scope, animation, ANIMATION_ONFINISH_SLOT, value);
 }

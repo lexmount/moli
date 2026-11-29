@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn element_animation_dispatches_finish_to_event_target_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-finish-event.test/",
+        "<!doctype html><body><div></div>",
+    );
+    vm.eval(
+        r#"
+        const animation = document.querySelector("div").animate([{opacity: 0}, {opacity: 1}], 1);
+        const events = [];
+        animation.addEventListener("finish", function (event) {
+          events.push([this === animation, event.target === animation, event.isTrusted]);
+        }, {once: true});
+        animation.onfinish = event => events.push([event.type, animation.playState]);
+        "#,
+    )
+    .expect("Element.animate() should expose the EventTarget methods");
+    assert_eq!(
+        vm.eval("JSON.stringify([animation instanceof EventTarget, events])")
+            .unwrap(),
+        r#"[true,[[true,true,true],["finish","finished"]]]"#,
+    );
+}
+
+#[test]
 fn element_get_animations_tracks_script_created_animations() {
     let mut vm = new_parsed_test_vm(
         "https://animation-registry.test/",

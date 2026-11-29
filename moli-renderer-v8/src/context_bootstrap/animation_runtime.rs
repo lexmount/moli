@@ -2,17 +2,14 @@ use super::*;
 use crate::web_api_interfaces;
 pub(super) use moli_webapi::animation::{
     ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_FINISHED_RESOLVE_SLOT,
-    ANIMATION_ONFINISH_SLOT, ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT,
-    KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT, animation_constructor_callback,
-    animation_effect_getter, animation_start_time_getter, keyframe_effect_constructor_callback,
-    require_animation_receiver,
+    ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT, KEYFRAME_EFFECT_KEYFRAMES_SLOT,
+    KEYFRAME_EFFECT_TARGET_SLOT, animation_constructor_callback, animation_effect_getter,
+    animation_start_time_getter, keyframe_effect_constructor_callback, require_animation_receiver,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use crate::native_bridge::node_runtime_and_handle_from_object;
-use crate::util::{
-    call_script_visible_function, get_private_object, get_private_value, set_private_value,
-};
+use crate::util::{get_private_object, get_private_value, set_private_value};
 
 mod element_registry;
 
@@ -133,7 +130,7 @@ pub(super) fn animation_finish_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    animation_finish(scope, args.this(), true);
+    animation_finish(scope, args.this());
     rv.set_undefined();
 }
 
@@ -434,11 +431,7 @@ fn set_target_style_property<'s>(
     let _ = style.set(scope, property.into(), value.into());
 }
 
-fn animation_finish<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    invoke_onfinish: bool,
-) {
+fn animation_finish<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
     if animation_play_state(scope, animation) == "finished" {
         return;
     }
@@ -450,17 +443,10 @@ fn animation_finish<'s>(
     {
         let _ = resolve.call(scope, v8::undefined(scope).into(), &[animation.into()]);
     }
-    if invoke_onfinish
-        && let Some(callback) = get_private_value(scope, animation, ANIMATION_ONFINISH_SLOT)
-            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+    if web_api_interfaces::Animation::is_instance(scope, animation)
+        && let Some(event) = events::construct_original_event(scope, "finish")
     {
-        let _ = call_script_visible_function(
-            scope,
-            callback,
-            animation.into(),
-            &[],
-            "Animation.onfinish callback",
-        );
+        let _ = dispatch_simple_event_target_event(scope, animation, "finish", event);
     }
 }
 
@@ -485,7 +471,7 @@ fn animation_finish_microtask_callback<'s>(
     {
         return;
     }
-    animation_finish(scope, animation, true);
+    animation_finish(scope, animation);
 }
 
 fn set_animation_effect_value<'s>(
