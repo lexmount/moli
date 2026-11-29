@@ -78,7 +78,7 @@ impl PageScriptHost {
         }
         let popup_id = match dispatch {
             OwnerDispatchScope::Top => None,
-            OwnerDispatchScope::Child(handle) => self.child_browsing_context_popup_owner_id(handle),
+            OwnerDispatchScope::Child(handle) => self.child_window_top_level_popup_id(handle),
             OwnerDispatchScope::LightweightPopup(popup_id) => Some(popup_id),
         };
         let group = match popup_id {
@@ -368,14 +368,7 @@ impl PageScriptHost {
         &self,
         handle: DomHandle,
     ) -> bool {
-        let mut top_child = handle;
-        for _ in 0..=self.child_browsing_contexts.len() {
-            let Some(parent) = self.child_browsing_context_parent_handle(top_child) else {
-                break;
-            };
-            top_child = parent;
-        }
-        let top = match self.child_browsing_context_popup_owner_id(top_child) {
+        let top = match self.child_window_top_level_popup_id(handle) {
             Some(popup_id) => self.lightweight_popup_window_access_origin(popup_id),
             None => self.main_window_access_origin(),
         };
@@ -386,6 +379,16 @@ impl PageScriptHost {
             return false;
         };
         top.is_same_origin(&child)
+    }
+
+    fn child_window_top_level_popup_id(&self, mut handle: DomHandle) -> Option<u64> {
+        for _ in 0..=self.child_browsing_contexts.len() {
+            let Some(parent) = self.child_browsing_context_parent_handle(handle) else {
+                break;
+            };
+            handle = parent;
+        }
+        self.child_browsing_context_popup_owner_id(handle)
     }
 
     pub(in crate::native_bridge::context_host) fn child_window_can_access_lightweight_popup(
