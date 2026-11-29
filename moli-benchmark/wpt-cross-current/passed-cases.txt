@@ -6874,6 +6874,7 @@ html/infrastructure/fetching-resources/crossorigin-enumerated-ascii-case-insensi
 html/infrastructure/safe-passing-of-structured-data/cross-origin-transfer-resizable-arraybuffer.html
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-extra.html
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html
+html/infrastructure/safe-passing-of-structured-data/transfer-audiodata.html
 html/infrastructure/safe-passing-of-structured-data/transfer-videoframe.html
 html/infrastructure/terminology/plugins/text-plain.html
 html/infrastructure/urls/base-url/document-base-uri-synthetic-document.html
