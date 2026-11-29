@@ -40,7 +40,7 @@ impl PageScriptHost {
         let version = dom.dom_version();
         let could_have_animation = self.svg_smil.borrow().effects.values().any(|effects| {
             effects.has_style_animations
-                || (effects.version != version && !effects.animations.is_empty())
+                || (effects.version != Some(version) && !effects.animations.is_empty())
         });
         if !could_have_animation {
             let Some(root) = self.svg_animation_fragment(handle) else {
