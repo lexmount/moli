@@ -5894,6 +5894,7 @@ dependencies = [
  "rcgen",
  "read-fonts",
  "regex",
+ "rusty_flac",
  "selectors",
  "serde",
  "serde_json",
@@ -8871,6 +8872,12 @@ dependencies = [
  "once_cell",
  "pkg-config",
 ]
+
+[[package]]
+name = "rusty_flac"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8772fd8e55385dc7104fa6fc62b7fd11905bb596c8ee9e76b8236f2e3cd5a0d"
 
 [[package]]
 name = "ryu"
