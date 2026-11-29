@@ -131,7 +131,7 @@ impl EventbaseConditions {
     pub(super) fn for_fragment(
         host: &PageScriptHost,
         root: DomHandle,
-        animations: &[DomHandle],
+        animations: &indexmap::IndexSet<DomHandle>,
     ) -> Self {
         let dom = host.dom_host();
         let mut conditions = Self::default();
