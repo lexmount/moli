@@ -143,12 +143,16 @@ pub(crate) struct RendererPagePromiseRejectionOwner {
     pub(crate) execution_context: WindowExecutionContextIdentity,
 }
 
+slotmap::new_key_type! {
+    pub(crate) struct RendererPagePromiseRejectionTaskId;
+}
+
 /// Promise handles stay on the owning ScriptVm. Only the notification ID
 /// crosses the shared task route.
 #[derive(Debug)]
 pub(crate) struct RendererPagePromiseRejectionTask {
     pub(crate) owner: RendererPagePromiseRejectionOwner,
-    pub(crate) id: u64,
+    pub(crate) id: RendererPagePromiseRejectionTaskId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -211,7 +215,7 @@ impl RendererPageDomManipulationSender {
     pub(crate) fn send_promise_rejection(
         &self,
         execution_context: WindowExecutionContextIdentity,
-        id: u64,
+        id: RendererPagePromiseRejectionTaskId,
     ) -> Result<(), RendererPageDomManipulationRouteClosed> {
         self.route
             .send(RendererPageDomManipulationTask::PromiseRejection(

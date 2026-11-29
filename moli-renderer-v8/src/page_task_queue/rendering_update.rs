@@ -10,6 +10,10 @@ use super::{RendererOwnerWakeSender, RendererOwnerWakeSource, WindowDocumentTask
 pub(crate) use source::RendererPageRenderingUpdateSender;
 pub(super) use source::{RendererPageRenderingUpdateRoute, RendererPageRenderingUpdateSource};
 
+slotmap::new_key_type! {
+    pub(crate) struct RendererPageRenderingUpdateEventId;
+}
+
 /// PageVm-local key for one pending Document rendering-update payload.
 ///
 /// V8 objects and mutable coalescing state remain in the `PageScriptHost` that
@@ -18,13 +22,14 @@ pub(super) use source::{RendererPageRenderingUpdateRoute, RendererPageRenderingU
 /// naturally reused local id.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum RendererPageRenderingUpdateTaskId {
-    Event(u64),
+    Event(RendererPageRenderingUpdateEventId),
     Frame(u64),
 }
 
+#[cfg(test)]
 impl RendererPageRenderingUpdateTaskId {
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self::Event(raw)
+    pub(crate) fn from_raw(raw: u64) -> Self {
+        Self::Event(slotmap::KeyData::from_ffi(raw).into())
     }
 }
 

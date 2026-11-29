@@ -1,4 +1,4 @@
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::DomHandle,
@@ -29,19 +29,13 @@ impl PageScriptHost {
         let kind = RendererPageTextTrackDefaultModeTaskKind::Apply;
         if self
             .text_track_default_modes
-            .find_slot_index(target, kind, |pending| *pending == track)
+            .find_key(target, kind, |pending| *pending == track)
             .is_some()
         {
             return true;
         }
 
-        let task_id = self
-            .text_track_default_modes
-            .allocate_task_id(RendererPageTextTrackDefaultModeTaskId::from_raw);
-        self.text_track_default_modes
-            .push(PendingExactWindowDocumentTask::new(
-                task_id, target, kind, track,
-            ));
+        let task_id = self.text_track_default_modes.insert(target, kind, track);
         if self
             .page_text_track_default_mode_sender()
             .send(target, task_id, kind)

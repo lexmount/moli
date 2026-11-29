@@ -28,7 +28,7 @@ pub(super) struct RealtimeFontReadiness {
 
 impl RealtimeFontReadiness {
     pub(super) fn is_idle(&self) -> bool {
-        self.checking.is_none() && self.tasks.iter().next().is_none()
+        self.checking.is_none() && self.tasks.is_empty()
     }
 }
 
@@ -123,16 +123,11 @@ impl PageScriptHost {
             return;
         }
         let kind = RendererPageFontLoadingTaskKind::CheckReadiness;
-        if !fonts.tasks.enqueue_notification(
-            target,
-            kind,
-            RendererPageFontLoadingTaskId::from_raw,
-            |id| {
-                self.page_font_loading_sender()
-                    .send(target, id, kind)
-                    .is_ok()
-            },
-        ) {
+        if !fonts.tasks.enqueue_notification(target, kind, |id| {
+            self.page_font_loading_sender()
+                .send(target, id, kind)
+                .is_ok()
+        }) {
             tracing::debug!(?target, "font readiness route closed");
         }
     }

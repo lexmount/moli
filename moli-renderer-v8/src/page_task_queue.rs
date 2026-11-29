@@ -220,6 +220,7 @@ pub(crate) use self::dom_manipulation::{
     PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
     RendererPageDomManipulationRoute, RendererPageDomManipulationSender,
     RendererPageDomManipulationTask, RendererPagePromiseRejectionTask,
+    RendererPagePromiseRejectionTaskId,
 };
 pub(crate) use self::dynamic_import_owner_action::{
     PageDynamicImportOwnerActionDocumentEffect, PageDynamicImportOwnerActionTurnAction,
@@ -401,9 +402,9 @@ use self::ready_signal::RendererPageTaskReadySignal;
 pub(crate) use self::rendering_update::RendererPageRenderingUpdateHead;
 pub(crate) use self::rendering_update::{
     PageRenderingUpdateTargetEffect, PageRenderingUpdateTurnAction, PageRenderingUpdateTurnOutcome,
-    RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateSender,
-    RendererPageRenderingUpdateTask, RendererPageRenderingUpdateTaskId,
-    RendererPageRenderingUpdateTaskKind,
+    RendererPageRenderingUpdateEventId, RendererPageRenderingUpdateOwner,
+    RendererPageRenderingUpdateSender, RendererPageRenderingUpdateTask,
+    RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind,
 };
 #[cfg(test)]
 pub(crate) use self::resource_completions::RendererResourceCompletionTestHarness;

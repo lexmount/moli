@@ -31,7 +31,7 @@ struct FileSystemDirectoryReaderReadEntriesArgs {
     error_callback: Option<webidl::WebIdlCallbackFunction>,
 }
 
-/// Result of admission after both Web IDL callback conversions have
+/// Prepared work after both Web IDL callback conversions have
 /// completed. `NoErrorCallback` matches Chromium's observable behavior for an
 /// overlapping read without the optional callback: keep the active request
 /// untouched and publish no artificial empty task.
@@ -78,17 +78,15 @@ pub(crate) struct DirectoryReaderCallbackTask {
     reader: v8::Global<v8::Object>,
     callback: DirectoryReaderCallback,
     outcome: DirectoryReaderRequestOutcome,
-    request_id: RendererPageFileReadingTaskId,
 }
 
 impl DirectoryReaderCallbackTask {
-    pub(crate) fn admit<'s>(
+    pub(crate) fn prepare<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         host: &PageScriptHost,
         reader: v8::Local<'s, v8::Object>,
         success_callback: WebIdlCallbackFunction,
         error_callback: Option<WebIdlCallbackFunction>,
-        request_id: RendererPageFileReadingTaskId,
     ) -> DirectoryReaderCallbackAdmission {
         if reader_active_request(scope, reader).is_some() {
             let Some(error_callback) = error_callback else {
@@ -104,7 +102,6 @@ impl DirectoryReaderCallbackTask {
                         error_callback,
                     )),
                     outcome: DirectoryReaderRequestOutcome::OverlappingInvalidState,
-                    request_id,
                 },
             };
         }
@@ -125,7 +122,6 @@ impl DirectoryReaderCallbackTask {
                     outcome: DirectoryReaderRequestOutcome::TerminalError(v8::Global::new(
                         scope, error,
                     )),
-                    request_id,
                 },
             };
         }
@@ -142,7 +138,6 @@ impl DirectoryReaderCallbackTask {
                     reader: v8::Global::new(scope, reader),
                     callback,
                     outcome: DirectoryReaderRequestOutcome::TerminalEmpty,
-                    request_id,
                 },
             };
         }
@@ -161,7 +156,6 @@ impl DirectoryReaderCallbackTask {
                 }
             }
         }
-        set_reader_active_request(scope, reader, Some(request_id));
         DirectoryReaderCallbackAdmission::Task {
             kind: RendererPageFileReadingTaskKind::DirectoryBatch,
             task: Self {
@@ -172,19 +166,33 @@ impl DirectoryReaderCallbackTask {
                     next_offset: end,
                     marks_done: start >= length,
                 },
-                request_id,
             },
+        }
+    }
+
+    pub(crate) fn bind_request(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        request_id: RendererPageFileReadingTaskId,
+    ) {
+        if matches!(self.outcome, DirectoryReaderRequestOutcome::Batch { .. }) {
+            let reader = v8::Local::new(scope, &self.reader);
+            set_reader_active_request(scope, reader, Some(request_id));
         }
     }
 
     /// Undo only the active request that this task installed. Publication
     /// failure must not consume entries or clear a later request.
-    pub(crate) fn rollback_admission(&self, scope: &mut v8::PinScope<'_, '_>) {
+    pub(crate) fn rollback_admission(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        request_id: RendererPageFileReadingTaskId,
+    ) {
         if !matches!(self.outcome, DirectoryReaderRequestOutcome::Batch { .. }) {
             return;
         }
         let reader = v8::Local::new(scope, &self.reader);
-        if reader_active_request(scope, reader) == Some(self.request_id) {
+        if reader_active_request(scope, reader) == Some(request_id) {
             set_reader_active_request(scope, reader, None);
         }
     }
@@ -198,6 +206,7 @@ impl DirectoryReaderCallbackTask {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
+        request_id: RendererPageFileReadingTaskId,
     ) -> DirectoryReaderCallbackTaskEffect {
         let reader = v8::Local::new(scope, &self.reader);
         if let DirectoryReaderRequestOutcome::Batch {
@@ -206,7 +215,7 @@ impl DirectoryReaderCallbackTask {
             ..
         } = &self.outcome
         {
-            if reader_active_request(scope, reader) != Some(self.request_id) {
+            if reader_active_request(scope, reader) != Some(request_id) {
                 return DirectoryReaderCallbackTaskEffect::StaleReaderRequest;
             }
             set_reader_offset(scope, reader, *next_offset);
@@ -306,7 +315,8 @@ fn reader_active_request<'s>(
     )?;
     let value = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (raw, lossless) = value.u64_value();
-    lossless.then(|| RendererPageFileReadingTaskId::from_raw(raw))
+    let request_id = RendererPageFileReadingTaskId::from_raw(raw);
+    (lossless && request_id.as_u64() == raw).then_some(request_id)
 }
 
 fn set_reader_active_request<'s>(

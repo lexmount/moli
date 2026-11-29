@@ -10,21 +10,22 @@ use super::{
     },
 };
 
-/// Host-local identity for one admitted file-reading task.
-///
-/// For an active enumeration this id is also written into the exact reader
-/// residence. Completion may clear `reading` and advance the offset only when
-/// the selected task still matches that id.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct RendererPageFileReadingTaskId(u64);
+slotmap::new_key_type! {
+    /// Host-local identity for one admitted file-reading task.
+    ///
+    /// For an active enumeration this id is also written into the exact reader
+    /// residence. Completion may clear `reading` and advance the offset only when
+    /// the selected task still matches that id.
+    pub(crate) struct RendererPageFileReadingTaskId;
+}
 
 impl RendererPageFileReadingTaskId {
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self(raw)
+    pub(crate) fn from_raw(raw: u64) -> Self {
+        slotmap::KeyData::from_ffi(raw).into()
     }
 
-    pub(crate) const fn as_u64(self) -> u64 {
-        self.0
+    pub(crate) fn as_u64(self) -> u64 {
+        slotmap::Key::data(&self).as_ffi()
     }
 }
 

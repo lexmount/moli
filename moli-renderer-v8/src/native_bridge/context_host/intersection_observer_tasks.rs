@@ -23,12 +23,7 @@ impl PageScriptHost {
         let queued = self
             .intersection_observer_tasks
             .get_or_insert_with(Default::default)
-            .enqueue_notification(
-                target,
-                kind,
-                RendererPageIntersectionObserverTaskId::from_raw,
-                |id| sender.send(target, id, kind).is_ok(),
-            );
+            .enqueue_notification(target, kind, |id| sender.send(target, id, kind).is_ok());
         if !queued {
             tracing::debug!(?target, "IntersectionObserver notification route closed");
         }

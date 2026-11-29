@@ -8,13 +8,15 @@ use super::{
     dom_manipulation::{RendererPageDomManipulationRoute, RendererPageDomManipulationTask},
 };
 
-/// Host-local key for one pending `FileSystemFileEntry.file()` callback.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct RendererPageFileEntryFileCallbackTaskId(u64);
+slotmap::new_key_type! {
+    /// Host-local key for one pending `FileSystemFileEntry.file()` callback.
+    pub(crate) struct RendererPageFileEntryFileCallbackTaskId;
+}
 
+#[cfg(test)]
 impl RendererPageFileEntryFileCallbackTaskId {
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self(raw)
+    pub(crate) fn from_raw(raw: u64) -> Self {
+        slotmap::KeyData::from_ffi(raw).into()
     }
 }
 

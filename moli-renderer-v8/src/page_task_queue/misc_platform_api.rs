@@ -16,13 +16,15 @@ use super::{
     },
 };
 
-/// Host-local identity for one admitted miscellaneous-platform callback.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct RendererPageMiscPlatformApiTaskId(u64);
+slotmap::new_key_type! {
+    /// Host-local identity for one admitted miscellaneous-platform callback.
+    pub(crate) struct RendererPageMiscPlatformApiTaskId;
+}
 
+#[cfg(test)]
 impl RendererPageMiscPlatformApiTaskId {
-    pub(crate) const fn from_raw(raw: u64) -> Self {
-        Self(raw)
+    pub(crate) fn from_raw(raw: u64) -> Self {
+        slotmap::KeyData::from_ffi(raw).into()
     }
 }
 

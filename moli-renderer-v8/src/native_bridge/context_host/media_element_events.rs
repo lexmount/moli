@@ -1,4 +1,4 @@
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{MediaLoadSequenceId, PageScriptHost, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::DomHandle,
@@ -197,13 +197,7 @@ impl PageScriptHost {
             self.retire_media_element_event_payload(payload);
             return None;
         };
-        let task_id = self
-            .media_element_events
-            .allocate_task_id(RendererPageMediaElementEventTaskId::from_raw);
-        self.media_element_events
-            .push(PendingExactWindowDocumentTask::new(
-                task_id, target, kind, payload,
-            ));
+        let task_id = self.media_element_events.insert(target, kind, payload);
         Some((target, task_id))
     }
 

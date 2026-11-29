@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingExactWindowDocumentTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 
 pub(super) type MiscPlatformApiTaskState = ExactWindowDocumentTaskLedger<
@@ -32,15 +32,9 @@ impl PageScriptHost {
         let Some(target) = self.current_window_document_task_target(scope) else {
             return false;
         };
-        let task_id = self
-            .misc_platform_api_tasks
-            .allocate_task_id(RendererPageMiscPlatformApiTaskId::from_raw);
         let kind = outcome.kind();
         let task = LegacyStorageQuotaCallbackTask::new(scope, self, callback, outcome);
-        self.misc_platform_api_tasks
-            .push(PendingExactWindowDocumentTask::new(
-                task_id, target, kind, task,
-            ));
+        let task_id = self.misc_platform_api_tasks.insert(target, kind, task);
 
         if self
             .page_misc_platform_api_sender()
@@ -84,7 +78,7 @@ impl PageScriptHost {
     ) -> Option<LegacyStorageQuotaCallbackTask> {
         self.misc_platform_api_tasks
             .remove_exact(task_id, target, kind)
-            .map(PendingExactWindowDocumentTask::into_payload)
+            .map(|pending| pending.into_payload())
     }
 
     pub(crate) fn discard_pending_misc_platform_api_task(
