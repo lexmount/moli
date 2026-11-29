@@ -79,18 +79,26 @@ pub fn image_intrinsic_dimensions_from_bytes(
             .ok()?
             .concrete_dimensions();
     }
-    image_dimensions_from_bytes(bytes)
+    Some(
+        moli_image::probe_raster_image(bytes)
+            .ok()?
+            .presentation_dimensions(),
+    )
 }
 
 pub fn data_image_rgba8_pixels(src: &str) -> Option<(Vec<u8>, u32, u32)> {
+    let image = decode_raster_data_url(src)?.image;
+    Some((image.rgba, image.width, image.height))
+}
+
+pub fn decode_raster_data_url(src: &str) -> Option<moli_image::DecodedRasterImage> {
     let (bytes, computed_mime_type) =
         data_url_body_and_computed_mime_type(src, MimeSniffingContext::Image)?;
     if !is_image_mime_essence(&computed_mime_type) || is_svg_image_mime_essence(&computed_mime_type)
     {
         return None;
     }
-    let decoded = moli_image::decode_raster_image(&bytes).ok()?.image;
-    Some((decoded.rgba, decoded.width, decoded.height))
+    moli_image::decode_raster_image(&bytes).ok()
 }
 
 pub fn image_dimensions_from_bytes(bytes: &[u8]) -> Option<(u32, u32)> {

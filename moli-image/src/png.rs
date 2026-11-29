@@ -153,7 +153,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, PngDecodeError> {
     RgbaImage::try_new(output.width, output.height, rgba).map_err(Into::into)
 }
 
-pub(crate) fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), PngDecodeError> {
+pub(crate) fn png_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, PngDecodeError> {
     let decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
         png::Limits {
@@ -161,9 +161,14 @@ pub(crate) fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), PngDecodeError>
         },
     );
     let reader = decoder.read_info()?;
-    let dimensions = (reader.info().width, reader.info().height);
+    let info = reader.info();
+    let dimensions = (info.width, info.height);
     checked_rgba_len(dimensions.0, dimensions.1)?;
-    Ok(dimensions)
+    Ok(crate::RasterImageMetadata::from_codec(
+        crate::RasterImageFormat::Png,
+        dimensions,
+        info.exif_metadata.as_deref(),
+    ))
 }
 
 #[cfg(test)]

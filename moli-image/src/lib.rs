@@ -6,6 +6,7 @@
 
 mod bounded;
 mod budget;
+mod exif;
 mod jpeg;
 mod png;
 mod raster;

@@ -391,6 +391,7 @@ mod tests {
             format: moli_image::RasterImageFormat::Png,
             width: 1,
             height: 1,
+            preferred_density_corrected_dimensions: None,
         });
         let document = DomHandle::new(10);
         let other_document = DomHandle::new(20);
@@ -441,6 +442,7 @@ mod tests {
             format: moli_image::RasterImageFormat::Png,
             width: 1,
             height: 1,
+            preferred_density_corrected_dimensions: None,
         });
 
         let CssImageResourceAdmission::Fetch(first) =
