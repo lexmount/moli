@@ -123,6 +123,10 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
         kind: ConstructorKind::PaymentRequest,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::AudioDecoder::DESCRIPTOR,
+        kind: ConstructorKind::AudioDecoder,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::VideoDecoder::DESCRIPTOR,
         kind: ConstructorKind::VideoDecoder,
     },
