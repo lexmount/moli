@@ -1,8 +1,10 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::super::block_selection::{block_bounds, is_inline_node, node_edges, visible_content};
 use super::super::bookmarks::{SelectionBookmark, split_bookmarked_element};
 use super::super::horizontal_rule::requires_phrasing_content;
+use super::super::inline_style::create_block_style_wrapper;
+use super::super::line_break::allows_inline_editing_content;
 use super::super::{
     boundary_order, copy_editing_element, create_editing_element, fragment_insertion_point,
     move_editing_nodes,
@@ -10,7 +12,7 @@ use super::super::{
 use super::EditingListKind;
 use super::selection::{list_item_for_content, selected_list_nodes};
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{DomHost, Node};
+use crate::dom::native::{DomHost, Node, NodeType};
 use crate::native_bridge::element::ComputedStyleRead;
 use crate::native_bridge::{
     PageScriptHost, SelectionBoundarySnapshot as Boundary, document::XHTML_NS,
@@ -21,6 +23,19 @@ use crate::style_engine::ComputedDisplayKind;
 struct Position {
     parent: DomHandle,
     before: Option<DomHandle>,
+}
+
+const LIST_TEXT_STYLE_PROPERTIES: [&str; 5] = [
+    "color",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+];
+
+struct ListTextStyle {
+    node: DomHandle,
+    inherited_values: [String; LIST_TEXT_STYLE_PROPERTIES.len()],
 }
 
 pub(super) struct ListEdit<'a, 's, 'p, Editability> {
@@ -60,6 +75,11 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         mut selection: [Boundary; 2],
         disable: bool,
     ) -> Option<bool> {
+        let text_styles = if disable {
+            Vec::new()
+        } else {
+            self.record_text_styles(&nodes)
+        };
         let mut changed = !disable && self.split_inline_line_breaks(&nodes, selection)?;
         if changed {
             let start = self.bookmarks[0].resolve(self.dom())?;
@@ -89,7 +109,107 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             .filter(|&item| seen.insert(item))
             .collect();
         changed |= self.apply_blocks(items, disable)?;
+        if changed {
+            self.restore_text_styles(text_styles)?;
+        }
         Some(changed)
+    }
+
+    fn record_text_styles(&self, roots: &[DomHandle]) -> Vec<ListTextStyle> {
+        let dom = self.dom();
+        let mut pending = roots.iter().rev().copied().collect::<Vec<_>>();
+        let mut parent_styles = HashMap::new();
+        let mut styles = Vec::new();
+        while let Some(node) = pending.pop() {
+            let Some(data) = dom.node(node) else {
+                continue;
+            };
+            if !self.editable(node) || !visible_content(self.runtime(), node, data) {
+                continue;
+            }
+            if matches!(data.node_type(), NodeType::Text | NodeType::CDataSection) {
+                let Some(parent) = self.text_style_parent(node) else {
+                    continue;
+                };
+                let values = parent_styles.entry(parent).or_insert_with(|| {
+                    let read = ComputedStyleRead::new(self.runtime(), parent);
+                    LIST_TEXT_STYLE_PROPERTIES.map(|property| read.property(property))
+                });
+                styles.push(ListTextStyle {
+                    node,
+                    inherited_values: values.clone(),
+                });
+            } else if data.is_element() {
+                pending.extend(dom.child_handles_reversed(node));
+            }
+        }
+        styles
+    }
+
+    fn text_style_parent(&self, text: DomHandle) -> Option<DomHandle> {
+        let parent = self.dom().parent_node(text)?;
+        self.dom()
+            .node(parent)?
+            .as_element()
+            .is_some_and(allows_inline_editing_content)
+            .then_some(parent)
+    }
+
+    fn restore_text_styles(&mut self, styles: Vec<ListTextStyle>) -> Option<()> {
+        let mut styles = styles.into_iter().peekable();
+        while let Some(ListTextStyle {
+            node,
+            inherited_values,
+        }) = styles.next()
+        {
+            let Some(parent) = self.text_style_parent(node) else {
+                continue;
+            };
+            if !self.editable(node) {
+                continue;
+            }
+            let read = ComputedStyleRead::new(self.runtime(), parent);
+            let changes = LIST_TEXT_STYLE_PROPERTIES
+                .into_iter()
+                .zip(&inherited_values)
+                .filter(|&(property, value)| !value.is_empty() && read.property(property) != *value)
+                .collect::<Vec<_>>();
+            if changes.is_empty() {
+                continue;
+            }
+            let mut run = vec![node];
+            let mut next = self.dom().next_sibling(node);
+            while styles.peek().is_some_and(|style| {
+                Some(style.node) == next && style.inherited_values == inherited_values
+            }) {
+                let node = styles.next()?.node;
+                run.push(node);
+                next = self.dom().next_sibling(node);
+            }
+            // The text keeps its effective formatting even when its old
+            // list loses the selector or declaration that supplied it.
+            for (property, value) in changes {
+                let position = self.before(node)?;
+                let wrapper = create_block_style_wrapper(
+                    unsafe { &mut *self.runtime_ptr },
+                    self.document,
+                    property,
+                    value,
+                    None,
+                );
+                self.insert(wrapper, position)?;
+                self.move_children_preserving_ranges(
+                    position.parent,
+                    &run,
+                    Position {
+                        parent: wrapper,
+                        before: None,
+                    },
+                    false,
+                )?;
+            }
+        }
+        Some(())
     }
 
     fn split_inline_line_breaks(
@@ -352,12 +472,15 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
     fn convert_items(&mut self, original: DomHandle, items: &[DomHandle]) -> Option<DomHandle> {
         let position = self.split_around(original, items)?;
         let list = self.create_at(self.kind.tag_name(), position)?;
-        self.move_nodes(
-            items.iter().copied(),
+        let removing_original = self.dom().child_handles(original).count() == items.len();
+        self.move_children_preserving_ranges(
+            original,
+            items,
             Position {
                 parent: list,
                 before: None,
             },
+            removing_original,
         )?;
         self.remove_empty_container(original, list, list)?;
         Some(list)
@@ -692,12 +815,14 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         let replacement = self.copy_element(old, tag, false)?;
         let children = self.dom().child_nodes(old)?;
         self.insert(replacement, position)?;
-        self.move_nodes(
-            children,
+        self.move_children_preserving_ranges(
+            old,
+            &children,
             Position {
                 parent: replacement,
                 before: None,
             },
+            true,
         )?;
         self.remove(old)?;
         for bookmark in &mut *self.bookmarks {

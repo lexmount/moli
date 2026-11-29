@@ -150,8 +150,7 @@ impl<'a> ComputedStyleRead<'a> {
         StyleObservation::new_for_element(runtime, handle, Some(context)).read(handle)
     }
 
-    #[cfg(any(feature = "ace-protocol", test))]
-    pub(in crate::native_bridge::element) fn property(&self, property: &str) -> String {
+    pub(crate) fn property(&self, property: &str) -> String {
         let Some(property) = StyleMapProperty::computed(property) else {
             return String::new();
         };
