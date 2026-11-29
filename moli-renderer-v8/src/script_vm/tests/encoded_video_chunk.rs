@@ -94,3 +94,27 @@ fn encoded_audio_chunk_snapshots_and_clones_native_bytes() {
         r#"[true,"delta",-7,11,3,[0,4,5,6,0]]"#
     );
 }
+
+#[test]
+fn audio_data_native_clone_and_transfer_keep_samples() {
+    let mut vm = new_storage_test_vm("https://audio-data-resource.test/");
+    let observed = vm
+        .eval(
+            r#"
+(() => {
+    const source = new AudioData({
+        data: new Uint8Array([19, 51]), format: 'u8', sampleRate: 8000,
+        numberOfFrames: 2, numberOfChannels: 1, timestamp: -40
+    });
+    const copied = structuredClone(source);
+    if (source.format !== 'u8') return 'cloning closed the source';
+    const transferred = structuredClone(source, {transfer: [source]});
+    const bytes = new Uint8Array(2);
+    transferred.copyTo(bytes, {planeIndex: 0});
+    return [source.format, copied.timestamp, transferred.timestamp, ...bytes].join('|');
+})()
+"#,
+        )
+        .expect("native AudioData should serialize and transfer");
+    assert_eq!(observed, "|-40|-40|19|51");
+}

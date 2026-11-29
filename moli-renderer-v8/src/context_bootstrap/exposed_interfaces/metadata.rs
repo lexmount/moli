@@ -98,6 +98,7 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "OffscreenCanvasRenderingContext2D",
     "VideoColorSpace",
     "VideoFrame",
+    "AudioData",
     "VideoDecoder",
     "VideoEncoder",
     "WebGLRenderingContext",
@@ -209,6 +210,7 @@ const WINDOW_AND_DEDICATED_WORKER_INTERFACE_NAMES: &[&str] = &[
     "SourceBuffer",
     "SourceBufferList",
     "VideoFrame",
+    "AudioData",
     "VideoColorSpace",
 ];
 

@@ -2,6 +2,7 @@ use crate::context_bootstrap::{
     WebTransportErrorClonePayload, WebTransportErrorSource,
     build_web_transport_error_from_clone_payload, web_transport_error_clone_payload_from_object,
 };
+use moli_webapi::audio_data::{self, AudioDataClonePayload, AudioDataInfo, AudioSampleFormat};
 use moli_webapi::encoded_chunk::{self, ChunkClonePayload, ChunkType};
 use std::{
     cell::RefCell,
@@ -53,6 +54,7 @@ pub(crate) const HOST_OBJECT_TAG_QUOTA_EXCEEDED_ERROR: u32 = 8;
 const HOST_OBJECT_TAG_WRITABLE_STREAM: u32 = 9;
 const HOST_OBJECT_TAG_TRANSFORM_STREAM: u32 = 10;
 const HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK: u32 = 13;
+const HOST_OBJECT_TAG_AUDIO_DATA: u32 = 24;
 const HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK: u32 = 25;
 pub(crate) const HOST_OBJECT_TAG_WEB_TRANSPORT_ERROR: u32 = 14;
 pub(crate) const HOST_OBJECT_TAG_GEOMETRY: u32 = 11;
@@ -593,6 +595,18 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 write_raw_vec(serializer, &payload.bytes);
                 return Some(true);
             }
+            Some("AudioData") => {
+                if self.policy == StructuredClonePolicy::Storage {
+                    throw_data_clone_exception(scope, "AudioData cannot be stored.");
+                    return None;
+                }
+                let Some(payload) = audio_data::clone_payload_from_object(scope, object) else {
+                    throw_data_clone_exception(scope, "A closed AudioData cannot be cloned.");
+                    return None;
+                };
+                write_audio_data_payload(serializer, payload);
+                return Some(true);
+            }
             Some(name @ ("EncodedAudioChunk" | "EncodedVideoChunk")) => {
                 if self.policy == StructuredClonePolicy::Storage {
                     throw_data_clone_exception(scope, &format!("{name} cannot be stored."));
@@ -911,6 +925,23 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                         throw_data_clone_exception(scope, "Failed to deserialize VideoFrame.");
                         None
                     })
+            }
+            HOST_OBJECT_TAG_AUDIO_DATA => {
+                let object =
+                    if crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(
+                        scope,
+                        "AudioData",
+                    ) {
+                        read_audio_data_payload(deserializer).and_then(|payload| {
+                            audio_data::build_from_clone_payload(scope, payload)
+                        })
+                    } else {
+                        None
+                    };
+                object.or_else(|| {
+                    throw_data_clone_exception(scope, "Failed to deserialize AudioData.");
+                    None
+                })
             }
             HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK | HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK => {
                 let audio = tag == HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK;
@@ -1535,6 +1566,45 @@ fn read_optional_raw_vec(
     }
 }
 
+fn write_audio_data_payload(
+    serializer: &dyn v8::ValueSerializerHelper,
+    payload: AudioDataClonePayload,
+) {
+    serializer.write_uint32(HOST_OBJECT_TAG_AUDIO_DATA);
+    serializer.write_uint32(payload.info.format as u32);
+    serializer.write_uint32(payload.info.sample_rate.to_bits());
+    serializer.write_uint32(payload.info.number_of_frames);
+    serializer.write_uint32(payload.info.number_of_channels);
+    serializer.write_uint64(payload.info.timestamp as u64);
+    serializer.write_uint64(payload.bytes.len() as u64);
+    serializer.write_raw_bytes(&payload.bytes);
+}
+
+fn read_audio_data_payload(
+    deserializer: &dyn v8::ValueDeserializerHelper,
+) -> Option<AudioDataClonePayload> {
+    let format = AudioSampleFormat::from_wire_code(read_u32(deserializer)?)?;
+    let sample_rate = f32::from_bits(read_u32(deserializer)?);
+    let number_of_frames = read_u32(deserializer)?;
+    let number_of_channels = read_u32(deserializer)?;
+    let mut timestamp = 0;
+    let mut length = 0;
+    if !deserializer.read_uint64(&mut timestamp) || !deserializer.read_uint64(&mut length) {
+        return None;
+    }
+    let bytes = deserializer.read_raw_bytes(usize::try_from(length).ok()?)?;
+    Some(AudioDataClonePayload {
+        info: AudioDataInfo {
+            format,
+            sample_rate,
+            number_of_frames,
+            number_of_channels,
+            timestamp: timestamp as i64,
+        },
+        bytes: bytes.to_vec(),
+    })
+}
+
 fn write_encoded_chunk_payload(
     serializer: &dyn v8::ValueSerializerHelper,
     tag: u32,
@@ -1626,6 +1696,7 @@ pub(crate) enum WireTransfer<'s> {
     WritableStream(v8::Local<'s, v8::Object>),
     TransformStream(v8::Local<'s, v8::Object>),
     VideoFrame(v8::Local<'s, v8::Object>),
+    AudioData(v8::Local<'s, v8::Object>),
 }
 
 #[derive(Default)]
@@ -1709,7 +1780,9 @@ impl<'s> PreparedStructuredClone<'s> {
                         return None;
                     }
                 }
-                WireTransfer::MessagePort(_) | WireTransfer::VideoFrame(_) => {}
+                WireTransfer::MessagePort(_)
+                | WireTransfer::VideoFrame(_)
+                | WireTransfer::AudioData(_) => {}
                 WireTransfer::ReadableStream(stream) => {
                     let prepared = prepare_readable_stream_transfer(scope, stream)?;
                     self.payload.readable_streams.push(ClonedReadableStream {
@@ -1826,6 +1899,7 @@ fn prepare_for_wire_with_policy<'s>(
     let mut writable_stream_transfers = Vec::new();
     let mut transform_stream_transfers = Vec::new();
     let mut video_frame_transfers = Vec::new();
+    let mut audio_data_transfers = Vec::new();
     for transfer in transfers.entries {
         match *transfer {
             WireTransfer::ArrayBuffer(buffer) => array_buffer_transfers.push(buffer),
@@ -1834,11 +1908,18 @@ fn prepare_for_wire_with_policy<'s>(
             WireTransfer::WritableStream(stream) => writable_stream_transfers.push(stream),
             WireTransfer::TransformStream(stream) => transform_stream_transfers.push(stream),
             WireTransfer::VideoFrame(frame) => video_frame_transfers.push(frame),
+            WireTransfer::AudioData(data) => audio_data_transfers.push(data),
         }
     }
     for frame in &video_frame_transfers {
         if crate::context_bootstrap::video_frame::is_closed(scope, *frame) {
             throw_data_clone_exception(scope, "A transferred VideoFrame is closed.");
+            return None;
+        }
+    }
+    for &data in &audio_data_transfers {
+        if audio_data::is_closed(scope, data) {
+            throw_data_clone_exception(scope, "A transferred AudioData is closed.");
             return None;
         }
     }
@@ -1899,6 +1980,15 @@ fn prepare_for_wire_with_policy<'s>(
             return None;
         }
     }
+    for &data in &audio_data_transfers {
+        if audio_data::is_closed(scope, data) {
+            throw_data_clone_exception(
+                scope,
+                "A transferred AudioData was closed during serialization.",
+            );
+            return None;
+        }
+    }
     let wasm_modules = wasm_modules.borrow().modules.clone();
     let blobs = blobs.borrow().blobs.clone();
     let file_system_handles = file_system_handles.borrow().handles.clone();
@@ -1928,6 +2018,9 @@ fn prepare_for_wire_with_policy<'s>(
     // Finalize media-frame senders after the fallible buffer and stream steps.
     for frame in video_frame_transfers {
         crate::context_bootstrap::video_frame::close_object(scope, frame);
+    }
+    for data in audio_data_transfers {
+        audio_data::close_object(scope, data);
     }
     Some(prepared)
 }
