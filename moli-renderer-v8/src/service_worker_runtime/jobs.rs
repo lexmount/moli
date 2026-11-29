@@ -153,29 +153,28 @@ pub(super) enum ServiceWorkerRegisterJobPhase {
 
 #[derive(Clone, Debug)]
 pub(super) struct ServiceWorkerPendingRegisterJob {
+    kind: ServiceWorkerRegistrationJobKind,
     phase: ServiceWorkerRegisterJobPhase,
     skip_waiting_after_install: bool,
     callbacks: Vec<ServiceWorkerRegisterJob>,
-    resolved_result: Option<
-        std::result::Result<ServiceWorkerRegistrationSnapshot, ServiceWorkerRegistrationError>,
-    >,
 }
 
 impl ServiceWorkerPendingRegisterJob {
     #[cfg(test)]
     pub(super) fn new(callbacks: Vec<ServiceWorkerRegisterJob>) -> Self {
-        Self::new_with_options(callbacks, false)
+        Self::new_with_options(ServiceWorkerRegistrationJobKind::Register, callbacks, false)
     }
 
     pub(super) fn new_with_options(
+        kind: ServiceWorkerRegistrationJobKind,
         callbacks: Vec<ServiceWorkerRegisterJob>,
         skip_waiting_after_install: bool,
     ) -> Self {
         Self {
+            kind,
             phase: ServiceWorkerRegisterJobPhase::Initial,
             skip_waiting_after_install,
             callbacks,
-            resolved_result: None,
         }
     }
 
@@ -210,80 +209,44 @@ impl ServiceWorkerPendingRegisterJob {
         self.skip_waiting_after_install
     }
 
+    pub(super) fn accepts_equivalent_job(&self, kind: ServiceWorkerRegistrationJobKind) -> bool {
+        self.kind == kind && self.phase == ServiceWorkerRegisterJobPhase::Update
+    }
+
     pub(super) fn add_callbacks(
         &mut self,
         callbacks: Vec<ServiceWorkerRegisterJob>,
         skip_waiting_after_install: bool,
-    ) -> Option<(
-        Vec<ServiceWorkerRegisterJob>,
-        std::result::Result<ServiceWorkerRegistrationSnapshot, ServiceWorkerRegistrationError>,
-    )> {
+    ) {
+        debug_assert_eq!(self.phase, ServiceWorkerRegisterJobPhase::Update);
         self.skip_waiting_after_install |= skip_waiting_after_install;
-        if let Some(result) = &self.resolved_result {
-            return Some((callbacks, result.clone()));
-        }
         self.callbacks.extend(callbacks);
-        None
     }
 
-    fn resolve_promise(
-        &mut self,
-        snapshot: ServiceWorkerRegistrationSnapshot,
-    ) -> Vec<ServiceWorkerRegisterJob> {
-        self.resolved_result = Some(Ok(snapshot));
+    pub(super) fn complete_install_started(&mut self) -> Vec<ServiceWorkerRegisterJob> {
+        self.mark_install();
         std::mem::take(&mut self.callbacks)
     }
 
-    fn reject_promise(
-        &mut self,
-        error: ServiceWorkerRegistrationError,
-    ) -> Vec<ServiceWorkerRegisterJob> {
-        if self.resolved_result.is_none() {
-            self.resolved_result = Some(Err(error));
-            return std::mem::take(&mut self.callbacks);
-        }
-        Vec::new()
-    }
-
-    pub(super) fn complete_install_started(
-        &mut self,
-        snapshot: ServiceWorkerRegistrationSnapshot,
-    ) -> Vec<ServiceWorkerRegisterJob> {
-        self.mark_install();
-        self.resolve_promise(snapshot)
-    }
-
-    pub(super) fn complete_without_install(
-        &mut self,
-        snapshot: ServiceWorkerRegistrationSnapshot,
-    ) -> Vec<ServiceWorkerRegisterJob> {
+    pub(super) fn complete_without_install(&mut self) -> Vec<ServiceWorkerRegisterJob> {
         self.mark_complete();
-        self.resolve_promise(snapshot)
+        std::mem::take(&mut self.callbacks)
     }
 
-    pub(super) fn abort_before_install(
-        &mut self,
-        error: ServiceWorkerRegistrationError,
-    ) -> Vec<ServiceWorkerRegisterJob> {
+    pub(super) fn abort_before_install(&mut self) -> Vec<ServiceWorkerRegisterJob> {
         self.mark_abort();
-        self.reject_promise(error)
+        std::mem::take(&mut self.callbacks)
     }
 
-    pub(super) fn complete_install_failure(
-        &mut self,
-        error: ServiceWorkerRegistrationError,
-    ) -> Vec<ServiceWorkerRegisterJob> {
+    pub(super) fn complete_install_failure(&mut self) -> Vec<ServiceWorkerRegisterJob> {
         self.mark_complete();
-        self.reject_promise(error)
+        std::mem::take(&mut self.callbacks)
     }
 
-    pub(super) fn complete_install_success(
-        &mut self,
-        snapshot: ServiceWorkerRegistrationSnapshot,
-    ) -> Vec<ServiceWorkerRegisterJob> {
+    pub(super) fn complete_install_success(&mut self) -> Vec<ServiceWorkerRegisterJob> {
         self.mark_store();
         self.mark_complete();
-        self.resolve_promise(snapshot)
+        std::mem::take(&mut self.callbacks)
     }
 }
 
@@ -779,27 +742,7 @@ impl ServiceWorkerVersionLaunchConfig {
 
 #[cfg(test)]
 mod tests {
-    use url::Url;
-
     use super::*;
-    use crate::service_worker_runtime::snapshots::ServiceWorkerVersionSnapshot;
-
-    fn registration_snapshot() -> ServiceWorkerRegistrationSnapshot {
-        let script_url = Url::parse("https://example.test/app/sw.js").unwrap();
-        ServiceWorkerRegistrationSnapshot::new(
-            ServiceWorkerRegistrationId(1),
-            Url::parse("https://example.test/app/").unwrap(),
-            ServiceWorkerUpdateViaCache::Imports,
-            crate::service_worker_runtime::ServiceWorkerNavigationPreloadState::default(),
-            Some(ServiceWorkerVersionSnapshot::new(
-                ServiceWorkerVersionId(1),
-                script_url,
-                "installing",
-            )),
-            None,
-            None,
-        )
-    }
 
     #[test]
     fn pending_register_job_resolves_when_install_starts() {
@@ -812,11 +755,13 @@ mod tests {
 
         job.start_current_moli_job();
         assert_eq!(job.phase(), ServiceWorkerRegisterJobPhase::Update);
-        let callbacks = job.complete_install_started(registration_snapshot());
+        assert!(job.accepts_equivalent_job(ServiceWorkerRegistrationJobKind::Register));
+        let callbacks = job.complete_install_started();
         assert_eq!(callbacks.len(), 1);
         assert_eq!(job.phase(), ServiceWorkerRegisterJobPhase::Install);
+        assert!(!job.accepts_equivalent_job(ServiceWorkerRegistrationJobKind::Register));
 
-        let callbacks = job.complete_install_success(registration_snapshot());
+        let callbacks = job.complete_install_success();
         assert!(callbacks.is_empty());
         assert_eq!(job.phase(), ServiceWorkerRegisterJobPhase::Complete);
     }
@@ -826,12 +771,7 @@ mod tests {
         let mut job = ServiceWorkerPendingRegisterJob::new(Vec::new());
 
         job.start_current_moli_job();
-        assert!(
-            job.abort_before_install(ServiceWorkerRegistrationError::type_error(
-                "failed to start"
-            ))
-            .is_empty()
-        );
+        assert!(job.abort_before_install().is_empty());
 
         assert_eq!(job.phase(), ServiceWorkerRegisterJobPhase::Abort);
     }
