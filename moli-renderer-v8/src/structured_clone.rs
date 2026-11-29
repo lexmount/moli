@@ -2,8 +2,8 @@ use crate::context_bootstrap::{
     WebTransportErrorClonePayload, WebTransportErrorSource,
     build_web_transport_error_from_clone_payload, web_transport_error_clone_payload_from_object,
 };
-use moli_webapi::encoded_chunk::{self, ChunkClonePayload, ChunkType};
 use moli_webapi::audio_data::{self, AudioDataClonePayload, AudioDataInfo, AudioSampleFormat};
+use moli_webapi::encoded_chunk::{self, ChunkClonePayload, ChunkType};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -56,7 +56,6 @@ pub(crate) const HOST_OBJECT_TAG_FILE_SYSTEM_HANDLE: u32 = 7;
 pub(crate) const HOST_OBJECT_TAG_QUOTA_EXCEEDED_ERROR: u32 = 8;
 const HOST_OBJECT_TAG_WRITABLE_STREAM: u32 = 9;
 const HOST_OBJECT_TAG_TRANSFORM_STREAM: u32 = 10;
-const HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK: u32 = 25;
 pub(crate) const HOST_OBJECT_TAG_WEB_TRANSPORT_ERROR: u32 = 14;
 pub(crate) const HOST_OBJECT_TAG_GEOMETRY: u32 = 11;
 pub(crate) const HOST_OBJECT_TAG_FILE_LIST: u32 = 12;
@@ -71,6 +70,7 @@ const HOST_OBJECT_TAG_TRANSFERRED_IMAGE_BITMAP: u32 = 21;
 const HOST_OBJECT_TAG_TRANSFERRED_MESSAGE_PORT: u32 = 22;
 const HOST_OBJECT_TAG_TRANSFERRED_OFFSCREEN_CANVAS: u32 = 23;
 const HOST_OBJECT_TAG_AUDIO_DATA: u32 = 24;
+const HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK: u32 = 25;
 
 const GEOMETRY_KIND_DOM_POINT_READONLY: u32 = 0;
 const GEOMETRY_KIND_DOM_POINT: u32 = 1;
