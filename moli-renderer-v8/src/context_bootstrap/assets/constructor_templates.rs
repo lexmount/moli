@@ -81,6 +81,24 @@ use moli_webapi::rtc::{
     rtc_session_description_constructor_callback,
 };
 
+fn non_constructible_interface_callback(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if args.is_construct_call()
+        && let Ok(name) = v8::Local::<v8::String>::try_from(args.data())
+    {
+        let name = name.to_rust_string_lossy(scope);
+        crate::util::throw_type_error(
+            scope,
+            &format!("Failed to construct '{name}': Illegal constructor"),
+        );
+        return;
+    }
+    illegal_constructor_callback(scope, args, rv);
+}
+
 pub(in crate::context_bootstrap) fn build_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     spec: ConstructorSpec,
@@ -94,9 +112,13 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
     profile: TemplateBuildProfile,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
     let template = match spec.kind {
-        ConstructorKind::Illegal => v8::FunctionTemplate::builder(illegal_constructor_callback)
-            .length(0)
-            .build(scope),
+        ConstructorKind::Illegal => {
+            let name = crate::util::v8str(scope, spec.interface.name());
+            v8::FunctionTemplate::builder(non_constructible_interface_callback)
+                .data(name.into())
+                .length(0)
+                .build(scope)
+        }
         ConstructorKind::Shell { length } => {
             v8::FunctionTemplate::builder(shell_constructor_callback)
                 .length(i32::from(length))

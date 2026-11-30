@@ -248,13 +248,32 @@ pub(in crate::context_bootstrap) fn option_constructor_callback<'s>(
     rv.set(option.into());
 }
 
+fn html_constructor_name(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: &v8::FunctionCallbackArguments<'_>,
+) -> String {
+    args.data()
+        .to_string(scope)
+        .map(|value| value.to_rust_string_lossy(scope))
+        .unwrap_or_else(|| "HTMLElement".to_owned())
+}
+
+fn throw_html_constructor_error(scope: &mut v8::PinScope<'_, '_>, name: &str, reason: &str) {
+    throw_type_error(scope, &format!("Failed to construct '{name}': {reason}"));
+}
+
 pub(crate) fn html_element_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let active_constructor_name = html_constructor_name(scope, &args);
     if !args.is_construct_call() {
-        throw_type_error(scope, "HTML element constructor must be called with new");
+        throw_html_constructor_error(
+            scope,
+            &active_constructor_name,
+            "Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
+        );
         return;
     }
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
@@ -268,11 +287,6 @@ pub(crate) fn html_element_constructor_callback<'s>(
         throw_type_error(scope, "Invalid custom element constructor target");
         return;
     };
-    let active_constructor_name = args
-        .data()
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "HTMLElement".to_owned());
     match unsafe { &mut *host_ptr }.take_pending_custom_element_wrapper_for(scope, new_target) {
         Some(custom_elements::PendingCustomElementConstruction::Wrapper(wrapper, _handle)) => {
             custom_elements::set_wrapper_custom_element_constructor_prototype(
@@ -295,9 +309,10 @@ pub(crate) fn html_element_constructor_callback<'s>(
                     rv.set(wrapper.into());
                 }
                 None => {
-                    throw_type_error(
+                    throw_html_constructor_error(
                         scope,
-                        "Invalid custom element construction outside document.createElement()",
+                        &active_constructor_name,
+                        "Illegal constructor",
                     );
                 }
             }
@@ -338,11 +353,7 @@ fn html_element_constructor_construct_trap_callback<'s>(
         );
         return;
     };
-    let active_constructor_name = args
-        .data()
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "HTMLElement".to_owned());
+    let active_constructor_name = html_constructor_name(scope, &args);
     let Ok(new_target) = v8::Local::<v8::Function>::try_from(args.get(2)) else {
         throw_type_error(scope, "Invalid custom element constructor target");
         return;
@@ -353,10 +364,7 @@ fn html_element_constructor_construct_trap_callback<'s>(
         new_target,
         &active_constructor_name,
     ) {
-        throw_type_error(
-            scope,
-            "Invalid custom element construction outside document.createElement()",
-        );
+        throw_html_constructor_error(scope, &active_constructor_name, "Illegal constructor");
         return;
     }
     let Some(reflect_construct) = crate::webidl_iterator::reflect_construct_intrinsic(scope) else {
