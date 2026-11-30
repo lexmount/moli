@@ -100,7 +100,7 @@ async def _verify_playwright_screenshot_with_stalled_subframe(state: SmokeState)
     page = await state.context.new_page()
     try:
         await page.set_viewport_size({"width": 160, "height": 120})
-        await page.goto(f"{state.fixture}/plain", wait_until="load", timeout=10_000)
+        await page.add_init_script("void 0")
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def stall(route: Any) -> None:
@@ -109,13 +109,21 @@ async def _verify_playwright_screenshot_with_stalled_subframe(state: SmokeState)
             await route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>Child</title>")
 
         await page.route("**/playwright-stalled-subframe", stall)
-        navigation = asyncio.create_task(page.set_content(
-            "<!doctype html><body style='margin:0;background:rgb(20,30,40)'>"
-            "<iframe src='/playwright-stalled-subframe' style='position:absolute;left:20px;"
-            "top:15px;width:80px;height:50px;border:0;background:rgb(200,40,50)'></iframe>",
-            wait_until="load",
-            timeout=15_000,
-        ))
+        parent_url = f"{state.fixture}/playwright-stalled-subframe-parent"
+        await page.goto(parent_url, wait_until="load", timeout=10_000)
+        frames = page.main_frame.child_frames
+        assert_equal(len(frames), 1, "reference screenshot iframe count")
+        # The initial iframe must support a utility-world lookup before any parent reads its contentDocument.
+        secure_field = frames[0].locator('input[type="password"]')
+        try:
+            count = await asyncio.wait_for(secure_field.count(), timeout=5)
+        except TimeoutError as error:
+            raise SmokeError("Playwright could not locate screenshot masks in the initial iframe") from error
+        assert_equal(count, 0, "reference screenshot iframe mask count")
+        reference = decode_png(await page.screenshot(mask=[secure_field], timeout=5_000))
+
+        await page.goto(f"{parent_url}?stalled=1", wait_until="domcontentloaded", timeout=10_000)
+        navigation = asyncio.create_task(page.wait_for_load_state("load", timeout=10_000))
         try:
             await asyncio.wait_for(entered.wait(), timeout=5)
             image = decode_png(await page.screenshot(
@@ -129,6 +137,7 @@ async def _verify_playwright_screenshot_with_stalled_subframe(state: SmokeState)
         assert_equal((image.width, image.height), (160, 120), "stalled-subframe screenshot size")
         assert_equal(image.pixel(5, 5), (20, 30, 40, 255), "stalled-subframe screenshot parent background")
         assert_equal(image.pixel(25, 20), (200, 40, 50, 255), "stalled-subframe screenshot iframe owner")
+        assert_equal(image == reference, True, "stalled-subframe screenshot matches the empty iframe")
         assert_equal(await page.frame_locator("iframe").locator("title").text_content(), "Child", "released subframe")
     finally:
         await page.close()

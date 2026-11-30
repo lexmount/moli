@@ -737,6 +737,13 @@ class FixtureServer:
                     return
                 if route == "/plain":
                     self._send_html("<!doctype html><main>plain ok</main>")
+                elif route == "/playwright-stalled-subframe-parent":
+                    frame_src = " src='/playwright-stalled-subframe'" if "stalled" in query else ""
+                    self._send_html(
+                        "<!doctype html><body style='margin:0;background:rgb(20,30,40)'>"
+                        f"<iframe{frame_src} style='position:absolute;left:20px;top:15px;"
+                        "width:80px;height:50px;border:0;background:rgb(200,40,50)'></iframe>"
+                    )
                 elif route == "/fetch-dispatch/page":
                     self._send_html("<!doctype html><main>resource dispatch</main>")
                 elif route in {"/navigation-sw-fallback-start", "/fetch-dispatch/nav-fallback/middle"}:
