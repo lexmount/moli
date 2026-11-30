@@ -68,6 +68,9 @@ pub(crate) use collections::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::DetachedChildBrowsingContextDocumentSnapshot;
+pub(crate) use context_host::IsolatedWindowWorldId;
+#[cfg(test)]
+pub(crate) use context_host::install_isolated_window_world_for_context;
 pub(crate) use context_host::{
     DocumentExecutionContext, ImageDecodeRequestId, IsolatedWindowWorld,
     PrebootstrappedChildDefaultContext, RuntimeObservableContextToken, WindowEventAccess,
@@ -82,8 +85,7 @@ pub(crate) use context_host::{
     throw_cross_origin_location_security_error, throw_cross_origin_type_error,
     window_context_in_wrapper_world, window_event_access, window_in_wrapper_world,
 };
-#[cfg(test)]
-pub(crate) use context_host::{IsolatedWindowWorldId, install_isolated_window_world_for_context};
+pub(crate) use identity::contexts_share_wrapper_world;
 
 pub(crate) const ACTIVE_CHILD_WINDOW_HANDLE_SLOT: &str = "__moliActiveChildWindowHandle";
 pub(crate) const ENTERED_CHILD_WINDOW_HANDLE_SLOT: &str = "__moliEnteredChildWindowHandle";

@@ -208,6 +208,7 @@ pub(crate) struct CssAssociation {
 /// Browser associations do not enter moli-animation or its dependency graph.
 #[derive(Debug)]
 pub(crate) struct AnimationInstance {
+    pub(crate) id: String,
     pub(crate) playback: AnimationState<KeyframeEffect>,
     // CSS declaration order and global order have different admission points.
     // An orphaned CSS animation joins the global list when it first leaves idle.
@@ -284,6 +285,7 @@ impl AnimationInstance {
     ) -> Self {
         Self {
             global_order: css.is_none().then(next_global_animation_order),
+            id: String::new(),
             playback,
             kind,
             name,

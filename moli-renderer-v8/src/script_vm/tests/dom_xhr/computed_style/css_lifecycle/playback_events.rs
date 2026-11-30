@@ -1,6 +1,95 @@
 use super::playback_contracts::assert_async_sample;
 use super::*;
 
+#[tokio::test]
+async fn css_cancellation_rejects_the_old_promise_at_the_style_observation() {
+    assert_async_sample(
+        r#"<!doctype html><style>
+            @keyframes hold { from{opacity:0} to{opacity:1} }
+            #box { animation:hold 60s both paused }
+        </style><div id=box></div>"#,
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const animation = box.getAnimations()[0];
+            const old = animation.finished;
+            let rejection = null;
+            let events = 0;
+            old.catch(error => { rejection = error.name; });
+            animation.oncancel = () => { events++; };
+            box.style.animation = 'none';
+            const remaining = box.getAnimations().length;
+            const updated = animation.finished;
+            await Promise.resolve();
+            return [remaining, old !== updated, rejection, events, animation.finished === updated];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[0,true,"AbortError",0,true]"#,
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn animation_and_effect_wrappers_follow_the_observers_world() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-contract.test/worlds",
+        "<!doctype html><div id=box></div><div id=next></div>",
+    );
+    vm.eval(
+        r#"
+        globalThis.mainAnimation = box.animate({opacity:[0,1]}, {duration:60000, fill:'both'});
+        mainAnimation.marker = 123;
+        mainAnimation.id = 'shared animation';
+    "#,
+    )
+    .unwrap();
+    let isolated = vm
+        .create_isolated_world("animation-observer", false)
+        .unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            isolated,
+            r#"
+            globalThis.observed = box.getAnimations()[0];
+            const effect = observed.effect;
+            observed.pause();
+            observed.currentTime = 500;
+            JSON.stringify([
+                observed.marker === undefined, observed instanceof Animation,
+                effect instanceof KeyframeEffect, effect.target === box,
+                observed.timeline === document.timeline, observed === box.getAnimations()[0],
+                effect === observed.effect,
+                observed.id === 'shared animation',
+            ])
+        "#
+        )
+        .unwrap(),
+        "[true,true,true,true,true,true,true,true]"
+    );
+    assert_eq!(vm.eval("JSON.stringify([mainAnimation.currentTime, mainAnimation.marker, mainAnimation.effect.target === box])").unwrap(), "[500,123,true]");
+    vm.eval_in_isolated_context(
+        isolated,
+        r#"
+        observed.effect.target = next;
+        globalThis.finishedWithLocalWrapper = false;
+        observed.finished.then(value => { finishedWithLocalWrapper = value === observed; });
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("String(mainAnimation.effect.target === next)")
+            .unwrap(),
+        "true"
+    );
+    vm.eval("mainAnimation.finish()").unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(isolated, "String(finishedWithLocalWrapper)")
+            .unwrap(),
+        "true"
+    );
+}
+
 #[test]
 fn css_animation_timeline_none_and_unresolved_progress_do_not_use_the_document_clock() {
     let mut vm = new_parsed_test_vm(

@@ -23,6 +23,20 @@ pub(crate) struct AnimationTransitionState {
 }
 
 impl AnimationTransitionState {
+    pub(crate) fn pending_cancellations(
+        &self,
+    ) -> Vec<(Animation, moli_animation::PlaybackNotification)> {
+        self.documents
+            .borrow()
+            .values()
+            .flat_map(|document| &document.pending_updates.notifications)
+            .filter(|(_, notification)| {
+                notification.kind == moli_animation::PlaybackNotificationKind::Cancel
+            })
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn document_mut(
         &self,
         owner: WindowDocumentOwner,
