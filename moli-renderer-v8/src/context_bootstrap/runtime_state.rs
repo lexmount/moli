@@ -428,7 +428,7 @@ struct WindowAdditionalReplaceableAccessorsDeclaration<'scope> {
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
-struct ConsoleObjectDeclaration {
+struct WindowConsoleOverridesDeclaration {
     #[webapi(method, callback = console_log_callback)]
     log: (),
     #[webapi(method, callback = console_info_callback)]
@@ -445,8 +445,6 @@ struct ConsoleObjectDeclaration {
     clear: (),
     #[webapi(method, callback = console_assert_callback)]
     assert: (),
-    #[webapi(method, callback = console_error_callback)]
-    exception: (),
     #[webapi(method, callback = console_table_callback)]
     table: (),
     #[webapi(method, callback = console_noop_callback)]
@@ -1531,21 +1529,6 @@ pub(crate) fn finish_context_bootstrap(
     )?;
     install_window_named_properties_object(scope)?;
     let global = scope.get_current_context().global(scope);
-    // V8 creates its inspector-aware console as an own global property after
-    // applying the embedder ObjectTemplate. Preserve it for forwarding, then
-    // replace it with Moli's observable console object. This property
-    // cannot use the Window ObjectTemplate accessor path because V8's own
-    // console shadows that descriptor during context creation.
-    let console_key = v8str(scope, "console");
-    if let Some(original_console) = global.get(scope, console_key.into()) {
-        set_private_value(
-            scope,
-            global,
-            WINDOW_ORIGINAL_CONSOLE_SLOT,
-            original_console,
-        );
-    }
-    let _ = global.delete(scope, console_key.into());
     install_window_runtime_state(scope, global, document_runtime, secure_context_url)?;
     // WPT harness helper only. Normal builds keep the feature disabled so pages
     // do not observe non-standard `webdriver` / `WebDriver` globals.
@@ -1903,9 +1886,16 @@ fn install_window_runtime_state<'s>(
     };
     set_window_origin_runtime_state(scope, global, &origin)?;
 
-    let console = ConsoleObjectDeclaration::default()
+    let console_overrides = WindowConsoleOverridesDeclaration::default()
         .bind(scope)
-        .map_err(|error| anyhow!("failed to create console object: {error}"))?;
+        .map_err(|error| anyhow!("failed to create Window console overrides: {error}"))?;
+    let console = crate::console_forwarding::install_console_overrides(
+        scope,
+        global,
+        console_overrides,
+        WINDOW_ORIGINAL_CONSOLE_SLOT,
+    )?;
+    install_window_console_memory(scope, console)?;
     let webkit_storage_info = build_legacy_storage_info_object(scope)?;
     WindowBootstrapGlobalSlotsDeclaration::new(
         console,

@@ -4,16 +4,9 @@ use super::*;
 
 const WORKER_ORIGINAL_CONSOLE_SLOT: &str = "__moliWorkerOriginalConsole";
 
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct WorkerGlobalConsoleDeclaration<'scope> {
-    #[webapi(data_property)]
-    console: v8::Local<'scope, v8::Object>,
-}
-
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
-struct WorkerConsoleObjectDeclaration {
+struct WorkerConsoleOverridesDeclaration {
     #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "log"))]
     log: (),
     #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "info"))]
@@ -26,32 +19,6 @@ struct WorkerConsoleObjectDeclaration {
     debug: (),
     #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "trace"))]
     trace: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    time: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    time_log: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    time_end: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    count: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    count_reset: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    dir: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    dirxml: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    table: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    group: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    group_end: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    group_collapsed: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    clear: (),
-    #[webapi(method, enumerable, callback = console_noop_callback)]
-    assert: (),
     #[webapi(method, enumerable, callback = console_profile_callback)]
     profile: (),
     #[webapi(method, enumerable, callback = console_profile_end_callback)]
@@ -62,24 +29,16 @@ pub(super) fn install_console<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
-    let console_key = v8str(scope, "console");
-    if let Some(original_console) = global.get(scope, console_key.into()) {
-        set_private_value(
-            scope,
-            global,
-            WORKER_ORIGINAL_CONSOLE_SLOT,
-            original_console,
-        );
-    }
-    let _ = global.delete(scope, console_key.into());
-
-    let console = WorkerConsoleObjectDeclaration::default()
+    let overrides = WorkerConsoleOverridesDeclaration::default()
         .bind(scope)
-        .map_err(|error| anyhow!("failed to create worker console: {error}"))?;
-
-    WorkerGlobalConsoleDeclaration::new(console)
-        .initialize(scope, global)
-        .map_err(|error| anyhow!("failed to initialize worker console: {error}"))
+        .map_err(|error| anyhow!("failed to create Worker console overrides: {error}"))?;
+    crate::console_forwarding::install_console_overrides(
+        scope,
+        global,
+        overrides,
+        WORKER_ORIGINAL_CONSOLE_SLOT,
+    )?;
+    Ok(())
 }
 
 fn format_console_args(
@@ -133,13 +92,6 @@ fn console_log_callback(
             stack,
         }));
     }
-}
-
-fn console_noop_callback(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
 }
 
 fn console_profile_callback<'s>(
