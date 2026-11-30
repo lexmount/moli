@@ -56,7 +56,8 @@ impl PageVm {
             PageDomManipulationTurnAction::FileEntryFileCallback(action) => {
                 action.into_page_task_completion()
             }
-            PageDomManipulationTurnAction::HtmlFragmentScript { dispatched } => {
+            PageDomManipulationTurnAction::HtmlFragmentScript { dispatched }
+            | PageDomManipulationTurnAction::AnimationPlaybackEvent { dispatched } => {
                 if dispatched {
                     super::PageTaskCompletion::CallbackCompletion
                 } else {

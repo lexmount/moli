@@ -52,7 +52,7 @@ impl ScriptVm {
             PreAnimationPhase::Resize,
             PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::DocumentScrollEvents),
             PreAnimationPhase::Media,
-            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::CssAnimationEvents),
+            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::AnimationEvents),
         ] {
             let mut index = 0;
             while let Some(target) =

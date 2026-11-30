@@ -757,7 +757,7 @@ removed.remove();
             .expect("the removed target's exact animation scan should remain queued");
         assert_eq!(
             task.kind(),
-            RendererPageRenderingUpdateTaskKind::CssAnimationEvents
+            RendererPageRenderingUpdateTaskKind::AnimationEvents
         );
         let body = page_vm.apply_selected_page_rendering_update_turn(task)?;
         assert_eq!(
@@ -920,7 +920,7 @@ document.close();
             .expect("rendering selector must retain the retired task identity");
         assert_eq!(
             stale_kind,
-            RendererPageRenderingUpdateTaskKind::CssAnimationEvents
+            RendererPageRenderingUpdateTaskKind::AnimationEvents
         );
         assert_eq!(
             stale_owner.target().owner(),
@@ -959,7 +959,7 @@ document.getElementById("current-animation").addEventListener(
             .expect("rendering selector must retain its exact owner and kind");
         assert_eq!(
             selected_kind,
-            RendererPageRenderingUpdateTaskKind::CssAnimationEvents
+            RendererPageRenderingUpdateTaskKind::AnimationEvents
         );
         assert_ne!(stale_owner, current_owner);
         assert_eq!(

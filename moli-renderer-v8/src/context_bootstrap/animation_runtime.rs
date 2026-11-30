@@ -658,6 +658,17 @@ fn cancel_animation_clock<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) {
+    if animation_play_state(scope, animation) != "idle" {
+        let timeline_time = timeline_time(scope, animation);
+        queue_animation_playback_event(
+            scope,
+            animation,
+            "cancel",
+            None,
+            timeline_time,
+            timeline_time,
+        );
+    }
     if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some()
         && animation_time_slot(scope, animation, CSS_ANIMATION_CANCEL_ELAPSED_SLOT).is_none()
         && let Some(time) = read_animation_current_time(scope, animation)
@@ -1370,23 +1381,61 @@ fn notify_animation_finished<'s>(
     current_time: f64,
 ) {
     AnimationPromise::Finished.resolve(scope, animation);
-    if web_api_interfaces::Animation::is_instance(scope, animation)
-        && let Some(context) = animation.get_creation_context(scope)
-    {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        let timeline_time = get_private_object(scope, animation, ANIMATION_TIMELINE_SLOT)
-            .and_then(|timeline| timeline::current_time(scope, timeline));
-        let Some(event) = construct_native_animation_playback_event(
-            scope,
-            "finish",
-            Some(current_time),
-            timeline_time,
-        ) else {
-            return;
-        };
-        events::mark_event_trusted(scope, event);
-        let _ = dispatch_simple_event_target_event(scope, animation, "finish", event);
+    let timeline_time = timeline_time(scope, animation);
+    let rate = animation_playback_rate(scope, animation);
+    let scheduled_time = animation_start_time(scope, animation)
+        .filter(|_| timeline_time.is_some() && rate != 0.0)
+        .map(|start| start + animation_end_time(scope, animation) / rate)
+        .filter(|time| !time.is_nan());
+    queue_animation_playback_event(
+        scope,
+        animation,
+        "finish",
+        Some(current_time),
+        timeline_time,
+        scheduled_time,
+    );
+}
+
+fn queue_animation_playback_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    event_type: &'static str,
+    current_time: Option<f64>,
+    timeline_time: Option<f64>,
+    scheduled_time: Option<f64>,
+) {
+    // Legacy finish() callers can reach the clock with a plain object.
+    if !web_api_interfaces::Animation::is_instance(scope, animation) {
+        return;
     }
+    let Some(context) = animation.get_creation_context(scope) else {
+        return;
+    };
+    let (host_ptr, document) = match animation_playback_document(scope, animation) {
+        Some((host, document)) => (host, Some(document)),
+        None => {
+            let Some(host) = crate::util::context_host_ptr_from_context_slot(context) else {
+                return;
+            };
+            (host, None)
+        }
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(event) =
+        construct_native_animation_playback_event(scope, event_type, current_time, timeline_time)
+    else {
+        return;
+    };
+    events::mark_event_trusted(scope, event);
+    unsafe { &mut *host_ptr }.queue_animation_playback_event(
+        scope,
+        animation,
+        event,
+        event_type,
+        document,
+        scheduled_time,
+    );
 }
 
 fn animation_end_time<'s>(

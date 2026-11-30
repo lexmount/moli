@@ -34,6 +34,7 @@ pub const ANIMATION_TIMELINE_SLOT: &str = "__moliAnimationTimeline";
 pub const ANIMATION_START_TIME_SLOT: &str = "__moliAnimationStartTime";
 
 const ANIMATION_ONFINISH_SLOT: &str = "__moliAnimationOnfinish";
+const ANIMATION_ONCANCEL_SLOT: &str = "__moliAnimationOncancel";
 
 pub const ANIMATION_FINISH_TOKEN_SLOT: &str = "__moliAnimationFinishToken";
 
@@ -61,6 +62,8 @@ struct AnimationObjectDeclaration<'s> {
     start_time: (),
     #[webapi(slot = ANIMATION_ONFINISH_SLOT, init = "null")]
     onfinish: (),
+    #[webapi(slot = ANIMATION_ONCANCEL_SLOT, init = "null")]
+    oncancel: (),
     #[webapi(slot = ANIMATION_FINISH_TOKEN_SLOT, constructor_default)]
     finish_token: f64,
     #[webapi(slot = ANIMATION_READY_SLOT)]
@@ -113,6 +116,12 @@ struct AnimationValuePrototypeDeclaration {
         setter = animation_onfinish_setter
     )]
     onfinish: (),
+    #[webapi(
+        accessor_property,
+        getter = animation_oncancel_getter,
+        setter = animation_oncancel_setter
+    )]
+    oncancel: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -399,6 +408,20 @@ fn animation_onfinish_getter<'s>(
     ));
 }
 
+fn animation_oncancel_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    rv.set(animation_slot_value(
+        scope,
+        animation,
+        ANIMATION_ONCANCEL_SLOT,
+    ));
+}
+
 pub fn animation_start_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -564,6 +587,22 @@ fn animation_onfinish_setter<'s>(
         args.get(0),
     );
     rv.set_undefined();
+}
+
+fn animation_oncancel_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    simple_object_event_set_handler(
+        scope,
+        animation,
+        "cancel",
+        ANIMATION_ONCANCEL_SLOT,
+        args.get(0),
+    );
 }
 
 pub fn set_animation_timeline_value<'s>(

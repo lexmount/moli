@@ -2,8 +2,8 @@ use anyhow::{Result, anyhow, ensure};
 
 use super::ScriptVm;
 use crate::page_task_queue::{
-    RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateTaskId,
-    RendererPageRenderingUpdateTaskKind,
+    RendererPageAnimationPlaybackEventTask, RendererPageRenderingUpdateOwner,
+    RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind,
 };
 use crate::runtime::AuthorizedCurrentPageRenderingUpdate;
 use crate::v8_execution_watchdog::V8ExecutionWatchdog;
@@ -13,6 +13,15 @@ mod realtime_environment;
 mod realtime_resize;
 
 impl ScriptVm {
+    pub(crate) fn apply_animation_playback_event_task(
+        &mut self,
+        task: RendererPageAnimationPlaybackEventTask,
+    ) -> Result<bool> {
+        self.with_default_context_scope(|scope, host_ptr| {
+            Ok(unsafe { &mut *host_ptr }.dispatch_animation_playback_event_task(scope, task))
+        })
+    }
+
     pub(crate) fn environment_checkpoint(scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
         if !V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
             && !scope.is_execution_terminating()
