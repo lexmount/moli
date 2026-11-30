@@ -1082,25 +1082,26 @@ fn advance_active_animations(
             update.events,
             now,
         ));
-        let stale = {
+        let (target, id, release) = {
             let mut state = animation.borrow_mut();
-            if !state.playback.is_relevant(now) {
-                state
-                    .registered_target
-                    .take()
-                    .map(|target| (target, state.playback.id()))
-            } else {
-                None
+            if state.playback.is_relevant(now) {
+                continue;
             }
+            let release = (!state.playback.is_pending()
+                && !state.playback.needs_timeline_service(now))
+            .then(|| {
+                state
+                    .playback
+                    .notification(moli_animation::PlaybackNotificationKind::Release)
+            });
+            (state.registered_target.take(), state.playback.id(), release)
         };
-        if let Some((target, id)) = stale {
+        if let Some(target) = target {
             runtime
                 .animation_transition_state()
                 .remove_script_reference(target, id);
-            let notification = animation
-                .borrow()
-                .playback
-                .notification(moli_animation::PlaybackNotificationKind::Release);
+        }
+        if let Some(notification) = release {
             updates.notifications.push((animation, notification));
         }
     }

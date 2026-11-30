@@ -146,7 +146,11 @@ fn commit_animation_change<'s>(
         handle,
         change == AnimationChange::Association,
     );
-    element_registry::register_for_target(scope, object, target);
+    // An idle wrapper needs no new root. A wrapper that was already kept
+    // alive can still have cancellation or finish events to deliver.
+    if !instance.borrow().playback.is_idle() || element_registry::is_registered(scope, object) {
+        element_registry::register_for_target(scope, object, target);
+    }
     sync_finished_promise(scope, object, instance);
     if change == AnimationChange::Finish {
         clear_finish_microtask(scope, object);
@@ -497,13 +501,7 @@ pub(crate) fn publish_animation_playback<'s>(
         return None;
     }
     let object = object?;
-    if current
-        && !instance.borrow().playback.is_relevant(now)
-        && !instance
-            .borrow()
-            .playback
-            .finish_notification_is_pending(now)
-    {
+    if current && can_release_wrapper(instance, now) {
         element_registry::unregister(scope, object);
     }
     if !promise_execution_is_current(scope, object) {
@@ -549,13 +547,18 @@ pub(crate) fn dispatch_animation_playback<'s>(
     ) {
         crate::context_bootstrap::dispatch_simple_event_target_event(scope, object, kind, event);
     }
-    if kind == "finish" {
-        let now = animation_time(scope);
-        let state = playback.animation.borrow();
-        if !state.playback.is_relevant(now) && !state.playback.finish_notification_is_pending(now) {
-            element_registry::unregister(scope, object);
-        }
+    if kind == "finish" && can_release_wrapper(&playback.animation, animation_time(scope)) {
+        element_registry::unregister(scope, object);
     }
+}
+
+fn can_release_wrapper(instance: &Animation, now: Instant) -> bool {
+    let state = instance.borrow();
+    let playback = &state.playback;
+    !playback.is_relevant(now)
+        && !playback.is_pending()
+        && !playback.needs_timeline_service(now)
+        && !playback.finish_notification_is_pending(now)
 }
 
 // A queued finish event belongs to its original batch, but its promise

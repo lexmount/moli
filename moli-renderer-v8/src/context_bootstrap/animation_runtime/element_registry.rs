@@ -25,6 +25,13 @@ pub(super) fn register<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Loca
     register_for_target(scope, animation, target);
 }
 
+pub(super) fn is_registered<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> bool {
+    get_private_object(scope, animation, REGISTRY_TARGET_SLOT).is_some()
+}
+
 pub(super) fn register_for_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
