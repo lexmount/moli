@@ -1724,7 +1724,7 @@ pub(crate) fn prepare_page_output_close(
     conn: &mut CdpConnection,
     browser_context_id: &str,
     window: moli_core::page::RendererAuxiliaryWindow,
-    context: &mut crate::conn::CommandWorkflowContext,
+    context: &mut crate::conn::CommandDispatchContext,
 ) -> Option<PreparedPageTargetTermination> {
     let target_id = conn
         .browser_context_by_id(browser_context_id)?
@@ -1733,14 +1733,11 @@ pub(crate) fn prepare_page_output_close(
     let route = conn.target_session_route_for_target_id(&target_id)?;
     let owner = CommandOwnerScope::for_route(route);
     Some(PreparedPageTargetTermination::prepare(
-        conn,
-        &owner,
-        target_id,
-        context.context_mut(),
+        conn, &owner, target_id, context,
     ))
 }
 
-pub(crate) use output::PreparedPageOutputClose;
+pub(in crate::domains) use output::project_page_output_closes;
 
 mod renderer_navigation;
 pub(crate) use renderer_navigation::{

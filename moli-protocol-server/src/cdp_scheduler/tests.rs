@@ -1594,6 +1594,82 @@ async fn location_navigation_preserves_its_source_facts_behind_a_native_predeces
 }
 
 #[test]
+fn cleanup_output_reaches_the_client_before_retirement() {
+    use moli_protocol::test_support::bind_renderer_page_output_stream_to_retired_owner;
+
+    let source = publication_cursor(&renderer_publication(PageId::new_for_testing(113), 1));
+    let publication = renderer_publication(PageId::new_for_testing(117), 1);
+    let native = publication_cursor(&publication);
+    let mut conn = CdpConnection::new();
+    let _navigation = arm_background_navigation_request(&mut conn, "LOADER-held-during-cleanup");
+    bind_renderer_page_output_stream_to_retired_owner(&mut conn, native.stream());
+    conn.admit_renderer_output(
+        RendererOutputStreamControl::Opened {
+            stream: native.stream(),
+        }
+        .into(),
+    );
+    let (mut scheduler, _receivers) = CdpScheduler::new(conn);
+    scheduler
+        .queues
+        .enqueue_renderer_output_publication(source, ProtocolOutputSequence::empty());
+    let cleanup = json!({"method":"Network.loadingFailed", "params":{"requestId":"closing-request", "type":"XHR"}});
+    let cleanup_event = BackgroundProtocolEvent::inspector_message(cleanup.clone(), None);
+    assert!(cleanup_event.should_wait_for_background_navigation_completion());
+    scheduler
+        .state
+        .with_state(|state| {
+            state.queue_page_close_with_cleanup_for_test(
+                source,
+                RendererOutputFence::new_for_test(native),
+                cleanup_event,
+            );
+        })
+        .unwrap();
+    scheduler.apply_protocol_state_events();
+
+    assert!(
+        scheduler
+            .try_deliver_renderer_output(source)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        ready_work(&scheduler).is_none(),
+        "a delivered source does not complete cleanup output"
+    );
+    scheduler
+        .queues
+        .enqueue_pending_renderer_output_projection(native);
+    let native_delivery = hold_delivery(&mut scheduler, native);
+    let prefix = scheduler.ingest_renderer_publication(publication);
+    assert!(prefix.is_empty());
+    assert!(
+        ready_work(&scheduler).is_none(),
+        "projected Native cleanup facts still owe delivery"
+    );
+    release_delivery(&mut scheduler, native_delivery);
+    assert!(
+        scheduler
+            .try_deliver_renderer_output(native)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        ready_work(&scheduler),
+        Some((WorkQueue::BrowserOutput, _))
+    ));
+    assert_eq!(
+        scheduler.complete_next_protocol_residence().into_messages(),
+        [cleanup]
+    );
+    assert!(matches!(
+        ready_work(&scheduler),
+        Some((WorkQueue::OwnerAction, _))
+    ));
+}
+
+#[test]
 fn complete_creation_delivery_blocks_child_across_specialized_drains() {
     let parent = publication_cursor(&renderer_publication(PageId::new_for_testing(7), 1));
     let child = publication_cursor(&renderer_publication(PageId::new_for_testing(8), 1));

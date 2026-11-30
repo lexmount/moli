@@ -22,18 +22,34 @@ impl ProtocolWorkflowState<'_> {
         events
     }
 
-    pub(crate) fn prepare_page_output_close(
+    pub(crate) fn prepare_page_close_cleanup(
         self,
-        browser_context_id: String,
-        window: moli_core::page::RendererAuxiliaryWindow,
-        context: &mut crate::conn::CommandWorkflowContext,
-    ) -> Option<crate::domains::page::PreparedPageTargetTermination> {
-        crate::domains::page::prepare_page_output_close(
-            self.connection,
-            &browser_context_id,
-            window,
-            context,
-        )
+        action: &crate::domains::page::PageTargetTerminationOwnerAction,
+        pending: crate::conn::DrainedFetchRequests,
+    ) -> Option<crate::domains::fetch::PreparedFetchCleanup> {
+        action.is_current_host(self.connection).then(|| {
+            crate::domains::fetch::prepare_page_close(
+                self.connection,
+                action.owner_scope(),
+                pending,
+            )
+        })
+    }
+
+    pub(crate) fn publish_page_close_after_cleanup(
+        self,
+        action: crate::domains::page::PageTargetTerminationOwnerAction,
+        output: crate::conn::CommandResponseFlushContext,
+        source: Option<moli_core::RendererOutputCursor>,
+        events: Vec<BackgroundProtocolEvent>,
+        native: Option<moli_core::RendererOutputFence>,
+    ) {
+        let conn = self.connection;
+        if action.is_current_host(conn) {
+            let cleanup = (!events.is_empty() || native.is_some())
+                .then(|| conn.publish_cleanup_output(events, native.into_iter().collect(), source));
+            conn.publish_page_target_termination_after_output(action, output, source, cleanup);
+        }
     }
 
     pub(crate) fn publish_page_output_close(

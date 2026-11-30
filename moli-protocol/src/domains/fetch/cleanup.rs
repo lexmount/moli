@@ -93,13 +93,6 @@ impl FetchCleanupOutput {
 }
 
 impl PreparedFetchCleanup {
-    pub(in crate::domains) fn is_empty(&self) -> bool {
-        self.policy.is_none()
-            && self.navigations.is_empty()
-            && self.resumptions.is_empty()
-            && self.subresources.is_empty()
-    }
-
     pub(super) fn new(
         conn: &mut CdpConnection,
         owner: &CommandOwnerScope,

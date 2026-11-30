@@ -67,6 +67,30 @@ impl ProtocolWorkflowState<'_> {
     }
 
     #[cfg(feature = "test-support")]
+    pub fn queue_page_close_with_cleanup_for_test(
+        self,
+        source: moli_core::RendererOutputCursor,
+        native: moli_core::RendererOutputFence,
+        event: BackgroundProtocolEvent,
+    ) {
+        let conn = self.connection;
+        let owner = CommandOwnerScope::capture(conn, None);
+        let target = conn
+            .target_owner_identity_for_owner(&owner)
+            .and_then(|(_, target)| target)
+            .unwrap_or_else(|| crate::DEFAULT_CDP_PAGE_TARGET_ID.to_owned());
+        let action =
+            crate::domains::page::PageTargetTerminationOwnerAction::new(conn, owner, target);
+        let cleanup = conn.publish_cleanup_output(vec![event], vec![native], Some(source));
+        conn.publish_page_target_termination_after_output(
+            action,
+            crate::conn::CommandResponseFlushContext::default(),
+            Some(source),
+            Some(cleanup),
+        );
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn hold_renderer_for_test(
         self,
         context: &crate::automation::AutomationContext,

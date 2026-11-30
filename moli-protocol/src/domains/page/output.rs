@@ -947,56 +947,21 @@ pub(in crate::domains) fn project_page_output_finite(
     Ok(())
 }
 
-pub(crate) struct PreparedPageOutputClose {
-    closes: std::vec::IntoIter<(String, moli_core::page::RendererAuxiliaryWindow)>,
-    pending: Option<Box<super::PreparedPageTargetTermination>>,
-}
-
-impl PreparedPageOutputClose {
-    pub(in crate::domains) fn take(payloads: &mut ProtocolOutputPayloads) -> Option<Self> {
-        let closes = std::mem::take(&mut payloads.page_mut()?.outputs.auxiliary_window_closes);
-        (!closes.is_empty()).then_some(Self {
-            closes: closes.into_iter(),
-            pending: None,
-        })
-    }
-
-    pub(crate) fn project_available(
-        mut self,
-        conn: &mut CdpConnection,
-        context: &mut crate::conn::CommandWorkflowContext,
-        source: moli_core::RendererOutputCursor,
-    ) -> Option<Self> {
-        for (browser_context_id, window) in self.closes.by_ref() {
-            let Some(close) =
-                super::prepare_page_output_close(conn, &browser_context_id, window, context)
-            else {
-                continue;
-            };
-            if let Some(pending) = close.finish_without_native_cleanup(conn, context, source) {
-                self.pending = Some(Box::new(pending));
-                return Some(self);
-            }
+pub(in crate::domains) fn project_page_output_closes(
+    conn: &mut CdpConnection,
+    context: &mut crate::domains::activity::ProtocolOutputProjectionContext<'_>,
+    payloads: &mut ProtocolOutputPayloads,
+) {
+    let Some(page) = payloads.page_mut() else {
+        return;
+    };
+    let source = context.renderer_source;
+    let output = context.command.response_flush().clone();
+    for (browser_context_id, window) in std::mem::take(&mut page.outputs.auxiliary_window_closes) {
+        if let Some(close) =
+            super::prepare_page_output_close(conn, &browser_context_id, window, context.command)
+        {
+            close.publish(conn, output.clone(), source);
         }
-        None
-    }
-
-    pub(crate) async fn run(
-        self,
-        driver: &mut crate::conn::ProtocolWorkflowDriver,
-        context: &mut crate::conn::CommandWorkflowContext,
-    ) -> Result<()> {
-        if let Some(pending) = self.pending {
-            pending.run(driver, context).await?;
-        }
-        for (browser_context_id, window) in self.closes {
-            let pending = context.with_state(driver, move |state, context| {
-                state.prepare_page_output_close(browser_context_id, window, context)
-            })?;
-            if let Some(pending) = pending {
-                pending.run(driver, context).await?;
-            }
-        }
-        Ok(())
     }
 }

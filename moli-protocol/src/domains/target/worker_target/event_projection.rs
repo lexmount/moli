@@ -1,22 +1,20 @@
-use std::collections::VecDeque;
-
 use anyhow::Result;
 
-use super::super::session_disposal::{PreparedSessionDisposal, SessionDisposalIdentity};
+use super::super::session_disposal::{
+    PreparedRemovedWorkerSession, SessionDisposalIdentity, SessionDisposalReservation,
+};
 use super::*;
 use crate::conn::{CommandWorkflowContext, ProtocolWorkflowDriver, WorkerRuntimeScope};
 use crate::domains::command_output::CommandOutputPlan;
 use crate::domains::runtime::PreparedWorkerBindingReplay;
 
 pub(crate) struct WorkerTargetOutputProjection {
-    events: VecDeque<WorkerTargetLifecycleOutput>,
+    events: Vec<WorkerTargetLifecycleOutput>,
 }
 
 impl WorkerTargetOutputProjection {
     pub(crate) fn new(events: Vec<WorkerTargetLifecycleOutput>) -> Self {
-        Self {
-            events: events.into(),
-        }
+        Self { events }
     }
 
     pub(in crate::domains) fn take(payloads: &mut ProtocolOutputPayloads) -> Option<Self> {
@@ -26,25 +24,64 @@ impl WorkerTargetOutputProjection {
             .map(Self::new)
     }
 
-    pub(crate) fn project_available(
-        mut self,
+    pub(crate) fn project(
+        self,
         conn: &mut CdpConnection,
-        context: &mut CommandWorkflowContext,
-    ) -> Option<Self> {
-        while let Some(event) = self.events.pop_front() {
-            if let Some(disposal) = Self::project_event(conn, context, event) {
-                self.events.push_front(disposal);
-                return Some(self);
-            }
+        command: &mut crate::conn::CommandDispatchContext,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) {
+        let (mut context, _) = CommandWorkflowContext::take_from(command, None, None);
+        let work = self.admit(conn, &mut context);
+        for retirement in work {
+            WorkerRetirementWork::publish(retirement, conn, source);
         }
-        None
+        context.finish_projection(conn, command);
     }
 
-    pub(crate) fn project_event(
+    pub(crate) fn admit(
+        self,
+        conn: &mut CdpConnection,
+        context: &mut CommandWorkflowContext,
+    ) -> Vec<Vec<WorkerRetirementWork>> {
+        let mut work = indexmap::IndexMap::<String, Vec<WorkerRetirementWork>>::new();
+        for event in self.events {
+            let terminating_target = match &event {
+                WorkerTargetLifecycleOutput::DedicatedWorkerDestroyed { target_id, .. } => {
+                    Some(target_id.as_str())
+                }
+                WorkerTargetLifecycleOutput::SharedWorkerDestroyed { target_delta } => {
+                    Some(target_delta.target_id())
+                }
+                WorkerTargetLifecycleOutput::ServiceWorkerRunRetired { retirement } => {
+                    Some(retirement.identity().version().target_id())
+                }
+                WorkerTargetLifecycleOutput::ServiceWorkerDestroyed { retirement, .. } => {
+                    Some(retirement.identity().target_id())
+                }
+                _ => None,
+            };
+            if let Some(retirement) = terminating_target.and_then(|target| work.get_mut(target)) {
+                retirement.push(WorkerRetirementWork::Terminal(Box::new(event)));
+                continue;
+            }
+            match Self::project_event(conn, context, event) {
+                Ok(Some(retirement)) => {
+                    work.entry(retirement.target_id().to_owned())
+                        .or_default()
+                        .push(retirement);
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "Worker activity could not be admitted"),
+            }
+        }
+        work.into_values().collect()
+    }
+
+    fn project_event(
         conn: &mut CdpConnection,
         context: &mut CommandWorkflowContext,
         event: WorkerTargetLifecycleOutput,
-    ) -> Option<WorkerTargetLifecycleOutput> {
+    ) -> Result<Option<WorkerRetirementWork>> {
         match event {
             WorkerTargetLifecycleOutput::Resource {
                 browser_context_id,
@@ -57,9 +94,70 @@ impl WorkerTargetOutputProjection {
                     retain_events(context, events);
                 }
             }
-            event @ (WorkerTargetLifecycleOutput::DedicatedWorkerDetached { .. }
-            | WorkerTargetLifecycleOutput::SharedWorkerDetached { .. }
-            | WorkerTargetLifecycleOutput::ServiceWorkerDetached { .. }) => return Some(event),
+            WorkerTargetLifecycleOutput::DedicatedWorkerDetached {
+                target_delta,
+                cleanup_plan,
+            } => {
+                if let Some(delta) = target_delta {
+                    retain_events(
+                        context,
+                        conn.prepared_target_info_changed_event_plan_for_discovery_owners(delta),
+                    );
+                }
+                let (plan, detachment) =
+                    super::super::session_disposal::prepare_session_disposal(conn, cleanup_plan)?;
+                let reservation = SessionDisposalReservation::capture(conn, plan);
+                return Ok(Some(WorkerRetirementWork::Dedicated {
+                    reservation,
+                    detachment,
+                }));
+            }
+            WorkerTargetLifecycleOutput::SharedWorkerDetached {
+                retirement,
+                cleanup_plan,
+            } => {
+                assert_eq!(cleanup_plan.target_id(), retirement.identity().target_id());
+                assert_eq!(
+                    cleanup_plan.session_id(),
+                    retirement.identity().session_id()
+                );
+                if retirement.is_current() {
+                    let target_id = cleanup_plan.target_id().to_owned();
+                    let (reservation, detachment) =
+                        PreparedRemovedWorkerSession::reserve(conn, cleanup_plan)?;
+                    return Ok(Some(WorkerRetirementWork::Removed {
+                        target_id,
+                        reservation,
+                        detachment,
+                        retire: Box::new(move || {
+                            retirement.retire();
+                        }),
+                    }));
+                }
+            }
+            WorkerTargetLifecycleOutput::ServiceWorkerDetached {
+                retirement,
+                cleanup_plan,
+            } => {
+                assert_eq!(cleanup_plan.target_id(), retirement.identity().target_id());
+                assert_eq!(
+                    cleanup_plan.session_id(),
+                    retirement.identity().session_id()
+                );
+                if retirement.is_current() {
+                    let target_id = cleanup_plan.target_id().to_owned();
+                    let (reservation, detachment) =
+                        PreparedRemovedWorkerSession::reserve(conn, cleanup_plan)?;
+                    return Ok(Some(WorkerRetirementWork::Removed {
+                        target_id,
+                        reservation,
+                        detachment,
+                        retire: Box::new(move || {
+                            retirement.retire();
+                        }),
+                    }));
+                }
+            }
             event @ (WorkerTargetLifecycleOutput::ServiceWorkerRuntimeInspectorMessages {
                 ..
             }
@@ -75,174 +173,202 @@ impl WorkerTargetOutputProjection {
             }
             event => project_worker_target_event(conn, event, context),
         }
-        None
+        Ok(None)
     }
 
-    pub(crate) async fn run(
+    /// The browser-context owner explicitly joins its own Worker shutdowns
+    /// before removing the context. Renderer projection only admits them.
+    pub(crate) async fn run_owned_shutdown(
         self,
         driver: &mut ProtocolWorkflowDriver,
         context: &mut CommandWorkflowContext,
     ) -> Result<()> {
-        let mut first_error = None;
-        for event in self.events {
-            let Some(event) = context.with_state(driver, move |state, context| {
-                state.project_worker_event(event, context)
-            })?
-            else {
-                continue;
-            };
-            let result: Result<()> = async {
-                match event {
-                    WorkerTargetLifecycleOutput::DedicatedWorkerDetached {
-                        target_delta,
-                        cleanup_plan,
-                    } => {
-                        let pending = context.with_state(driver, move |state, context| {
-                            state.prepare_dedicated_worker_projection_disposal(
-                                target_delta,
-                                cleanup_plan,
-                                context,
-                            )
-                        })??;
-                        let mut background = Vec::new();
-                        let mut protocol = Vec::new();
-                        let result = pending
-                            .disposal
-                            .run(driver, &mut background, &mut protocol)
-                            .await;
-                        background.extend(protocol);
-                        retain_events(context, background);
-                        let failed = result.is_err();
-                        context.with_state(driver, move |state, context| {
-                            state.finish_dedicated_worker_projection_disposal(
-                                pending.identity,
-                                pending.detachment,
-                                failed,
-                                context,
-                            )
-                        })??;
-                        result?;
-                    }
-                    WorkerTargetLifecycleOutput::SharedWorkerDetached {
-                        retirement,
-                        cleanup_plan,
-                    } => {
-                        assert_eq!(cleanup_plan.target_id(), retirement.identity().target_id());
-                        assert_eq!(
-                            cleanup_plan.session_id(),
-                            retirement.identity().session_id()
-                        );
-                        let Some((pending, retirement)) =
-                            context.with_state(driver, move |state, _| {
-                                if !retirement.is_current() {
-                                    return Ok(None);
-                                }
-                                state
-                                    .prepare_removed_worker_projection(cleanup_plan)
-                                    .map(|pending| Some((pending, retirement)))
-                            })??
-                        else {
-                            return Ok(());
-                        };
-                        pending.wait().await;
-                        context.with_state(driver, move |state, context| {
-                            state.finish_removed_worker_projection(pending, context);
-                            retirement.retire();
-                        })?;
-                    }
-                    WorkerTargetLifecycleOutput::ServiceWorkerDetached {
-                        retirement,
-                        cleanup_plan,
-                    } => {
-                        assert_eq!(cleanup_plan.target_id(), retirement.identity().target_id());
-                        assert_eq!(
-                            cleanup_plan.session_id(),
-                            retirement.identity().session_id()
-                        );
-                        let Some((pending, retirement)) =
-                            context.with_state(driver, move |state, _| {
-                                if !retirement.is_current() {
-                                    return Ok(None);
-                                }
-                                state
-                                    .prepare_removed_worker_projection(cleanup_plan)
-                                    .map(|pending| Some((pending, retirement)))
-                            })??
-                        else {
-                            return Ok(());
-                        };
-                        pending.wait().await;
-                        context.with_state(driver, move |state, context| {
-                            state.finish_removed_worker_projection(pending, context);
-                            retirement.retire();
-                        })?;
-                    }
-                    _ => unreachable!("only a Worker disposal retains a Native dependency"),
-                }
-                Ok(())
+        let work = context.with_state(driver, move |state, context| {
+            state.admit_context_worker_shutdown(self, context)
+        })?;
+        for work in work.into_iter().flatten() {
+            let (action, events, native) = work.run(driver).await;
+            retain_events(context, events);
+            if let Some(native) = native {
+                context
+                    .context_mut()
+                    .set_renderer_output_predecessor(native);
             }
-            .await;
-            if let Err(error) = result {
-                first_error.get_or_insert(error);
-            }
+            let events =
+                driver.with_state(move |state| state.commit_context_worker_shutdown(action))?;
+            retain_events(context, events);
         }
-        first_error.map_or(Ok(()), Err)
-    }
-}
-
-pub(crate) struct PreparedDedicatedWorkerProjectionDisposal {
-    disposal: PreparedSessionDisposal,
-    identity: SessionDisposalIdentity,
-    detachment: TargetSessionDetachCleanupPlan,
-}
-
-impl PreparedDedicatedWorkerProjectionDisposal {
-    pub(crate) fn prepare(
-        conn: &mut CdpConnection,
-        delta: Option<PreparedTargetHostDelta>,
-        cleanup: TargetSessionDetachCleanupPlan,
-        context: &mut CommandWorkflowContext,
-    ) -> Result<Self> {
-        if let Some(delta) = delta {
-            retain_events(
-                context,
-                conn.prepared_target_info_changed_event_plan_for_discovery_owners(delta),
-            );
-        }
-        let (plan, detachment) =
-            super::super::session_disposal::prepare_session_disposal(conn, cleanup)?;
-        let disposal = PreparedSessionDisposal::prepare(conn, plan);
-        let identity = disposal.identity();
-        Ok(Self {
-            disposal,
-            identity,
-            detachment,
-        })
-    }
-
-    pub(crate) fn finish(
-        conn: &mut CdpConnection,
-        identity: SessionDisposalIdentity,
-        detachment: TargetSessionDetachCleanupPlan,
-        failed: bool,
-        context: &mut CommandWorkflowContext,
-    ) -> Result<()> {
-        if !identity.is_current(conn) {
-            return Ok(());
-        }
-        if failed {
-            crate::domains::session::dispose_closed_handlers_sync(
-                conn,
-                identity.plan().session_id(),
-            );
-        }
-        conn.commit_session_disposal(identity.plan())?;
-        retain_events(
-            context,
-            conn.commit_target_session_detachment_after_prepared_state_delta_event_plan(detachment),
-        );
         Ok(())
     }
+}
+
+pub(crate) enum WorkerRetirementWork {
+    Dedicated {
+        reservation: SessionDisposalReservation,
+        detachment: TargetSessionDetachCleanupPlan,
+    },
+    Removed {
+        target_id: String,
+        reservation: SessionDisposalReservation,
+        detachment: TargetSessionDetachCleanupPlan,
+        retire: Box<dyn FnOnce()>,
+    },
+    Terminal(Box<WorkerTargetLifecycleOutput>),
+}
+
+type WorkerRetirementCommit = Box<dyn FnOnce(&mut CdpConnection) -> Vec<BackgroundProtocolEvent>>;
+
+pub(crate) struct WorkerRetirementOwnerAction(WorkerRetirementCommit);
+
+impl WorkerRetirementOwnerAction {
+    pub(crate) fn finish(self, conn: &mut CdpConnection) -> Vec<BackgroundProtocolEvent> {
+        (self.0)(conn)
+    }
+}
+
+impl WorkerRetirementWork {
+    fn target_id(&self) -> &str {
+        match self {
+            Self::Dedicated { detachment, .. } => detachment.target_id(),
+            Self::Removed { target_id, .. } => target_id,
+            Self::Terminal(_) => unreachable!("terminal output is grouped with its retirement"),
+        }
+    }
+
+    fn publish(
+        work: Vec<Self>,
+        conn: &mut CdpConnection,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) {
+        let access = conn.protocol_state_access();
+        let workflow = crate::conn::PreparedCommandWorkflow::new(move |context| async move {
+            let mut driver = ProtocolWorkflowDriver::new(access);
+            let mut actions = Vec::new();
+            let mut output = Vec::new();
+            let mut predecessors = Vec::new();
+            for retirement in work {
+                let (action, events, native) = retirement.run(&mut driver).await;
+                actions.push(action);
+                output.extend(events);
+                predecessors.extend(native);
+            }
+            let action = WorkerRetirementOwnerAction(Box::new(move |conn| {
+                actions
+                    .into_iter()
+                    .flat_map(|action| action.finish(conn))
+                    .collect()
+            }));
+            match driver.with_state(move |state| {
+                state.publish_worker_retirement(action, output, predecessors, source)
+            }) {
+                Ok(()) => context.complete(CommandOutputPlan::default()),
+                Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
+            }
+        });
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+    }
+
+    async fn run(
+        self,
+        driver: &mut ProtocolWorkflowDriver,
+    ) -> (
+        WorkerRetirementOwnerAction,
+        Vec<BackgroundProtocolEvent>,
+        Option<moli_core::RendererOutputFence>,
+    ) {
+        let mut events = Vec::new();
+        let mut native = None;
+        let action = match self {
+            Self::Dedicated {
+                reservation,
+                detachment,
+            } => {
+                let identity = reservation.identity.clone();
+                let failed = match driver
+                    .with_state(move |state| state.start_worker_session_cleanup(reservation))
+                {
+                    Ok(Some(disposal)) => {
+                        let mut protocol = Vec::new();
+                        let result = disposal.run(driver, &mut events, &mut protocol).await;
+                        events.extend(protocol);
+                        match result {
+                            Ok(predecessor) => {
+                                native = predecessor;
+                                false
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "Worker cleanup failed; retaining retirement");
+                                true
+                            }
+                        }
+                    }
+                    Ok(None) => false,
+                    Err(error) => {
+                        tracing::warn!(%error, "Worker cleanup could not start");
+                        true
+                    }
+                };
+                WorkerRetirementOwnerAction(Box::new(move |conn| {
+                    match finish_dedicated_worker(conn, identity, detachment, failed) {
+                        Ok(events) => events,
+                        Err(error) => {
+                            tracing::warn!(%error, "Worker retirement failed");
+                            Vec::new()
+                        }
+                    }
+                }))
+            }
+            Self::Removed {
+                reservation,
+                detachment,
+                retire,
+                ..
+            } => {
+                let disposal = driver.with_state(move |state| {
+                    state.start_removed_worker_session_cleanup(reservation, detachment)
+                });
+                if let Ok(disposal) = &disposal {
+                    disposal.wait().await;
+                }
+                WorkerRetirementOwnerAction(Box::new(move |conn| {
+                    let events = disposal
+                        .ok()
+                        .into_iter()
+                        .flat_map(|disposal| disposal.finish(conn))
+                        .collect();
+                    retire();
+                    events
+                }))
+            }
+            Self::Terminal(event) => WorkerRetirementOwnerAction(Box::new(move |conn| {
+                let mut command = crate::conn::CommandDispatchContext::default();
+                let (mut context, _) = CommandWorkflowContext::take_from(&mut command, None, None);
+                project_worker_target_event(conn, *event, &mut context);
+                context.finish_projection(conn, &mut command);
+                command.take_protocol_events()
+            })),
+        };
+        (action, events, native)
+    }
+}
+
+fn finish_dedicated_worker(
+    conn: &mut CdpConnection,
+    identity: SessionDisposalIdentity,
+    detachment: TargetSessionDetachCleanupPlan,
+    failed: bool,
+) -> Result<Vec<BackgroundProtocolEvent>> {
+    if !identity.is_current(conn) {
+        return Ok(Vec::new());
+    }
+    if failed {
+        crate::domains::session::dispose_closed_handlers_sync(conn, identity.plan().session_id());
+    }
+    conn.commit_session_disposal(identity.plan())?;
+    Ok(conn
+        .commit_target_session_detachment_after_prepared_state_delta_event_plan(detachment)
+        .into_iter()
+        .collect())
 }
 
 pub(crate) fn retain_events(

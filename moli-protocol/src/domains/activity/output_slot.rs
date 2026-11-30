@@ -160,6 +160,18 @@ impl ProtocolOutputSlot {
         payloads: &mut ProtocolOutputPayloads,
     ) -> Result<(), Self> {
         match self {
+            Self::SharedWorkerTargetLifecycle
+            | Self::ServiceWorkerTargetLifecycle
+            | Self::DedicatedWorkerTargetLifecycle => {
+                if let Some(projection) =
+                    crate::domains::target::WorkerTargetOutputProjection::take(payloads)
+                {
+                    projection.project(conn, context.command, context.renderer_source);
+                }
+            }
+            Self::CloseAuxiliaryWindow => {
+                crate::domains::page::project_page_output_closes(conn, context, payloads)
+            }
             Self::FileChooser => {
                 crate::domains::input::file_chooser::project_file_choosers(conn, context, payloads)
             }
@@ -228,14 +240,6 @@ impl ProtocolOutputSlot {
         source: Option<moli_core::RendererOutputCursor>,
     ) -> Option<PreparedProtocolOutputWait> {
         match self {
-            Self::CloseAuxiliaryWindow => {
-                let closes = crate::domains::page::PreparedPageOutputClose::take(payloads)?;
-                let pending = match source {
-                    Some(source) => closes.project_available(conn, context, source)?,
-                    None => closes,
-                };
-                Some(PreparedProtocolOutputWait::Close(pending))
-            }
             Self::RuntimeInspectorMessages | Self::RuntimeInspectorPostResponseMessages => {
                 let projection = crate::domains::runtime::PreparedRuntimeInspectorProjection::take(
                     conn, context, self, payloads,
@@ -251,21 +255,12 @@ impl ProtocolOutputSlot {
                 crate::domains::input::PreparedInputOutputProjection::take(conn, owner, payloads)
                     .map(PreparedProtocolOutputWait::Input)
             }
-            Self::SharedWorkerTargetLifecycle
-            | Self::ServiceWorkerTargetLifecycle
-            | Self::DedicatedWorkerTargetLifecycle => {
-                crate::domains::target::WorkerTargetOutputProjection::take(payloads)?
-                    .project_available(conn, context)
-                    .map(PreparedProtocolOutputWait::Worker)
-            }
             _ => unreachable!("finite projection selects the native output family"),
         }
     }
 }
 
 pub(crate) enum PreparedProtocolOutputWait {
-    Close(crate::domains::page::PreparedPageOutputClose),
-    Worker(crate::domains::target::WorkerTargetOutputProjection),
     Runtime(crate::domains::runtime::PreparedRuntimeInspectorProjection),
     Input(crate::domains::input::PreparedInputOutputProjection),
 }
@@ -277,8 +272,6 @@ impl PreparedProtocolOutputWait {
         context: &'a mut CommandWorkflowContext,
     ) -> LocalBoxFuture<'a, Result<()>> {
         match self {
-            Self::Close(projection) => projection.run(driver, context).boxed_local(),
-            Self::Worker(projection) => projection.run(driver, context).boxed_local(),
             Self::Runtime(projection) => projection.run(driver, context).boxed_local(),
             Self::Input(projection) => async move {
                 projection.run(context).await;

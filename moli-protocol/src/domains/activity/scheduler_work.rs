@@ -45,6 +45,7 @@ pub enum ProtocolSchedulerWorkKind {
     NavigationRequestContinuationOwnerAction,
     PopupTargetNavigationOwnerAction,
     PageTargetTerminationOwnerAction,
+    WorkerRetirementOwnerAction,
     NavigationProtocolCompletionOwnerAction,
 }
 
@@ -70,6 +71,7 @@ pub struct ProtocolSchedulerWork {
     publish_sequence: ProtocolWorkPublishSequence,
     renderer_output_source: Option<Box<RendererOutputCursor>>,
     delivery_predecessor: Option<RendererOutputCursor>,
+    cleanup_delivery_predecessor: Option<ProtocolWorkPublishSequence>,
     execution: ProtocolWorkExecution,
     payload: ProtocolSchedulerWorkPayload,
 }
@@ -93,6 +95,7 @@ pub struct RendererFencedProtocolOutput {
     pub events: Vec<BackgroundProtocolEvent>,
     pub predecessors: Vec<RendererOutputFence>,
     target_id: Option<String>,
+    before_target_retirement: bool,
 }
 
 enum ProtocolSchedulerWorkPayload {
@@ -107,6 +110,7 @@ enum ProtocolSchedulerWorkPayload {
     ),
     PopupTargetNavigationOwnerAction(PopupTargetNavigationOwnerAction),
     PageTargetTerminationOwnerAction(crate::domains::page::PageTargetTerminationOwnerAction),
+    WorkerRetirementOwnerAction(Box<crate::domains::target::WorkerRetirementOwnerAction>),
     NavigationProtocolCompletion(crate::conn::PendingBackgroundNavigationProtocol),
 }
 
@@ -121,6 +125,7 @@ impl fmt::Debug for ProtocolSchedulerWork {
             ProtocolSchedulerWorkPayload::RendererFencedOutput(output) => {
                 debug.field("output", output);
             }
+            ProtocolSchedulerWorkPayload::WorkerRetirementOwnerAction(_) => {}
             ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(work) => {
                 debug.field("target_id", &work.target_id());
             }
@@ -193,18 +198,60 @@ impl ProtocolSchedulerWork {
         predecessors: Vec<RendererOutputFence>,
         target_id: Option<String>,
     ) -> Self {
+        Self::frozen_output(
+            publish_sequence,
+            RendererFencedProtocolOutput {
+                events,
+                predecessors,
+                target_id,
+                before_target_retirement: false,
+            },
+        )
+    }
+
+    pub(crate) fn retirement_cleanup_output(
+        publish_sequence: ProtocolWorkPublishSequence,
+        mut events: Vec<BackgroundProtocolEvent>,
+        predecessors: Vec<RendererOutputFence>,
+    ) -> Self {
+        // These settled facts must leave the scheduler while their routes
+        // still exist. A pending navigation may itself be canceled by close.
+        for event in &mut events {
+            event.require_delivery_before_target_retirement();
+        }
+        Self::frozen_output(
+            publish_sequence,
+            RendererFencedProtocolOutput {
+                events,
+                predecessors,
+                target_id: None,
+                before_target_retirement: true,
+            },
+        )
+    }
+
+    fn frozen_output(
+        publish_sequence: ProtocolWorkPublishSequence,
+        output: RendererFencedProtocolOutput,
+    ) -> Self {
         Self {
             publish_sequence,
             renderer_output_source: None,
             delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
             execution: ProtocolWorkExecution::ClientTurn,
-            payload: ProtocolSchedulerWorkPayload::RendererFencedOutput(
-                RendererFencedProtocolOutput {
-                    events,
-                    predecessors,
-                    target_id,
-                },
-            ),
+            payload: ProtocolSchedulerWorkPayload::RendererFencedOutput(output),
+        }
+    }
+
+    pub fn retirement_cleanup_renderer_delivery_predecessors(&self) -> &[RendererOutputFence] {
+        match &self.payload {
+            ProtocolSchedulerWorkPayload::RendererFencedOutput(output)
+                if output.before_target_retirement =>
+            {
+                &output.predecessors
+            }
+            _ => &[],
         }
     }
 
@@ -247,6 +294,7 @@ impl ProtocolSchedulerWork {
             publish_sequence,
             renderer_output_source: None,
             delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
             execution: ProtocolWorkExecution::ClientTurn,
             payload: ProtocolSchedulerWorkPayload::ProtocolObservation(output),
         }
@@ -260,6 +308,7 @@ impl ProtocolSchedulerWork {
             publish_sequence,
             renderer_output_source: None,
             delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
             execution: ProtocolWorkExecution::ClientTurn,
             payload: ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(action),
         }
@@ -273,6 +322,7 @@ impl ProtocolSchedulerWork {
             publish_sequence,
             renderer_output_source: None,
             delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
             execution: ProtocolWorkExecution::ClientTurn,
             payload: ProtocolSchedulerWorkPayload::TopLevelNavigationOwnerAction(action),
         }
@@ -287,6 +337,7 @@ impl ProtocolSchedulerWork {
             publish_sequence,
             renderer_output_source: None,
             delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
             execution: ProtocolWorkExecution::ClientTurn,
             payload: ProtocolSchedulerWorkPayload::NavigationRequestContinuation(
                 Box::new(navigation),
@@ -303,6 +354,7 @@ impl ProtocolSchedulerWork {
             publish_sequence,
             renderer_output_source: None,
             delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
             execution: ProtocolWorkExecution::ClientTurn,
             payload: ProtocolSchedulerWorkPayload::PopupTargetNavigationOwnerAction(action),
         }
@@ -316,9 +368,37 @@ impl ProtocolSchedulerWork {
             publish_sequence,
             renderer_output_source: None,
             delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
             execution: ProtocolWorkExecution::ClientTurn,
             payload: ProtocolSchedulerWorkPayload::PageTargetTerminationOwnerAction(action),
         }
+    }
+
+    pub(crate) fn worker_retirement_owner_action(
+        publish_sequence: ProtocolWorkPublishSequence,
+        action: crate::domains::target::WorkerRetirementOwnerAction,
+    ) -> Self {
+        Self {
+            publish_sequence,
+            renderer_output_source: None,
+            delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
+            execution: ProtocolWorkExecution::ClientTurn,
+            payload: ProtocolSchedulerWorkPayload::WorkerRetirementOwnerAction(Box::new(action)),
+        }
+    }
+
+    pub(crate) fn after_cleanup_delivery(
+        mut self,
+        predecessor: Option<ProtocolWorkPublishSequence>,
+    ) -> Self {
+        assert!(predecessor.is_none_or(|output| output.get() < self.publish_sequence.get()));
+        self.cleanup_delivery_predecessor = predecessor;
+        self
+    }
+
+    pub fn cleanup_delivery_predecessor(&self) -> Option<ProtocolWorkPublishSequence> {
+        self.cleanup_delivery_predecessor
     }
 
     pub(crate) fn navigation_protocol_completion(
@@ -329,6 +409,7 @@ impl ProtocolSchedulerWork {
             publish_sequence,
             renderer_output_source: None,
             delivery_predecessor: None,
+            cleanup_delivery_predecessor: None,
             execution: ProtocolWorkExecution::OwnerContinuation,
             payload: ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(pending),
         }
@@ -382,6 +463,9 @@ impl ProtocolSchedulerWork {
             ProtocolSchedulerWorkPayload::PageTargetTerminationOwnerAction(_) => {
                 ProtocolSchedulerWorkKind::PageTargetTerminationOwnerAction
             }
+            ProtocolSchedulerWorkPayload::WorkerRetirementOwnerAction(_) => {
+                ProtocolSchedulerWorkKind::WorkerRetirementOwnerAction
+            }
             ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(_) => {
                 ProtocolSchedulerWorkKind::NavigationProtocolCompletionOwnerAction
             }
@@ -408,7 +492,8 @@ impl ProtocolSchedulerWork {
             }
             ProtocolSchedulerWorkPayload::RendererFencedOutput(_)
             | ProtocolSchedulerWorkPayload::NavigationRequestContinuation(..)
-            | ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(_) => false,
+            | ProtocolSchedulerWorkPayload::NavigationProtocolCompletion(_)
+            | ProtocolSchedulerWorkPayload::WorkerRetirementOwnerAction(_) => false,
         }
     }
 
@@ -439,6 +524,7 @@ impl ProtocolSchedulerWork {
             ProtocolSchedulerWorkPayload::PageTargetTerminationOwnerAction(action) => {
                 Some(action.target_id())
             }
+            ProtocolSchedulerWorkPayload::WorkerRetirementOwnerAction(_) => None,
         }
     }
 
@@ -463,7 +549,8 @@ impl ProtocolSchedulerWork {
                 ProtocolNavigationDependency::ReplacesPendingLoad
             }
             ProtocolSchedulerWorkPayload::RendererFencedOutput(_)
-            | ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(_) => {
+            | ProtocolSchedulerWorkPayload::BidiChannelOwnerAction(_)
+            | ProtocolSchedulerWorkPayload::WorkerRetirementOwnerAction(_) => {
                 ProtocolNavigationDependency::Independent
             }
             #[cfg(feature = "test-support")]
@@ -575,6 +662,7 @@ pub(crate) enum ReadyProtocolSchedulerWork {
     ),
     PopupTargetNavigationOwnerAction(PopupTargetNavigationOwnerAction),
     PageTargetTerminationOwnerAction(crate::domains::page::PageTargetTerminationOwnerAction),
+    WorkerRetirementOwnerAction(Box<crate::domains::target::WorkerRetirementOwnerAction>),
     NavigationProtocolCompletion(crate::conn::PendingBackgroundNavigationProtocol),
 }
 
@@ -605,6 +693,9 @@ impl ProtocolSchedulerWork {
             }
             ProtocolSchedulerWorkPayload::PageTargetTerminationOwnerAction(action) => {
                 ReadyProtocolSchedulerWork::PageTargetTerminationOwnerAction(action)
+            }
+            ProtocolSchedulerWorkPayload::WorkerRetirementOwnerAction(action) => {
+                ReadyProtocolSchedulerWork::WorkerRetirementOwnerAction(action)
             }
         }
     }

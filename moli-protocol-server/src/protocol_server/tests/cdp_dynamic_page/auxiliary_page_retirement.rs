@@ -19,6 +19,138 @@ async fn wait_for_value(page: &mut TestCdpSocket, expression: &str, expected: se
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn popup_fetch_cleanup_is_delivered_while_navigation_is_pending() {
+    let main_requested = Arc::new(tokio::sync::Notify::new());
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new()
+            .route(
+                "/held-document",
+                get({
+                    let main_requested = Arc::clone(&main_requested);
+                    move || async move {
+                        main_requested.notify_one();
+                        std::future::pending::<axum::response::Html<&'static str>>().await
+                    }
+                }),
+            )
+            .fallback(get(|| async {
+                axum::response::Html("<p>popup fixture</p>")
+            })),
+        "popup-fetch-cleanup-before-retirement",
+    );
+    let base = format!("http://{fixture_addr}");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    send_cdp_command(
+        &mut browser,
+        2,
+        "Target.setDiscoverTargets",
+        None,
+        json!({"discover": true}),
+    )
+    .await;
+    let popup = open_auxiliary_target(addr, &mut opener, "about:blank", "").await;
+    let opener_attachment = send_cdp_command(
+        &mut browser,
+        90,
+        "Target.attachToTarget",
+        None,
+        json!({"targetId": opener_id, "flatten": true}),
+    )
+    .await;
+    let opener_session = response_by_id(&opener_attachment, 90)["result"]["sessionId"]
+        .as_str()
+        .unwrap();
+    let attachment = send_cdp_command(
+        &mut browser,
+        3,
+        "Target.attachToTarget",
+        None,
+        json!({"targetId": popup, "flatten": true}),
+    )
+    .await;
+    let session = response_by_id(&attachment, 3)["result"]["sessionId"]
+        .as_str()
+        .unwrap();
+    cdp_navigate_and_wait_for_load(&mut browser, 4, session, &format!("{base}/popup")).await;
+    for (id, method, params) in [
+        (5, "Network.enable", json!({})),
+        (
+            6,
+            "Fetch.enable",
+            json!({"patterns": [{"urlPattern": "*/held-resource"}]}),
+        ),
+    ] {
+        let events = send_cdp_command(&mut browser, id, method, Some(session), params).await;
+        assert_eq!(response_by_id(&events, id)["result"], json!({}));
+    }
+    let resource = send_cdp_command(
+        &mut browser,
+        7,
+        "Runtime.evaluate",
+        Some(session),
+        json!({"expression": "void fetch('/held-resource').catch(() => {})"}),
+    )
+    .await;
+    let paused_resource = |event: &serde_json::Value| {
+        event["method"] == "Fetch.requestPaused"
+            && event["sessionId"] == session
+            && event["params"]["request"]["url"] == format!("{base}/held-resource")
+    };
+    let pending = if resource.iter().any(paused_resource) {
+        resource
+    } else {
+        recv_until_match(&mut browser, paused_resource).await
+    };
+    let request_id =
+        pending.iter().find(|event| paused_resource(event)).unwrap()["params"]["networkId"]
+            .as_str()
+            .expect("the intercepted subresource has an exact Network id");
+
+    send_cdp_command_without_wait(
+        &mut browser,
+        8,
+        "Page.navigate",
+        Some(session),
+        json!({"url": format!("{base}/held-document")}),
+    )
+    .await;
+    timeout(Duration::from_secs(10), main_requested.notified())
+        .await
+        .expect("the popup's replacement navigation is in flight");
+    send_cdp_command_without_wait(
+        &mut browser,
+        9,
+        "Runtime.evaluate",
+        Some(opener_session),
+        json!({"expression": "p.close()"}),
+    )
+    .await;
+
+    let terminal = recv_until_match(&mut browser, |event| {
+        event["method"] == "Target.targetDestroyed" && event["params"]["targetId"] == popup
+    })
+    .await;
+    assert_eq!(
+        terminal
+            .iter()
+            .filter(|event| {
+                event["method"] == "Network.loadingFailed"
+                    && event["sessionId"] == session
+                    && event["params"]["requestId"] == request_id
+            })
+            .count(),
+        1,
+        "the held request must fail once before the popup retires: {terminal:#?}"
+    );
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn popup_document_access_keeps_retained_functions_and_checks_borrowed_receivers() {
     let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
         Router::new().fallback(get(|uri: axum::http::Uri| async move {

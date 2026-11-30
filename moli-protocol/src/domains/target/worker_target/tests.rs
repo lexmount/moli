@@ -332,7 +332,7 @@ async fn drain_target_lifecycle_events_for_test(
     let projection = WorkerTargetOutputProjection::take(&mut payloads).unwrap();
     let mut command = crate::conn::CommandDispatchContext::default();
     ctx.run_fixture_projection(&mut command, move |driver, context| {
-        Box::pin(projection.run(driver, context))
+        Box::pin(projection.run_owned_shutdown(driver, context))
     })
     .await
     .unwrap();
@@ -2849,12 +2849,8 @@ fn worker_inspector_fact_projects_while_binding_replay_remains_owner_work() {
         let mut payloads =
             ProtocolOutputPayloads::from_slot(TargetPreparedOutputSlot::from_outputs(outputs));
         let mut command = crate::conn::CommandDispatchContext::default();
-        let (mut context, _) =
-            crate::conn::CommandWorkflowContext::take_from(&mut command, None, None);
         let projection = WorkerTargetOutputProjection::take(&mut payloads).unwrap();
-        assert!(projection.project_available(conn, &mut context).is_none());
-
-        context.finish_projection(conn, &mut command);
+        projection.project(conn, &mut command, None);
         assert!(
             command
                 .take_protocol_events()
@@ -3702,7 +3698,7 @@ async fn shared_worker_target_console_messages_emit_to_target_session_and_advanc
     let mut command_context = crate::conn::CommandDispatchContext::default();
     let projection = WorkerTargetOutputProjection::take(&mut prepared_outputs).unwrap();
     ctx.run_fixture_projection(&mut command_context, move |driver, context| {
-        Box::pin(projection.run(driver, context))
+        Box::pin(projection.run_owned_shutdown(driver, context))
     })
     .await
     .unwrap();

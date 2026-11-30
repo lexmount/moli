@@ -29,6 +29,7 @@ struct ProtocolDeliveryCapabilities {
     browser_download_subscription: Option<BrowserDownloadSubscriptionRoute>,
     root_document: Option<TargetRootDocumentProtocolAttachmentIdentity>,
     bidi_file_dialog: Option<crate::domains::input::file_chooser::BidiFileDialogRoute>,
+    before_target_retirement: bool,
 }
 
 /// Final delivery authority carried beside one concrete protocol payload.
@@ -149,6 +150,16 @@ impl ProtocolDeliveryRoute {
         route: crate::domains::input::file_chooser::BidiFileDialogRoute,
     ) {
         self.capabilities_mut().bidi_file_dialog = Some(route);
+    }
+
+    pub(super) fn require_delivery_before_target_retirement(&mut self) {
+        self.capabilities_mut().before_target_retirement = true;
+    }
+
+    pub(super) fn requires_delivery_before_target_retirement(&self) -> bool {
+        self.capabilities
+            .as_deref()
+            .is_some_and(|capabilities| capabilities.before_target_retirement)
     }
 
     pub(super) fn is_current(&self, conn: &CdpConnection) -> bool {
