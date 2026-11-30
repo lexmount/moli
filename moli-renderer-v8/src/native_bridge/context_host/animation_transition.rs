@@ -7,8 +7,6 @@ use std::time::Instant;
 use super::WindowDocumentOwner;
 use crate::animation_model::{Animation, CssLifecycleEvent};
 use crate::document_runtime::DomHandle;
-#[cfg(test)]
-use moli_animation::AnimationClock;
 
 /// CSS lifecycle state is isolated by exact Document owner, including iframe
 /// replacement and document.open(), rather than by the current scan's tree.
@@ -194,9 +192,9 @@ impl AnimationTransitionState {
                     return false;
                 };
                 !a.playback.is_idle()
-                    && !a.playback.clock().is_paused()
+                    && !a.playback.is_paused()
                     && a.playback.timeline_attached()
-                    && a.playback.clock().rate != 0.0
+                    && a.playback.playback_rate() != 0.0
                     && !effect.frames.is_empty()
                     && matches(target, &a.playback)
             })
@@ -363,7 +361,13 @@ mod tests {
     fn callback_pause_uses_its_batch_time_even_when_the_next_scan_is_late() {
         let now = Instant::now();
         let mut document = DocumentAnimationTransitionState::default();
-        let mut clock = AnimationClock::new(now, false);
+        let mut playback = moli_animation::AnimationState::css(
+            now,
+            moli_animation::EffectTiming {
+                duration: Duration::from_secs(20),
+                ..Default::default()
+            },
+        );
         let sampled = now + Duration::from_millis(20);
         document.begin_style_sample(sampled);
         document.note_style_change(now + Duration::from_millis(50));
@@ -371,10 +375,15 @@ mod tests {
         document.finish_style_sample();
 
         let changed_at = document.begin_style_sample(now + Duration::from_secs(10));
-        clock.update_play_state(changed_at, true);
+        playback.set_css_paused(true, changed_at);
+        assert!(playback.commit_pending(changed_at));
         assert_eq!(changed_at, sampled);
         assert_eq!(
-            moli_animation::duration(clock.seconds_at(now + Duration::from_secs(10))),
+            moli_animation::duration(
+                playback
+                    .current_seconds(now + Duration::from_secs(10))
+                    .unwrap()
+            ),
             Duration::from_millis(20)
         );
         document.finish_style_sample();
@@ -382,9 +391,14 @@ mod tests {
         let resumed = now + Duration::from_secs(11);
         document.note_style_change(resumed);
         let changed_at = document.begin_style_sample(resumed + Duration::from_millis(10));
-        clock.update_play_state(changed_at, false);
+        playback.set_css_paused(false, changed_at);
+        assert!(playback.commit_pending(changed_at));
         assert_eq!(
-            moli_animation::duration(clock.seconds_at(resumed + Duration::from_millis(10))),
+            moli_animation::duration(
+                playback
+                    .current_seconds(resumed + Duration::from_millis(10))
+                    .unwrap()
+            ),
             Duration::from_millis(30)
         );
     }

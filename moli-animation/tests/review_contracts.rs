@@ -147,9 +147,9 @@ fn repeated_finished_seeks_keep_the_start_mapping_until_playback_resumes() {
     let now = Instant::now();
     let mut state = effect(now);
     let _ = state.command(AnimationCommand::Seek(1.0), now).unwrap();
-    let start = state.clock().start_millis(now);
+    let start = state.start_millis(now);
     let _ = state.command(AnimationCommand::Seek(2.5), now).unwrap();
-    assert_eq!(state.clock().start_millis(now), start);
+    assert_eq!(state.start_millis(now), start);
     assert_eq!(state.current_seconds(now), Some(2.5));
 
     state.effect().unwrap().borrow_mut().duration = Duration::from_secs(10);
@@ -160,7 +160,7 @@ fn repeated_finished_seeks_keep_the_start_mapping_until_playback_resumes() {
     let later = now + Duration::from_secs(10);
     state.advance(later, AdvanceMode::Tick);
     let _ = state.command(AnimationCommand::Seek(12.0), later).unwrap();
-    assert_eq!(state.clock().start_millis(now), start);
+    assert_eq!(state.start_millis(now), start);
     let _ = state.command(AnimationCommand::Seek(5.0), later).unwrap();
     assert_eq!(state.current_seconds(later), Some(5.0));
     assert_eq!(state.play_state(later), "running");
@@ -287,7 +287,7 @@ fn rejected_reverse_does_not_invalidate_existing_notification_generations() {
     assert!(state.accepts(before));
     assert!(!state.is_pending());
     assert!(state.is_idle());
-    assert_eq!(state.clock().rate, 1.0);
+    assert_eq!(state.playback_rate(), 1.0);
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn detaching_a_timeline_preserves_start_mapping_and_authored_pause() {
             let _ = state.command(AnimationCommand::Pause, now).unwrap();
             assert!(state.commit_pending(now));
         }
-        let start = state.clock().start_millis(now);
+        let start = state.start_millis(now);
         let _ = state
             .command(
                 AnimationCommand::SetTimeline(moli_animation::TimelineState::None),
@@ -373,7 +373,7 @@ fn detaching_a_timeline_preserves_start_mapping_and_authored_pause() {
             if paused { "paused" } else { "running" }
         );
         assert_eq!(state.current_seconds(now), paused.then_some(0.5));
-        assert_eq!(state.clock().start_millis(now), start);
+        assert_eq!(state.start_millis(now), start);
         assert_eq!(state.next_deadline(now), None);
         assert!(!state.needs_timeline_service(now));
         let _ = state
@@ -386,7 +386,7 @@ fn detaching_a_timeline_preserves_start_mapping_and_authored_pause() {
             state.current_seconds(now + Duration::from_millis(100)),
             Some(if paused { 0.5 } else { 0.6 })
         );
-        assert_eq!(state.clock().start_millis(now), start);
+        assert_eq!(state.start_millis(now), start);
     }
 }
 
@@ -410,7 +410,7 @@ fn a_start_time_on_an_inactive_timeline_can_be_resolved_without_a_current_time()
         )
         .unwrap();
     assert_eq!(state.current_seconds(now), None);
-    assert_eq!(state.clock().start_millis(now), Some(0.0));
+    assert_eq!(state.start_millis(now), Some(0.0));
     assert_eq!(state.play_state(now), "running");
     assert_eq!(state.progress(now), None);
     assert_eq!(state.next_deadline(now), None);
@@ -429,7 +429,7 @@ fn explicitly_seeking_an_inactive_timeline_establishes_a_paused_hold() {
     assert_eq!(state.current_seconds(now), None);
     let _ = state.command(AnimationCommand::Seek(0.3), now).unwrap();
     assert_eq!(state.current_seconds(now), Some(0.3));
-    assert_eq!(state.clock().start_millis(now), None);
+    assert_eq!(state.start_millis(now), None);
     assert_eq!(state.play_state(now), "paused");
     let later = now + Duration::from_millis(100);
     let _ = state
@@ -491,7 +491,7 @@ fn finishing_without_a_timeline_establishes_a_hold_without_finish_notification()
         .unwrap();
     let _ = state.command(AnimationCommand::Finish, now).unwrap();
     assert_eq!(state.current_seconds(now), Some(1.0));
-    assert_eq!(state.clock().start_millis(now), None);
+    assert_eq!(state.start_millis(now), None);
     assert_eq!(state.play_state(now), "paused");
     assert!(!state.advance(now, AdvanceMode::Observe).iter().any(|event|
         matches!(event, AnimationEvent::Playback(notification) if notification.kind == PlaybackNotificationKind::Finish)));

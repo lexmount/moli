@@ -30,7 +30,7 @@ fn zero_rate_preserves_explicit_start_and_hold_together() {
             now,
         )
         .unwrap();
-    assert_eq!(state.clock().start_millis(now), Some(123.0));
+    assert_eq!(state.start_millis(now), Some(123.0));
     assert_eq!(
         state.current_seconds(now + Duration::from_secs(10)),
         Some(0.5)

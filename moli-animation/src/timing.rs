@@ -1,4 +1,12 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+pub(crate) fn signed_seconds(left: Instant, right: Instant) -> f64 {
+    if left >= right {
+        left.duration_since(right).as_secs_f64()
+    } else {
+        -right.duration_since(left).as_secs_f64()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnimationPhase {

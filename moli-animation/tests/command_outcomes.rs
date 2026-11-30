@@ -28,7 +28,7 @@ fn zero_rate_play_clears_start_and_renews_ready_only_when_a_hold_is_resolved() {
         let _ = state.command(Command::SetRate(rate), now).unwrap();
         let _ = state.command(Command::Seek(0.5), now).unwrap();
         assert_eq!(state.play_state(now), "running");
-        assert!(state.clock().has_start_time());
+        assert!(state.has_start_time());
         let outcome = state.command(Command::Play, now).unwrap();
         assert_eq!(
             outcome.ready,
@@ -39,7 +39,7 @@ fn zero_rate_play_clears_start_and_renews_ready_only_when_a_hold_is_resolved() {
             }
         );
         assert_eq!(state.is_pending(), rate == 0.0);
-        assert_eq!(state.clock().has_start_time(), rate != 0.0);
+        assert_eq!(state.has_start_time(), rate != 0.0);
         assert_eq!(state.current_seconds(now), Some(0.5));
         assert_eq!(
             state.command(Command::Play, now).unwrap().ready,
@@ -76,7 +76,7 @@ fn zero_rate_play_commits_without_losing_its_position_or_scheduling_periodic_wor
     assert!(!state.is_pending());
     assert_eq!(state.play_state(service), "running");
     assert_eq!(state.current_seconds(service), Some(0.5));
-    assert!(state.clock().has_start_time());
+    assert!(state.has_start_time());
     assert_eq!(state.next_deadline(service), None);
 }
 
@@ -399,7 +399,7 @@ fn replacing_a_pending_pause_preserves_the_existing_running_mapping() {
     assert_eq!(state.current_seconds(service), Some(0.5));
     state.advance(service, AdvanceMode::Tick);
     assert_eq!(state.current_seconds(service), Some(0.5));
-    assert_eq!(state.clock().start_millis(now), Some(0.0));
+    assert_eq!(state.start_millis(now), Some(0.0));
 }
 
 #[test]
