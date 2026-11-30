@@ -27,7 +27,7 @@ fn clearing_start_time_holds_the_previously_exposed_finished_time() {
         .unwrap();
     assert_eq!(state.current_seconds(later), Some(1.0));
     assert_eq!(state.play_state(later), "paused");
-    assert_eq!(state.clock().start_millis(now), None);
+    assert_eq!(state.start_millis(now), None);
 }
 #[test]
 fn clearing_an_unresolved_start_mapping_keeps_time_unresolved() {
@@ -91,10 +91,7 @@ fn equivalent_current_and_start_time_seeks_keep_the_same_position_and_notificati
                 Some(local),
                 "rate={rate}, local={local}"
             );
-            assert_eq!(
-                start.clock().start_millis(origin),
-                seek.clock().start_millis(origin)
-            );
+            assert_eq!(start.start_millis(origin), seek.start_millis(origin));
             assert_eq!(start.play_state(now), seek.play_state(now));
             assert_eq!(
                 start.advance(now, AdvanceMode::Observe),
