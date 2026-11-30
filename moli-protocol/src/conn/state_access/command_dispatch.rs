@@ -774,6 +774,11 @@ impl ProtocolWorkflowState<'_> {
             .start_internal_protocol_command_with_context(raw, context)
     }
 
+    pub fn publish_runtime_listener_for_target(self, target_id: &str) -> bool {
+        self.connection
+            .publish_runtime_listener_for_target(target_id)
+    }
+
     pub fn start_runtime_listener_for_target_with_context(
         self,
         target_id: &str,

@@ -1122,6 +1122,15 @@ impl CdpScheduler {
             .expect("live protocol actor state")
     }
 
+    pub(crate) fn publish_runtime_listener_for_target(&mut self, target_id: &str) -> bool {
+        let admitted = self
+            .state
+            .with_state(|state| state.publish_runtime_listener_for_target(target_id))
+            .expect("live protocol actor state");
+        self.apply_protocol_state_events();
+        admitted
+    }
+
     pub(crate) async fn enable_runtime_listener_for_target(
         &mut self,
         receivers: &mut CdpSchedulerEventReceivers,

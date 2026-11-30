@@ -280,7 +280,7 @@ impl BidiSocketActor {
         };
         command.stage = Some(stage);
         self.pending_commands.push_back(command);
-        self.publish_pending_command_output(scheduler, receivers, output, None)
+        self.publish_pending_command_output(scheduler, output, None)
             .await
     }
 
@@ -292,7 +292,7 @@ impl BidiSocketActor {
         execution: crate::cdp_scheduler::AutomationExecution,
     ) -> bool {
         if !self
-            .publish_pending_command_output(scheduler, receivers, execution.protocol_output, None)
+            .publish_pending_command_output(scheduler, execution.protocol_output, None)
             .await
         {
             return false;
