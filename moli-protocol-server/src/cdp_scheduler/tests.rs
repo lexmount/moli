@@ -13,10 +13,9 @@ use moli_protocol::{
     BackgroundProtocolEvent, CdpConnection, CdpSchedulerEvent, ProtocolSchedulerWork,
     automation::{
         AutomationCommand, AutomationContext, AutomationEvent, AutomationResult,
-        BrowserDownloadWillBeginEvent, DevToolsCreateTargetCommand, DevToolsFrameId,
-        DevToolsLoaderId, DevToolsNavigationWait, DevToolsNetworkResourceType, DevToolsRequestId,
-        DevToolsSessionId, DevToolsTargetId, FrontendProtocol, NavigationFrameEvent,
-        NavigationFrameEventKind, NetworkRequestEvent,
+        BrowserDownloadWillBeginEvent, DevToolsFrameId, DevToolsLoaderId, DevToolsNavigationWait,
+        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, FrontendProtocol,
+        NavigationFrameEvent, NavigationFrameEventKind, NetworkRequestEvent,
     },
     conn::RuntimeInspectorResponseReady,
     test_support::{
@@ -1023,63 +1022,6 @@ fn network_finished_event_for_target(
     )
 }
 
-#[test]
-fn mixed_owner_protocol_output_retains_only_its_known_targets() {
-    let mut conn = CdpConnection::new();
-    let navigation = arm_background_navigation_request(&mut conn, "LOADER-known");
-    let target_id = navigation.target_id().to_owned();
-    let known = network_response_event_for_target(
-        DevToolsNetworkResourceType::Xhr,
-        "REQ-known",
-        &target_id,
-    );
-    let owner = moli_protocol::ProtocolStateOwner::new(conn);
-    assert_eq!(
-        owner
-            .with_state(|state| {
-                ProtocolOutputSequence::from_background_event(known.clone())
-                    .navigation_gate_target_ids(&state)
-            })
-            .unwrap(),
-        std::slice::from_ref(&target_id)
-    );
-
-    let unresolved = BackgroundProtocolEvent::inspector_message(
-        json!({
-            "method": "Runtime.consoleAPICalled",
-            "sessionId": "SID-missing",
-            "params": {}
-        }),
-        None,
-    );
-    let mixed = ProtocolOutputSequence::from_background_events(vec![known, unresolved]);
-    assert_eq!(
-        owner
-            .with_state(|state| mixed.navigation_gate_target_ids(&state))
-            .unwrap(),
-        [target_id],
-        "an unresolved sibling does not expand a batch's exact Target ownership"
-    );
-}
-
-fn output_request_ids(output: ProtocolOutputSequence) -> Vec<String> {
-    output
-        .into_background_events()
-        .into_iter()
-        .map(|event| {
-            let (message, automation_event) = event.into_parts();
-            assert!(
-                automation_event.is_some(),
-                "deferred background events must preserve typed sidecars"
-            );
-            message["params"]["requestId"]
-                .as_str()
-                .expect("network event request id")
-                .to_owned()
-        })
-        .collect()
-}
-
 fn renderer_output_record(page_id: PageId, sequence: u64) -> RendererOutputRecord {
     RendererOutputRecord::new_for_test(RendererOutputItem::Observation(
         RendererProtocolObservation::DocumentLifecycle(RendererDocumentLifecycleEvent {
@@ -1606,7 +1548,6 @@ fn cleanup_output_reaches_the_client_before_retirement() {
         .enqueue_renderer_output_publication(source, ProtocolOutputSequence::empty());
     let cleanup = json!({"method":"Network.loadingFailed", "params":{"requestId":"closing-request", "type":"XHR"}});
     let cleanup_event = BackgroundProtocolEvent::inspector_message(cleanup.clone(), None);
-    assert!(cleanup_event.should_wait_for_background_navigation_completion());
     scheduler
         .state
         .with_state(|state| {
@@ -2812,259 +2753,35 @@ async fn replacement_navigation_passes_load_blocked_observations_but_checks_its_
 }
 
 #[test]
-fn scheduler_defers_subresource_network_events_until_background_navigation_gate_clears() {
+fn background_request_events_keep_their_order_during_navigation() {
     let mut conn = CdpConnection::new();
     let navigation = arm_background_navigation_request(&mut conn, "LOADER-nav");
-    let target_id = navigation.target_id().to_owned();
-    let (mut scheduler, _protocol_completions) = CdpScheduler::new(conn);
-
-    let document_output = scheduler.route_background_event_around_inflight_navigation(
-        network_response_event_for_target(
-            DevToolsNetworkResourceType::Document,
-            "REQ-document",
-            &target_id,
-        ),
-    );
-    assert_eq!(output_request_ids(document_output), ["REQ-document"]);
-
-    let script_output = scheduler.route_background_event_around_inflight_navigation(
-        network_response_event_for_target(
-            DevToolsNetworkResourceType::Script,
-            "REQ-script",
-            &target_id,
-        ),
-    );
-    assert!(script_output.is_empty());
-    let script_terminal = scheduler.route_background_event_around_inflight_navigation(
-        network_finished_event_for_target(
-            DevToolsNetworkResourceType::Script,
-            "REQ-script",
-            &target_id,
-        ),
-    );
-    assert!(script_terminal.is_empty());
-    assert_eq!(scheduler.pending_navigation_background_events.len(), 2);
-
-    assert!(
-        scheduler
-            .state
-            .with_state(|state| state.settle_background_navigation_for_test(&navigation))
-            .unwrap()
-    );
-    let released = scheduler.drain_pending_navigation_background_events();
-    let released = released
-        .into_background_events()
+    let target = navigation.target_id();
+    let (scheduler, _completions) = CdpScheduler::new(conn);
+    let request = "REQ-subresource";
+    let resource = DevToolsNetworkResourceType::Xhr;
+    let events = [
+        network_request_event_for_target(resource, request, target),
+        network_response_event_for_target(resource, request, target),
+        network_finished_event_for_target(resource, request, target),
+    ];
+    let methods = events
         .into_iter()
-        .map(BackgroundProtocolEvent::into_protocol_message)
+        .flat_map(|event| scheduler.route_background_event(event).into_messages())
         .map(|message| {
-            (
-                message["method"].as_str().unwrap().to_owned(),
-                message["params"]["requestId"].as_str().unwrap().to_owned(),
-            )
+            assert_eq!(message["params"]["requestId"], request);
+            message["method"].as_str().unwrap().to_owned()
         })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        released,
-        [
-            (
-                "Network.responseReceived".to_owned(),
-                "REQ-script".to_owned()
-            ),
-            (
-                "Network.loadingFinished".to_owned(),
-                "REQ-script".to_owned()
-            ),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn target_a_navigation_does_not_defer_target_b_network_events() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let (mut scheduler, mut receivers) =
-                CdpScheduler::new_with_initial_state_runtime_config(
-                    moli_protocol::CdpInitialStoragePartition::memory(),
-                    moli_core::runtime::NavigationRuntimeConfig::new(
-                        moli_fetch::FetchConfig::default(),
-                        moli_core::OptionalResourceFetchMask::NONE,
-                        true,
-                        moli_core::LayoutPolicy::Lazy,
-                    ),
-                );
-            let context = AutomationContext {
-                protocol: FrontendProtocol::WebDriverBidi,
-                session_id: Some(DevToolsSessionId::from("bidi-test")),
-                target_id: None,
-                browser_context_id: None,
-            };
-            let create_target = |context: AutomationContext| {
-                AutomationCommand::CreateTarget(DevToolsCreateTargetCommand {
-                    context,
-                    url: "about:blank".to_owned(),
-                    browser_context_id: None,
-                    activate: false,
-                })
-            };
-            let first_create = scheduler
-                .execute_automation_command_with_protocol_messages(
-                    &mut receivers,
-                    create_target(context.clone()),
-                )
-                .await;
-            let first_result = first_create.result;
-            let AutomationResult::CreateTarget(first_result) =
-                first_result.expect("first target should be created")
-            else {
-                panic!("expected create-target result")
-            };
-            let first_target_id = first_result.target_id.into_string();
-            let second_create = scheduler
-                .execute_automation_command_with_protocol_messages(
-                    &mut receivers,
-                    create_target(context),
-                )
-                .await;
-            let second_result = second_create.result;
-            let AutomationResult::CreateTarget(second_result) =
-                second_result.expect("second target should be created")
-            else {
-                panic!("expected create-target result")
-            };
-            let second_target_id = second_result.target_id.into_string();
-            assert_ne!(first_target_id, second_target_id);
-            let navigation = scheduler
-                .state
-                .with_state(|state| {
-                    state.arm_background_navigation_for_test(&first_target_id, "LOADER-A")
-                })
-                .unwrap();
-            let target_a = navigation.target_id().to_owned();
-            let target_b = if target_a == second_target_id {
-                first_target_id
-            } else {
-                second_target_id
-            };
-            assert!(
-                scheduler
-                    .state
-                    .with_state(
-                        |state| state.has_inflight_background_navigation_for_target(&target_a)
-                    )
-                    .unwrap()
-            );
-            assert!(
-                !scheduler
-                    .state
-                    .with_state(
-                        |state| state.has_inflight_background_navigation_for_target(&target_b)
-                    )
-                    .unwrap()
-            );
-            let target_b_output = scheduler.route_background_event_around_inflight_navigation(
-                network_response_event_for_target(
-                    DevToolsNetworkResourceType::Xhr,
-                    "REQ-B",
-                    &target_b,
-                ),
-            );
-            assert_eq!(output_request_ids(target_b_output), ["REQ-B"]);
-
-            let navigation_b = scheduler
-                .state
-                .with_state(|state| state.arm_background_navigation_for_test(&target_b, "LOADER-B"))
-                .unwrap();
-            let target_b_held = scheduler.route_background_event_around_inflight_navigation(
-                network_response_event_for_target(
-                    DevToolsNetworkResourceType::Xhr,
-                    "REQ-B-held",
-                    &target_b,
-                ),
-            );
-            assert!(target_b_held.is_empty());
-            let target_a_output = scheduler.route_background_event_around_inflight_navigation(
-                network_response_event_for_target(
-                    DevToolsNetworkResourceType::Xhr,
-                    "REQ-A",
-                    &target_a,
-                ),
-            );
-            assert!(target_a_output.is_empty());
-            assert_eq!(scheduler.pending_navigation_background_events.len(), 2);
-
-            assert!(
-                scheduler
-                    .state
-                    .with_state(|state| state.settle_background_navigation_for_test(&navigation))
-                    .unwrap()
-            );
-            assert_eq!(
-                output_request_ids(scheduler.drain_pending_navigation_background_events()),
-                ["REQ-A"],
-                "settling target A must not release target B's held event"
-            );
-            assert_eq!(scheduler.pending_navigation_background_events.len(), 1);
-            assert!(
-                scheduler
-                    .state
-                    .with_state(|state| state.settle_background_navigation_for_test(&navigation_b))
-                    .unwrap()
-            );
-            assert_eq!(
-                output_request_ids(scheduler.drain_pending_navigation_background_events()),
-                ["REQ-B-held"]
-            );
-        })
-        .await;
-}
-
-#[test]
-fn navigation_gate_release_precedes_later_renderer_boundary_network_output() {
-    let mut conn = CdpConnection::new();
-    let navigation = arm_background_navigation_request(&mut conn, "LOADER-nav");
-    let target_id = navigation.target_id().to_owned();
-    let (mut scheduler, _protocol_completions) = CdpScheduler::new(conn);
-
-    let request_id = "REQ-boundary-race";
-    assert!(
-        scheduler
-            .route_background_event_around_inflight_navigation(network_request_event_for_target(
-                DevToolsNetworkResourceType::Xhr,
-                request_id,
-                &target_id,
-            ))
-            .is_empty()
-    );
-
-    assert!(
-        scheduler
-            .state
-            .with_state(|state| state.settle_background_navigation_for_test(&navigation))
-            .unwrap()
-    );
-    let mut output = ProtocolOutputSequence::empty();
-    scheduler.append_navigation_gate_release_before_renderer_boundary(&mut output);
-    output.append(ProtocolOutputSequence::from_background_event(
-        network_response_event_for_target(DevToolsNetworkResourceType::Xhr, request_id, &target_id),
-    ));
-    output.append(ProtocolOutputSequence::from_background_event(
-        network_finished_event_for_target(DevToolsNetworkResourceType::Xhr, request_id, &target_id),
-    ));
-
-    let methods = output
-        .into_background_events()
-        .into_iter()
-        .map(BackgroundProtocolEvent::into_protocol_message)
-        .map(|message| message["method"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(
         methods,
         [
             "Network.requestWillBeSent",
             "Network.responseReceived",
-            "Network.loadingFinished",
+            "Network.loadingFinished"
         ]
     );
+    assert!(scheduler.has_inflight_background_navigation());
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
@@ -109,7 +109,6 @@ pub(crate) enum CommandStartAction {
 pub(crate) struct CdpScheduler {
     state: moli_protocol::ProtocolStateOwner,
     protocol_tasks: protocol_task::ProtocolTaskSupervisor,
-    pending_navigation_background_events: VecDeque<PendingNavigationBackgroundEvent>,
     queues: SchedulerQueues,
     page_screencasts: HashMap<Option<String>, PageScreencastSchedule>,
     page_screencast_interval_ms: u32,
@@ -150,12 +149,6 @@ impl CdpScheduler {
             .with_state(|state| state.document_residence_identity_for_devtools_context(context))
             .expect("live protocol actor state")
     }
-}
-
-#[derive(Debug)]
-struct PendingNavigationBackgroundEvent {
-    target_id: Option<String>,
-    event: BackgroundProtocolEvent,
 }
 
 #[derive(Debug)]
@@ -326,25 +319,6 @@ impl ProtocolOutputSequence {
         self.events.append(&mut other.events);
     }
 
-    #[cfg(test)]
-    fn navigation_gate_target_ids(
-        &self,
-        conn: &moli_protocol::ProtocolWorkflowState<'_>,
-    ) -> Vec<String> {
-        let mut target_ids = Vec::new();
-        for event in &self.events {
-            let Some(target_id) = conn.background_navigation_target_id_for_event(event) else {
-                // Missing attribution is not a dependency on every Target.
-                // Keep the batch atomic and retain any exact owners it has.
-                continue;
-            };
-            if !target_ids.contains(&target_id) {
-                target_ids.push(target_id);
-            }
-        }
-        target_ids
-    }
-
     pub(crate) fn take_protocol_events_with_id(
         &mut self,
         command_id: u64,
@@ -403,8 +377,7 @@ impl ProtocolOutputSequence {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn drain_pending_background_events(
+fn drain_pending_background_events(
     background_event_rx: &mut CdpBackgroundEventReceiver,
 ) -> ProtocolOutputSequence {
     let mut events = Vec::new();
@@ -694,7 +667,6 @@ impl CdpScheduler {
         Self {
             state: moli_protocol::ProtocolStateOwner::new(conn),
             protocol_tasks,
-            pending_navigation_background_events: VecDeque::new(),
             queues: SchedulerQueues::default(),
             page_screencasts: HashMap::new(),
             page_screencast_interval_ms,
@@ -922,17 +894,13 @@ impl CdpScheduler {
                 self.apply_scheduler_events(scheduler_events);
                 CommandTaskStep::Complete(Box::new(
                     CommandTurnOutput::new_with_post_response_events(
-                        self.route_background_events_around_inflight_navigation(events),
-                        self.route_background_events_around_inflight_navigation(
-                            post_response_events,
-                        )
-                        .into_background_events(),
+                        self.route_current_protocol_output(events),
+                        self.route_current_protocol_output(post_response_events)
+                            .into_background_events(),
                     )
                     .with_renderer_output_boundary(
                         renderer_output_boundary,
-                        self.route_background_events_around_inflight_navigation(
-                            post_renderer_output_events,
-                        ),
+                        self.route_current_protocol_output(post_renderer_output_events),
                     )
                     .with_renderer_output_dependencies(renderer_output_predecessor),
                 ))
@@ -979,7 +947,7 @@ impl CdpScheduler {
         self.apply_scheduler_events(scheduler);
         AutomationExecution {
             result,
-            protocol_output: self.route_background_events_around_inflight_navigation(events),
+            protocol_output: self.route_current_protocol_output(events),
         }
     }
 
@@ -2104,7 +2072,7 @@ impl CdpScheduler {
                 .await
             }
             CdpSchedulerInterleavedInput::BackgroundEvent(event) => {
-                Ok(self.route_background_event_around_inflight_navigation(event))
+                Ok(self.route_background_event(event))
             }
             CdpSchedulerInterleavedInput::RendererPublication(publication) => {
                 Ok(self.ingest_renderer_publication(publication))
@@ -2157,6 +2125,7 @@ impl CdpScheduler {
         self.apply_scheduler_events(events);
     }
 
+    #[cfg(test)]
     pub(crate) fn has_inflight_background_navigation(&self) -> bool {
         self.state
             .with_state(|state| state.has_inflight_background_navigation())
@@ -2175,133 +2144,29 @@ impl CdpScheduler {
                 .expect("live protocol actor state")
     }
 
-    pub(crate) fn route_background_event_around_inflight_navigation(
-        &mut self,
+    pub(crate) fn route_background_event(
+        &self,
         event: BackgroundProtocolEvent,
     ) -> ProtocolOutputSequence {
-        if !self
-            .state
-            .with_state(|state| state.background_event_is_current(&event))
-            .expect("live protocol actor state")
-        {
-            return ProtocolOutputSequence::empty();
-        }
-        let should_wait = event.should_wait_for_background_navigation_completion();
-        let navigation_target_id = should_wait
-            .then(|| {
-                self.state
-                    .with_state(|state| state.background_navigation_target_id_for_event(&event))
-                    .expect("live protocol actor state")
-            })
-            .flatten();
-        let has_inflight_navigation = should_wait
-            && navigation_target_id.as_deref().map_or_else(
-                || self.has_inflight_background_navigation(),
-                |target_id| {
-                    self.state
-                        .with_state(|state| {
-                            state.has_inflight_background_navigation_for_target(target_id)
-                        })
-                        .expect("live protocol actor state")
-                },
-            );
-        if moli_trace::cdp_runtime_trace_enabled()
-            && let Some((method, resource_type, request_id, url)) = event.trace_network_summary()
-        {
-            tracing::info!(
-                target: "moli_cdp_runtime",
-                stage = "background_network_event_navigation_gate_route",
-                method,
-                resource_type,
-                request_id,
-                url,
-                has_inflight_navigation,
-                should_wait,
-                navigation_target_id = ?navigation_target_id,
-                source_session_id = ?event.protocol_session_id(),
-                global_navigation_fallback = should_wait && navigation_target_id.is_none(),
-            );
-        }
-        if has_inflight_navigation {
-            if moli_trace::cdp_runtime_trace_enabled() {
-                tracing::info!(
-                    target: "moli_cdp_runtime",
-                    stage = "background_event_deferred_for_navigation_completion",
-                    pending_background_events = self.pending_navigation_background_events.len() + 1,
-                );
-            }
-            self.pending_navigation_background_events
-                .push_back(PendingNavigationBackgroundEvent {
-                    target_id: navigation_target_id,
-                    event,
-                });
-            return ProtocolOutputSequence::empty();
-        }
-        ProtocolOutputSequence::from_background_event(event)
+        self.route_current_protocol_output(vec![event])
     }
 
-    fn route_background_events_around_inflight_navigation(
-        &mut self,
-        events: Vec<BackgroundProtocolEvent>,
+    fn route_current_protocol_output(
+        &self,
+        mut events: Vec<BackgroundProtocolEvent>,
     ) -> ProtocolOutputSequence {
-        let mut out = ProtocolOutputSequence::empty();
-        for event in events {
-            out.append(self.route_background_event_around_inflight_navigation(event));
-        }
-        out
-    }
-
-    pub(crate) fn drain_background_events_around_inflight_navigation(
-        &mut self,
-        background_event_rx: &mut CdpBackgroundEventReceiver,
-    ) -> ProtocolOutputSequence {
-        let mut out = ProtocolOutputSequence::empty();
-        while let Ok(event) = background_event_rx.try_recv() {
-            out.append(self.route_background_event_around_inflight_navigation(event));
-        }
-        out
-    }
-
-    fn drain_pending_navigation_background_events(&mut self) -> ProtocolOutputSequence {
-        let mut events = Vec::new();
-        let mut retained = VecDeque::new();
-        while let Some(pending) = self.pending_navigation_background_events.pop_front() {
-            // The navigation gate deliberately extends an event's residence
-            // beyond its projection turn. Reauthorize its frozen route at
-            // the actual release boundary: the in-flight navigation may have
-            // replaced the root Document or detached its session meanwhile.
-            if !self
-                .state
-                .with_state(|state| state.background_event_is_current(&pending.event))
-                .expect("live protocol actor state")
-            {
-                continue;
-            }
-            let remains_gated = pending.target_id.as_deref().map_or_else(
-                || self.has_inflight_background_navigation(),
-                |target_id| {
-                    self.state
-                        .with_state(|state| {
-                            state.has_inflight_background_navigation_for_target(target_id)
-                        })
-                        .expect("live protocol actor state")
-                },
-            );
-            if remains_gated {
-                retained.push_back(pending);
-            } else {
-                events.push(pending.event);
-            }
-        }
-        self.pending_navigation_background_events = retained;
+        self.state
+            .with_state(|state| events.retain(|event| state.background_event_is_current(event)))
+            .expect("live protocol actor state");
         ProtocolOutputSequence::from_background_events(events)
     }
 
-    fn append_navigation_gate_release_before_renderer_boundary(
-        &mut self,
-        prefix: &mut ProtocolOutputSequence,
-    ) {
-        prefix.append(self.drain_pending_navigation_background_events());
+    pub(crate) fn drain_background_events(
+        &self,
+        background_event_rx: &mut CdpBackgroundEventReceiver,
+    ) -> ProtocolOutputSequence {
+        let events = drain_pending_background_events(background_event_rx);
+        self.route_current_protocol_output(events.into_background_events())
     }
 
     fn apply_scheduler_events(&mut self, events: Vec<CdpSchedulerEvent>) {
@@ -2414,7 +2279,6 @@ impl CdpScheduler {
         // metadata prefix must remain before that independent renderer boundary.
         output.append(prefix);
         if let Some(boundary) = boundary {
-            self.append_navigation_gate_release_before_renderer_boundary(&mut output);
             match self
                 .project_renderer_output_predecessor_before_devtools_result(receivers, &boundary)
                 .await
@@ -2426,7 +2290,6 @@ impl CdpScheduler {
                     return Err(RendererOutputTransportFailure::new(output, error));
                 }
             }
-            self.append_navigation_gate_release_before_renderer_boundary(&mut output);
         }
         output.append(suffix);
         Ok(output)
@@ -2494,10 +2357,10 @@ impl CdpScheduler {
         ) = outcome.into_command_turn_parts();
         post_renderer_output_events.append(&mut post_response_events);
         self.apply_scheduler_events(scheduler_events);
-        let output = self.route_background_events_around_inflight_navigation(events);
+        let output = self.route_current_protocol_output(events);
         (
             output,
-            self.route_background_events_around_inflight_navigation(post_renderer_output_events),
+            self.route_current_protocol_output(post_renderer_output_events),
             renderer_output_boundary,
         )
     }
@@ -2521,10 +2384,10 @@ impl CdpScheduler {
         ) = outcome.into_renderer_owner_turn_parts();
         post_renderer_output_events.append(&mut post_response_events);
         self.apply_scheduler_events(scheduler_events);
-        let output = self.route_background_events_around_inflight_navigation(events);
+        let output = self.route_current_protocol_output(events);
         (
             output,
-            self.route_background_events_around_inflight_navigation(post_renderer_output_events),
+            self.route_current_protocol_output(post_renderer_output_events),
             renderer_output_boundary,
             renderer_output_predecessor,
         )
@@ -2648,17 +2511,12 @@ impl CdpScheduler {
         let output = match turn {
             ReadyProtocolTurn::RendererOutput(cursor) => {
                 self.queues.next_lane = 1;
-                let mut events = self
+                let events = self
                     .queues
                     .take_renderer_output(cursor)
                     .output
                     .into_background_events();
-                self.state
-                    .with_state(|state| {
-                        events.retain(|event| state.background_event_is_current(event))
-                    })
-                    .expect("live protocol actor state");
-                ProtocolOutputSequence::from_background_events(events)
+                self.route_current_protocol_output(events)
             }
             ReadyProtocolTurn::Work(queue, sequence) => {
                 let work = self.queues.take_work(queue, sequence);
@@ -2737,8 +2595,7 @@ impl CdpScheduler {
         // commit. Keep them in a distinct prefix. The completion's renderer
         // cursor orders only the new Page's concrete output before the commit
         // tail; it must never pull that output in front of the earlier prefix.
-        let mut prefix =
-            self.drain_background_events_around_inflight_navigation(background_event_rx);
+        let mut prefix = self.drain_background_events(background_event_rx);
         let (completion_prefix, mut suffix, renderer_output_boundary, renderer_output_predecessor) =
             self.drain_background_navigation_completion(completion);
         assert!(
@@ -2746,13 +2603,7 @@ impl CdpScheduler {
             "navigation completion must use its exact insertion boundary, not a command predecessor"
         );
         prefix.append(completion_prefix);
-        // The completion can still carry a renderer insertion boundary. While
-        // that boundary is projected, later publications may contain the
-        // response or terminal for a request whose start is parked behind the
-        // navigation gate. Release the parked FIFO into the pre-boundary
-        // prefix so those later publications cannot overtake it.
-        self.append_navigation_gate_release_before_renderer_boundary(&mut prefix);
-        suffix.append(self.drain_background_events_around_inflight_navigation(background_event_rx));
+        suffix.append(self.drain_background_events(background_event_rx));
         (prefix, suffix, renderer_output_boundary)
     }
 
@@ -2799,7 +2650,7 @@ impl CdpScheduler {
         output.append(
             self.complete_renderer_output_predecessor_before_runtime_response(&predecessor),
         );
-        self.append_navigation_gate_release_before_renderer_boundary(&mut output);
+
         output.append(completion_output);
         Ok(output)
     }

@@ -144,14 +144,6 @@ impl ProtocolWorkflowState<'_> {
             .has_pending_document_navigation_for_session_owner(session_id)
     }
 
-    pub fn background_navigation_target_id_for_event(
-        &self,
-        event: &BackgroundProtocolEvent,
-    ) -> Option<String> {
-        self.connection
-            .background_navigation_target_id_for_event(event)
-    }
-
     pub fn begin_command_response_flush_permit(
         self,
     ) -> (CommandResponseFlushPermit, CommandResponseFlushContext) {
