@@ -679,7 +679,7 @@ impl BidiSocketActor {
         owner_context: Option<&str>,
     ) -> bool {
         if !self
-            .publish_pending_command_output(scheduler, receivers, output, owner_context)
+            .publish_pending_command_output(scheduler, output, owner_context)
             .await
         {
             return false;
@@ -690,7 +690,6 @@ impl BidiSocketActor {
     async fn publish_pending_command_output(
         &mut self,
         scheduler: &mut CdpScheduler,
-        receivers: &mut CdpSchedulerEventReceivers,
         output: ProtocolOutputSequence,
         owner_context: Option<&str>,
     ) -> bool {
@@ -698,7 +697,6 @@ impl BidiSocketActor {
         send_bidi_protocol_output(
             &mut self.socket,
             scheduler,
-            receivers,
             &mut self.bidi,
             output,
             owner_context,
@@ -800,7 +798,7 @@ impl BidiSocketActor {
                             Some(BidiPendingCommandStage::WaitingForNavigation { key, execution });
                         self.pending_commands.push_back(pending_command);
                         return self
-                            .publish_pending_command_output(scheduler, receivers, output, None)
+                            .publish_pending_command_output(scheduler, output, None)
                             .await;
                     }
                 }
@@ -817,7 +815,6 @@ impl BidiSocketActor {
                 send_bidi_protocol_output(
                     &mut self.socket,
                     scheduler,
-                    receivers,
                     &mut self.bidi,
                     protocol_output,
                     None,
@@ -1078,23 +1075,13 @@ async fn handle_bidi_socket_message(
                 pending_navigation_responses,
                 &initial_sources,
             );
-            let mut bidi_events = subscribed_bidi_events_from_devtools_event_sources(
+            let bidi_events = subscribed_bidi_events_from_devtools_event_sources(
                 Some(&*scheduler),
                 bidi,
                 &initial_sources,
                 pending.completion.event_context.as_deref(),
             );
-            if !append_context_created_event_source_hook_events(
-                scheduler,
-                receivers,
-                bidi,
-                &mut bidi_events,
-            )
-            .await
-            {
-                let _ = send_bidi_json_events(socket, bidi_events).await;
-                return false;
-            }
+            admit_context_created_event_sources(scheduler, bidi, &bidi_events);
             if !send_bidi_json_events(socket, bidi_events).await {
                 return false;
             }
@@ -1141,17 +1128,8 @@ async fn handle_bidi_socket_message(
         &command_output.event_sources,
         command_output.event_context.as_deref(),
     );
-    if !renderer_output_transport_terminal
-        && !append_context_created_event_source_hook_events(
-            scheduler,
-            receivers,
-            bidi,
-            &mut bidi_events,
-        )
-        .await
-    {
-        let _ = send_bidi_json_events(socket, bidi_events).await;
-        return false;
+    if !renderer_output_transport_terminal {
+        admit_context_created_event_sources(scheduler, bidi, &bidi_events);
     }
     if command_method.as_deref() == Some("session.subscribe")
         && command_output.response["type"] == json!("success")
@@ -1206,24 +1184,14 @@ async fn handle_bidi_socket_message(
         let _ = send_bidi_json_events(socket, bidi_events).await;
         return false;
     }
-    let mut post_response_bidi_events = subscribed_bidi_events_from_devtools_event_sources(
+    let post_response_bidi_events = subscribed_bidi_events_from_devtools_event_sources(
         Some(&*scheduler),
         bidi,
         &command_output.post_response_event_sources,
         command_output.event_context.as_deref(),
     );
-    if !renderer_output_transport_terminal
-        && !append_context_created_event_source_hook_events(
-            scheduler,
-            receivers,
-            bidi,
-            &mut post_response_bidi_events,
-        )
-        .await
-    {
-        let _ = send_bidi_json_events(socket, bidi_events).await;
-        let _ = send_bidi_json_events(socket, post_response_bidi_events).await;
-        return false;
+    if !renderer_output_transport_terminal {
+        admit_context_created_event_sources(scheduler, bidi, &post_response_bidi_events);
     }
     if !send_bidi_json_events(socket, bidi_events).await {
         return false;
@@ -1333,17 +1301,8 @@ async fn send_completed_bidi_command(
         &command_output.event_sources,
         command_output.event_context.as_deref(),
     );
-    if !renderer_output_transport_terminal
-        && !append_context_created_event_source_hook_events(
-            scheduler,
-            receivers,
-            bidi,
-            &mut bidi_events,
-        )
-        .await
-    {
-        let _ = send_bidi_json_events(socket, bidi_events).await;
-        return false;
+    if !renderer_output_transport_terminal {
+        admit_context_created_event_sources(scheduler, bidi, &bidi_events);
     }
     if !append_bidi_event_source_hook_plan_events(
         scheduler,
@@ -1357,24 +1316,14 @@ async fn send_completed_bidi_command(
         let _ = send_bidi_json_events(socket, bidi_events).await;
         return false;
     }
-    let mut post_response_bidi_events = subscribed_bidi_events_from_devtools_event_sources(
+    let post_response_bidi_events = subscribed_bidi_events_from_devtools_event_sources(
         Some(&*scheduler),
         bidi,
         &command_output.post_response_event_sources,
         command_output.event_context.as_deref(),
     );
-    if !renderer_output_transport_terminal
-        && !append_context_created_event_source_hook_events(
-            scheduler,
-            receivers,
-            bidi,
-            &mut post_response_bidi_events,
-        )
-        .await
-    {
-        let _ = send_bidi_json_events(socket, bidi_events).await;
-        let _ = send_bidi_json_events(socket, post_response_bidi_events).await;
-        return false;
+    if !renderer_output_transport_terminal {
+        admit_context_created_event_sources(scheduler, bidi, &post_response_bidi_events);
     }
     if !send_bidi_json_events(socket, bidi_events).await {
         return false;
@@ -1597,7 +1546,6 @@ fn materialize_bidi_event_source_hook_output(
 async fn send_bidi_protocol_output(
     socket: &mut WebSocket,
     scheduler: &mut CdpScheduler,
-    receivers: &mut CdpSchedulerEventReceivers,
     bidi: &mut BidiConnectionState,
     output: ProtocolOutputSequence,
     owner_context: Option<&str>,
@@ -1609,18 +1557,13 @@ async fn send_bidi_protocol_output(
     let sources = BidiDevToolsEventSources::from_protocol_output(output).into_sources();
     let pending_response =
         take_pending_navigation_response_from_sources(pending_navigation_responses, &sources);
-    let mut events = subscribed_bidi_events_from_devtools_event_sources(
+    let events = subscribed_bidi_events_from_devtools_event_sources(
         Some(&*scheduler),
         bidi,
         &sources,
         owner_context,
     );
-    if !append_context_created_event_source_hook_events(scheduler, receivers, bidi, &mut events)
-        .await
-    {
-        let _ = send_bidi_json_events(socket, events).await;
-        return false;
-    }
+    admit_context_created_event_sources(scheduler, bidi, &events);
     if !send_bidi_json_events(socket, events).await {
         return false;
     }
@@ -1630,14 +1573,27 @@ async fn send_bidi_protocol_output(
     true
 }
 
-async fn append_context_created_event_source_hook_events(
+fn admit_context_created_event_sources(
     scheduler: &mut CdpScheduler,
-    receivers: &mut CdpSchedulerEventReceivers,
     bidi: &mut BidiConnectionState,
-    events: &mut Vec<serde_json::Value>,
-) -> bool {
+    events: &[Value],
+) {
     let plan = bidi.context_created_event_source_hook_plan(events);
-    append_bidi_event_source_hook_plan_events(scheduler, receivers, bidi, &plan, events).await
+    for context in plan.runtime_contexts().unwrap_or_default() {
+        if scheduler.publish_runtime_listener_for_target(context) {
+            bidi.record_bidi_runtime_event_source_opened(context);
+        }
+    }
+    for context in plan.network_contexts().unwrap_or_default() {
+        if scheduler.enable_network_listener_for_target(context) {
+            bidi.record_bidi_network_event_source_opened(context);
+        }
+    }
+    for context in plan.file_dialog_opened_contexts().unwrap_or_default() {
+        if scheduler.enable_file_dialog_opened_listener_for_target(context) {
+            bidi.record_bidi_file_dialog_opened_source_opened(context);
+        }
+    }
 }
 
 struct BidiDevToolsCommandOutput {

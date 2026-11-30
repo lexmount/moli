@@ -170,8 +170,37 @@ impl CdpConnection {
         enabled: bool,
         context: &mut crate::conn::CommandDispatchContext,
     ) -> Option<crate::conn::CdpCommandTaskStep> {
-        let route = self.target_session_route_for_target_id(target_id)?;
+        let command = self.prepare_runtime_listener_for_target(
+            target_id,
+            enabled,
+            context.response_flush().clone(),
+        )?;
         let access = self.protocol_state_access();
+        Some(self.start_command_workflow(command.into_workflow(access), None, None, context))
+    }
+
+    pub(crate) fn publish_runtime_listener_for_target(&mut self, target_id: &str) -> bool {
+        let Some(command) =
+            self.prepare_runtime_listener_for_target(target_id, true, Default::default())
+        else {
+            return false;
+        };
+        let workflow = command.into_workflow(self.protocol_state_access());
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(
+            self,
+            workflow,
+            Some(target_id.to_owned()),
+        );
+        true
+    }
+
+    fn prepare_runtime_listener_for_target(
+        &mut self,
+        target_id: &str,
+        enabled: bool,
+        response_flush: crate::conn::CommandResponseFlushContext,
+    ) -> Option<crate::conn::PreparedProtocolCommand> {
+        let route = self.target_session_route_for_target_id(target_id)?;
         let session_id = match &route {
             CdpSessionRoute::ServiceWorkerTarget { .. } => Some(if enabled {
                 self.ensure_service_worker_runtime_listener_session_for_route(&route)?
@@ -186,7 +215,7 @@ impl CdpConnection {
             }),
             _ => None,
         };
-        let command = match session_id {
+        Some(match session_id {
             Some(session_id) => crate::conn::PreparedProtocolCommand::new(
                 self,
                 crate::conn::ParsedCdpCommand::parse_value(json!({
@@ -195,16 +224,15 @@ impl CdpConnection {
                     "params": {},
                 })),
                 Some(moli_page_types::RendererInspectorResponseDelivery::AdapterReply),
-                context.response_flush().clone(),
+                response_flush,
             ),
             None => crate::conn::PreparedProtocolCommand::for_runtime_listener(
                 self,
                 crate::conn::CommandOwnerScope::for_route(route),
                 enabled,
-                context.response_flush().clone(),
+                response_flush,
             ),
-        };
-        Some(self.start_command_workflow(command.into_workflow(access), None, None, context))
+        })
     }
 
     fn service_worker_runtime_listener_session_for_route(
