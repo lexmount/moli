@@ -149,20 +149,9 @@ impl<'s> KeyframeAnimationOptions<'s> {
         )?;
         let context = webidl::Context::member("KeyframeAnimationOptions", "timeline");
         let timeline = webidl::property_result(scope, object, "timeline", context)?
-            .filter(|value| !value.is_undefined());
-        if let Some(value) = timeline
-            && !value.is_null()
-        {
-            webidl::convert_with_options::<webidl::InterfaceObject>(
-                scope,
-                value,
-                context,
-                &webidl::InterfaceOptions {
-                    name: "AnimationTimeline",
-                    brand_check: web_api_interfaces::AnimationTimeline::is_instance,
-                },
-            )?;
-        }
+            .filter(|value| !value.is_undefined())
+            .map(|value| convert_animation_timeline(scope, value, context))
+            .transpose()?;
         Ok(Self {
             effect,
             id,
@@ -396,10 +385,36 @@ pub fn animation_constructor_with_default_timeline<'s>(
     rv.set(args.this().into());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "KeyframeEffect")]
+struct KeyframeEffectConstructorArgs<'s> {
+    #[webidl(required, nullable, interface = web_api_interfaces::Element)]
+    target: Option<v8::Local<'s, v8::Object>>,
+    #[webidl(required)]
+    keyframes: v8::Local<'s, v8::Value>,
+}
+
 pub fn keyframe_effect_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    construct_keyframe_effect(scope, args, rv, false);
+}
+
+pub fn dom_keyframe_effect_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    construct_keyframe_effect(scope, args, rv, true);
+}
+
+fn construct_keyframe_effect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
+    validate_dom_arguments: bool,
 ) {
     if !args.is_construct_call() {
         throw_type_error(
@@ -423,19 +438,32 @@ pub fn keyframe_effect_constructor_callback<'s>(
         );
         (declaration, EffectTiming::read(scope, source))
     } else {
+        let frames_context = webidl::Context::argument("KeyframeEffect", 2);
+        let (target, keyframes) = if validate_dom_arguments {
+            let Some(parsed) = webidl::parse_args::<KeyframeEffectConstructorArgs>(scope, &args)
+            else {
+                return;
+            };
+            if let Err(error) = webidl::dictionary_value(parsed.keyframes, frames_context) {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+            (
+                parsed
+                    .target
+                    .map_or_else(|| v8::null(scope).into(), Into::into),
+                parsed.keyframes,
+            )
+        } else {
+            (args.get(0), args.get(1))
+        };
         match KeyframeEffectOptions::convert(
             scope,
             args.get(2),
             webidl::Context::argument("KeyframeEffect", 3),
         )
-        .and_then(|options| {
-            options.prepare(
-                scope,
-                args.get(0),
-                args.get(1),
-                webidl::Context::argument("KeyframeEffect", 2),
-            )
-        }) {
+        .and_then(|options| options.prepare(scope, target, keyframes, frames_context))
+        {
             Ok(effect) => effect,
             Err(error) => {
                 webidl::throw_error(scope, &error);
@@ -914,4 +942,24 @@ pub fn set_animation_timeline_value<'s>(
     }
     set_private_value(scope, animation, ANIMATION_TIMELINE_SLOT, value);
     true
+}
+
+pub fn convert_animation_timeline<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    context: webidl::Context,
+) -> Result<v8::Local<'s, v8::Value>, webidl::WebIdlError> {
+    if value.is_null_or_undefined() {
+        return Ok(v8::null(scope).into());
+    }
+    webidl::convert_with_options::<webidl::InterfaceObject>(
+        scope,
+        value,
+        context,
+        &webidl::InterfaceOptions {
+            name: web_api_interfaces::AnimationTimeline::NAME,
+            brand_check: web_api_interfaces::AnimationTimeline::is_instance,
+        },
+    )
+    .map(|object| object.0.into())
 }
