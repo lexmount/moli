@@ -288,24 +288,20 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             AnimationCommand::Pause => return self.pause(now),
             AnimationCommand::Cancel => self.cancel(now),
             AnimationCommand::Finish => return self.finish(now),
-            AnimationCommand::Seek(local) => self.seek_current_time(now, local),
-            AnimationCommand::SetRate(rate) => {
-                self.set_rate(now, rate);
-                // The playbackRate setter sets the current time again; like
-                // seek, that synchronously completes a pending pause.
-                if self.pending == PendingOperation::Pause
-                    && self.timeline != TimelineState::None
-                    && let Some(local) = self.current_seconds(now)
-                {
-                    self.hold_position(Some(local));
-                    self.pending = PendingOperation::None;
-                }
+            AnimationCommand::Seek(local) => {
+                self.update_finished_state(now, FinishedStateUpdate::Continuous);
+                self.seek_current_time(now, local, true);
             }
+            AnimationCommand::SetRate(rate) => self.set_rate(now, rate, true),
             AnimationCommand::Reverse => {
+                if !self.timeline.is_active() {
+                    return false;
+                }
                 let rate = self.rate;
-                self.set_rate(now, -rate);
-                if !self.timeline.is_active() || !self.play_internal(now, PlayMode::Reverse) {
-                    self.set_rate(now, rate);
+                // Reverse reuses the pending ready operation as a play task.
+                self.set_rate(now, -rate, false);
+                if !self.play_internal(now, PlayMode::Reverse) {
+                    self.set_rate(now, rate, false);
                     return false;
                 }
             }
@@ -334,12 +330,10 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         true
     }
 
-    fn seek_current_time(&mut self, now: Instant, local: f64) {
-        if !self.timeline.is_active() || self.pending == PendingOperation::Pause {
+    fn seek_current_time(&mut self, now: Instant, local: f64, resolve_pending_pause: bool) {
+        if resolve_pending_pause && self.pending == PendingOperation::Pause {
             self.hold_position(Some(local));
-            if self.pending == PendingOperation::Pause {
-                self.pending = PendingOperation::None;
-            }
+            self.pending = PendingOperation::None;
         } else {
             self.seek_position(now, local);
         }
@@ -347,10 +341,9 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     }
 
     fn seek_position(&mut self, now: Instant, local: f64) {
-        // A natural finish can be sampled before the next Document tick.
-        // Treat its boundary like any already resolved hold.
-        self.update_finished_state(now, FinishedStateUpdate::Continuous);
-        if self.start_time.is_none() || self.rate == 0.0 || self.hold_time.is_some() {
+        if !self.timeline.is_active() {
+            self.hold_position(Some(local));
+        } else if self.start_time.is_none() || self.rate == 0.0 || self.hold_time.is_some() {
             self.hold_time = Some(local);
         } else {
             self.set_running_position(now, local);
@@ -380,15 +373,17 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
     }
 
-    fn set_rate(&mut self, now: Instant, rate: f64) {
+    fn set_rate(&mut self, now: Instant, rate: f64, resolve_pending_pause: bool) {
+        // Resolve a natural finish against the old rate before replaying its
+        // current time. An existing hold retains its start mapping.
+        self.update_finished_state(now, FinishedStateUpdate::Continuous);
         let local = self.current_seconds(now);
         self.rate = rate;
-        if let Some(local) = local {
-            if rate == 0.0 || !self.has_start_time() {
-                self.hold_time = Some(local);
-            } else {
-                self.set_running_position(now, local);
-            }
+        if self.timeline != TimelineState::None
+            && let Some(local) = local
+        {
+            self.seek_current_time(now, local, resolve_pending_pause);
+        } else {
             self.update_finished_state(now, FinishedStateUpdate::Seek);
         }
     }
@@ -702,6 +697,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         if !self.timeline.is_active() {
             self.hold_position(Some(local));
         } else {
+            self.update_finished_state(now, FinishedStateUpdate::Continuous);
             self.seek_position(now, local);
             if self.start_time.is_none() || self.pending == PendingOperation::Pause {
                 self.set_running_position(now, local);
