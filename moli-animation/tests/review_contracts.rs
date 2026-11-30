@@ -143,6 +143,30 @@ fn extending_an_effect_preserves_the_explicit_seek_position() {
 }
 
 #[test]
+fn repeated_finished_seeks_keep_the_start_mapping_until_playback_resumes() {
+    let now = Instant::now();
+    let mut state = effect(now);
+    let _ = state.command(AnimationCommand::Seek(1.0), now).unwrap();
+    let start = state.clock().start_millis(now);
+    let _ = state.command(AnimationCommand::Seek(2.5), now).unwrap();
+    assert_eq!(state.clock().start_millis(now), start);
+    assert_eq!(state.current_seconds(now), Some(2.5));
+
+    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(10);
+    state.advance(now, AdvanceMode::Observe);
+    assert_eq!(state.current_seconds(now), Some(1.0));
+    assert_eq!(state.play_state(now), "running");
+
+    let later = now + Duration::from_secs(10);
+    state.advance(later, AdvanceMode::Tick);
+    let _ = state.command(AnimationCommand::Seek(12.0), later).unwrap();
+    assert_eq!(state.clock().start_millis(now), start);
+    let _ = state.command(AnimationCommand::Seek(5.0), later).unwrap();
+    assert_eq!(state.current_seconds(later), Some(5.0));
+    assert_eq!(state.play_state(later), "running");
+}
+
+#[test]
 fn seeking_past_the_end_before_ready_preserves_the_authors_hold() {
     let now = Instant::now();
     let mut state = AnimationState::new(now);
