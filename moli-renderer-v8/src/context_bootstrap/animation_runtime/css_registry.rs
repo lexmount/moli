@@ -62,6 +62,7 @@ pub(super) fn synchronize<'s>(
         if retained {
             continue;
         }
+        element_registry::unregister(scope, animation);
         cancel_animation_clock(scope, animation);
         set_private_value(
             scope,
