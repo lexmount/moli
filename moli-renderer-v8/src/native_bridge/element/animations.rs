@@ -262,7 +262,7 @@ pub(crate) fn sample_animation_properties_through(
     runtime: &PageScriptHost,
     handle: DomHandle,
     animation: &Animation,
-) -> Vec<(String, String)> {
+) -> Option<Vec<(String, String)>> {
     let now = runtime.animation_time();
     let _sample = runtime.common.animations.enter_script_time(now);
     // Retargeted effects can still receive timing and removal updates from
@@ -275,6 +275,15 @@ pub(crate) fn sample_animation_properties_through(
         }
     }
     let read = ComputedStyleRead::new(runtime, handle);
+    let dom = runtime.dom_host();
+    if !dom.is_connected_to_document(handle)
+        || !dom
+            .owner_document_handle(handle)
+            .is_some_and(|document| runtime.document_is_fully_active(document))
+        || !runtime.is_rendered_after_style_observation(handle)
+    {
+        return None;
+    }
     let committing = animation.borrow().playback.id();
     let mut effects = effects_for_element(runtime, handle);
     // A no-fill effect may have left the target index after finishing. Its
@@ -292,26 +301,38 @@ pub(crate) fn sample_animation_properties_through(
         .expect("the committing animation is in the effect stack");
     let samples = sample_effect_values_for(runtime, &effects[..=index], now, Some(committing));
     if samples.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let Some(projected) = read.project_animation_samples(&samples) else {
-        return Vec::new();
-    };
+    let projected = read.project_animation_samples(&samples)?;
+    let writing_mode = projected.computed_values().writing_mode;
     let animation = animation.borrow();
     let Some(effect) = animation.playback.effect() else {
-        return Vec::new();
+        return Some(Vec::new());
     };
-    effect
-        .borrow()
-        .frames
-        .iter()
-        .filter_map(|frame| {
-            let property = frame.property.as_borrowed().name();
-            projected
-                .property_value(&property)
-                .map(|value| (property.into_owned(), value))
-        })
-        .collect()
+    let mut seen = std::collections::HashSet::new();
+    Some(
+        effect
+            .borrow()
+            .frames
+            .iter()
+            .filter_map(|frame| {
+                use style::properties::PropertyDeclarationId;
+                let id = match frame.property.as_borrowed() {
+                    PropertyDeclarationId::Longhand(id) => {
+                        PropertyDeclarationId::Longhand(id.to_physical(writing_mode))
+                    }
+                    id => id,
+                };
+                if !seen.insert(id.to_owned()) {
+                    return None;
+                }
+                let property = id.name();
+                projected
+                    .property_value(&property)
+                    .map(|value| (property.into_owned(), value))
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn sample_animation_property(
