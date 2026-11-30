@@ -265,14 +265,14 @@ pub(crate) struct ElementAnimationTransitionState {
 }
 
 impl ElementAnimationTransitionState {
-    pub(crate) fn next_deadline(&self, now: Instant) -> Option<Instant> {
+    pub(crate) fn effects(&self) -> impl Iterator<Item = &Animation> {
         self.animations
             .iter()
-            .chain(
-                self.running_transitions
-                    .iter()
-                    .map(|transition| &transition.animation),
-            )
+            .chain(self.running_transitions.iter().map(|t| &t.animation))
+    }
+
+    pub(crate) fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        self.effects()
             .filter_map(|animation| animation.borrow().playback.next_deadline(now))
             .min()
     }
