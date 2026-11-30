@@ -72,8 +72,8 @@ fn target_setter<'s>(
     if let Some(pending) = pending {
         set_pending_membership(scope, pending, false);
     }
-    if let Some(current) = current {
-        unregister(scope, current);
+    if let Some(animation) = animation {
+        unregister(scope, animation);
     }
     if let Some(scripted) = scripted
         && animation_effect_style_property(
@@ -87,9 +87,6 @@ fn target_setter<'s>(
     }
     let value = target.map_or_else(|| v8::null(scope).into(), Into::into);
     set_private_value(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT, value);
-    if let Some(current) = current {
-        register(scope, current);
-    }
     if let Some(pending) = pending {
         set_pending_membership(scope, pending, true);
     }
@@ -97,6 +94,9 @@ fn target_setter<'s>(
         apply_animation_effect_style(scope, scripted);
     }
     if let Some(animation) = animation {
+        if current.is_some() || has_script_animation_effect(scope, animation) {
+            register(scope, animation);
+        }
         request_css_animation_sample(scope, animation);
         playback::schedule_if_needed(scope, animation);
     }
@@ -108,18 +108,41 @@ pub(crate) fn resume_pending_animations_after_adoption<'s>(
     nodes: impl IntoIterator<Item = DomHandle>,
 ) {
     for handle in nodes {
-        let wrappers = unsafe { &*host_ptr }
-            .native_bridge()
-            .cached_handle_wrappers_in_worlds(scope, handle);
-        for wrapper in wrappers {
-            let paired = get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT);
-            for target in [Some(wrapper), paired].into_iter().flatten() {
-                for animation in registered_on(scope, target, ELEMENT_PENDING_ANIMATIONS_SLOT) {
-                    playback::schedule_if_needed(scope, animation);
-                }
-            }
+        for animation in
+            registered_on_node(scope, host_ptr, handle, ELEMENT_PENDING_ANIMATIONS_SLOT)
+        {
+            playback::schedule_if_needed(scope, animation);
         }
     }
+}
+
+pub(super) fn for_node<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) -> Vec<v8::Local<'s, v8::Object>> {
+    registered_on_node(scope, host_ptr, handle, ELEMENT_ANIMATIONS_SLOT)
+}
+
+fn registered_on_node<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    slot: &str,
+) -> Vec<v8::Local<'s, v8::Object>> {
+    let wrappers = unsafe { &*host_ptr }
+        .native_bridge()
+        .cached_handle_wrappers_in_worlds(scope, handle);
+    let mut animations = Vec::new();
+    for wrapper in wrappers {
+        let paired = get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT);
+        for target in [Some(wrapper), paired].into_iter().flatten() {
+            animations.extend(registered_on(scope, target, slot));
+        }
+    }
+    animations.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
+    animations.dedup_by(|left, right| left.strict_equals((*right).into()));
+    animations
 }
 
 pub(super) fn for_element<'s>(

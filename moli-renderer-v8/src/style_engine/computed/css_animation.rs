@@ -7,13 +7,13 @@ use style::{
     dom::{TElement, TNode},
     properties::{
         ComputedValues, LonghandId, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
-        StyleBuilder,
+        StyleBuilder, animated_properties::AnimationValueMap,
         longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode,
     },
     rule_tree::{CascadeLevel, CascadeOrigin},
     servo_arc::Arc as ServoArc,
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
-    stylesheets::{container_rule::ContainerSizeQuery, layer_rule::LayerOrder},
+    stylesheets::{UrlExtraData, container_rule::ContainerSizeQuery, layer_rule::LayerOrder},
     stylist::RuleInclusion,
     values::{
         computed::{self, ToComputedValue},
@@ -27,31 +27,52 @@ use style_traits::ToCss;
 
 use super::{
     CssAnimationPhase, CssAnimationSample, DomHandle, DomHost, MoliStyleEngine,
-    StyloComputedStyleSnapshot, with_resolution_context,
+    ScriptAnimationSample, StyloComputedStyleSnapshot, script_animation::apply_script_animations,
+    with_resolution_context,
 };
 
 impl MoliStyleEngine {
     /// Sample keyframes against the same DOM and cascade as the observed style.
     /// Keyframe values see the latest sibling order even when the base style is retained.
-    pub(crate) fn css_animated_property_from_current_observation(
+    pub(crate) fn animated_property_from_current_observation(
         &self,
         host: &DomHost,
         handle: DomHandle,
         style: &StyloComputedStyleSnapshot,
         property: &str,
-        samples: &[CssAnimationSample],
+        css_samples: &[CssAnimationSample],
+        script_samples: &[ScriptAnimationSample],
     ) -> Option<String> {
         let base = &style.primary;
         let ui = base.get_ui();
-        if !ui.specifies_animations() || base.get_box().clone_display().is_none() {
+        let has_css_animations =
+            ui.specifies_animations() && !base.get_box().clone_display().is_none();
+        if !has_css_animations && script_samples.is_empty() {
             return None;
         }
         let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-        let declaration = match &property_id {
-            PropertyId::NonCustom(id) => PropertyDeclarationId::Longhand(id.as_longhand()?),
-            PropertyId::Custom(name) => PropertyDeclarationId::Custom(name),
+        let matches_property = |declaration: PropertyDeclarationId<'_>| {
+            let declaration = declaration.to_physical(base.writing_mode);
+            match &property_id {
+                PropertyId::NonCustom(id) => {
+                    let Some(longhand) = declaration.as_longhand() else {
+                        return false;
+                    };
+                    if let Some(id) = id.as_longhand() {
+                        id.to_physical(base.writing_mode) == longhand
+                    } else {
+                        id.as_shorthand().is_some_and(|id| {
+                            id.longhands()
+                                .any(|id| id.to_physical(base.writing_mode) == longhand)
+                        })
+                    }
+                }
+                PropertyId::Custom(name) => declaration == PropertyDeclarationId::Custom(name),
+            }
+        };
+        if script_samples.is_empty() && property_id.as_shorthand().is_ok() {
+            return None;
         }
-        .to_physical(base.writing_mode);
         let world = self.active_owner_document_world(host, handle)?;
         self.dom_adapter.with_bound_host(host, |adapter| {
             let element = adapter.element(host, handle)?;
@@ -59,7 +80,7 @@ impl MoliStyleEngine {
                 let stylist = resolution.stylist();
                 let mut animates_property = false;
                 let mut animates_custom_property = false;
-                for name in ui.animation_name_iter() {
+                for name in ui.animation_name_iter().filter(|_| has_css_animations) {
                     let Some(keyframes) = name
                         .as_atom()
                         .and_then(|name| stylist.lookup_keyframes(name, element))
@@ -67,43 +88,54 @@ impl MoliStyleEngine {
                         continue;
                     };
                     for id in keyframes.properties_changed.iter() {
-                        animates_property |= id.to_physical(base.writing_mode) == declaration;
+                        animates_property |= matches_property(id);
                         animates_custom_property |= matches!(id, PropertyDeclarationId::Custom(_));
                     }
                 }
-                if !animates_property && !animates_custom_property {
+                if !animates_property && !animates_custom_property && script_samples.is_empty() {
                     return None;
                 }
-                let is_text_size_adjust =
-                    declaration.as_longhand() == Some(LonghandId::TextSizeAdjust);
-                let declaration = declaration.to_owned();
+                let is_text_size_adjust = matches!(
+                    &property_id,
+                    PropertyId::NonCustom(id) if id.as_longhand() == Some(LonghandId::TextSizeAdjust)
+                );
                 resolution.with_stylo(|context| {
                     let shared = context.shared;
                     context.thread_local.current_dom_depth = element.as_node().depth();
-                    let mut resolver = StyleResolverForElement::new(
-                        element,
-                        context,
-                        RuleInclusion::All,
-                        PseudoElementResolution::IfApplicable,
-                    );
-                    let mut animations = style_animations(element, shared, base, &mut resolver);
-                    if animations.animations.is_empty() {
-                        return None;
+                    let mut sampled = AnimationValueMap::default();
+                    if has_css_animations {
+                        let mut resolver = StyleResolverForElement::new(
+                            element,
+                            context,
+                            RuleInclusion::All,
+                            PseudoElementResolution::IfApplicable,
+                        );
+                        let mut animations = style_animations(element, shared, base, &mut resolver);
+                        if animations.animations.is_empty() && script_samples.is_empty() {
+                            return None;
+                        }
+                        apply_sample_times(&mut animations, css_samples);
+                        sampled = animations.get_value_map_for_active_animations(0.0).unwrap_or_default();
                     }
-                    apply_sample_times(&mut animations, samples);
-                    let sampled = animations.get_value_map_for_active_animations(0.0);
-                    let Some(sampled) = sampled.filter(|values| {
-                        values.contains_key(&declaration)
-                            || values.keys().any(|id| {
-                                matches!(id.as_borrowed(), PropertyDeclarationId::Custom(_))
-                            })
-                    }) else {
+                    if !script_samples.is_empty() {
+                        let url = host.owner_document_handle(handle)
+                            .and_then(|document| host.document_base_url_for_handle(document))
+                            .map(UrlExtraData::from)
+                            .unwrap_or_else(|| {
+                                UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"))
+                            });
+                        apply_script_animations(context, element, base, &url, script_samples, &mut sampled);
+                    }
+                    if !sampled.keys().any(|id| {
+                        let id = id.as_borrowed();
+                        matches_property(id) || matches!(id, PropertyDeclarationId::Custom(_))
+                    }) {
                         return if animates_property {
                             style.resolved_property_value(property)
                         } else {
                             None
                         };
-                    };
+                    }
 
                     let block = PropertyDeclarationBlock::from_animation_value_map(&sampled);
                     let block = ServoArc::new(adapter.shared_lock().wrap(block));
@@ -116,9 +148,13 @@ impl MoliStyleEngine {
                         &shared.guards,
                         &mut false,
                     )?);
-                    let computed = resolver
-                        .cascade_style_and_visited_with_default_parents(inputs)
-                        .0;
+                    let mut resolver = StyleResolverForElement::new(
+                        element,
+                        context,
+                        RuleInclusion::All,
+                        PseudoElementResolution::IfApplicable,
+                    );
+                    let computed = resolver.cascade_style_and_visited_with_default_parents(inputs).0;
                     if is_text_size_adjust
                         && let Some(value) = computed_text_size_adjust(context, element, &computed)
                     {
