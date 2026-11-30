@@ -189,6 +189,17 @@ fn apply_sample_times(animations: &mut ElementAnimationSet, samples: &[CssAnimat
             apply_sample_time(animation, 0.0);
             continue;
         };
+        if let Some(progress) = sample.effect_progress {
+            animation.state = match progress {
+                Some(progress) => {
+                    animation.current_direction = AnimationDirection::Normal;
+                    animation.fill_mode = AnimationFillMode::Both;
+                    AnimationState::Paused(progress)
+                }
+                None => AnimationState::Canceled,
+            };
+            continue;
+        }
         let fill = animation.fill_mode;
         let applies = match sample.phase {
             CssAnimationPhase::Idle => false,

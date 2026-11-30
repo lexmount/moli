@@ -51,7 +51,7 @@ pub(super) fn synchronize<'s>(
         let existing = indices_by_name.get_mut(&metadata.name).and_then(Vec::pop);
         if let Some(index) = existing {
             retained[index] = true;
-            update_css_animation_timing(scope, previous[index], metadata.timing, now);
+            update_css_animation_timing(scope, previous[index], metadata, now);
             animations.push(previous[index]);
         } else if let Some(animation) = new_css_animation(scope, target, metadata, timeline, now) {
             animations.push(animation);
