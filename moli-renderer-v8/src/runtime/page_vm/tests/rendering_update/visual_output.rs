@@ -1128,6 +1128,7 @@ document.body.innerHTML = '<div id=a>A</div><div id=b>B</div><div id=c>C</div>';
     .expect("text stroke fixture should run");
 }
 
+#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn screencast_samples_animation_pixels_and_suppresses_only_static_effects() {
     run_page_vm_async_test(async move {
