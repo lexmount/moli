@@ -414,41 +414,20 @@ impl ProtocolOutputSequence {
         matches
     }
 
-    pub(crate) fn split_next_protocol_message_with_any_id(
+    pub(crate) fn split_next_runtime_deferred_reply(
         &mut self,
         command_ids: &[u64],
-    ) -> Option<(Self, u64, BackgroundProtocolEvent)> {
-        let mut events = std::mem::take(&mut self.events).into_iter();
-        let mut prefix = Vec::new();
-        while let Some(event) = events.next() {
-            if let Some(command_id) = event.protocol_message_id()
-                && command_ids.contains(&command_id)
-            {
-                self.events = events.collect();
-                return Some((Self::from_background_events(prefix), command_id, event));
-            }
-            prefix.push(event);
-        }
-        self.events = prefix;
-        None
-    }
-
-    pub(crate) fn split_next_runtime_response_ready(
-        &mut self,
-    ) -> Option<(Self, RuntimeInspectorResponseReady)> {
-        let mut events = std::mem::take(&mut self.events).into_iter();
-        let mut prefix = Vec::new();
-        while let Some(event) = events.next() {
-            match event.take_runtime_inspector_response_ready() {
-                Ok(response) => {
-                    self.events = events.collect();
-                    return Some((Self::from_background_events(prefix), response));
-                }
-                Err(event) => prefix.push(event),
-            }
-        }
-        self.events = prefix;
-        None
+    ) -> Option<(Self, BackgroundProtocolEvent)> {
+        let index = self.events.iter().position(|event| {
+            event.as_runtime_inspector_response_ready().is_some()
+                || event
+                    .protocol_message_id()
+                    .is_some_and(|command_id| command_ids.contains(&command_id))
+        })?;
+        let suffix = self.events.split_off(index + 1);
+        let reply = self.events.pop().expect("deferred reply at split position");
+        let prefix = std::mem::replace(&mut self.events, suffix);
+        Some((Self::from_background_events(prefix), reply))
     }
 
     pub(crate) fn len(&self) -> usize {

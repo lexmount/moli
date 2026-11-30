@@ -2787,10 +2787,7 @@ impl ProtocolDeliveryEnvelope {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn as_runtime_inspector_response_ready(
-        &self,
-    ) -> Option<&RuntimeInspectorResponseReady> {
+    pub fn as_runtime_inspector_response_ready(&self) -> Option<&RuntimeInspectorResponseReady> {
         match &self.payload {
             BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(response) => {
                 Some(response)
