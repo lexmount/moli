@@ -8,10 +8,17 @@ use crate::{
 };
 use moli_animation::CssTime;
 use selectors::Element as _;
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 use style::{
     context::{CascadeInputs, TreeCountingCaches},
-    custom_properties::{CustomPropertyLookup, substitute_with_custom_property_lookup},
+    custom_properties::{
+        Name, PropertyDependencyLookup, custom_property_dependencies_ready,
+        substitute_with_property_lookup,
+    },
     dom::{AttributeTracker, DummyElementContext, ElementContext, TElement, TNode},
     properties::{
         CASCADE_PROPERTY, CSSWideKeyword, ComputedValues, CustomDeclaration,
@@ -31,7 +38,7 @@ use style::{
     },
 };
 
-mod custom_properties;
+mod dependencies;
 
 pub(crate) struct TransitionDeclaration {
     pub(crate) property: OwnedPropertyDeclarationId,
@@ -69,68 +76,92 @@ fn animation_value_from_declaration(
     context: &mut Context,
     base: &ComputedValues,
     attributes: &mut AttributeTracker,
-    lookup: Option<CustomPropertyLookup<'_>>,
+    mut lookup: Option<PropertyDependencyLookup<'_>>,
 ) -> Option<AnimationValue> {
     let stylist = context.builder.stylist.expect("animation stylist");
     let substituted;
     let declaration = if let PropertyDeclaration::Custom(custom) = declaration
         && let CustomDeclarationValue::Unparsed(value) = &custom.value
-        && value.has_references()
-        && let Some(syntax) = stylist
-            .get_custom_property_registration(&custom.name)
-            .syntax
-            .as_ref()
+        && let registration = stylist.get_custom_property_registration(&custom.name)
+        && let Some(syntax) = registration.syntax.as_ref()
         && !syntax.is_universal()
     {
-        // Resolve references in the same style context used by other animated
-        // properties before interpreting the registered syntax.
-        let value = substitute_with_custom_property_lookup(
-            value,
-            &context.builder.substitution_functions,
-            stylist,
-            context,
-            attributes,
-            lookup,
-        )
-        .ok()
-        .and_then(|result| {
-            let mut input = cssparser::Parser::new(&result.css);
-            if let Ok(keyword) = input.try_parse(CSSWideKeyword::parse)
-                && input.is_exhausted()
+        if value.has_references() {
+            // Substitution determines both the selected variable dependencies
+            // and the units needed to compute the resulting registered value.
+            let resolved = substitute_with_property_lookup(
+                value,
+                &context.builder.substitution_functions,
+                stylist,
+                context,
+                attributes,
+                lookup
+                    .as_mut()
+                    .map(|lookup| &mut **lookup as PropertyDependencyLookup<'_>),
+            );
+            let parsed = resolved.ok().and_then(|result| {
+                let mut input = cssparser::Parser::new(&result.css);
+                if let Ok(keyword) = input.try_parse(CSSWideKeyword::parse)
+                    && input.is_exhausted()
+                {
+                    return Some(CustomDeclarationValue::CSSWideKeyword(keyword));
+                }
+                if let Some(lookup) = lookup.as_mut()
+                    && !custom_property_dependencies_ready(
+                        registration,
+                        value,
+                        &result.css,
+                        context.is_root_element(),
+                        &mut **lookup,
+                    )
+                {
+                    return None;
+                }
+                let mut input = cssparser::Parser::new(&result.css);
+                let parsed = SpecifiedValue::parse(
+                    &mut input,
+                    syntax,
+                    &value.url_data,
+                    None,
+                    AllowComputationallyDependent::Yes,
+                    result.attr_taint,
+                )
+                .ok()?;
+                input
+                    .is_exhausted()
+                    .then(|| CustomDeclarationValue::Parsed(Arc::new(parsed)))
+            });
+            substituted = PropertyDeclaration::Custom(CustomDeclaration {
+                name: custom.name.clone(),
+                value: parsed.unwrap_or(CustomDeclarationValue::CSSWideKeyword(
+                    CSSWideKeyword::Unset,
+                )),
+            });
+            &substituted
+        } else {
+            if let Some(lookup) = lookup.as_mut()
+                && !custom_property_dependencies_ready(
+                    registration,
+                    value,
+                    &value.css,
+                    context.is_root_element(),
+                    &mut **lookup,
+                )
             {
-                return Some(CustomDeclarationValue::CSSWideKeyword(keyword));
+                return None;
             }
-            let mut input = cssparser::Parser::new(&result.css);
-            let parsed = SpecifiedValue::parse(
-                &mut input,
-                syntax,
-                &value.url_data,
-                None,
-                AllowComputationallyDependent::Yes,
-                result.attr_taint,
-            )
-            .ok()?;
-            input
-                .is_exhausted()
-                .then(|| CustomDeclarationValue::Parsed(Arc::new(parsed)))
-        })
-        .unwrap_or(CustomDeclarationValue::CSSWideKeyword(
-            CSSWideKeyword::Unset,
-        ));
-        substituted = PropertyDeclaration::Custom(CustomDeclaration {
-            name: custom.name.clone(),
-            value,
-        });
-        &substituted
+            declaration
+        }
     } else {
         declaration
     };
-    AnimationValue::from_declaration(
+    AnimationValue::from_declaration_with_property_lookup(
         declaration,
         context,
         base,
         stylist.device().default_computed_values(),
         attributes,
+        lookup,
     )
 }
 
@@ -141,7 +172,7 @@ fn interpolate_sample(
     base: &ComputedValues,
     attributes: &mut AttributeTracker,
     underlying: Option<&AnimationValue>,
-    mut lookup: Option<CustomPropertyLookup<'_>>,
+    mut lookup: Option<PropertyDependencyLookup<'_>>,
 ) -> Option<AnimationValue> {
     let mut resolve = |value: Option<&PropertyDeclaration>| {
         if let Some(value) = value {
@@ -152,7 +183,7 @@ fn interpolate_sample(
                 attributes,
                 lookup
                     .as_mut()
-                    .map(|lookup| &mut **lookup as CustomPropertyLookup<'_>),
+                    .map(|lookup| &mut **lookup as PropertyDependencyLookup<'_>),
             )
         } else {
             underlying
@@ -259,36 +290,21 @@ pub(crate) fn transition_endpoint(
     AnimationValue::from_computed_values(property, style)
 }
 
-// Different properties follow Stylo's dependency graph; effects on the same
-// property keep their composite order. Cache ranks rather than parsing and
-// serializing another set of declarations on every sample.
-fn animation_property_order(property: PropertyDeclarationId<'_>) -> usize {
-    static RANKS: std::sync::LazyLock<Vec<usize>> = std::sync::LazyLock::new(|| {
-        fn rank(id: PrioritaryPropertyId, ranks: &mut [usize]) -> usize {
-            if ranks[id as usize] != 0 {
-                return ranks[id as usize];
+struct ImportantProperties {
+    longhands: LonghandIdSet,
+    custom: Option<HashSet<Name>>,
+}
+
+impl ImportantProperties {
+    fn overrides(&self, id: PropertyDeclarationId<'_>, kind: AnimationKind) -> bool {
+        kind != AnimationKind::CssTransition
+            && match id {
+                PropertyDeclarationId::Longhand(id) => self.longhands.contains(id),
+                PropertyDeclarationId::Custom(name) => self
+                    .custom
+                    .as_ref()
+                    .is_some_and(|names| names.contains(name)),
             }
-            let dependencies = id.dependencies();
-            let value = PrioritaryPropertyId::each()
-                .filter(|dependency| dependencies.contains(*dependency))
-                .map(|dependency| rank(dependency, ranks))
-                .max()
-                .unwrap_or(0)
-                + 1;
-            ranks[id as usize] = value;
-            value
-        }
-        let mut ranks = vec![0; PrioritaryPropertyId::each().count()];
-        for id in PrioritaryPropertyId::each() {
-            rank(id, &mut ranks);
-        }
-        ranks
-    });
-    match property {
-        PropertyDeclarationId::Custom(_) => 0,
-        PropertyDeclarationId::Longhand(id) => {
-            PrioritaryPropertyId::from_longhand(id).map_or(usize::MAX, |id| RANKS[id as usize])
-        }
     }
 }
 
@@ -421,10 +437,14 @@ impl MoliStyleEngine {
                     }
                     names
                 });
+                let important = ImportantProperties {
+                    longhands: important_longhands,
+                    custom: important_custom,
+                };
                 let mut projection = AnimationProjection::default();
-                custom_properties::sample(
+                dependencies::sample(
                     values,
-                    important_custom.as_ref(),
+                    &important,
                     &mut projection,
                     &mut context,
                     base,
@@ -433,32 +453,17 @@ impl MoliStyleEngine {
                 );
                 let uses_underlying = values.iter().any(|v| v.from.is_none() || v.to.is_none());
                 let mut composited = HashMap::new();
-                let order = values
-                    .windows(2)
-                    .any(|pair| {
-                        animation_property_order(pair[0].property.as_borrowed())
-                            > animation_property_order(pair[1].property.as_borrowed())
-                    })
-                    .then(|| {
-                        let mut ordered = values.iter().collect::<Vec<_>>();
-                        ordered.sort_by_key(|sample| {
-                            animation_property_order(sample.property.as_borrowed())
-                        });
-                        ordered
-                    });
-                for index in 0..values.len() {
-                    let sample = order
-                        .as_ref()
-                        .map_or(&values[index], |ordered| ordered[index]);
+                for sample in values {
                     let PropertyDeclarationId::Longhand(id) = sample.property.as_borrowed() else {
                         continue;
                     };
+                    if PrioritaryPropertyId::from_longhand(id).is_some() {
+                        continue;
+                    }
                     // Explicit endpoints resolve logical declarations through
                     // Stylo. Use the same physical ID for underlying values.
                     let id = id.to_physical(context.builder.writing_mode);
-                    if sample.kind != AnimationKind::CssTransition
-                        && important_longhands.contains(id)
-                    {
+                    if important.overrides(PropertyDeclarationId::Longhand(id), sample.kind) {
                         continue;
                     }
                     let Some(value) = interpolate_sample(

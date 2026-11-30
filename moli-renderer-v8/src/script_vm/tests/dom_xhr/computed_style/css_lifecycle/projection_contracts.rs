@@ -327,6 +327,104 @@ fn an_animated_dependency_samples_neutral_endpoints_in_composite_order() {
 }
 
 #[test]
+fn registered_lengths_and_standard_lengths_share_the_animated_font_size() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --length { syntax: "<length>"; inherits: false; initial-value: 0px; }
+              #box { font-size: 10px; }
+            </style><div id=box></div>"#,
+            r#"
+            const result = [];
+            for (const fontFirst of [false, true]) {
+                const lengths = () => box.animate({width:['1em','3em'], '--length':['1em','3em']}, 1000);
+                const font = () => box.animate({fontSize:['20px','40px']}, 1000);
+                const animations = fontFirst ? [font(), lengths()] : [lengths(), font()];
+                for (const animation of animations) {
+                    animation.pause();
+                    animation.currentTime = 500;
+                }
+                const style = getComputedStyle(box);
+                result.push([style.fontSize, style.width, style.getPropertyValue('--length'),
+                    box.getBoundingClientRect().width]);
+                for (const animation of animations) animation.cancel();
+            }
+            JSON.stringify(result);
+            "#,
+        ),
+        r#"[["30px","60px","60px",60],["30px","60px","60px",60]]"#,
+    );
+}
+
+#[test]
+fn animated_variables_feed_font_size_before_substituted_relative_lengths() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --size { syntax: "<length>"; inherits: false; initial-value: 10px; }
+              @property --length { syntax: "<length>"; inherits: false; initial-value: 0px; }
+              #box { --relative: 1em; }
+            </style><div id=box></div>"#,
+            r#"
+            const result = [];
+            for (const cascadeFont of [false, true]) {
+                const relative = ['var(--relative)', 'var(--missing, 3em)'];
+                const animations = [box.animate({width:relative, '--length':relative}, 1000)];
+                if (cascadeFont) {
+                    box.style.fontSize = 'var(--size)';
+                } else {
+                    animations.push(box.animate({fontSize:['var(--size)','var(--size)']}, 1000));
+                }
+                animations.push(box.animate({'--size':['20px','40px']}, 1000));
+                for (const animation of animations) {
+                    animation.pause();
+                    animation.currentTime = 500;
+                }
+                const style = getComputedStyle(box);
+                result.push([style.fontSize, style.width, style.getPropertyValue('--length')]);
+                for (const animation of animations) animation.cancel();
+            }
+            JSON.stringify(result);
+            "#,
+        ),
+        r#"[["30px","60px","60px"],["30px","60px","60px"]]"#,
+    );
+}
+
+#[test]
+fn animated_length_and_font_size_cycles_use_their_unset_values() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --length { syntax: "<length>"; inherits: false; initial-value: 5px; }
+              body { font-size: 20px; }
+            </style><div id=box></div>"#,
+            r#"
+            const results = [];
+            for (const cascadeFont of [false, true]) {
+                const length = box.animate({'--length':['1em','3em']}, 1000);
+                const animations = [length];
+                if (cascadeFont) {
+                    box.style.setProperty('font-size', 'var(--length)', 'important');
+                } else {
+                    animations.push(box.animate({fontSize:['var(--length)','var(--length)']}, 1000));
+                }
+                for (const animation of animations) {
+                    animation.pause();
+                    animation.currentTime = 500;
+                }
+                const style = getComputedStyle(box);
+                results.push([style.fontSize, style.getPropertyValue('--length')]);
+                for (const animation of animations) animation.cancel();
+            }
+            JSON.stringify(results);
+            "#,
+        ),
+        r#"[["20px","5px"],["20px","5px"]]"#,
+    );
+}
+
+#[test]
 fn property_order_true() {
     assert_eq!(
         sample(
