@@ -102,22 +102,21 @@ fn transition_declarations(
         .property_value("transition-behavior")
         .unwrap_or_default();
     let behaviors = css_list(&behavior).collect::<Vec<_>>();
-    let raw = style
-        .property_value("transition-property")
-        .unwrap_or_default();
-    let declared = css_list(&raw).collect::<Vec<_>>();
-    let writing_mode = style.computed_values().writing_mode;
-    crate::style_engine::transition_property_longhands(&declared, writing_mode)
-        .into_iter()
-        .map(|(property, index)| TransitionDeclaration {
-            allow_discrete: cyclic_list_item(&behaviors, index)
-                .is_some_and(|v| v.eq_ignore_ascii_case("allow-discrete")),
-            delay: cyclic_list_item(delays, index).unwrap_or_default(),
-            duration: cyclic_list_item(durations, index).unwrap_or_default(),
-            easing: easings[index % easings.len()].clone(),
-            property,
-        })
-        .collect()
+    let computed = style.computed_values();
+    crate::style_engine::transition_property_longhands(
+        computed.get_ui().transition_property_iter(),
+        computed.writing_mode,
+    )
+    .into_iter()
+    .map(|(property, index)| TransitionDeclaration {
+        allow_discrete: cyclic_list_item(&behaviors, index)
+            .is_some_and(|v| v.eq_ignore_ascii_case("allow-discrete")),
+        delay: cyclic_list_item(delays, index).unwrap_or_default(),
+        duration: cyclic_list_item(durations, index).unwrap_or_default(),
+        easing: easings[index % easings.len()].clone(),
+        property,
+    })
+    .collect()
 }
 
 fn css_time_list(value: &str) -> Vec<Duration> {
