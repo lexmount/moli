@@ -92,9 +92,8 @@ use super::global_scope::{
     drain_service_worker_push_get_subscription_result, drain_service_worker_push_subscribe_result,
     drain_service_worker_push_unsubscribe_result, drain_service_worker_registration_update_result,
     drain_service_worker_show_notification_result, drain_service_worker_skip_waiting_result,
-    drain_service_worker_sync_get_tags_result,
-    drain_service_worker_sync_registration_result, drain_service_worker_update_result,
-    drain_worker_fetch_completion,
+    drain_service_worker_sync_get_tags_result, drain_service_worker_sync_registration_result,
+    drain_service_worker_update_result, drain_worker_fetch_completion,
     drain_worker_opfs_completion, drain_worker_webcrypto_completion, drain_worker_xhr_event,
     install_worker_global_scope, prepare_worker_global_scope_templates, retire_nested_workers,
     service_worker_fetch_handler_type,
@@ -591,7 +590,6 @@ impl WorkerSpawnOptions {
         self.service_worker_updated_script_resources = resources;
         self
     }
-
 
     pub(crate) fn with_service_worker_run_owner(
         mut self,

@@ -78,11 +78,7 @@ impl PageScriptHost {
         if !self.document_needs_reveal(document) {
             return false;
         }
-        if self
-            .rendering_updates
-            .targets()
-            .any(|pending| pending == target)
-        {
+        if self.rendering_updates.contains_target(target) {
             return true;
         }
         self.queue_rendering_update(

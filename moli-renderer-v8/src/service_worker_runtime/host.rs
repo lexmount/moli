@@ -38,7 +38,7 @@ use super::{
 
 pub(super) type SharedRendererServiceWorkerHost = Arc<RendererServiceWorkerHost>;
 
-pub(super) struct RendererServiceWorkerHost {
+pub(crate) struct RendererServiceWorkerHost {
     run_owner: ServiceWorkerRunOwner,
     state: Mutex<RendererServiceWorkerHostState>,
 }

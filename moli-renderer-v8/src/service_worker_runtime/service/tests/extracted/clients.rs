@@ -357,7 +357,7 @@ fn local_window_inherits_only_its_parents_controller_in_the_same_partition() {
         );
         let exposed_id = service.client_exposed_id(nested_local).unwrap();
         let result = service.query_clients(&ServiceWorkerClientQuery {
-            request_id: 1,
+            request_id: request_id_for_test(1),
             registration_id,
             version_id,
             kind: ServiceWorkerClientQueryKind::Get {
@@ -847,7 +847,7 @@ fn clients_get_waits_for_reserved_window_commit_or_discard() {
     let discarded = reserve();
     for (index, client_id) in [committed, discarded].into_iter().enumerate() {
         let query = ServiceWorkerClientQuery {
-            request_id: index as u64,
+            request_id: request_id_for_test(index as u32),
             registration_id,
             version_id,
             kind: ServiceWorkerClientQueryKind::Get {

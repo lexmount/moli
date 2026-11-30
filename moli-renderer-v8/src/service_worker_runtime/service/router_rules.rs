@@ -157,7 +157,7 @@ impl ServiceWorkerRuntimeService {
             };
             let config = &version.launch_config;
             ServiceWorkerQueuedRegisterJob {
-                update_registration_id: Some(registration_id),
+                job_kind: ServiceWorkerRegistrationJobKind::Update(registration_id),
                 script_url: version.script_url.clone(),
                 scope_url: registration.scope_url.clone(),
                 document_url,
