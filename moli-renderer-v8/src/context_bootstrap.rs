@@ -258,6 +258,7 @@ pub(crate) mod svg_runtime;
 use moli_webapi::touch as touch_runtime;
 mod trusted_types;
 mod url_form;
+mod url_pattern;
 use moli_webapi::url_search_params as url_search_params_runtime;
 use moli_webapi::video_codecs;
 mod view_transition_runtime;

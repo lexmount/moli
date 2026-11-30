@@ -2418,6 +2418,7 @@ mod text_encoder_utf16_progress;
 mod time_ranges;
 mod touch_event_webidl;
 mod url_components;
+mod url_pattern;
 mod video_codecs_shell;
 
 mod idb_database_native_receivers;
