@@ -307,6 +307,63 @@ async fn stale_finish_notification_does_not_resolve_the_replayed_finished_promis
 }
 
 #[tokio::test]
+async fn targetless_animations_release_idle_and_irrelevant_wrappers() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-core.test/targetless-gc",
+        "<!doctype html>",
+        &loader,
+    );
+    vm.eval(
+        "globalThis.idle = new Animation(); globalThis.paused = new Animation(); paused.currentTime = 10;",
+    )
+    .unwrap();
+    let [idle, paused] = vm
+        .with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            let global = scope.get_current_context().global(scope);
+            Ok(["idle", "paused"].map(|name| {
+                let name = crate::util::v8str(scope, name);
+                let object = global.get(scope, name.into()).unwrap();
+                let object = v8::Local::<v8::Object>::try_from(object).unwrap();
+                v8::Weak::new(scope, object)
+            }))
+        })
+        .unwrap();
+    vm.eval("idle = paused = null;").unwrap();
+    vm.renderer_document_isolate
+        .with_entered_renderer_document_isolate(|isolate| {
+            isolate.low_memory_notification();
+            Ok(())
+        })
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        assert!(
+            idle.to_local(scope).is_none(),
+            "an idle animation needs no Document root"
+        );
+        Ok(())
+    })
+    .unwrap();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+        .await
+        .unwrap();
+    vm.renderer_document_isolate
+        .with_entered_renderer_document_isolate(|isolate| {
+            isolate.low_memory_notification();
+            Ok(())
+        })
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        assert!(
+            paused.to_local(scope).is_none(),
+            "wrapper release must work without a target index"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test]
 async fn detached_script_effects_keep_their_timeline_and_do_not_retain_wrapper_cycles() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_parsed_page_task_executor_test_vm(
