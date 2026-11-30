@@ -296,6 +296,77 @@ async fn css_animation_interfaces_seek_dispatches_phase_boundaries() {
         r#"[["animationstart",0,true,true],["animationiteration",2,true,true],["animationend",2.5,true,true],["animationstart",2.5,true,true],["animationend",0,true,true]]"#
     );
 }
+#[tokio::test]
+async fn css_animation_events_follow_cancellation_and_effect_removal() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://css-animation.test/",
+        r#"<!doctype html><style>
+            @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+            div { animation: fade 1s linear both paused; }
+        </style><div style="opacity: 0.4; background-image: url(paper.png)"></div>"#,
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const item = document.querySelector('div');
+        const animation = item.getAnimations()[0];
+        const backgroundImage = item.style.backgroundImage;
+        const events = [];
+        for (const type of ['animationstart', 'animationcancel', 'animationend']) {
+            item.addEventListener(type, event => events.push([event.type, event.elapsedTime]));
+        }
+        "#,
+    )
+    .unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    vm.eval(
+        r#"
+        animation.currentTime = 250;
+        animation.cancel();
+        animation.play();
+        animation.currentTime = 100;
+        animation.pause();
+        "#,
+    )
+    .unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["animationstart",0],["animationcancel",0.25],["animationstart",0]]"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const activeOpacity = getComputedStyle(item).opacity;
+            animation.effect = null;
+            JSON.stringify([
+                activeOpacity,
+                getComputedStyle(item).opacity,
+                item.style.backgroundImage === backgroundImage,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        r#"["0.1","0.4",true]"#,
+    );
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    vm.eval("animation.cancel()").unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["animationstart",0],["animationcancel",0.25],["animationstart",0],["animationend",0]]"#,
+    );
+}
+
 #[test]
 fn css_animation_interfaces_sample_live_css_variables_after_a_seek() {
     let mut vm = new_parsed_test_vm(
