@@ -134,6 +134,7 @@ pub(super) fn resolve_coordinate_spaces(
             local_to_viewport_ignoring_css_transforms: LayoutTransform2D::IDENTITY,
         },
         paint: PaintSpace::ROOT,
+        viewport_fixed: false,
     });
     for index in 0..box_count {
         resolver.resolve(index)?;
@@ -233,6 +234,7 @@ where
             paint: self.paint_grid.map_or(PaintSpace::ROOT, |grid| {
                 derive_paint_space(placement, self.viewport_scroll, grid)
             }),
+            viewport_fixed: parent.map_or(base.fixed, |parent| parent.viewport_fixed),
         };
         let inherited = base
             .parent
@@ -276,6 +278,7 @@ mod tests {
         ProjectedCoordinateSpace {
             layout: compose_layout_space(index, placement, scroll),
             paint: derive_paint_space(placement, scroll, PaintPixelGrid::new(1.0)),
+            viewport_fixed: false,
         }
     }
 

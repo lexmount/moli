@@ -104,6 +104,8 @@ mod page_geometry;
 mod page_network;
 mod page_print;
 mod page_screenshot;
+#[cfg(feature = "devtools")]
+pub(crate) use page_screenshot::ImageCaptureInput;
 mod page_settings;
 mod page_state;
 mod page_surface;

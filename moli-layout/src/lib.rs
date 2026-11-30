@@ -80,6 +80,7 @@ pub use pass::{
     finish_prepared_layout_pass, measure_prepared_layout_pass, prepare_layout_pass,
     prepare_layout_pass_reusing,
 };
+pub use projection::ScreenPaintRecordings;
 pub use scrollbar::{
     LayoutControlSurfaceHit, LayoutScrollbarAxis, LayoutScrollbarColors, LayoutScrollbarCornerHit,
     LayoutScrollbarGeometry, LayoutScrollbarGutter, LayoutScrollbarHit, LayoutScrollbarPart,
@@ -88,9 +89,9 @@ pub use scrollbar::{
 pub use snapshot::{
     PaintBlendMode, PaintBorderColors, PaintBorderStyle, PaintBorderStyles, PaintBoxShadow,
     PaintBrush, PaintColor, PaintCompositeMode, PaintConicGradient, PaintCornerRadii,
-    PaintCornerRadius, PaintDiagnostic, PaintDiagnosticSeverity, PaintEdgeSizes, PaintFillRule,
-    PaintFilter, PaintFontId, PaintFontResource, PaintFragment, PaintGlyph, PaintGlyphRun,
-    PaintGradientColorSpace, PaintGradientExtend, PaintGradientHueDirection,
+    PaintCornerRadius, PaintDiagnostic, PaintDiagnosticSeverity, PaintEdgeSizes, PaintEffectId,
+    PaintFillRule, PaintFilter, PaintFontId, PaintFontResource, PaintFragment, PaintGlyph,
+    PaintGlyphRun, PaintGradientColorSpace, PaintGradientExtend, PaintGradientHueDirection,
     PaintGradientInterpolation, PaintGradientStop, PaintImage, PaintImageId, PaintImageResource,
     PaintImageSampling, PaintLineCap, PaintLineJoin, PaintLinearGradient, PaintLink,
     PaintLinkTarget, PaintPath, PaintPathElement, PaintPixelGrid, PaintPoint, PaintRadialGradient,

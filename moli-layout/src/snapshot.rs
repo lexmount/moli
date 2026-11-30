@@ -993,6 +993,13 @@ pub struct PaintLinkTarget {
     pub destination: Option<PaintPoint>,
 }
 
+/// Identifies a filtered scope across retained screen recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PaintEffectId {
+    pub owner: u64,
+    pub filter_index: usize,
+}
+
 /// Fully owned input to a paint backend.
 ///
 /// No source-tree identifier, computed-style handle, or renderer borrow is
@@ -1019,6 +1026,10 @@ pub struct PaintSnapshot {
     pub content_size: PaintSize,
     /// Paint operations in back-to-front order.
     pub fragments: Vec<PaintFragment>,
+    /// Scope openings and their effect identities for a retained recording.
+    pub retained_effects: Vec<(usize, PaintEffectId)>,
+    /// The source identity of the paint event that begins at a command offset.
+    pub retained_chunk_anchors: Vec<(usize, u64)>,
     /// Print-only hyperlinks. No DOM handles or live layout borrows are retained.
     pub links: Vec<PaintLink>,
     /// Immutable resources referenced by glyph fragments.
@@ -1043,6 +1054,8 @@ impl PaintSnapshot {
             canvas_color,
             content_size: PaintSize::new(viewport.css_width as f32, viewport.css_height as f32),
             fragments: Vec::new(),
+            retained_effects: Vec::new(),
+            retained_chunk_anchors: Vec::new(),
             links: Vec::new(),
             fonts: Vec::new(),
             images: Vec::new(),

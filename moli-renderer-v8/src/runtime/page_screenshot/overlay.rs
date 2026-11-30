@@ -48,6 +48,10 @@ pub(in crate::runtime) struct OverlayState {
 }
 
 impl OverlayState {
+    pub(super) fn has_highlight(&self) -> bool {
+        self.highlight.is_some()
+    }
+
     pub(in crate::runtime) fn clear(&mut self, session: &DevToolsSessionKey) {
         if self
             .highlight
