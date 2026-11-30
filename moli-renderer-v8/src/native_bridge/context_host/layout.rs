@@ -183,6 +183,21 @@ impl PageScriptHost {
         self.request_realtime_rendering_opportunity();
     }
 
+    pub(super) fn retire_page_presentation(&self) {
+        self.document_layout_state
+            .borrow_mut()
+            .clear_latest_layout();
+        if let Some(realtime) = &self.realtime_layout_state {
+            realtime.clear_publication();
+        }
+        self.layout_rect_cache.take();
+        self.layout_flow_top_cache.take();
+        self.layout_mock_rendered_element_cache.take();
+        self.layout_preceding_flow_count_cache.take();
+        self.layout_flow_prefix_cursor_cache.take();
+        self.style_engine.clear_presentation();
+    }
+
     pub(crate) const fn layout_policy(&self) -> moli_page_types::LayoutPolicy {
         self.layout_policy
     }
