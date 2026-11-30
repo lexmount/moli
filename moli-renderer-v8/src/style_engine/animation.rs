@@ -4,12 +4,15 @@ use super::MoliStyleEngine;
 use crate::{document_runtime::DomHandle, dom::native::DomHost};
 use style::{
     context::{CascadeInputs, TreeCountingCaches},
+    custom_properties::substitute,
     dom::{AttributeTracker, DummyElementContext, TElement, TNode},
     properties::{
-        CASCADE_PROPERTY, ComputedValues, Importance, LonghandIdSet, PrioritaryPropertyId,
+        CASCADE_PROPERTY, CSSWideKeyword, ComputedValues, CustomDeclaration,
+        CustomDeclarationValue, Importance, LonghandIdSet, PrioritaryPropertyId,
         PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, StyleBuilder,
         animated_properties::AnimationValue, cascade::FirstLineReparenting,
     },
+    properties_and_values::value::{AllowComputationallyDependent, SpecifiedValue},
     rule_cache::RuleCacheConditions,
     rule_tree::{CascadeLevel, CascadeOrigin},
     servo_arc::Arc,
@@ -20,6 +23,74 @@ use style::{
         computed::{Context, ToComputedValue},
     },
 };
+
+fn animation_value_from_declaration(
+    declaration: &PropertyDeclaration,
+    context: &mut Context,
+    base: &ComputedValues,
+    attributes: &mut AttributeTracker,
+) -> Option<AnimationValue> {
+    let stylist = context.builder.stylist.expect("animation stylist");
+    let substituted;
+    let declaration = if let PropertyDeclaration::Custom(custom) = declaration
+        && let CustomDeclarationValue::Unparsed(value) = &custom.value
+        && value.has_references()
+        && let Some(syntax) = stylist
+            .get_custom_property_registration(&custom.name)
+            .syntax
+            .as_ref()
+        && !syntax.is_universal()
+    {
+        // Resolve references in the same style context used by other animated
+        // properties before interpreting the registered syntax.
+        let value = substitute(
+            value,
+            &context.builder.substitution_functions,
+            stylist,
+            context,
+            attributes,
+        )
+        .ok()
+        .and_then(|result| {
+            let mut input = cssparser::Parser::new(&result.css);
+            if let Ok(keyword) = input.try_parse(CSSWideKeyword::parse)
+                && input.is_exhausted()
+            {
+                return Some(CustomDeclarationValue::CSSWideKeyword(keyword));
+            }
+            let mut input = cssparser::Parser::new(&result.css);
+            let parsed = SpecifiedValue::parse(
+                &mut input,
+                syntax,
+                &value.url_data,
+                None,
+                AllowComputationallyDependent::Yes,
+                result.attr_taint,
+            )
+            .ok()?;
+            input
+                .is_exhausted()
+                .then(|| CustomDeclarationValue::Parsed(Arc::new(parsed)))
+        })
+        .unwrap_or(CustomDeclarationValue::CSSWideKeyword(
+            CSSWideKeyword::Unset,
+        ));
+        substituted = PropertyDeclaration::Custom(CustomDeclaration {
+            name: custom.name.clone(),
+            value,
+        });
+        &substituted
+    } else {
+        declaration
+    };
+    AnimationValue::from_declaration(
+        declaration,
+        context,
+        base,
+        stylist.device().default_computed_values(),
+        attributes,
+    )
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct TransitionValuePair<'a> {
@@ -145,20 +216,15 @@ impl MoliStyleEngine {
                     else {
                         return false;
                     };
-                    let Some((left, right)) = AnimationValue::from_declaration(
-                        left,
-                        &mut context,
-                        base,
-                        stylist.device().default_computed_values(),
-                        &mut attributes,
-                    )
-                    .zip(AnimationValue::from_declaration(
-                        right,
-                        &mut context,
-                        base,
-                        stylist.device().default_computed_values(),
-                        &mut attributes,
-                    )) else {
+                    let Some((left, right)) =
+                        animation_value_from_declaration(left, &mut context, base, &mut attributes)
+                            .zip(animation_value_from_declaration(
+                                right,
+                                &mut context,
+                                base,
+                                &mut attributes,
+                            ))
+                    else {
                         return false;
                     };
                     if !allow_discrete && !left.interpolable_with(&right) {
@@ -338,11 +404,10 @@ impl MoliStyleEngine {
                         }
                         let mut resolve = |value: Option<&PropertyDeclaration>| {
                             if let Some(value) = value {
-                                AnimationValue::from_declaration(
+                                animation_value_from_declaration(
                                     value,
                                     &mut context,
                                     base,
-                                    stylist.device().default_computed_values(),
                                     &mut attributes,
                                 )
                             } else {
