@@ -1,19 +1,29 @@
 use super::*;
 use std::collections::HashSet;
-use style::custom_properties::Name;
+use style::{
+    custom_properties::{
+        Name, VariableValue, handle_invalid_at_computed_value_time,
+        resolve_cascaded_custom_property,
+    },
+    properties::cascade::custom_properties_with_references,
+};
 
 struct PropertyStack<'a> {
     name: &'a Name,
-    samples: Vec<&'a EffectSample>,
-    next: usize,
-    underlying: Option<AnimationValue>,
+    work: Option<PropertyWork<'a>>,
     depth: Option<usize>,
 }
 
-impl PropertyStack<'_> {
-    fn complete(&self) -> bool {
-        self.next == self.samples.len()
-    }
+enum PropertyWork<'a> {
+    Effects(Effects<'a>),
+    Declaration(&'a Arc<VariableValue>),
+}
+
+#[derive(Default)]
+struct Effects<'a> {
+    samples: Vec<&'a EffectSample>,
+    next: usize,
+    underlying: Option<AnimationValue>,
 }
 
 pub(super) fn sample(
@@ -22,6 +32,7 @@ pub(super) fn sample(
     projection: &mut AnimationProjection,
     context: &mut Context,
     base: &ComputedValues,
+    guards: &StylesheetGuards,
     attributes: &mut AttributeTracker,
 ) {
     let mut indices = HashMap::new();
@@ -39,14 +50,15 @@ pub(super) fn sample(
             let index = stacks.len();
             stacks.push(PropertyStack {
                 name,
-                samples: Vec::new(),
-                next: 0,
-                underlying: None,
+                work: Some(PropertyWork::Effects(Effects::default())),
                 depth: None,
             });
             index
         });
-        let samples = &mut stacks[index].samples;
+        let Some(PropertyWork::Effects(effects)) = &mut stacks[index].work else {
+            unreachable!("animation property stack");
+        };
+        let samples = &mut effects.samples;
         // A complete replacement with known endpoints cannot use any of the
         // lower effects. Their variable references do not participate in sampling.
         if sample.from.as_ref().is_some_and(independent_endpoint)
@@ -56,17 +68,36 @@ pub(super) fn sample(
         }
         samples.push(sample);
     }
+    if stacks.is_empty() {
+        return;
+    }
 
+    // A cascaded declaration such as --alias: var(--animated) must see the
+    // sampled value, even if the alias is never animated itself.
+    let aliases = custom_properties_with_references(context, base, guards);
+    for (name, value) in &aliases {
+        indices.entry(name).or_insert_with(|| {
+            let index = stacks.len();
+            stacks.push(PropertyStack {
+                name,
+                work: Some(PropertyWork::Declaration(value)),
+                depth: None,
+            });
+            index
+        });
+    }
+
+    let stylist = context.builder.stylist.expect("animation stylist");
     let mut active = Vec::new();
     for root in 0..stacks.len() {
-        if stacks[root].complete() {
+        if stacks[root].work.is_none() {
             continue;
         }
         stacks[root].depth = Some(0);
         active.push(root);
         while let Some(index) = active.last().copied() {
             let stack = &stacks[index];
-            let Some(sample) = stack.samples.get(stack.next).copied() else {
+            let Some(work) = &stack.work else {
                 stacks[index].depth = None;
                 active.pop();
                 continue;
@@ -83,18 +114,31 @@ pub(super) fn sample(
                 deferred = indices
                     .get(name)
                     .copied()
-                    .filter(|&i| !stacks[i].complete());
+                    .filter(|&i| stacks[i].work.is_some());
                 deferred.is_none()
             };
-            let value = interpolate_sample(
-                sample,
-                PropertyDeclarationId::Custom(stack.name),
-                context,
-                base,
-                attributes,
-                stack.underlying.as_ref(),
-                Some(&mut lookup),
-            );
+            let value = match work {
+                PropertyWork::Effects(effects) => interpolate_sample(
+                    effects.samples[effects.next],
+                    PropertyDeclarationId::Custom(stack.name),
+                    context,
+                    base,
+                    attributes,
+                    effects.underlying.as_ref(),
+                    Some(&mut lookup),
+                ),
+                PropertyWork::Declaration(value) => {
+                    resolve_cascaded_custom_property(
+                        stack.name,
+                        value,
+                        stylist,
+                        context,
+                        attributes,
+                        &mut lookup,
+                    );
+                    None
+                }
+            };
             if let Some(dependency) = deferred {
                 if let Some(depth) = stacks[dependency].depth {
                     // All properties on the active path back to this lookup
@@ -102,20 +146,29 @@ pub(super) fn sample(
                     // before resuming any dependents outside the cycle.
                     for cyclic in active.drain(depth..) {
                         let stack = &mut stacks[cyclic];
-                        let declaration = PropertyDeclaration::Custom(CustomDeclaration {
-                            name: stack.name.clone(),
-                            value: CustomDeclarationValue::CSSWideKeyword(CSSWideKeyword::Unset),
-                        });
-                        let value = animation_value_from_declaration(
-                            &declaration,
-                            context,
-                            base,
-                            attributes,
-                            None,
-                        )
-                        .expect("unset custom property value");
-                        projection.apply(value, stack.samples.last().unwrap().kind, context);
-                        stack.next = stack.samples.len();
+                        if let Some(PropertyWork::Effects(effects)) = stack.work.take() {
+                            let declaration = PropertyDeclaration::Custom(CustomDeclaration {
+                                name: stack.name.clone(),
+                                value: CustomDeclarationValue::CSSWideKeyword(
+                                    CSSWideKeyword::Unset,
+                                ),
+                            });
+                            let value = animation_value_from_declaration(
+                                &declaration,
+                                context,
+                                base,
+                                attributes,
+                                None,
+                            )
+                            .expect("unset custom property value");
+                            projection.apply(value, effects.samples.last().unwrap().kind, context);
+                        } else {
+                            handle_invalid_at_computed_value_time(
+                                stack.name,
+                                stylist.get_custom_property_registration(stack.name),
+                                context,
+                            );
+                        }
                         stack.depth = None;
                     }
                 } else {
@@ -125,13 +178,21 @@ pub(super) fn sample(
                 continue;
             }
             let stack = &mut stacks[index];
-            stack.next += 1;
-            if let Some(value) = value {
-                if !stack.complete() {
-                    stack.underlying = Some(value.clone());
+            if let Some(PropertyWork::Effects(effects)) = &mut stack.work {
+                let kind = effects.samples[effects.next].kind;
+                effects.next += 1;
+                let complete = effects.next == effects.samples.len();
+                if let Some(value) = value {
+                    if !complete {
+                        effects.underlying = Some(value.clone());
+                    }
+                    projection.apply(value, kind, context);
                 }
-                projection.apply(value, sample.kind, context);
+                if !complete {
+                    continue;
+                }
             }
+            stack.work = None;
         }
     }
 }

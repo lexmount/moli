@@ -228,6 +228,43 @@ fn registered_custom_keyframes_use_the_composited_value_of_an_animated_variable(
 }
 
 #[test]
+fn registered_custom_keyframes_resolve_cascaded_aliases_against_animated_values() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --test { syntax: "<number>"; inherits: false; initial-value: 0; }
+              @property --animated { syntax: "<number>"; inherits: false; initial-value: 0; }
+              @property --typed-alias { syntax: "<number>"; inherits: false; initial-value: 0; }
+              #box {
+                  --alias: 40 !important;
+                  --alias: var(--missing, var(--animated)) !important;
+                  --alias: 50;
+                  --typed-alias: var(--alias);
+              }
+            </style><div id=box></div>"#,
+            r#"
+            const values = [];
+            for (const sourceFirst of [false, true]) {
+                const runSource = () => box.animate({'--animated': ['200', '300']}, 100);
+                const runDependent = () => box.animate({'--test': ['100', 'var(--typed-alias)']}, 100);
+                const animations = sourceFirst ? [runSource(), runDependent()] : [runDependent(), runSource()];
+                for (const animation of animations) {
+                    animation.pause();
+                    animation.currentTime = 25;
+                }
+                const style = getComputedStyle(box);
+                values.push(['--animated', '--alias', '--typed-alias', '--test']
+                    .map(name => style.getPropertyValue(name).trim()));
+                for (const animation of animations) animation.cancel();
+            }
+            JSON.stringify(values);
+            "#,
+        ),
+        r#"[["225","225","225","131.25"],["225","225","225","131.25"]]"#,
+    );
+}
+
+#[test]
 fn animated_variable_fallbacks_and_cycles_resolve_before_dependents() {
     assert_eq!(
         sample(
