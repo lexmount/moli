@@ -233,6 +233,60 @@ fn realtime_natural_finish_dispatches_in_scheduled_order_before_raf() {
 }
 
 #[test]
+fn realtime_animation_created_in_an_iframe_finishes_in_its_timing_document() {
+    use std::time::Instant;
+
+    run_page_vm_large_stack_async_test("realtime-cross-document-finish", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-cross-document-finish").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut()
+                .eval(
+                    r#"
+                    globalThis.events = [];
+                    const frame = document.body.appendChild(document.createElement('iframe'));
+                    const creator = frame.contentWindow;
+                    const effect = new creator.KeyframeEffect(document.body, { opacity: [0, 1] }, 100);
+                    const animation = new creator.Animation(effect, document.timeline);
+                    animation.onfinish = () => events.push('finish');
+                    animation.finished.then(() => {
+                        events.push('promise');
+                        requestAnimationFrame(() => events.push('raf'));
+                    });
+                    animation.play();
+                    "#,
+                )
+                .unwrap();
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("JSON.stringify(events)").unwrap(), "[]");
+        {
+            let runtime = host.borrow();
+            runtime.set_realtime_opportunity_clock_for_test(start + Duration::from_millis(150));
+            let documents = runtime.realtime_animation_frame_documents();
+            assert_eq!(documents.len(), 2);
+            for document in documents {
+                runtime.queue_animation_timeline_tick_for_owner(document);
+            }
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"["promise","finish","raf"]"#,
+        );
+    });
+}
+
+#[test]
 fn realtime_scroll_survives_explicit_document_open_before_and_during_delivery() {
     run_page_vm_large_stack_async_test("realtime-scroll-document-open", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
