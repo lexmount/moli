@@ -73,3 +73,29 @@ fn html_constructor_proxy_handlers_ignore_inherited_traps_in_each_realm() {
     let checks: Vec<Vec<bool>> = serde_json::from_str(&result).unwrap();
     assert_eq!(checks, vec![vec![true; 26]; 2]);
 }
+
+#[test]
+fn illegal_document_constructor_errors_identify_the_requested_interface() {
+    let mut vm = new_storage_html_test_vm("https://document-constructor-errors.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        for (const realm of [window, frame.contentWindow]) {
+            for (const name of ['HTMLElement', 'HTMLAnchorElement', 'Node', 'Element']) {
+                const constructor = realm[name];
+                try { new constructor(); return `constructed ${name}`; }
+                catch (error) {
+                    if (!(error instanceof realm.TypeError) ||
+                        error.message !== `Failed to construct '${name}': Illegal constructor`) {
+                        return `${name} raised ${error}`;
+                    }
+                }
+            }
+        }
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
