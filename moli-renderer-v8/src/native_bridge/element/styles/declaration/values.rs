@@ -235,17 +235,6 @@ impl<'a> ComputedStyleRead<'a> {
         samples: &[crate::animation_model::EffectSample],
     ) -> Option<StyloComputedStyleSnapshot> {
         let base = self.style_snapshot()?.computed_values();
-        Some(self.project_animation_samples_from(&base, samples))
-    }
-
-    pub(in crate::native_bridge::element) fn project_animation_samples_from(
-        &self,
-        base: &ServoArc<ComputedValues>,
-        samples: &[crate::animation_model::EffectSample],
-    ) -> StyloComputedStyleSnapshot {
-        if samples.is_empty() {
-            return StyloComputedStyleSnapshot::from_primary(base.clone());
-        }
         let parent = self
             .runtime
             .animation_parent_style(self.handle)
@@ -253,6 +242,15 @@ impl<'a> ComputedStyleRead<'a> {
                 self.observation_inputs
                     .animation_style(handle, &base, self.sampled_at)
             });
+        Some(self.project_animation_samples_from(&base, samples, parent.as_ref()))
+    }
+
+    pub(in crate::native_bridge::element) fn project_animation_samples_from(
+        &self,
+        base: &ServoArc<ComputedValues>,
+        samples: &[crate::animation_model::EffectSample],
+        parent: Option<&ServoArc<ComputedValues>>,
+    ) -> StyloComputedStyleSnapshot {
         StyloComputedStyleSnapshot::from_primary(
             self.runtime.project_animation_values_with_parent(
                 self.context
@@ -260,7 +258,7 @@ impl<'a> ComputedStyleRead<'a> {
                 self.handle,
                 base,
                 samples,
-                parent.as_ref(),
+                parent,
             ),
         )
     }
