@@ -150,11 +150,19 @@ pub(crate) struct CssTiming {
     pub(crate) direction: String,
 }
 
+#[derive(Debug)]
+pub(crate) struct CssAssociation {
+    pub(crate) owner: DomHandle,
+    pub(crate) order: u64,
+    pub(crate) controls_effect: bool,
+    ignore_play_state: bool,
+    paused: Option<bool>,
+}
+
 /// Browser associations do not enter moli-animation or its dependency graph.
 #[derive(Debug)]
 pub(crate) struct AnimationInstance {
     pub(crate) playback: AnimationState<KeyframeEffect>,
-    pub(crate) composite_order: u64,
     // CSS declaration order and global order have different admission points.
     // An orphaned CSS animation joins the global list when it first leaves idle.
     global_order: Option<u64>,
@@ -166,15 +174,9 @@ pub(crate) struct AnimationInstance {
     // Losing the creator realm does not cancel a script-owned animation.
     pub(crate) service_owner: Option<crate::native_bridge::WindowDocumentTaskTarget>,
     pub(crate) registered_target: Option<DomHandle>,
-    pub(crate) css_owner: Option<DomHandle>,
+    pub(crate) css: Option<CssAssociation>,
     pub(crate) name: String,
-    pub(crate) ignore_css_play_state: bool,
     pub(crate) ignore_css_timeline: bool,
-    pub(crate) css_paused: Option<bool>,
-    pub(crate) owned_by_css: bool,
-    // A script assignment of .effect takes over the animation's associated
-    // effect. Individual effect timing and keyframe overrides live on it.
-    pub(crate) css_controls_effect: bool,
 }
 impl AnimationInstance {
     /// CSS control belongs to the browser association; playback and promise
@@ -187,33 +189,55 @@ impl AnimationInstance {
         use moli_animation::AnimationCommand;
         let was_paused = self.playback.play_state(now) == "paused";
         let outcome = self.playback.command(command, now)?;
-        if !self.owned_by_css && self.global_order.is_none() && !self.playback.is_idle() {
+        if self.css.is_none() && self.global_order.is_none() && !self.playback.is_idle() {
             self.global_order = Some(next_global_animation_order());
         }
         let changed_paused = was_paused != (self.playback.play_state(now) == "paused");
-        if matches!(
-            command,
-            AnimationCommand::Play | AnimationCommand::Pause | AnimationCommand::Cancel
-        ) || (changed_paused
-            && matches!(
+        if let Some(css) = &mut self.css
+            && (matches!(
                 command,
-                AnimationCommand::Reverse | AnimationCommand::SetStartTime { .. }
-            ))
+                AnimationCommand::Play | AnimationCommand::Pause | AnimationCommand::Cancel
+            ) || (changed_paused
+                && matches!(
+                    command,
+                    AnimationCommand::Reverse | AnimationCommand::SetStartTime { .. }
+                )))
         {
-            self.ignore_css_play_state = true;
+            css.ignore_play_state = true;
         }
         Ok(outcome)
     }
-    pub(crate) fn new(kind: AnimationKind, name: String, now: Instant) -> Self {
-        let mut playback = if kind == AnimationKind::Script {
-            AnimationState::new(now)
-        } else {
-            AnimationState::css(now, KeyframeEffect::new(None))
-        };
+
+    pub(crate) fn script(now: Instant) -> Self {
+        Self::new(
+            AnimationKind::Script,
+            String::new(),
+            AnimationState::new(now),
+            None,
+        )
+    }
+
+    pub(crate) fn css(kind: AnimationKind, name: String, owner: DomHandle, now: Instant) -> Self {
+        let mut playback = AnimationState::css(now, KeyframeEffect::new(Some(owner)));
         playback.set_iteration_events(kind == AnimationKind::CssAnimation);
+        let association = CssAssociation {
+            owner,
+            order: playback.id().0,
+            controls_effect: true,
+            ignore_play_state: false,
+            paused: None,
+        };
+        Self::new(kind, name, playback, Some(association))
+    }
+
+    fn new(
+        kind: AnimationKind,
+        name: String,
+        playback: AnimationState<KeyframeEffect>,
+        css: Option<CssAssociation>,
+    ) -> Self {
         Self {
-            composite_order: playback.id().0,
-            global_order: (kind == AnimationKind::Script).then(next_global_animation_order),
+            global_order: css.is_none().then(next_global_animation_order),
             playback,
             kind,
             name,
@@ -222,14 +246,15 @@ impl AnimationInstance {
             execution_owner: None,
             service_owner: None,
             registered_target: None,
-            css_owner: None,
-            ignore_css_play_state: false,
+            css,
             ignore_css_timeline: false,
-            css_paused: None,
-            owned_by_css: kind != AnimationKind::Script,
-            css_controls_effect: kind != AnimationKind::Script,
         }
     }
+
+    pub(crate) fn css_owner(&self) -> Option<DomHandle> {
+        self.css.as_ref().map(|css| css.owner)
+    }
+
     pub(crate) fn target(&self) -> Option<DomHandle> {
         self.playback.effect()?.borrow().target
     }
@@ -254,7 +279,9 @@ impl AnimationInstance {
     }
 
     fn replace_effect(&mut self, effect: Option<Effect>, now: Instant) {
-        self.css_controls_effect = false;
+        if let Some(css) = &mut self.css {
+            css.controls_effect = false;
+        }
         if let Some(previous) = self.playback.replace_effect(effect, now) {
             previous.borrow_mut().animation = Weak::new();
         }
@@ -272,32 +299,27 @@ impl AnimationInstance {
         }
     }
     pub(crate) fn composite_kind(&self) -> AnimationKind {
-        if self.owned_by_css {
+        if self.css.is_some() {
             self.kind
         } else {
             AnimationKind::Script
         }
     }
     pub(crate) fn composite_order(&self) -> u64 {
-        if self.owned_by_css {
-            self.composite_order
+        if let Some(css) = &self.css {
+            css.order
         } else {
             // Idle orphaned CSS animations have no defined composite order.
             self.global_order.unwrap_or(self.playback.id().0)
         }
     }
     pub(crate) fn disassociate_css(&mut self) {
-        self.owned_by_css = false;
-        self.css_owner = None;
+        self.css = None;
         self.playback.set_iteration_events(false);
     }
 
     pub(crate) fn uses_css_timeline_binding(&self) -> bool {
         self.kind == AnimationKind::CssAnimation && !self.ignore_css_timeline
-    }
-    pub(crate) fn cancel(&mut self, now: Instant) {
-        self.ignore_css_play_state = true;
-        self.playback.cancel(now);
     }
     pub(crate) fn progress(&self, now: Instant) -> Option<f64> {
         let progress = self.playback.progress(now)?;
@@ -318,22 +340,25 @@ impl AnimationInstance {
         effect.sample_interval(frame, progress)
     }
     pub(crate) fn update_css_timing(&mut self, next: CssTiming, changed_at: Instant) {
-        if self.css_controls_effect {
+        let Some(css) = &mut self.css else {
+            return;
+        };
+        if css.controls_effect {
             self.playback
                 .preserve_current_time_on_timing_change(changed_at);
             if let Some(effect) = self.playback.effect() {
                 effect.borrow_mut().update_css_timing(&next);
             }
         }
-        if !self.ignore_css_play_state && self.css_paused != Some(next.paused) {
+        if !css.ignore_play_state && css.paused != Some(next.paused) {
             self.playback.set_css_paused(next.paused, changed_at);
-            if self.css_paused.is_none() {
+            if css.paused.is_none() {
                 // An admitted CSS animation starts with its initial play
                 // state. Later CSS changes complete at the timeline tick.
                 self.playback.commit_pending(changed_at);
             }
         }
-        self.css_paused = Some(next.paused);
+        css.paused = Some(next.paused);
     }
 }
 
