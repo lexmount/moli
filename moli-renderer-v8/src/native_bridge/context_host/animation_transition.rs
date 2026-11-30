@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use std::time::Instant;
 
-use super::WindowDocumentOwner;
+use super::{WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::animation_model::{Animation, AnimationUpdates};
 use crate::document_runtime::DomHandle;
 
@@ -37,6 +37,41 @@ impl AnimationTransitionState {
         owner: WindowDocumentOwner,
     ) -> Option<Ref<'_, DocumentAnimationTransitionState>> {
         Ref::filter_map(self.documents.borrow(), |documents| documents.get(&owner)).ok()
+    }
+
+    pub(crate) fn move_service_owner(
+        &self,
+        animation: &Animation,
+        owner: Option<WindowDocumentTaskTarget>,
+    ) -> bool {
+        let (previous, id) = {
+            let mut instance = animation.borrow_mut();
+            let previous = std::mem::replace(&mut instance.service_owner, owner);
+            if previous == owner {
+                return false;
+            }
+            (previous, instance.playback.id())
+        };
+        let mut documents = self.documents.borrow_mut();
+        if let Some(old) = previous.and_then(|target| documents.get_mut(&target.owner())) {
+            old.engine.remove(id);
+            if let Some(owner) = owner {
+                // Uncommitted notifications follow playback. Events with a
+                // captured payload stay on the Document that queued them.
+                let notifications = old
+                    .pending_updates
+                    .notifications
+                    .extract_if(.., |(pending, _)| std::rc::Rc::ptr_eq(pending, animation))
+                    .collect::<Vec<_>>();
+                documents
+                    .entry(owner.owner())
+                    .or_default()
+                    .pending_updates
+                    .notifications
+                    .extend(notifications);
+            }
+        }
+        true
     }
 
     pub(super) fn take_scheduled_scan(
