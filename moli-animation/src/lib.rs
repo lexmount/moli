@@ -34,14 +34,12 @@
 //! ```
 #![forbid(unsafe_code)]
 
-mod clock;
 mod engine;
 mod keyframes;
 mod playback;
 mod timing;
 mod transition;
 
-pub use clock::AnimationClock;
 pub use engine::{Advance, AnimationEngine, AnimationUpdate, PlaybackState};
 pub use keyframes::resolve_keyframe_offsets;
 pub use playback::{

@@ -497,7 +497,7 @@ pub(super) fn animation_start_time_getter<'s>(
     let value = animation_bindings::instance(scope, args.this()).and_then(|a| {
         let a = a.borrow();
         (!a.playback.is_idle()).then_some(())?;
-        a.playback.clock().start_millis(origin?)
+        a.playback.start_millis(origin?)
     });
     rv.set(
         value
@@ -1112,7 +1112,7 @@ fn animation_playback_rate_getter<'s>(
         return;
     }
     if let Some(instance) = animation_bindings::instance(scope, args.this()) {
-        rv.set_double(instance.borrow().playback.clock().rate);
+        rv.set_double(instance.borrow().playback.playback_rate());
     }
 }
 fn animation_playback_rate_setter<'s>(
