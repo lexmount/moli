@@ -171,14 +171,11 @@ impl InlineOrder {
                         }
                     }
                     let range = glyphs.run().text_range();
-                    let source_index = context
-                        .source_map
-                        .partition_point(|source| source.output_range.end <= range.start);
                     let target = context
                         .source_map
-                        .get(source_index)
-                        .filter(|source| source.output_range.start < range.end)
-                        .map_or(owner, |source| source.box_id);
+                        .overlapping(&range)
+                        .next()
+                        .map_or(owner, |(_, source)| source.box_id);
                     result.entries[world.boxes.index_of(target)].push(
                         PaintOrderEvent::InlineText {
                             owner,
@@ -233,14 +230,8 @@ impl InlineOrder {
     {
         // Split at source boundaries so a later inline or atomic sibling can
         // cover the highlight, just as it covers the source text's glyphs.
-        let first = context
-            .source_map
-            .partition_point(|source| source.output_range.end <= range.start);
         let mut offset = range.start;
-        for source in context.source_map[first..]
-            .iter()
-            .take_while(|source| source.output_range.start < range.end)
-        {
+        for (_, source) in context.source_map.overlapping(&range) {
             let start = source.output_range.start.min(range.end);
             if offset < start {
                 self.push_selection_range(world, owner, owner, line, offset..start);

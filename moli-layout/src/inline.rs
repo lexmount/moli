@@ -85,13 +85,8 @@ pub(crate) fn relative_atomic_inset_offset(
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct InlineSourceMapEntry {
-    pub(crate) output_range: Range<usize>,
-    pub(crate) box_id: LayoutBoxId,
-    pub(crate) source_byte_range: Range<usize>,
-    pub(crate) source_utf16_range: Range<usize>,
-}
+mod source_map;
+use source_map::{InlineSourceMap, InlineSourceMapEntry};
 
 #[derive(Clone, Debug)]
 pub(crate) struct InlineTextUnit {
@@ -202,7 +197,7 @@ pub(crate) struct InlineFormattingContext {
     /// world more than it saves allocator traffic.
     pub(crate) content_widths: InlineContentWidthsMemo,
     pub(crate) text_units: Vec<InlineTextUnit>,
-    pub(crate) source_map: Vec<InlineSourceMapEntry>,
+    pub(crate) source_map: InlineSourceMap,
     pub(crate) selection: Option<InlineSelection>,
     pub(crate) objects: Vec<InlineObject>,
     /// Primary-font metrics indexed by Parley's style index. Glyph runs may
@@ -524,7 +519,7 @@ impl InlineFormattingContext {
             && self.text_units.iter().all(|unit| {
                 contains(unit.style_box) && unit.ancestors.iter().copied().all(&mut contains)
             })
-            && self.source_map.iter().all(|source| contains(source.box_id))
+            && self.source_map.references_only(&mut contains)
             && self.objects.iter().all(|object| {
                 contains(object.box_id) && object.ancestors.iter().copied().all(&mut contains)
             })
@@ -741,7 +736,7 @@ impl InlineTextFragments {
 
     pub(crate) fn iter<'a>(
         &'a self,
-        source_map: &'a [InlineSourceMapEntry],
+        source_map: &'a InlineSourceMap,
     ) -> impl Iterator<Item = InlineSourceFragment> + 'a {
         self.runs.iter().enumerate().flat_map(move |(index, run)| {
             let end = self
@@ -751,7 +746,9 @@ impl InlineTextFragments {
             self.clusters[run.first_cluster..end]
                 .iter()
                 .map(move |cluster| {
-                    let source = &source_map[cluster.source_index];
+                    let source = source_map
+                        .get(cluster.source_index)
+                        .expect("local fragment source");
                     let output_range = cluster
                         .output_override
                         .map_or(&source.output_range, |index| {
@@ -808,7 +805,6 @@ pub(crate) fn build_inline_fragments(
     // each immutable normalization product once, rather than rescanning the
     // complete maps for every visual glyph cluster in debug and test builds.
     debug_assert!(output_ranges_are_monotonic(&context.text_units));
-    debug_assert!(output_ranges_are_monotonic(&context.source_map));
     let mut fragments = InlineFragments::default();
     let mut box_fragments = HashMap::<(LayoutBoxId, usize), FragmentAccumulator>::new();
     let mut source_fragments = HashMap::<SourceFragmentKey, SourceFragmentAccumulator>::new();
@@ -905,8 +901,7 @@ pub(crate) fn build_inline_fragments(
                         .include_inline_axis(rect.x, rect.width);
                 }
             }
-            for index in overlapping_output_indices(&context.source_map, &range) {
-                let source = &context.source_map[index];
+            for (index, source) in context.source_map.overlapping(&range) {
                 let accumulator = source_fragments
                     .entry(SourceFragmentKey {
                         box_id: source.box_id,
@@ -1050,7 +1045,10 @@ pub(crate) fn build_inline_fragments(
         let source_index = accumulator.first_source_index;
         fragments.text.push(
             source_index,
-            &context.source_map[source_index],
+            &context
+                .source_map
+                .get(source_index)
+                .expect("fragment source"),
             key.line_index,
             key.rtl,
             accumulator.output_range,
@@ -2770,7 +2768,7 @@ impl InlineBuildInput {
             line_clamp,
             content_widths: InlineContentWidthsMemo::default(),
             text_units: self.units,
-            source_map: self.source_map,
+            source_map: InlineSourceMap::new(self.source_map),
             selection,
             objects,
             font_metrics,
@@ -4018,7 +4016,7 @@ mod tests {
             line_clamp: None,
             content_widths: InlineContentWidthsMemo::default(),
             text_units: Vec::new(),
-            source_map: Vec::new(),
+            source_map: InlineSourceMap::default(),
             selection: None,
             objects: Vec::new(),
             font_metrics: vec![None],
@@ -4136,7 +4134,7 @@ mod tests {
                     line_clamp: None,
                     content_widths: InlineContentWidthsMemo::default(),
                     text_units: Vec::new(),
-                    source_map,
+                    source_map: InlineSourceMap::new(source_map),
                     selection: None,
                     objects: Vec::new(),
                     font_metrics: Vec::new(),
