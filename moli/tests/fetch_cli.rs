@@ -3718,6 +3718,11 @@ fn cli_load_follows_five_same_url_replacements_after_403() -> Result<()> {
 
 #[test]
 fn cli_load_uses_one_timeout_across_403_replacement_navigation() -> Result<()> {
+    use std::{sync::OnceLock, time::Duration};
+    use tokio::time::Instant;
+
+    const READINESS_TIMEOUT: Duration = Duration::from_secs(30);
+    const CHALLENGE_RESPONSE_DELAY: Duration = Duration::from_secs(15);
     let runtime = fixture_runtime()?;
     const FINAL_HTML: &str = r#"<!doctype html><html><head></head><body><script>
         document.addEventListener('DOMContentLoaded', () => {
@@ -3727,66 +3732,73 @@ fn cli_load_uses_one_timeout_across_403_replacement_navigation() -> Result<()> {
             document.head.appendChild(script);
         });
     </script></body></html>"#;
-    let hits = Arc::new([
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-        AtomicUsize::new(0),
-    ]);
+    #[derive(Default)]
+    struct DeadlineFixture {
+        hits: [AtomicUsize; 3],
+        load_tail_ready_at: OnceLock<Instant>,
+    }
+    let fixture = Arc::new(DeadlineFixture::default());
     let (base, task) = runtime.block_on(async {
-        let app =
-            Router::new()
-                .route(
-                    "/challenge",
-                    get(
-                        |State(hits): State<Arc<[AtomicUsize; 3]>>,
-                         headers: axum::http::HeaderMap| async move {
-                            if headers
-                                .get("cookie")
-                                .and_then(|value| value.to_str().ok())
-                                .is_some_and(|value| value.contains("shared-deadline=passed"))
-                            {
-                                hits[1].fetch_add(1, Ordering::SeqCst);
-                                return Html(FINAL_HTML).into_response();
-                            }
-                            hits[0].fetch_add(1, Ordering::SeqCst);
-                            // Spend part of the single budget before the 403 document is ready.
-                            // Its replacement grace is explicitly longer than this response.
-                            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                            (
-                                StatusCode::FORBIDDEN,
-                                Html(
-                                    r#"<!doctype html><html><head></head><body><script>
+        let app = Router::new()
+            .route(
+                "/challenge",
+                get(
+                    |State(fixture): State<Arc<DeadlineFixture>>,
+                     headers: axum::http::HeaderMap| async move {
+                        if headers
+                            .get("cookie")
+                            .and_then(|value| value.to_str().ok())
+                            .is_some_and(|value| value.contains("shared-deadline=passed"))
+                        {
+                            fixture.hits[1].fetch_add(1, Ordering::SeqCst);
+                            return Html(FINAL_HTML).into_response();
+                        }
+                        fixture.hits[0].fetch_add(1, Ordering::SeqCst);
+                        // The CLI starts its budget before sending the request.
+                        // Release after that budget and within a fresh budget
+                        // starting after the delayed 403 response.
+                        fixture.load_tail_ready_at.get_or_init(|| {
+                            Instant::now() + READINESS_TIMEOUT + Duration::from_secs(2)
+                        });
+                        tokio::time::sleep(CHALLENGE_RESPONSE_DELAY).await;
+                        (
+                            StatusCode::FORBIDDEN,
+                            Html(
+                                r#"<!doctype html><html><head></head><body><script>
                     window.addEventListener('load', () => setTimeout(() => {
                         document.cookie = 'shared-deadline=passed; Path=/';
                         location.reload();
                     }, 75));
                 </script></body></html>"#,
-                                ),
-                            )
-                                .into_response()
-                        },
-                    ),
-                )
-                .route(
-                    "/replacement",
-                    get(|State(hits): State<Arc<[AtomicUsize; 3]>>| async move {
-                        hits[1].fetch_add(1, Ordering::SeqCst);
-                        Html(FINAL_HTML)
-                    }),
-                )
-                .route(
-                    "/load-tail.js",
-                    get(|State(hits): State<Arc<[AtomicUsize; 3]>>| async move {
-                        hits[2].fetch_add(1, Ordering::SeqCst);
-                        // This fits a fresh 30s budget, but not the 15s left after the 403.
-                        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
-                        (
-                            [("content-type", "text/javascript")],
-                            "window.loadTailCompleted = true;",
+                            ),
                         )
-                    }),
-                )
-                .with_state(hits.clone());
+                            .into_response()
+                    },
+                ),
+            )
+            .route(
+                "/replacement",
+                get(|State(fixture): State<Arc<DeadlineFixture>>| async move {
+                    fixture.hits[1].fetch_add(1, Ordering::SeqCst);
+                    Html(FINAL_HTML)
+                }),
+            )
+            .route(
+                "/load-tail.js",
+                get(|State(fixture): State<Arc<DeadlineFixture>>| async move {
+                    fixture.hits[2].fetch_add(1, Ordering::SeqCst);
+                    let ready_at = *fixture
+                        .load_tail_ready_at
+                        .get()
+                        .expect("challenge must set the load-tail release time");
+                    tokio::time::sleep_until(ready_at).await;
+                    (
+                        [("content-type", "text/javascript")],
+                        "window.loadTailCompleted = true;",
+                    )
+                }),
+            )
+            .with_state(Arc::clone(&fixture));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         let task = tokio::spawn(async move {
@@ -3794,47 +3806,38 @@ fn cli_load_uses_one_timeout_across_403_replacement_navigation() -> Result<()> {
         });
         Ok::<_, anyhow::Error>((base, task))
     })?;
-    let output = run_fetch_cli_with_dump_and_args(
-        &format!("{base}/challenge"),
-        "html",
-        &[
-            "--timeout",
-            timing::TIMEOUT_MS,
-            "--redirect-wait-ms",
-            timing::TIMEOUT_MS,
-        ],
-    )?;
+    let timeout_ms = READINESS_TIMEOUT.as_millis().to_string();
+    let args = ["--timeout", &timeout_ms, "--redirect-wait-ms", &timeout_ms];
+    let output = run_fetch_cli_with_dump_and_args(&format!("{base}/challenge"), "html", &args)?;
     assert!(
         !output.status.success(),
         "stdout={} stderr={} hits={:?}",
         clean_output(&output.stdout),
         clean_output(&output.stderr),
-        hits.each_ref().map(|count| count.load(Ordering::SeqCst))
+        fixture
+            .hits
+            .each_ref()
+            .map(|count| count.load(Ordering::SeqCst))
     );
     let stdout = clean_output(&output.stdout);
     let stderr = clean_output(&output.stderr);
     assert!(stdout.is_empty(), "stdout={stdout}");
     assert!(
-        stderr.contains("fetch readiness timed out after 30000 ms while waiting for load"),
+        stderr.contains(&format!(
+            "fetch readiness timed out after {timeout_ms} ms while waiting for load"
+        )),
         "stderr={stderr}"
     );
     assert_eq!(
-        hits.each_ref().map(|count| count.load(Ordering::SeqCst)),
+        fixture
+            .hits
+            .each_ref()
+            .map(|count| count.load(Ordering::SeqCst)),
         [1, 1, 1],
         "the shared deadline must reach the replacement's load wait"
     );
-    // Positive control: resetting the deadline at replacement would make this
-    // exact document succeed, so the preceding failure detects an additive budget.
-    let direct = run_fetch_cli_with_dump_and_args(
-        &format!("{base}/replacement"),
-        "html",
-        &[
-            "--timeout",
-            timing::TIMEOUT_MS,
-            "--redirect-wait-ms",
-            timing::TIMEOUT_MS,
-        ],
-    )?;
+    // Load the same resource with a fresh budget and the original release time.
+    let direct = run_fetch_cli_with_dump_and_args(&format!("{base}/replacement"), "html", &args)?;
     assert!(
         direct.status.success(),
         "stderr={}",

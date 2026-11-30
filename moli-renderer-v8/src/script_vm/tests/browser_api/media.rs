@@ -23,10 +23,11 @@ async fn media_cue_state_and_list_updates_ignore_author_getters() {
         "#
     ))
     .expect("load a real media resource before testing seek state");
+    // A finite duration requires media-ext. Cue updates use the native load and seek state.
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
-        "__seekReadyMediaLoaded && Number.isFinite(__seekReadyMedia.duration)",
+        "__seekReadyMediaLoaded && __seekReadyMedia.readyState === HTMLMediaElement.HAVE_ENOUGH_DATA",
         "true",
         "media fixture should reach canplaythrough",
     )
