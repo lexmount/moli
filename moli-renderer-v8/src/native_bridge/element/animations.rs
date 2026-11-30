@@ -5,6 +5,31 @@ use super::css_animation_start_applies;
 use super::events::dispatch_public_event;
 use super::styles::StyleObservation;
 
+pub(crate) fn animation_targets_in_tree(
+    runtime: &PageScriptHost,
+    root: DomHandle,
+) -> Vec<(DomHandle, Vec<crate::style_engine::CssAnimationMetadata>)> {
+    let mut targets = Vec::new();
+    let mut stack = vec![root];
+    let mut observation = StyleObservation::new(runtime);
+    while let Some(handle) = stack.pop() {
+        let Some(node) = runtime.dom_host().node(handle) else {
+            continue;
+        };
+        if node.as_element().is_some() {
+            let animations = if node.is_connected() {
+                observation.read(handle).active_css_animations()
+            } else {
+                Vec::new()
+            };
+            targets.push((handle, animations));
+        }
+        // getAnimations() follows descendants of this root in its own tree.
+        stack.extend(runtime.dom_host().child_handles_reversed(handle));
+    }
+    targets
+}
+
 fn active_animation_handles(
     runtime: &PageScriptHost,
     document_handle: DomHandle,

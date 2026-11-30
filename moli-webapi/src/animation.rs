@@ -1,5 +1,7 @@
 //! Animation and KeyframeEffect value state. DOM style updates and animation
 //! playback/dispatch stay with the embedding runtime.
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::{
     event_target::{SIMPLE_EVENT_TARGET_LISTENERS_SLOT, simple_object_event_set_handler},
     interfaces as web_api_interfaces,
@@ -14,6 +16,9 @@ use moli_webidl as webidl;
 pub const ANIMATION_PLAY_STATE_SLOT: &str = "__moliAnimationPlayState";
 
 const ANIMATION_ID_SLOT: &str = "__moliAnimationId";
+
+const ANIMATION_CREATION_ORDER_SLOT: &str = "__moliAnimationCreationOrder";
+static NEXT_ANIMATION_CREATION_ORDER: AtomicU64 = AtomicU64::new(0);
 
 const ANIMATION_READY_SLOT: &str = "__moliAnimationReady";
 
@@ -52,6 +57,8 @@ struct AnimationObjectDeclaration<'s> {
     listeners: (),
     #[webapi(slot = ANIMATION_ID_SLOT, constructor_default = "")]
     id: &'static str,
+    #[webapi(slot = ANIMATION_CREATION_ORDER_SLOT)]
+    creation_order: f64,
     #[webapi(slot = ANIMATION_PLAY_STATE_SLOT, constructor_default = "idle")]
     play_state: &'static str,
     #[webapi(slot = ANIMATION_EFFECT_SLOT)]
@@ -358,6 +365,7 @@ pub fn initialize_animation_object<'s>(
     effect: v8::Local<'s, v8::Value>,
     timeline: v8::Local<'s, v8::Value>,
 ) {
+    let creation_order = NEXT_ANIMATION_CREATION_ORDER.fetch_add(1, Ordering::Relaxed);
     let ready = if let Some(ready_resolver) = v8::PromiseResolver::new(scope) {
         let ready = ready_resolver.get_promise(scope);
         let _ = ready_resolver.resolve(scope, animation.into());
@@ -368,9 +376,25 @@ pub fn initialize_animation_object<'s>(
     let (finished, finished_resolve) = new_animation_pending_promise(scope)
         .map(|(finished, resolve)| (Some(finished), Some(resolve)))
         .unwrap_or((None, None));
-    AnimationObjectDeclaration::new(effect, timeline, ready, finished, finished_resolve)
-        .initialize(scope, animation)
-        .expect("Animation declaration should initialize object");
+    AnimationObjectDeclaration::new(
+        creation_order as f64,
+        effect,
+        timeline,
+        ready,
+        finished,
+        finished_resolve,
+    )
+    .initialize(scope, animation)
+    .expect("Animation declaration should initialize object");
+}
+
+pub fn animation_creation_order<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> u64 {
+    get_private_value(scope, animation, ANIMATION_CREATION_ORDER_SLOT)
+        .and_then(|value| value.number_value(scope))
+        .unwrap_or_default() as u64
 }
 
 pub fn require_animation_receiver<'s>(

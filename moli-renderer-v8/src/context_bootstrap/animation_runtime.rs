@@ -1,5 +1,6 @@
 use super::*;
 use crate::web_api_interfaces;
+use moli_webapi::animation::animation_creation_order;
 pub(super) use moli_webapi::animation::{
     ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_FINISHED_RESOLVE_SLOT,
     ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT,
@@ -89,6 +90,20 @@ struct ElementAnimationPrototypeDeclaration {
     get_animations: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Document, enumerable)]
+struct DocumentAnimationPrototypeDeclaration {
+    #[webapi(method, length = 0, callback = tree_get_animations_callback)]
+    get_animations: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable)]
+struct ShadowRootAnimationPrototypeDeclaration {
+    #[webapi(method, length = 0, callback = tree_get_animations_callback)]
+    get_animations: (),
+}
+
 #[derive(WebApiObject)]
 #[webapi(plain)]
 struct AnimationFinishMicrotaskPayloadDeclaration<'s> {
@@ -120,6 +135,12 @@ pub(super) fn install_animation_template_bindings<'s>(
         }
         "Document" => {
             timeline::DocumentTimelineAttributeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+            DocumentAnimationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "ShadowRoot" => {
+            ShadowRootAnimationPrototypeDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
         }
@@ -308,16 +329,60 @@ fn element_get_animations_callback<'s>(
     let target = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Element receiver validation");
     let mut animations = css_animations_for_element(scope, target);
-    for animation in element_registry::for_element(scope, target) {
-        if !animations
-            .iter()
-            .any(|value| value.strict_equals(animation.into()))
-        {
-            animations.push(animation);
-        }
-    }
+    let mut scripted = script_animations_for_element(scope, target, &animations);
+    scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
+    animations.extend(scripted);
     let values = animations.into_iter().map(Into::into).collect::<Vec<_>>();
     rv.set(v8::Array::new_with_elements(scope, &values).into());
+}
+
+fn tree_get_animations_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let root = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated animation root receiver validation");
+    let mut animations = Vec::new();
+    let mut scripted = Vec::new();
+    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, root) {
+        let targets = crate::native_bridge::element::animation_targets_in_tree(
+            unsafe { &*runtime_ptr },
+            handle,
+        );
+        for (handle, metadata) in targets {
+            let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
+            let target = if metadata.is_empty() {
+                bridge.cached_handle_wrapper(scope, handle)
+            } else {
+                bridge.wrap_handle_for_receiver(scope, runtime_ptr, root, handle)
+            };
+            let Some(target) = target else {
+                continue;
+            };
+            let css = synchronize_css_animations(scope, target, &metadata);
+            scripted.extend(script_animations_for_element(scope, target, &css));
+            animations.extend(css);
+        }
+    }
+    scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
+    animations.extend(scripted);
+    let values = animations.into_iter().map(Into::into).collect::<Vec<_>>();
+    rv.set(v8::Array::new_with_elements(scope, &values).into());
+}
+
+fn script_animations_for_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    css_animations: &[v8::Local<'s, v8::Object>],
+) -> Vec<v8::Local<'s, v8::Object>> {
+    let mut scripted = element_registry::for_element(scope, target);
+    scripted.retain(|animation| {
+        !css_animations
+            .iter()
+            .any(|css_animation| css_animation.strict_equals((*animation).into()))
+    });
+    scripted
 }
 
 pub(crate) fn css_animations_for_element<'s>(
@@ -329,13 +394,21 @@ pub(crate) fn css_animations_for_element<'s>(
     };
     let animations =
         crate::native_bridge::element::active_css_animations(unsafe { &*runtime_ptr }, handle);
+    synchronize_css_animations(scope, target, &animations)
+}
+
+fn synchronize_css_animations<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    animations: &[crate::style_engine::CssAnimationMetadata],
+) -> Vec<v8::Local<'s, v8::Object>> {
     // Platform objects belong to the target's realm. The getAnimations Array
     // is created by its caller after leaving this context.
     let Some(context) = target.get_creation_context(scope) else {
         return Vec::new();
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    css_registry::synchronize(scope, target, &animations)
+    css_registry::synchronize(scope, target, animations)
 }
 
 pub(crate) fn css_animation_start_events_for_element<'s>(
