@@ -521,3 +521,22 @@ fn css_animation_interfaces_have_realm_local_constructors_and_exposure() {
 "#).unwrap(), "passed", "{url}");
     }
 }
+
+#[test]
+fn keyframe_effect_composition_modes_convert_and_preserve_native_state() {
+    let mut vm = new_storage_test_vm("https://keyframe-composite.test/");
+    let observed = vm.eval(r#"
+        const target = document.createElement('div');
+        const defaults = new KeyframeEffect(target, [], 10);
+        const effect = new KeyframeEffect(target, [], { composite: 'add', iterationComposite: 'accumulate' });
+        const initial = [defaults.composite, defaults.iterationComposite, effect.composite, effect.iterationComposite];
+        effect.composite = 'accumulate';
+        let error;
+        try { effect.iterationComposite = 'add'; } catch (caught) { error = caught.name; }
+        JSON.stringify([...initial, effect.composite, effect.iterationComposite, error]);
+    "#).unwrap();
+    assert_eq!(
+        observed,
+        r#"["replace","replace","add","accumulate","accumulate","accumulate","TypeError"]"#
+    );
+}
