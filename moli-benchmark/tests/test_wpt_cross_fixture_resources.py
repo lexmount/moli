@@ -6,6 +6,24 @@ from wpt_cross_test_support import *
 
 
 class WptCrossFixtureResourcesTests(WptCrossTestCase):
+    def test_fixture_server_serves_the_animation_document(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            (root_path / "resources").mkdir()
+            (root_path / "resources" / "testharness.js").write_text(
+                "// testharness", encoding="utf-8"
+            )
+            with WptFixtureServer(root_path) as server:
+                url = f"{server.base_url}/web-animations/resources/xhr-doc.py"
+                with urlopen(url, timeout=2) as response:
+                    self.assertEqual(
+                        response.headers["Content-Type"], "text/html;charset=utf-8"
+                    )
+                    self.assertEqual(response.read(), b"<!doctype html><div id=test></div>")
+                with urlopen(Request(url, method="HEAD"), timeout=2) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), b"")
+
     def test_clear_site_data_storage_fixtures_are_selectable_and_served(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
