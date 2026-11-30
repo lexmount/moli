@@ -179,57 +179,6 @@ fn page_screencast_interval(interval_ms: u32, every_nth_frame: u32) -> Duration 
     Duration::from_millis(u64::from(interval_ms)) * every_nth_frame
 }
 
-#[derive(Debug, Default)]
-struct ForegroundNavigationNetworkBarrier {
-    wait_for_document_response_started: bool,
-    pending_subresource_events: VecDeque<BackgroundProtocolEvent>,
-}
-
-impl ForegroundNavigationNetworkBarrier {
-    fn for_navigation_wait(wait: Option<DevToolsNavigationWait>) -> Self {
-        Self {
-            wait_for_document_response_started: matches!(wait, Some(DevToolsNavigationWait::Load)),
-            pending_subresource_events: VecDeque::new(),
-        }
-    }
-
-    fn route_event(&mut self, event: BackgroundProtocolEvent) -> ProtocolOutputSequence {
-        if !self.wait_for_document_response_started {
-            return ProtocolOutputSequence::from_background_event(event);
-        }
-        if event.is_document_network_response_started() {
-            self.wait_for_document_response_started = false;
-            let mut output = ProtocolOutputSequence::from_background_event(event);
-            output.append(self.drain_pending());
-            return output;
-        }
-        if event.is_non_document_network_event() {
-            self.pending_subresource_events.push_back(event);
-            return ProtocolOutputSequence::empty();
-        }
-        ProtocolOutputSequence::from_background_event(event)
-    }
-
-    fn route_output(&mut self, output: ProtocolOutputSequence) -> ProtocolOutputSequence {
-        let mut routed = ProtocolOutputSequence::empty();
-        for event in output.into_background_events() {
-            routed.append(self.route_event(event));
-        }
-        routed
-    }
-
-    fn drain_pending(&mut self) -> ProtocolOutputSequence {
-        ProtocolOutputSequence::from_background_events(
-            self.pending_subresource_events.drain(..).collect(),
-        )
-    }
-
-    fn finish(mut self) -> ProtocolOutputSequence {
-        self.wait_for_document_response_started = false;
-        self.drain_pending()
-    }
-}
-
 pub(crate) type CdpBackgroundEventReceiver = mpsc::UnboundedReceiver<BackgroundProtocolEvent>;
 pub(crate) type CdpBackgroundNavigationCompletionReceiver =
     mpsc::UnboundedReceiver<BackgroundNavigationCompletion>;
@@ -1342,8 +1291,6 @@ impl CdpScheduler {
                     state.devtools_context_routes_to_top_level_target(&navigation_context)
                 })
                 .expect("live protocol actor state");
-        let mut foreground_navigation_network_barrier =
-            ForegroundNavigationNetworkBarrier::for_navigation_wait(navigation_wait);
         let mut protocol_output = match self
             .drain_inflight_background_navigation_before_internal_command(
                 receivers,
@@ -1411,13 +1358,10 @@ impl CdpScheduler {
             } else {
                 None
             };
-        protocol_output
-            .append(foreground_navigation_network_barrier.route_output(execution.protocol_output));
+        protocol_output.append(execution.protocol_output);
         execution.protocol_output = protocol_output;
         let output = self.complete_ready_protocol_residences_after_command();
-        execution
-            .protocol_output
-            .append(foreground_navigation_network_barrier.route_output(output));
+        execution.protocol_output.append(output);
         if execution.result.is_ok()
             && validate_root_document_lifecycle
             && document_lifecycle_wait_key.is_none()
@@ -1451,16 +1395,12 @@ impl CdpScheduler {
                     output
                 }
             };
-            execution
-                .protocol_output
-                .append(foreground_navigation_network_barrier.route_output(output));
+            execution.protocol_output.append(output);
         }
         if execution.result.is_ok() && matches!(navigation_wait, Some(DevToolsNavigationWait::Load))
         {
             let output = self.complete_ready_protocol_residences_after_command();
-            execution
-                .protocol_output
-                .append(foreground_navigation_network_barrier.route_output(output));
+            execution.protocol_output.append(output);
         }
         if execution.result.is_ok() && validate_root_document_lifecycle {
             let expected_download_frame_id = document_lifecycle_wait_key
@@ -1535,9 +1475,6 @@ impl CdpScheduler {
                     .expect("live protocol actor state");
             }
         }
-        execution
-            .protocol_output
-            .append(foreground_navigation_network_barrier.finish());
         AutomationDocumentExecution {
             execution,
             // Script may itself replace the Document with document.open().

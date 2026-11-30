@@ -29,10 +29,9 @@ use moli_protocol_cdp_defs::LocalCdpEvent;
 use serde_json::json;
 
 use super::{
-    CdpScheduler, ForegroundNavigationNetworkBarrier, ProtocolOutputSequence,
-    ProtocolSchedulerStep, ReadyProtocolTurn, SchedulerQueues, WorkQueue,
-    devtools_navigation_lifecycle_milestone, drain_pending_background_events,
-    page_screencast_interval,
+    CdpScheduler, ProtocolOutputSequence, ProtocolSchedulerStep, ReadyProtocolTurn,
+    SchedulerQueues, WorkQueue, devtools_navigation_lifecycle_milestone,
+    drain_pending_background_events, page_screencast_interval,
 };
 
 #[test]
@@ -3066,75 +3065,6 @@ fn navigation_gate_release_precedes_later_renderer_boundary_network_output() {
             "Network.loadingFinished",
         ]
     );
-}
-
-#[test]
-fn foreground_load_wait_network_barrier_keeps_unrelated_raw_events_opaque() {
-    let mut barrier =
-        ForegroundNavigationNetworkBarrier::for_navigation_wait(Some(DevToolsNavigationWait::Load));
-    let raw = format!(
-        r#"{{"method":"Debugger.scriptParsed","params":{{"sourceMapURL":"{}","description":"\ud800"}}}}"#,
-        "x".repeat(256 * 1024)
-    );
-    let message = moli_inspector_json::InspectorJson::from_slice(raw.as_bytes()).unwrap();
-    let events = barrier
-        .route_event(BackgroundProtocolEvent::inspector_message(message, None))
-        .into_background_events();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].protocol_method(), Some("Debugger.scriptParsed"));
-    assert!(!events[0].protocol_json().unwrap().is_materialized());
-    assert_eq!(
-        events
-            .into_iter()
-            .next()
-            .unwrap()
-            .into_cdp_message()
-            .to_string(),
-        raw
-    );
-    assert!(barrier.finish().is_empty());
-}
-
-#[test]
-fn foreground_load_wait_network_barrier_releases_document_response_before_subresources() {
-    let mut barrier =
-        ForegroundNavigationNetworkBarrier::for_navigation_wait(Some(DevToolsNavigationWait::Load));
-
-    let script_output = barrier.route_event(network_response_event(
-        DevToolsNetworkResourceType::Script,
-        "REQ-script",
-    ));
-    assert!(script_output.is_empty());
-
-    let document_output = barrier.route_event(network_response_event(
-        DevToolsNetworkResourceType::Document,
-        "REQ-document",
-    ));
-    assert_eq!(
-        output_request_ids(document_output),
-        ["REQ-document", "REQ-script"]
-    );
-
-    let image_output = barrier.route_event(network_response_event(
-        DevToolsNetworkResourceType::Image,
-        "REQ-image",
-    ));
-    assert_eq!(output_request_ids(image_output), ["REQ-image"]);
-    assert!(barrier.finish().is_empty());
-}
-
-#[test]
-fn foreground_load_wait_network_barrier_drains_subresources_if_document_response_never_arrives() {
-    let mut barrier =
-        ForegroundNavigationNetworkBarrier::for_navigation_wait(Some(DevToolsNavigationWait::Load));
-
-    let script_output = barrier.route_event(network_response_event(
-        DevToolsNetworkResourceType::Script,
-        "REQ-script",
-    ));
-    assert!(script_output.is_empty());
-
-    assert_eq!(output_request_ids(barrier.finish()), ["REQ-script"]);
 }
 
 #[tokio::test]
