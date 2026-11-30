@@ -20,12 +20,12 @@ pub(crate) fn live_style_named_property_value<'s>(
         return None;
     }
     let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
-    let runtime = unsafe { &*runtime_ptr };
     if style_object_forces_empty_computed(scope, style, mode) {
         return resolve_known_style_property_name(raw_key).map(|_| String::new());
     }
+    let runtime = unsafe { &*runtime_ptr };
     let property = resolve_style_property_name(runtime, handle, mode, raw_key)?;
-    read_live_style_property(scope, style, runtime, handle, mode, &property)
+    read_live_style_property(scope, style, runtime_ptr, handle, mode, &property)
 }
 
 pub(crate) fn set_live_style_named_property_value<'s>(

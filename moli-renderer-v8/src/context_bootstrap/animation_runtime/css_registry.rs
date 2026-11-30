@@ -3,12 +3,11 @@ use std::collections::HashMap;
 
 const ELEMENT_CSS_ANIMATIONS_SLOT: &str = "__moliElementCssAnimations";
 
-pub(super) fn synchronize<'s>(
+pub(super) fn registered_animations<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    metadata: &[crate::style_engine::CssAnimationMetadata],
 ) -> Vec<v8::Local<'s, v8::Object>> {
-    let previous = get_private_value(scope, target, ELEMENT_CSS_ANIMATIONS_SLOT)
+    get_private_value(scope, target, ELEMENT_CSS_ANIMATIONS_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .map(|array| {
             (0..array.length())
@@ -16,7 +15,15 @@ pub(super) fn synchronize<'s>(
                 .filter_map(|value| v8::Local::<v8::Object>::try_from(value).ok())
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+pub(super) fn synchronize<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    metadata: &[crate::style_engine::CssAnimationMetadata],
+) -> Vec<v8::Local<'s, v8::Object>> {
+    let previous = registered_animations(scope, target);
     if previous.is_empty() && metadata.is_empty() {
         return previous;
     }
