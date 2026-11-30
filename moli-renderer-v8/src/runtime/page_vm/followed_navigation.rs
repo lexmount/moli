@@ -158,7 +158,14 @@ pub(super) async fn load_followed_location_navigation(
     let mut response = match &file_navigation {
         Some(navigation) => navigation.fetch_raw_stream(request).await?,
         None => {
-            loader
+            // The navigation request carries its own cookie context. The
+            // current Document may still be an opaque initial about:blank.
+            let navigation_client =
+                ResourceRequestClient::from_browser_resource_runtime_with_page_network_policy(
+                    loader.browser_resource_runtime(),
+                    loader.page_network_policy(),
+                );
+            navigation_client
                 .fetch_raw_stream_with_cancel(request, FetchCancelHandle::new())
                 .await?
         }
