@@ -33,7 +33,7 @@ struct ElementAnimationSamples {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-struct StyleStamp {
+pub(super) struct StyleStamp {
     dom_version: u64,
     style_generation: u64,
     viewport_generation: u64,
@@ -153,7 +153,7 @@ impl PageScriptHost {
         else {
             return;
         };
-        let styles = self.css_animation_style_stamp(document);
+        let styles = self.animation_style_stamp(document);
         let state = self
             .css_animation_events
             .documents
@@ -195,7 +195,7 @@ impl PageScriptHost {
         };
         self.dom_host()
             .owner_document_handle(handle)
-            .is_some_and(|document| samples.styles == self.css_animation_style_stamp(document))
+            .is_some_and(|document| samples.styles == self.animation_style_stamp(document))
     }
 
     fn css_animation_sample_entry(&self, handle: DomHandle) -> Option<&ElementAnimationSamples> {
@@ -226,7 +226,7 @@ impl PageScriptHost {
         self.animation_playback_events.rendering.remove(&target);
     }
 
-    fn css_animation_style_stamp(&self, document: DomHandle) -> StyleStamp {
+    pub(super) fn animation_style_stamp(&self, document: DomHandle) -> StyleStamp {
         StyleStamp {
             dom_version: self.dom_host().dom_version(),
             style_generation: self
@@ -256,11 +256,12 @@ impl PageScriptHost {
                 continue;
             };
             if self.css_animation_events.documents[&target].styles
-                != Some(self.css_animation_style_stamp(document))
+                != Some(self.animation_style_stamp(document))
             {
                 self.queue_css_animation_events(target);
             }
         }
+        self.queue_animation_replacement_style_changes();
     }
 
     pub(super) fn dispatch_authorized_animation_events(
@@ -290,6 +291,7 @@ impl PageScriptHost {
         } else {
             (Vec::new(), 0)
         };
+        self.remove_replaced_document_animations(scope, host_ptr, target, document);
 
         // Finish notifications settle promises during the rendering checkpoint.
         // Snapshot the event queue afterward so reactions can install listeners.
@@ -393,13 +395,13 @@ impl PageScriptHost {
             return (Vec::new(), 0);
         };
         let mut pending = Vec::new();
-        if state.styles != Some(self.css_animation_style_stamp(document)) {
+        if state.styles != Some(self.animation_style_stamp(document)) {
             self.refresh_css_animation_targets(scope, document, &mut state, &mut pending);
         }
         let removed_count = pending.len();
         let mut needs_frame = false;
         state.samples.clear();
-        let styles = self.css_animation_style_stamp(document);
+        let styles = self.animation_style_stamp(document);
         for observed in &mut state.animations {
             let animation = v8::Local::new(scope, &observed.animation);
             let Some(timing) = css_animation_event_timing(scope, animation) else {
@@ -545,6 +547,6 @@ impl PageScriptHost {
                 synchronize_css_animations(scope, wrapper, &[]);
             }
         }
-        state.styles = Some(self.css_animation_style_stamp(document));
+        state.styles = Some(self.animation_style_stamp(document));
     }
 }

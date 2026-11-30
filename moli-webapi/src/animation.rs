@@ -41,6 +41,7 @@ pub const ANIMATION_START_TIME_SLOT: &str = "__moliAnimationStartTime";
 
 const ANIMATION_ONFINISH_SLOT: &str = "__moliAnimationOnfinish";
 const ANIMATION_ONCANCEL_SLOT: &str = "__moliAnimationOncancel";
+const ANIMATION_ONREMOVE_SLOT: &str = "__moliAnimationOnremove";
 
 pub const ANIMATION_FINISH_TOKEN_SLOT: &str = "__moliAnimationFinishToken";
 
@@ -50,6 +51,11 @@ pub const KEYFRAME_EFFECT_KEYFRAMES_SLOT: &str = "__moliKeyframeEffectKeyframes"
 pub const KEYFRAME_EFFECT_END_TIME_SLOT: &str = "__moliKeyframeEffectEndTime";
 const KEYFRAME_EFFECT_COMPOSITE_SLOT: &str = "__moliKeyframeEffectComposite";
 const KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT: &str = "__moliKeyframeEffectIterationComposite";
+
+#[derive(Clone, Copy)]
+pub struct KeyframeEffectChangeHook(
+    pub for<'s> fn(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>),
+);
 
 #[derive(Default, webidl::WebIdlEnum)]
 #[webidl(rename_all = "kebab-case")]
@@ -215,6 +221,8 @@ struct AnimationObjectDeclaration<'s> {
     onfinish: (),
     #[webapi(slot = ANIMATION_ONCANCEL_SLOT, init = "null")]
     oncancel: (),
+    #[webapi(slot = ANIMATION_ONREMOVE_SLOT, init = "null")]
+    onremove: (),
     #[webapi(slot = ANIMATION_FINISH_TOKEN_SLOT, constructor_default)]
     finish_token: f64,
     #[webapi(slot = ANIMATION_READY_SLOT)]
@@ -286,6 +294,12 @@ struct AnimationValuePrototypeDeclaration {
         setter = animation_oncancel_setter
     )]
     oncancel: (),
+    #[webapi(
+        accessor_property,
+        getter = animation_onremove_getter,
+        setter = animation_onremove_setter
+    )]
+    onremove: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -521,12 +535,13 @@ fn keyframe_effect_set_keyframes_callback<'s>(
         return;
     }
     match keyframes::parse(scope, args.get(0), context) {
-        Ok(frames) => set_private_value(
-            scope,
-            args.this(),
-            KEYFRAME_EFFECT_KEYFRAMES_SLOT,
-            frames.into(),
-        ),
+        Ok(frames) => {
+            let effect = args.this();
+            set_private_value(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT, frames.into());
+            if let Some(hook) = scope.get_slot::<KeyframeEffectChangeHook>().copied() {
+                (hook.0)(scope, effect);
+            }
+        }
         Err(error) => webidl::throw_error(scope, &error),
     }
     rv.set_undefined();
@@ -779,6 +794,20 @@ fn animation_oncancel_getter<'s>(
     ));
 }
 
+fn animation_onremove_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    rv.set(animation_slot_value(
+        scope,
+        animation,
+        ANIMATION_ONREMOVE_SLOT,
+    ));
+}
+
 pub fn animation_start_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -958,6 +987,22 @@ fn animation_oncancel_setter<'s>(
         animation,
         "cancel",
         ANIMATION_ONCANCEL_SLOT,
+        args.get(0),
+    );
+}
+
+fn animation_onremove_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    simple_object_event_set_handler(
+        scope,
+        animation,
+        "remove",
+        ANIMATION_ONREMOVE_SLOT,
         args.get(0),
     );
 }
