@@ -8,6 +8,7 @@ use style::{
     properties::{
         ComputedValues, LonghandId, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
         StyleBuilder,
+        longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode,
     },
     rule_tree::{CascadeLevel, CascadeOrigin},
     servo_arc::Arc as ServoArc,
@@ -25,8 +26,8 @@ use style::{
 use style_traits::ToCss;
 
 use super::{
-    CssAnimationSample, DomHandle, DomHost, MoliStyleEngine, StyloComputedStyleSnapshot,
-    with_resolution_context,
+    CssAnimationPhase, CssAnimationSample, DomHandle, DomHost, MoliStyleEngine,
+    StyloComputedStyleSnapshot, with_resolution_context,
 };
 
 impl MoliStyleEngine {
@@ -175,22 +176,39 @@ fn style_animations<'dom>(
 }
 
 fn apply_sample_times(animations: &mut ElementAnimationSet, samples: &[CssAnimationSample]) {
-    let mut times = HashMap::<&str, Vec<Option<f64>>>::new();
+    let mut by_name = HashMap::<&str, Vec<&CssAnimationSample>>::new();
     for sample in samples {
-        times
-            .entry(&sample.name)
-            .or_default()
-            .push(sample.current_time);
+        by_name.entry(&sample.name).or_default().push(sample);
     }
     for animation in animations.animations.iter_mut().rev() {
         // CSS preserves the last matching animation first when names repeat.
-        let time = times
+        let Some(sample) = by_name
             .get_mut::<str>(animation.name.as_ref())
             .and_then(Vec::pop)
-            .unwrap_or(Some(0.0));
-        match time {
-            Some(time) => apply_sample_time(animation, time),
-            None => animation.state = AnimationState::Canceled,
+        else {
+            apply_sample_time(animation, 0.0);
+            continue;
+        };
+        let fill = animation.fill_mode;
+        let applies = match sample.phase {
+            CssAnimationPhase::Idle => false,
+            CssAnimationPhase::Before => {
+                matches!(fill, AnimationFillMode::Backwards | AnimationFillMode::Both)
+            }
+            CssAnimationPhase::After => {
+                matches!(fill, AnimationFillMode::Forwards | AnimationFillMode::Both)
+            }
+            CssAnimationPhase::Active { .. } => {
+                // Stylo's forward clock considers the end exclusive. This
+                // sample is active even at that endpoint when playing backwards.
+                animation.fill_mode = AnimationFillMode::Both;
+                true
+            }
+        };
+        if applies && let Some(time) = sample.current_time {
+            apply_sample_time(animation, time);
+        } else {
+            animation.state = AnimationState::Canceled;
         }
     }
 }

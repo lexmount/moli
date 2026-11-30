@@ -23,14 +23,16 @@ impl ScriptVm {
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
+        frame_epoch_ms: f64,
     ) -> Result<bool> {
         if !unsafe { &*host_ptr }.has_realtime_environment_notifications()
             && !unsafe { &*host_ptr }.has_realtime_rendering_events()
+            && !unsafe { &*host_ptr }.has_pending_css_animation_rendering_wake()
         {
             return Ok(false);
         }
         V8ExecutionWatchdog::with_lifecycle_budget(scope, "pre-animation lifecycle", |scope| {
-            Self::dispatch_realtime_pre_animation_phases(scope, host_ptr, id, root)
+            Self::dispatch_realtime_pre_animation_phases(scope, host_ptr, id, root, frame_epoch_ms)
         })
     }
 
@@ -39,6 +41,7 @@ impl ScriptVm {
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
+        frame_epoch_ms: f64,
     ) -> Result<bool> {
         let mut invoked = false;
         // Follow the corresponding HTML rendering phases.
@@ -61,7 +64,7 @@ impl ScriptVm {
                     return Ok(invoked);
                 }
                 if let PreAnimationPhase::Queued(kind) = phase {
-                    let mut events = unsafe { &*host_ptr }
+                    let mut events = unsafe { &mut *host_ptr }
                         .take_realtime_rendering_events(target, kind)
                         .into_iter();
                     while let Some(event) = events.next() {
@@ -79,8 +82,13 @@ impl ScriptVm {
                         ) else {
                             break;
                         };
-                        invoked |= unsafe { &mut *host_ptr }
-                            .dispatch_realtime_rendering_event(scope, host_ptr, target, event);
+                        invoked |= unsafe { &mut *host_ptr }.dispatch_realtime_rendering_event(
+                            scope,
+                            host_ptr,
+                            target,
+                            event,
+                            frame_epoch_ms,
+                        );
                         if let Err(error) = Self::environment_checkpoint(scope) {
                             if let Some(target) = unsafe { &*host_ptr }.realtime_rendering_document(
                                 id,

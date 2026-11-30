@@ -3,11 +3,11 @@ use std::collections::{HashMap, HashSet};
 use super::rendering_updates::PendingRenderingUpdatePayload;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::context_bootstrap::{
-    animation_start_time, construct_css_animation_event, css_animation_clock_is_running,
-    css_animation_event_timing, css_animation_sample_at_frame,
+    animation_playback_rate, animation_start_time, construct_css_animation_event,
+    css_animation_clock_is_running, css_animation_event_timing, css_animation_sample_at_frame,
     css_timing::{AnimationEvent, Phase},
-    read_animation_current_time, synchronize_css_animations, take_css_animation_cancellation,
-    take_css_animation_seek_time,
+    current_performance_time_origin, publish_document_timeline_sample, read_animation_current_time,
+    synchronize_css_animations, take_css_animation_cancellation, take_css_animation_seek_time,
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::page_task_queue::RendererPageRenderingUpdateTaskKind;
@@ -235,6 +235,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         target: WindowDocumentTaskTarget,
+        frame_epoch_ms: f64,
     ) -> bool {
         let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)
         else {
@@ -244,6 +245,11 @@ impl PageScriptHost {
         let scope = &mut v8::ContextScope::new(scope, resolved.context);
         let previous = target.dispatch_scope().enter(scope);
         let document = resolved.document_handle;
+        let timestamp = moli_time::relative_dom_time_millis(
+            frame_epoch_ms,
+            current_performance_time_origin(scope),
+        );
+        publish_document_timeline_sample(scope, document, timestamp);
         let mut state = self
             .css_animation_events
             .documents
@@ -261,9 +267,17 @@ impl PageScriptHost {
             let Some(timing) = css_animation_event_timing(scope, animation) else {
                 continue;
             };
-            let Some((sample, current_time)) = css_animation_sample_at_frame(scope, animation)
+            let Some((sample, current_time)) =
+                css_animation_sample_at_frame(scope, animation, frame_epoch_ms)
             else {
                 continue;
+            };
+            let phase = if sample.current_time.is_some() {
+                sample.phase
+            } else {
+                // A CSSAnimation without an effect still has a phase when
+                // its local time is resolved.
+                current_time.map_or(Phase::Idle, |time| timing.phase(time, false))
             };
             pending.extend(observed.take_cancellation(scope, animation));
             state
@@ -275,32 +289,33 @@ impl PageScriptHost {
                 })
                 .animations
                 .push(sample);
-            let phase = current_time.map_or(Phase::Idle, |time| timing.phase(time));
             let seek_time = take_css_animation_seek_time(scope, animation).map(|ms| ms / 1000.0);
             let elapsed = current_time.or(seek_time).unwrap_or(observed.current_time);
             let start_time = animation_start_time(scope, animation);
+            let rate = animation_playback_rate(scope, animation);
             pending.extend(timing.events(observed.phase, phase, elapsed).map(|event| {
-                // A reverse jump across the effect emits start then end.
-                let boundary_elapsed =
-                    if matches!((observed.phase, phase), (Phase::After, Phase::Before)) {
-                        timing.start_elapsed_time()
-                    } else {
-                        event.elapsed_time
-                    };
+                // A jump against playback direction still emits start then end.
+                let boundary_elapsed = match (observed.phase, phase) {
+                    (Phase::After, Phase::Before) if rate > 0.0 => timing.start_elapsed_time(),
+                    (Phase::Before | Phase::Idle, Phase::After) if rate < 0.0 => {
+                        timing.end_elapsed_time()
+                    }
+                    _ => event.elapsed_time,
+                };
                 let boundary = (timing.delay + boundary_elapsed).clamp(0.0, timing.end_time());
                 PendingEvent {
                     target: observed.target,
                     animation,
                     event,
-                    scheduled_time: start_time.map(|start| start + boundary * 1000.0),
+                    scheduled_time: start_time
+                        .filter(|_| rate != 0.0)
+                        .map(|start| start + boundary * 1000.0 / rate),
                 }
             }));
             observed.current_time = elapsed;
             observed.phase = phase;
             needs_frame |= css_animation_clock_is_running(scope, animation)
-                && current_time
-                    .and_then(|time| timing.next_boundary(time))
-                    .is_some();
+                && timing.next_boundary(phase, rate).is_some();
         }
         self.css_animation_events.documents.insert(target, state);
         if needs_frame {

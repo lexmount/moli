@@ -82,6 +82,15 @@ pub(crate) struct CssAnimationSample {
     pub(crate) animation_order: u64,
     pub(crate) name: String,
     pub(crate) current_time: Option<f64>,
+    pub(crate) phase: CssAnimationPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CssAnimationPhase {
+    Idle,
+    Before,
+    Active { iteration: f64 },
+    After,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,6 +102,24 @@ pub(crate) struct CssAnimationTiming {
 }
 
 impl CssAnimationTiming {
+    pub(crate) fn phase(self, current_time: f64, backwards: bool) -> CssAnimationPhase {
+        let end = self.end_time();
+        let start = self.delay.clamp(0.0, end);
+        if current_time < start || (backwards && current_time == start) {
+            CssAnimationPhase::Before
+        } else if current_time > end || (!backwards && current_time == end) {
+            CssAnimationPhase::After
+        } else {
+            // A sample at the end belongs to the last iteration when playing
+            // backwards, including animations with fractional iteration counts.
+            let last_iteration = (self.active_duration / self.iteration_duration).ceil() - 1.0;
+            let iteration = ((current_time - self.delay) / self.iteration_duration).floor();
+            CssAnimationPhase::Active {
+                iteration: iteration.min(last_iteration),
+            }
+        }
+    }
+
     pub(crate) fn start_elapsed_time(self) -> f64 {
         (-self.delay).clamp(0.0, self.active_duration)
     }

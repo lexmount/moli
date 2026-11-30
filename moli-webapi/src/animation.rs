@@ -556,6 +556,25 @@ fn new_animation_pending_promise<'s>(
     Some((promise.into(), resolve))
 }
 
+pub fn reset_animation_finished_promise<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) {
+    let Some(context) = animation.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if let Some((promise, resolve)) = new_animation_pending_promise(scope) {
+        set_private_value(scope, animation, ANIMATION_FINISHED_SLOT, promise);
+        set_private_value(
+            scope,
+            animation,
+            ANIMATION_FINISHED_RESOLVE_SLOT,
+            resolve.into(),
+        );
+    }
+}
+
 fn animation_promise_executor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

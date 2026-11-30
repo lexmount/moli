@@ -186,7 +186,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn take_realtime_rendering_events(
-        &self,
+        &mut self,
         target: WindowDocumentTaskTarget,
         kind: RendererPageRenderingUpdateTaskKind,
     ) -> Vec<PreparedRealtimeRenderingEvent> {
@@ -195,7 +195,19 @@ impl PageScriptHost {
         };
         // Like Blink's ScriptedAnimationController::DispatchEvents, remove
         // the entire filtered batch before any callback can enqueue more.
-        state.rendering_events.borrow_mut().take(target, kind)
+        let mut events = state.rendering_events.borrow_mut().take(target, kind);
+        // Sample the pending CSS clock during this already scheduled opportunity.
+        if kind == RendererPageRenderingUpdateTaskKind::CssAnimationEvents
+            && self.take_css_animation_rendering_wake(target)
+            && events.is_empty()
+        {
+            events.push(PreparedRealtimeRenderingEvent {
+                target,
+                kind,
+                payload: RealtimeEventPayload::CssAnimationEvents,
+            });
+        }
+        events
     }
 
     pub(crate) fn restore_realtime_rendering_events(
@@ -225,6 +237,7 @@ impl PageScriptHost {
         host_ptr: *mut PageScriptHost,
         target: WindowDocumentTaskTarget,
         event: PreparedRealtimeRenderingEvent,
+        frame_epoch_ms: f64,
     ) -> bool {
         // The driver obtains `target` from this running batch's Document
         // list. Only the explicit document.open transaction may rebind it.
@@ -240,7 +253,12 @@ impl PageScriptHost {
                 return self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target);
             }
             RealtimeEventPayload::CssAnimationEvents => {
-                return self.dispatch_authorized_css_animation_events(scope, host_ptr, target);
+                return self.dispatch_authorized_css_animation_events(
+                    scope,
+                    host_ptr,
+                    target,
+                    frame_epoch_ms,
+                );
             }
             RealtimeEventPayload::DocumentScroll { end } => (None, end),
             RealtimeEventPayload::ElementScroll { element, end } => (Some(element), end),

@@ -1,12 +1,5 @@
+pub(crate) use crate::style_engine::CssAnimationPhase as Phase;
 use crate::style_engine::CssAnimationTiming;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Phase {
-    Idle,
-    Before,
-    Active { iteration: f64 },
-    After,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AnimationEvent {
@@ -28,26 +21,22 @@ impl CssAnimationTiming {
         (current_time - self.delay).clamp(0.0, self.active_duration)
     }
 
-    pub(crate) fn phase(self, current_time: f64) -> Phase {
-        if current_time < self.delay.clamp(0.0, self.end_time()) {
-            Phase::Before
-        } else if current_time >= self.end_time() {
-            Phase::After
-        } else {
-            Phase::Active {
-                iteration: ((current_time - self.delay) / self.iteration_duration).floor(),
+    pub(crate) fn next_boundary(self, phase: Phase, rate: f64) -> Option<f64> {
+        let end = self.end_time();
+        let start = self.delay.clamp(0.0, end);
+        match (phase, rate.is_sign_negative()) {
+            (_, _) if rate == 0.0 => None,
+            (Phase::After, true) => Some(end),
+            (Phase::Active { iteration }, true) => {
+                Some((self.delay + iteration * self.iteration_duration).max(start))
             }
-        }
-    }
-
-    pub(crate) fn next_boundary(self, current_time: f64) -> Option<f64> {
-        match self.phase(current_time) {
-            Phase::Before => Some(self.delay.clamp(0.0, self.end_time())),
-            Phase::Active { iteration } => {
+            (Phase::Before, true) => Some(0.0),
+            (Phase::Before, false) => Some(start),
+            (Phase::Active { iteration }, false) => {
                 let next_iteration = self.delay + (iteration + 1.0) * self.iteration_duration;
-                Some(next_iteration.min(self.end_time()))
+                Some(next_iteration.min(end))
             }
-            Phase::After | Phase::Idle => None,
+            (Phase::After | Phase::Idle, _) => None,
         }
         .filter(|boundary| boundary.is_finite())
     }
@@ -61,7 +50,7 @@ impl CssAnimationTiming {
         use Phase::*;
 
         let interval_start = self.start_elapsed_time();
-        let interval_end = (self.end_time() - self.delay).clamp(0.0, self.active_duration);
+        let interval_end = self.end_elapsed_time();
         let events = match (previous_phase, phase) {
             (Idle | Before, Active { .. }) => [Some(start(interval_start)), None],
             (Idle | Before, After) => [Some(start(interval_start)), Some(end(interval_end))],
@@ -95,6 +84,10 @@ impl CssAnimationTiming {
             _ => [None, None],
         };
         events.into_iter().flatten()
+    }
+
+    pub(crate) fn end_elapsed_time(self) -> f64 {
+        self.active_time(self.end_time())
     }
 }
 
