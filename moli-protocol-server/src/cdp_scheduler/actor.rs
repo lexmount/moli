@@ -51,6 +51,7 @@ struct PendingRuntimeDeferredReplyState {
     output_release_permit: CommandOutputReleasePermit,
     command_context: CommandDispatchContext,
     output_session_id: Option<String>,
+    response_tx: mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
     response_task: Option<CommandWaitTask>,
 }
 
@@ -712,7 +713,6 @@ async fn handle_scheduler_input(
                 frontend_router,
                 scheduler,
                 pending_runtime_deferred_replies,
-                deferred_runtime_response_tx,
                 *response,
             )
             .await
@@ -940,6 +940,7 @@ impl PendingRuntimeDeferredReplyState {
         metadata: InFlightCommandMetadata,
         output_release_permit: CommandOutputReleasePermit,
         command_context: CommandDispatchContext,
+        response_tx: mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
     ) -> Self {
         let output_session_id = pending.session_id().map(str::to_owned);
         Self {
@@ -949,6 +950,7 @@ impl PendingRuntimeDeferredReplyState {
             output_release_permit,
             command_context,
             output_session_id,
+            response_tx,
             response_task: None,
         }
     }
@@ -1018,104 +1020,52 @@ async fn flush_protocol_output_with_runtime_deferred_reply_routing(
 
     while let Some(item) = pending_flush.pop_front() {
         match item {
-            RuntimeDeferredReplyFlushItem::Protocol(mut output) => loop {
-                if output.is_empty() {
-                    break;
-                }
-                if let Some((prefix, response)) = output.split_next_runtime_response_ready() {
-                    let advance = match complete_runtime_deferred_reply_for_renderer_response(
+            RuntimeDeferredReplyFlushItem::Protocol(mut output) => {
+                let command_ids =
+                    pending_runtime_deferred_reply_command_ids(pending_runtime_deferred_replies);
+                let Some((prefix, reply)) = output.split_next_runtime_deferred_reply(&command_ids)
+                else {
+                    frontend_router.enqueue_protocol_output_sequence(output);
+                    continue;
+                };
+                frontend_router.enqueue_protocol_output_sequence(prefix);
+                let advance = match reply.take_runtime_inspector_response_ready() {
+                    Ok(response) => complete_runtime_deferred_reply_for_renderer_response(
                         scheduler,
                         pending_runtime_deferred_replies,
                         response,
-                    ) {
-                        Ok(advance) => advance,
-                        Err(response) => {
-                            let mut routed =
-                                route_unmatched_runtime_inspector_response(scheduler, response);
-                            routed.append(output);
-                            if !routed.is_empty() {
-                                pending_flush
-                                    .push_front(RuntimeDeferredReplyFlushItem::Protocol(routed));
-                            }
-                            break;
-                        }
-                    };
-                    match advance {
-                        RuntimeDeferredReplyAdvance::Pending(mut pending) => {
-                            let output =
-                                take_runtime_deferred_initial_protocol_output(&mut pending);
-                            if !output.is_empty() {
-                                pending_flush
-                                    .push_front(RuntimeDeferredReplyFlushItem::Protocol(output));
-                            }
-                            if !prefix.is_empty() {
-                                pending_flush
-                                    .push_front(RuntimeDeferredReplyFlushItem::Protocol(prefix));
-                            }
-                            pending_runtime_deferred_replies.push_back(*pending);
-                        }
-                        RuntimeDeferredReplyAdvance::Complete(completion) => {
-                            let completion = (*completion)
-                                .settle_exact_outputs_before_response(scheduler)
-                                .await;
-                            let mut remaining_output = prefix;
-                            remaining_output.append(output);
-                            enqueue_runtime_deferred_reply_completion_flush(
-                                &mut pending_flush,
-                                completion,
-                                remaining_output,
-                            );
-                            break;
-                        }
-                    }
-                    break;
-                }
-                let command_ids =
-                    pending_runtime_deferred_reply_command_ids(pending_runtime_deferred_replies);
-                if command_ids.is_empty() {
-                    frontend_router.enqueue_protocol_output_sequence(output);
-                    break;
-                }
-                let Some((prefix, command_id, event)) =
-                    output.split_next_protocol_message_with_any_id(&command_ids)
-                else {
-                    frontend_router.enqueue_protocol_output_sequence(output);
-                    break;
-                };
-                if !prefix.is_empty() {
-                    frontend_router.enqueue_protocol_output_sequence(prefix);
-                }
-                let advance = match fail_runtime_deferred_reply_for_loose_protocol_response(
-                    scheduler,
-                    pending_runtime_deferred_replies,
-                    command_id,
-                    event,
-                )
-                .await
-                {
-                    Ok(advance) => advance,
+                    )
+                    .map_err(|response| {
+                        route_unmatched_runtime_inspector_response(scheduler, response)
+                    }),
                     Err(event) => {
-                        tracing::debug!(
+                        let command_id = event
+                            .protocol_message_id()
+                            .expect("loose deferred reply has a command id");
+                        Ok(fail_runtime_deferred_reply_for_loose_protocol_response(
+                            scheduler,
+                            pending_runtime_deferred_replies,
                             command_id,
-                            "runtime deferred reply router saw a response without a pending state"
-                        );
-                        let mut recovered = ProtocolOutputSequence::from_background_event(event);
-                        recovered.append(output);
-                        pending_flush
-                            .push_front(RuntimeDeferredReplyFlushItem::Protocol(recovered));
-                        break;
+                            event,
+                        ))
                     }
                 };
                 match advance {
-                    RuntimeDeferredReplyAdvance::Pending(mut pending) => {
-                        let output = take_runtime_deferred_initial_protocol_output(&mut pending);
-                        if !output.is_empty() {
-                            pending_flush
-                                .push_front(RuntimeDeferredReplyFlushItem::Protocol(output));
-                        }
-                        pending_runtime_deferred_replies.push_back(*pending);
+                    Err(mut routed) => {
+                        routed.append(output);
+                        pending_flush.push_front(RuntimeDeferredReplyFlushItem::Protocol(routed));
                     }
-                    RuntimeDeferredReplyAdvance::Complete(completion) => {
+                    Ok(RuntimeDeferredReplyAdvance::Pending(mut pending)) => {
+                        let mut initial =
+                            take_runtime_deferred_initial_protocol_output(&mut pending);
+                        initial.append(output);
+                        pending_flush.push_front(RuntimeDeferredReplyFlushItem::Protocol(initial));
+                        enqueue_pending_runtime_deferred_reply_state(
+                            pending_runtime_deferred_replies,
+                            *pending,
+                        );
+                    }
+                    Ok(RuntimeDeferredReplyAdvance::Complete(completion)) => {
                         let completion = (*completion)
                             .settle_exact_outputs_before_response(scheduler)
                             .await;
@@ -1124,10 +1074,9 @@ async fn flush_protocol_output_with_runtime_deferred_reply_routing(
                             completion,
                             output,
                         );
-                        break;
                     }
                 }
-            },
+            }
             RuntimeDeferredReplyFlushItem::FinishCommand {
                 output_release_permit,
             } => {
@@ -1183,18 +1132,16 @@ fn pending_runtime_deferred_reply_command_ids(
         .collect()
 }
 
-async fn fail_runtime_deferred_reply_for_loose_protocol_response(
+fn fail_runtime_deferred_reply_for_loose_protocol_response(
     scheduler: &mut CdpScheduler,
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
     command_id: u64,
     event: BackgroundProtocolEvent,
-) -> Result<RuntimeDeferredReplyAdvance, BackgroundProtocolEvent> {
-    let Some(index) = pending_runtime_deferred_replies
+) -> RuntimeDeferredReplyAdvance {
+    let index = pending_runtime_deferred_replies
         .iter()
         .position(|pending| pending.pending.command_id() == Some(command_id))
-    else {
-        return Err(event);
-    };
+        .expect("loose reply was selected for a pending command");
     let pending = pending_runtime_deferred_replies
         .remove(index)
         .expect("pending runtime deferred reply index came from position()");
@@ -1222,12 +1169,10 @@ async fn fail_runtime_deferred_reply_for_loose_protocol_response(
         ),
     )))
     .with_output_release_permit(pending.output_release_permit);
-    Ok(RuntimeDeferredReplyAdvance::Complete(Box::new(
-        RuntimeDeferredReplyCompletion {
-            output: command_output,
-            output_session_id,
-        },
-    )))
+    RuntimeDeferredReplyAdvance::Complete(Box::new(RuntimeDeferredReplyCompletion {
+        output: command_output,
+        output_session_id,
+    }))
 }
 
 // An unmatched response goes back to the caller for routing, without boxing.
@@ -1265,7 +1210,6 @@ async fn flush_runtime_deferred_reply_advance(
     frontend_router: &CdpFrontendRouter,
     scheduler: &mut CdpScheduler,
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
-    deferred_runtime_response_tx: &mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
     advance: RuntimeDeferredReplyAdvance,
 ) -> bool {
     match advance {
@@ -1273,7 +1217,6 @@ async fn flush_runtime_deferred_reply_advance(
             enqueue_pending_runtime_deferred_reply_state(
                 pending_runtime_deferred_replies,
                 *pending,
-                deferred_runtime_response_tx,
             );
             true
         }
@@ -1350,6 +1293,7 @@ fn complete_runtime_deferred_reply_state(
                 pending.metadata,
                 pending.output_release_permit,
                 pending.command_context,
+                pending.response_tx,
             );
             RuntimeDeferredReplyAdvance::Pending(Box::new(next_state))
         }
@@ -1431,7 +1375,6 @@ async fn handle_adapter_scheduler_input(
 fn enqueue_pending_runtime_deferred_reply_state(
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
     mut pending: PendingRuntimeDeferredReplyState,
-    deferred_runtime_response_tx: &mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
 ) {
     if let Some(command_id) = pending.pending.command_id()
         && let Some(response_rx) = pending
@@ -1443,7 +1386,7 @@ fn enqueue_pending_runtime_deferred_reply_state(
             command_id,
             session_id,
             response_rx,
-            deferred_runtime_response_tx,
+            &pending.response_tx,
         ));
     }
     pending_runtime_deferred_replies.push_back(pending);
@@ -1485,7 +1428,6 @@ async fn handle_deferred_runtime_inspector_response_result(
     frontend_router: &CdpFrontendRouter,
     scheduler: &mut CdpScheduler,
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
-    deferred_runtime_response_tx: &mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
     result: RuntimeInspectorResponseReady,
 ) -> bool {
     match complete_runtime_deferred_reply_for_renderer_response(
@@ -1498,7 +1440,6 @@ async fn handle_deferred_runtime_inspector_response_result(
                 frontend_router,
                 scheduler,
                 pending_runtime_deferred_replies,
-                deferred_runtime_response_tx,
                 advance,
             )
             .await
@@ -1806,17 +1747,14 @@ async fn start_ready_command_dispatch(
                 metadata,
                 output_release_permit,
                 command_context,
+                deferred_runtime_response_tx.clone(),
             );
             let session_id = pending.pending.session_id().map(str::to_owned);
             let mut output = take_runtime_deferred_initial_protocol_output(&mut pending);
             output.append(
                 scheduler.project_protocol_local_command_outputs_now(session_id.as_deref()),
             );
-            enqueue_pending_runtime_deferred_reply_state(
-                pending_runtime_deferred_replies,
-                pending,
-                deferred_runtime_response_tx,
-            );
+            enqueue_pending_runtime_deferred_reply_state(pending_runtime_deferred_replies, pending);
             flush_protocol_output_with_runtime_deferred_reply_routing(
                 frontend_router,
                 scheduler,
@@ -2351,17 +2289,14 @@ async fn handle_pending_command_completion(
                 state.metadata,
                 state.output_release_permit,
                 state.command_context,
+                deferred_runtime_response_tx.clone(),
             );
             let session_id = pending.pending.session_id().map(str::to_owned);
             let mut output = take_runtime_deferred_initial_protocol_output(&mut pending);
             output.append(
                 scheduler.project_protocol_local_command_outputs_now(session_id.as_deref()),
             );
-            enqueue_pending_runtime_deferred_reply_state(
-                pending_runtime_deferred_replies,
-                pending,
-                deferred_runtime_response_tx,
-            );
+            enqueue_pending_runtime_deferred_reply_state(pending_runtime_deferred_replies, pending);
             flush_protocol_output_with_runtime_deferred_reply_routing(
                 frontend_router,
                 scheduler,
@@ -3098,6 +3033,48 @@ mod tests {
             .await
             .expect("later background event should remain queued");
         assert!(matches!(third, SchedulerInput::BackgroundEvent(_)));
+    }
+
+    #[tokio::test]
+    async fn unmatched_runtime_completion_preserves_earlier_protocol_output() {
+        let router = CdpFrontendRouter::new();
+        let (sink, mut writer) = crate::cdp_writer::CdpSocketSink::with_stalled_writer_for_test(4);
+        router
+            .register_browser_frontend(1, "audit-browser-session".to_owned(), sink)
+            .unwrap();
+        let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
+        let event = |message| {
+            BackgroundProtocolEvent::inspector_message(
+                json!({"method": "Runtime.consoleAPICalled", "sessionId": "audit-browser-session",
+                       "params": {"marker": message}}),
+                None,
+            )
+        };
+        let output = ProtocolOutputSequence::from_background_events(vec![
+            event("earlier"),
+            BackgroundProtocolEvent::runtime_inspector_response_ready(
+                RuntimeInspectorResponseReady::new(
+                    42,
+                    None,
+                    Err(moli_protocol::OwnedProtocolWaitFailure::Cancelled.into()),
+                ),
+            ),
+            event("later"),
+        ]);
+        assert!(
+            flush_protocol_output_with_runtime_deferred_reply_routing(
+                &router,
+                &mut scheduler,
+                &mut VecDeque::new(),
+                output,
+            )
+            .await
+        );
+        let mut markers = Vec::new();
+        while !writer.is_empty() {
+            markers.push(writer.take_message()["params"]["marker"].clone());
+        }
+        assert_eq!(markers, [json!("earlier"), json!("later")]);
     }
 
     #[test]

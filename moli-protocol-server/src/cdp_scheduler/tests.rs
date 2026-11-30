@@ -866,17 +866,22 @@ fn protocol_output_loose_response_take_ignores_typed_runtime_response() {
         events.is_empty(),
         "typed runtime responses must not be flattened by loose protocol response scans"
     );
-    let Some((prefix, response)) = output.split_next_runtime_response_ready() else {
+    let Some((prefix, reply)) = output.split_next_runtime_deferred_reply(&[42]) else {
         panic!("typed runtime response should remain available for typed routing");
     };
     assert!(prefix.is_empty());
-    assert_eq!(response.command_id(), 42);
+    assert_eq!(
+        reply
+            .as_runtime_inspector_response_ready()
+            .unwrap()
+            .command_id(),
+        42
+    );
 }
 
 #[test]
-fn protocol_output_loose_response_split_ignores_typed_runtime_response() {
+fn protocol_output_splits_deferred_replies_in_input_order() {
     let mut output = ProtocolOutputSequence::from_background_events(vec![
-        runtime_response_ready_event(42),
         BackgroundProtocolEvent::inspector_message(
             json!({
                 "id": 7,
@@ -884,27 +889,26 @@ fn protocol_output_loose_response_split_ignores_typed_runtime_response() {
             }),
             None,
         ),
+        runtime_response_ready_event(42),
     ]);
 
-    assert!(
-        output
-            .split_next_protocol_message_with_any_id(&[42])
-            .is_none(),
-        "typed runtime responses must not satisfy loose protocol response lookup"
+    let Some((prefix, reply)) = output.split_next_runtime_deferred_reply(&[7, 42]) else {
+        panic!("the earlier loose response should be routed before the typed response");
+    };
+    assert!(prefix.is_empty());
+    assert_eq!(reply.protocol_message_id(), Some(7));
+    let Some((prefix, reply)) = output.split_next_runtime_deferred_reply(&[42]) else {
+        panic!("the suffix should preserve the typed response");
+    };
+    assert!(prefix.is_empty());
+    assert_eq!(
+        reply
+            .as_runtime_inspector_response_ready()
+            .unwrap()
+            .command_id(),
+        42
     );
-    let Some((mut prefix, command_id, event)) =
-        output.split_next_protocol_message_with_any_id(&[7])
-    else {
-        panic!("ordinary protocol responses should still be found");
-    };
-    assert_eq!(command_id, 7);
-    let message = event.into_protocol_message();
-    assert_eq!(message["id"], json!(7));
-    let Some((typed_prefix, response)) = prefix.split_next_runtime_response_ready() else {
-        panic!("typed runtime response should stay in the prefix for typed routing");
-    };
-    assert!(typed_prefix.is_empty());
-    assert_eq!(response.command_id(), 42);
+    assert!(output.is_empty());
 }
 
 fn network_response_event(
