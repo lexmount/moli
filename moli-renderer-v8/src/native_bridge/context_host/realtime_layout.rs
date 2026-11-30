@@ -4,9 +4,10 @@ use std::{
     rc::Rc,
 };
 
+use moli_dom::native::LayoutUpdateScope;
 use moli_layout::{
     LayoutCssImageReference, LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult,
-    LayoutSourceChange, LayoutViewport, ScrollProjectionRefresh,
+    LayoutSourceUpdate, LayoutViewport, ScrollProjectionRefresh,
 };
 use style::servo::restyle_damage::ServoRestyleDamage;
 
@@ -468,26 +469,34 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn retained_box_tree_changes(
+    pub(crate) fn retained_box_tree_updates(
         &self,
         document: DomHandle,
-    ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
+        root: DomHandle,
+    ) -> Option<impl Fn(DomHandle) -> Option<LayoutSourceUpdate> + '_> {
         let host = self.dom_host();
-        let mut changes: Vec<_> = host
-            .tracked_layout_targets(document)?
-            .into_iter()
-            .map(LayoutSourceChange::Node)
-            .collect();
-        changes.extend(
+        drop(host.tracked_layout_updates(document, root)?);
+        host.merge_layout_style_updates(
+            document,
             self.style_engine
                 .screen_layout_style_targets(host, document)?
                 .into_iter()
-                .map(|(target, scope)| match scope {
-                    StyleInvalidationScope::Element => LayoutSourceChange::Node(target),
-                    StyleInvalidationScope::Subtree => LayoutSourceChange::Subtree(target),
+                .map(|(target, scope)| {
+                    let scope = match scope {
+                        StyleInvalidationScope::Element => LayoutUpdateScope::Node,
+                        StyleInvalidationScope::Subtree => LayoutUpdateScope::Subtree,
+                    };
+                    (target, scope)
                 }),
         );
-        Some(changes)
+        let updates = host.tracked_layout_updates(document, root)?;
+        Some(move |node| {
+            updates.get(&node).map(|scope| match scope {
+                LayoutUpdateScope::Descendants => LayoutSourceUpdate::Descendants,
+                LayoutUpdateScope::Node => LayoutSourceUpdate::Node,
+                LayoutUpdateScope::Subtree => LayoutSourceUpdate::Subtree,
+            })
+        })
     }
 
     /// Public geometry and coordinate input share this policy decision.
@@ -581,6 +590,8 @@ impl PageScriptHost {
                 *state.published.borrow_mut() = Some(inputs);
                 self.dom_host().track_layout_changes(Some(document));
             }
+            // The scroll projection updates published geometry. Keep the
+            // scroll targets pending for sampling into the next working world.
             state.scroll_projection_dirty.set(false);
             return Ok(());
         }

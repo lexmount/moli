@@ -163,8 +163,8 @@ fn build_native_layout_pass_recursive(
                     if profile_started.is_some() && styles_ready.is_none() {
                         styles_ready = Some(std::time::Instant::now());
                     }
-                    let changes = if retained.is_some() && !source.has_text_selection() {
-                        runtime.retained_box_tree_changes(document)
+                    let updates = if retained.is_some() && !source.has_text_selection() {
+                        runtime.retained_box_tree_updates(document, root)
                     } else {
                         None
                     };
@@ -176,7 +176,9 @@ fn build_native_layout_pass_recursive(
                         styles,
                         request,
                         retained.take(),
-                        changes.as_deref(),
+                        updates.as_ref().map(|updates| {
+                            updates as &moli_layout::LayoutSourceUpdates<'_, DomHandle>
+                        }),
                     )
                 },
             )

@@ -330,15 +330,6 @@ where
     reuse_numeric_layout: bool,
 }
 
-/// A complete retained box update includes every changed native and style
-/// input since the world was last published. A subtree change requires
-/// rechecking its descendants even when the root's primary style is equal.
-#[derive(Clone, Copy)]
-pub enum LayoutSourceChange<N> {
-    Node(N),
-    Subtree(N),
-}
-
 /// Document-owned working tree with optional paint inputs for its publication.
 pub struct RetainedLayoutWorld<N>
 where
@@ -584,12 +575,14 @@ where
     prepare_layout_pass_reusing(source, styles, request, None, None)
 }
 
+/// Revalidates a retained world. A missing update view reviews all current
+/// inputs while still reusing compatible boxes and numeric caches.
 pub fn prepare_layout_pass_reusing<S, R>(
     source: &S,
     styles: &mut R,
     request: LayoutPassRequest,
     retained: Option<Box<RetainedLayoutWorld<S::NodeId>>>,
-    changes: Option<&[LayoutSourceChange<S::NodeId>]>,
+    updates: Option<&crate::LayoutSourceUpdates<'_, S::NodeId>>,
 ) -> Result<PreparedLayoutPass<S::NodeId>, LayoutError>
 where
     S: LayoutSource,
@@ -609,13 +602,13 @@ where
         let mut world = retained.into_layout_world();
         // DOM damage does not describe media-query or viewport-unit changes.
         // Revalidate every style while preserving boxes whose inputs still match.
-        let changes = if viewport_changed { None } else { changes };
+        let updates = if viewport_changed { None } else { updates };
         if viewport_changed {
             // Shaped IFC inputs can survive; measured sizes and line placement
             // must be checked against the new viewport constraints.
             world.inline_numeric_reuse = None;
         }
-        crate::builder::update_layout_world(source, styles, &mut world, changes)?.map(
+        crate::builder::update_layout_world(source, styles, &mut world, updates)?.map(
             |(count, pruned, reuse_numeric_layout)| {
                 (
                     world,

@@ -277,11 +277,8 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
     fn replaced_metrics(&self, node: Self::NodeId) -> Option<ReplacedMetrics> {
         let native_node = self.host().node(node)?;
         let element = native_node.as_element()?;
-        let semantics = layout_element_semantics_for_source(self.host(), node, element);
-        if !semantics.is_replaced() {
-            return None;
-        }
-        if semantics.replaced == Some(LayoutReplacedKind::Svg) {
+        let (_, replaced) = layout_element_classification(element);
+        if replaced? == LayoutReplacedKind::Svg {
             return Some(super::inline_svg::replaced_metrics(element));
         }
         let attribute_width = numeric_dimension_attribute(self.host(), node, "width");
