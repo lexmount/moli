@@ -315,7 +315,7 @@ impl AnimationInstance {
     }
     pub(crate) fn disassociate_css(&mut self) {
         self.css = None;
-        self.playback.set_iteration_events(false);
+        self.playback.stop_css_observation();
     }
 
     pub(crate) fn uses_css_timeline_binding(&self) -> bool {

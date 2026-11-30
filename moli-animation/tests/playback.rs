@@ -156,6 +156,22 @@ fn interval_selection_accepts_host_easing_and_preserves_overshoot() {
 }
 
 #[test]
+fn script_playback_advances_without_css_lifecycle_events() {
+    let now = Instant::now();
+    let css = effect(now);
+    let mut animation = AnimationState::new(now);
+    animation.replace_effect(css.effect().cloned(), now);
+    assert!(animation.play(now));
+    let records = animation.advance(now, AdvanceMode::Tick);
+    assert!(!records.is_empty());
+    assert!(
+        records
+            .iter()
+            .all(|event| matches!(event, AnimationEvent::Playback(_)))
+    );
+}
+
+#[test]
 fn infinite_effects_need_sampling_without_repeated_timer_wakes() {
     let now = Instant::now();
     let mut animation = effect(now);
