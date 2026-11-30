@@ -1760,6 +1760,7 @@ async fn css_animation_commit_styles_commits_midpoint_transform() {
   return [
     globalThis.__lmAnimationEvents,
     animations.length,
+    document.getAnimations()[0] === animations[0],
     'transform' in item.style,
     item.style.transform
   ].join('|');
@@ -1768,7 +1769,7 @@ async fn css_animation_commit_styles_commits_midpoint_transform() {
         )
         .expect("animation committed style should be readable");
 
-    assert_eq!(result, "1|1|true|translateX(250px)");
+    assert_eq!(result, "1|1|true|true|translateX(250px)");
 }
 
 #[tokio::test]

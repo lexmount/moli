@@ -17,6 +17,9 @@ pub(super) fn synchronize<'s>(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    if previous.is_empty() && metadata.is_empty() {
+        return previous;
+    }
     let mut indices_by_name: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, animation) in previous.iter().enumerate() {
         if let Some(name) = get_private_value(scope, *animation, CSS_ANIMATION_NAME_SLOT) {
