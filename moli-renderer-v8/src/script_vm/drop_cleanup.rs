@@ -11,6 +11,17 @@ impl Drop for ScriptVm {
             .clear();
         self.child_document_modulator_store.clear();
 
+        if let Some(runtime) = self.main_world.current() {
+            self.renderer_document_isolate
+                .with_renderer_document_isolate_mut(|isolate| {
+                    let scope = std::pin::pin!(v8::HandleScope::new(isolate));
+                    let scope = &mut scope.init();
+                    let context = v8::Local::new(scope, &runtime.context);
+                    // V8 also clears per-context work for the entered realm.
+                    v8::ContextScope::new(scope, context).context_disposed_notification(false);
+                });
+        }
+
         self.renderer_document_isolate_teardown
             .unregister_platform_on_context_teardown(&self.renderer_document_isolate);
 
