@@ -362,6 +362,18 @@ pub(crate) fn sample_animation_properties_through(
     handle: DomHandle,
     animation: &Animation,
 ) -> Vec<(String, String)> {
+    let now = runtime.animation_time();
+    let _sample = runtime.common.animations.enter_script_time(now);
+    // Retargeted effects can still receive timing and removal updates from
+    // their CSS owners. Reconcile those owners before reading the effect stack.
+    let mut observed = std::collections::HashSet::from([handle]);
+    for effect in std::iter::once(animation).chain(&effects_for_element(runtime, handle)) {
+        let owner = effect.borrow().css_owner;
+        if let Some(owner) = owner.filter(|owner| observed.insert(*owner)) {
+            let _style = ComputedStyleRead::new(runtime, owner);
+        }
+    }
+    let read = ComputedStyleRead::new(runtime, handle);
     let cutoff = animation_composite_order(&animation.borrow());
     let committing = animation.borrow().playback.id();
     let mut effects = effects_for_element(runtime, handle);
@@ -375,16 +387,10 @@ pub(crate) fn sample_animation_properties_through(
         effects.sort_by_key(|effect| animation_composite_order(&effect.borrow()));
     }
     let end = effects.partition_point(|a| animation_composite_order(&a.borrow()) <= cutoff);
-    let samples = sample_effect_values_for(
-        runtime,
-        &effects[..end],
-        runtime.animation_time(),
-        Some(committing),
-    );
+    let samples = sample_effect_values_for(runtime, &effects[..end], now, Some(committing));
     if samples.is_empty() {
         return Vec::new();
     }
-    let read = ComputedStyleRead::new(runtime, handle);
     let Some(projected) = read.project_animation_samples(&samples) else {
         return Vec::new();
     };
@@ -577,14 +583,16 @@ pub(crate) fn dispatch_animation_transition_scan(
             events.extend(
                 state
                     .animations
-                    .into_iter()
-                    .flat_map(|animation| animation_cancel_event(animation, now))
+                    .iter()
+                    .flat_map(|animation| cancel_css_animation(animation, now))
                     .map(|event| (handle, event)),
             );
             for transition in state.running_transitions {
-                let mut cancelled = Vec::new();
-                cancel_transition(&transition, now, &mut cancelled);
-                events.extend(cancelled.into_iter().map(|event| (handle, event)));
+                events.extend(
+                    cancel_css_animation(&transition.animation, now)
+                        .into_iter()
+                        .map(|event| (handle, event)),
+                );
             }
         }
         changed_at
@@ -754,8 +762,12 @@ fn scan_element_animations(
         {
             previous.remove(index)
         } else {
-            AnimationInstance::new(AnimationKind::CssAnimation, declaration.name.clone(), now)
-                .shared()
+            AnimationInstance::new(
+                AnimationKind::CssAnimation,
+                declaration.name.clone(),
+                changed_at,
+            )
+            .shared()
         };
         {
             let mut instance = animation.borrow_mut();
@@ -765,7 +777,7 @@ fn scan_element_animations(
                 continue;
             }
             instance.update_css_timing(declaration.timing, changed_at);
-            if instance.follows_css_timeline() {
+            if instance.owned_by_css && instance.uses_css_timeline_binding() {
                 use crate::style_engine::CssAnimationTimeline;
                 use moli_animation::{AnimationCommand, TimelineState};
                 let document = (declaration.timeline == CssAnimationTimeline::Document)
@@ -805,8 +817,8 @@ fn scan_element_animations(
     let mut events = Vec::new();
     events.extend(
         previous
-            .into_iter()
-            .flat_map(|animation| animation_cancel_event(animation, now)),
+            .iter()
+            .flat_map(|animation| cancel_css_animation(animation, now)),
     );
 
     events
@@ -933,9 +945,9 @@ fn observe_animation_phase(animation: &Animation, now: Instant) -> Vec<CssLifecy
     browser_animation_events(animation, records, now)
 }
 
-fn animation_cancel_event(animation: Animation, now: Instant) -> Vec<CssLifecycleEvent> {
+fn cancel_css_animation(animation: &Animation, now: Instant) -> Vec<CssLifecycleEvent> {
     animation.borrow_mut().cancel(now);
-    let events = observe_animation_phase(&animation, now);
+    let events = observe_animation_phase(animation, now);
     animation.borrow_mut().disassociate_css();
     events
 }
@@ -1192,7 +1204,7 @@ fn scan_element_transitions(
         };
         let mut events = Vec::new();
         for transition in state.running_transitions.drain(..) {
-            cancel_transition(&transition, now, &mut events);
+            events.extend(cancel_css_animation(&transition.animation, now));
         }
         return events;
     }
@@ -1266,7 +1278,7 @@ fn scan_element_transitions(
         {
             true
         } else {
-            cancel_transition(transition, now, &mut events);
+            events.extend(cancel_css_animation(&transition.animation, now));
             false
         }
     });
@@ -1348,7 +1360,7 @@ fn scan_element_transitions(
             } else {
                 adjusted = from.clone();
             }
-            cancel_transition(&old, now, &mut events);
+            events.extend(cancel_css_animation(&old.animation, now));
         }
         if from == value || !delay.add_duration(duration).is_positive() {
             continue;
@@ -1405,15 +1417,6 @@ fn scan_element_transitions(
         .element_mut(handle)
         .running_transitions = running;
     events
-}
-
-fn cancel_transition(
-    transition: &RunningTransition,
-    now: Instant,
-    events: &mut Vec<CssLifecycleEvent>,
-) {
-    transition.animation.borrow_mut().cancel(now);
-    events.extend(observe_animation_phase(&transition.animation, now));
 }
 
 fn parse_css_seconds(value: &str) -> Option<f64> {

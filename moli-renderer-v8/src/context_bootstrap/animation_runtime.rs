@@ -17,6 +17,7 @@ const ANIMATION_READY_SLOT: &str = "__moliAnimationReady";
 const ANIMATION_FINISHED_SLOT: &str = "__moliAnimationFinished";
 const ANIMATION_FINISHED_RESOLVER_SLOT: &str = "__moliAnimationFinishedResolver";
 const ANIMATION_READY_RESOLVER_SLOT: &str = "__moliAnimationReadyResolver";
+const ANIMATION_READY_GENERATION_SLOT: &str = "__moliAnimationReadyGeneration";
 const ANIMATION_PROMISE_OWNER_SLOT: &str = "__moliAnimationPromiseOwner";
 const ANIMATION_CANCEL_GENERATION_SLOT: &str = "__moliAnimationCancelGeneration";
 const ANIMATION_FINISHED_EXPOSED_SLOT: &str = "__moliAnimationFinishedExposed";
@@ -24,7 +25,6 @@ const ANIMATION_FINISHED_SETTLED_SLOT: &str = "__moliAnimationFinishedSettled";
 const ANIMATION_FINISHED_GENERATION_SLOT: &str = "__moliAnimationFinishedGeneration";
 const ANIMATION_EFFECT_SLOT: &str = "__moliAnimationEffect";
 const ANIMATION_TIMELINE_SLOT: &str = "__moliAnimationTimeline";
-const ANIMATION_TIMELINE_ORIGIN_SLOT: &str = "__moliAnimationTimelineOrigin";
 const TIMELINE_DOCUMENT_SLOT: &str = "__moliTimelineDocument";
 const TIMELINE_ORIGIN_SLOT: &str = "__moliTimelineOrigin";
 const KEYFRAME_EFFECT_TARGET_SLOT: &str = "__moliKeyframeEffectTarget";
@@ -76,16 +76,12 @@ struct AnimationObjectDeclaration<'s> {
     effect: v8::Local<'s, v8::Value>,
     #[webapi(slot = ANIMATION_TIMELINE_SLOT)]
     timeline: v8::Local<'s, v8::Value>,
-    #[webapi(slot = ANIMATION_READY_RESOLVER_SLOT)]
-    ready_resolver: v8::Local<'s, v8::Value>,
     #[webapi(slot = ANIMATION_FINISHED_RESOLVER_SLOT)]
     finished_resolver: v8::Local<'s, v8::Value>,
     #[webapi(slot = ANIMATION_FINISHED_EXPOSED_SLOT, constructor_default)]
     finished_exposed: bool,
     #[webapi(slot = ANIMATION_FINISHED_SETTLED_SLOT, constructor_default)]
     finished_settled: bool,
-    #[webapi(slot = ANIMATION_READY_SLOT)]
-    ready: v8::Local<'s, v8::Promise>,
     #[webapi(slot = ANIMATION_FINISHED_SLOT)]
     finished: v8::Local<'s, v8::Promise>,
 }
@@ -265,7 +261,6 @@ pub(super) fn animation_constructor_callback<'s>(
     initialize_animation_object(scope, args.this(), effect, timeline);
     native::script_instance(scope, args.this(), effect);
     set_animation_timeline_value(scope, args.this(), timeline);
-    native::resolve_ready(scope, args.this());
     rv.set(args.this().into());
 }
 
@@ -330,14 +325,11 @@ fn initialize_animation_object<'s>(
     effect: v8::Local<'s, v8::Value>,
     timeline: v8::Local<'s, v8::Value>,
 ) {
-    let ready = v8::PromiseResolver::new(scope).expect("Animation ready resolver");
     let finished = v8::PromiseResolver::new(scope).expect("Animation finished resolver");
     AnimationObjectDeclaration::new(
         effect,
         timeline,
-        ready.into(),
         finished.into(),
-        ready.get_promise(scope),
         finished.get_promise(scope),
     )
     .initialize(scope, animation)
@@ -793,6 +785,9 @@ fn animation_ready_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Value> {
+    if let Some(instance) = native::instance_for_css_read(scope, animation) {
+        native::sync_ready_promise(scope, animation, &instance);
+    }
     get_private_value(scope, animation, ANIMATION_READY_SLOT)
         .unwrap_or_else(|| v8::undefined(scope).into())
 }
@@ -855,20 +850,19 @@ fn set_animation_timeline_value<'s>(
     let next_origin = v8::Local::<v8::Object>::try_from(value)
         .ok()
         .and_then(|timeline| native::timeline_origin(scope, timeline));
-    if let Some(origin) = next_origin {
-        native::set_animation_origin(scope, animation, origin);
-        if let Some(previous) = previous_origin {
-            instance.borrow_mut().playback.rebase_timeline(
-                previous,
-                origin,
-                native::animation_time(scope),
-            );
-        }
+    if let (Some(previous), Some(origin)) = (previous_origin, next_origin) {
+        instance.borrow_mut().playback.rebase_timeline(
+            previous,
+            origin,
+            native::animation_time(scope),
+        );
     }
     {
         let mut state = instance.borrow_mut();
         state.ignore_css_timeline = true;
-        state.timeline_origin = next_origin;
+        // An explicit detach can leave a resolved start time. Keep its
+        // reference origin when the new timeline supplies none.
+        state.timeline_origin = next_origin.or(previous_origin);
         state.timeline_document = v8::Local::<v8::Object>::try_from(value)
             .ok()
             .and_then(|timeline| native::timeline_document(scope, timeline));
