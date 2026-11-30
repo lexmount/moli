@@ -25,6 +25,38 @@ struct Effects<'a> {
     underlying: Option<AnimationValue>,
 }
 
+impl<'a> Effects<'a> {
+    fn push(&mut self, sample: &'a EffectSample) {
+        // Try the highest complete replacement first. Its endpoints can read
+        // other properties during substitution, without using the lower stack.
+        if has_both_endpoints(sample) {
+            self.next = self.samples.len();
+        }
+        self.samples.push(sample);
+    }
+
+    fn retry_lower_effects(&mut self) -> bool {
+        if self.next == 0
+            || self.underlying.is_some()
+            || !has_both_endpoints(self.samples[self.next])
+        {
+            return false;
+        }
+        // This candidate yielded no value. Drop it and try the next complete
+        // sample below it, keeping the upper samples with missing endpoints.
+        self.samples.remove(self.next);
+        self.next = self.samples[..self.next]
+            .iter()
+            .rposition(|sample| has_both_endpoints(sample))
+            .unwrap_or(0);
+        true
+    }
+}
+
+fn has_both_endpoints(sample: &EffectSample) -> bool {
+    sample.from.is_some() && sample.to.is_some()
+}
+
 pub(super) fn sample(
     values: &[EffectSample],
     important: &ImportantProperties,
@@ -55,15 +87,7 @@ pub(super) fn sample(
         let Some(PropertyWork::Effects(effects)) = &mut stacks[index].work else {
             unreachable!("animation property stack");
         };
-        let samples = &mut effects.samples;
-        // A complete replacement with known endpoints cannot use any of the
-        // lower effects. Their variable references do not participate in sampling.
-        if sample.from.as_ref().is_some_and(independent_endpoint)
-            && sample.to.as_ref().is_some_and(independent_endpoint)
-        {
-            samples.clear();
-        }
-        samples.push(sample);
+        effects.push(sample);
     }
     if stacks.is_empty() {
         return;
@@ -181,6 +205,9 @@ pub(super) fn sample(
             }
             let stack = &mut stacks[index];
             if let Some(PropertyWork::Effects(effects)) = &mut stack.work {
+                if value.is_none() && effects.retry_lower_effects() {
+                    continue;
+                }
                 let kind = effects.samples[effects.next].kind;
                 effects.next += 1;
                 let complete = effects.next == effects.samples.len();
@@ -257,17 +284,4 @@ fn invalidate_dependency(
         };
         projection.apply(value, kind, context);
     }
-}
-
-fn independent_endpoint(declaration: &PropertyDeclaration) -> bool {
-    let keyword = match declaration {
-        PropertyDeclaration::Custom(custom) => match &custom.value {
-            CustomDeclarationValue::Parsed(_) => return true,
-            CustomDeclarationValue::Unparsed(value) => return !value.has_references(),
-            CustomDeclarationValue::CSSWideKeyword(keyword) => Some(*keyword),
-        },
-        PropertyDeclaration::WithVariables(_) => return false,
-        _ => declaration.get_css_wide_keyword(),
-    };
-    declaration.is_animatable() && keyword.is_none_or(|keyword| keyword.revert_kind().is_none())
 }
