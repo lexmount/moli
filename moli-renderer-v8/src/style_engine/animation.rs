@@ -1,12 +1,16 @@
 //! Project sampled effects onto a derived style. Canonical before-change style
 //! stays unanimated; layout and paint receive the sampled, typed Stylo values.
 use super::MoliStyleEngine;
-use crate::{animation_model::Easing, document_runtime::DomHandle, dom::native::DomHost};
+use crate::{
+    animation_model::{AnimationKind, Easing, EffectSample},
+    document_runtime::DomHandle,
+    dom::native::DomHost,
+};
 use moli_animation::CssTime;
-use std::{rc::Rc, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 use style::{
     context::{CascadeInputs, TreeCountingCaches},
-    custom_properties::substitute,
+    custom_properties::{CustomPropertyLookup, substitute_with_custom_property_lookup},
     dom::{AttributeTracker, DummyElementContext, TElement, TNode},
     properties::{
         CASCADE_PROPERTY, CSSWideKeyword, ComputedValues, CustomDeclaration,
@@ -25,6 +29,8 @@ use style::{
         computed::{Context, ToComputedValue},
     },
 };
+
+mod custom_properties;
 
 pub(crate) struct TransitionDeclaration {
     pub(crate) property: OwnedPropertyDeclarationId,
@@ -62,6 +68,7 @@ fn animation_value_from_declaration(
     context: &mut Context,
     base: &ComputedValues,
     attributes: &mut AttributeTracker,
+    lookup: Option<CustomPropertyLookup<'_>>,
 ) -> Option<AnimationValue> {
     let stylist = context.builder.stylist.expect("animation stylist");
     let substituted;
@@ -76,12 +83,13 @@ fn animation_value_from_declaration(
     {
         // Resolve references in the same style context used by other animated
         // properties before interpreting the registered syntax.
-        let value = substitute(
+        let value = substitute_with_custom_property_lookup(
             value,
             &context.builder.substitution_functions,
             stylist,
             context,
             attributes,
+            lookup,
         )
         .ok()
         .and_then(|result| {
@@ -123,6 +131,103 @@ fn animation_value_from_declaration(
         stylist.device().default_computed_values(),
         attributes,
     )
+}
+
+fn interpolate_sample(
+    sample: &EffectSample,
+    id: PropertyDeclarationId<'_>,
+    context: &mut Context,
+    base: &ComputedValues,
+    attributes: &mut AttributeTracker,
+    underlying: Option<&AnimationValue>,
+    mut lookup: Option<CustomPropertyLookup<'_>>,
+) -> Option<AnimationValue> {
+    let mut resolve = |value: Option<&PropertyDeclaration>| {
+        if let Some(value) = value {
+            animation_value_from_declaration(
+                value,
+                context,
+                base,
+                attributes,
+                lookup
+                    .as_mut()
+                    .map(|lookup| &mut **lookup as CustomPropertyLookup<'_>),
+            )
+        } else {
+            underlying
+                .cloned()
+                .or_else(|| AnimationValue::from_computed_values(id, base))
+        }
+    };
+    let (left, right) = resolve(sample.from.as_ref()).zip(resolve(sample.to.as_ref()))?;
+    Some(if sample.progress == 0.0 {
+        left
+    } else if sample.progress == 1.0 {
+        right
+    } else {
+        left.animate(
+            &right,
+            Procedure::Interpolate {
+                progress: sample.progress,
+            },
+        )
+        .unwrap_or(if sample.progress < 0.5 { left } else { right })
+    })
+}
+
+#[derive(Default)]
+struct AnimationProjection {
+    animations: PropertyDeclarationBlock,
+    transitions: PropertyDeclarationBlock,
+    recascade: bool,
+}
+
+impl AnimationProjection {
+    fn apply(&mut self, computed: AnimationValue, kind: AnimationKind, context: &mut Context) {
+        let declaration = computed.uncompute();
+        match &declaration {
+            PropertyDeclaration::CSSWideKeyword(_) | PropertyDeclaration::WithVariables(_) => {
+                return;
+            }
+            PropertyDeclaration::Custom(custom) => {
+                self.recascade = true;
+                let registration = context
+                    .builder
+                    .stylist
+                    .expect("animation stylist")
+                    .get_custom_property_registration(&custom.name);
+                let value = match &custom.value {
+                    CustomDeclarationValue::Parsed(value) => Some(value.to_computed_value(context)),
+                    CustomDeclarationValue::Unparsed(value) => Some(
+                        style::properties_and_values::value::ComputedValue::universal(Arc::clone(
+                            value,
+                        )),
+                    ),
+                    // AnimationValue uncomputes the guaranteed-invalid value as `initial`.
+                    CustomDeclarationValue::CSSWideKeyword(_) => None,
+                };
+                let properties = &mut context.builder.substitution_functions.custom_properties;
+                if let Some(value) = value {
+                    properties.insert(registration, &custom.name, value);
+                } else {
+                    properties.remove(registration, &custom.name);
+                }
+            }
+            _ => {
+                if let PropertyDeclarationId::Longhand(id) = declaration.id() {
+                    self.recascade |= PrioritaryPropertyId::from_longhand(id).is_some();
+                    // SAFETY: id() selects this resolved declaration's exact variant.
+                    unsafe { CASCADE_PROPERTY[id as usize](&declaration, context) };
+                }
+            }
+        }
+        let block = if kind == AnimationKind::CssTransition {
+            &mut self.transitions
+        } else {
+            &mut self.animations
+        };
+        block.push(declaration, Importance::Normal);
+    }
 }
 
 pub(crate) fn transition_endpoints(
@@ -205,7 +310,7 @@ impl MoliStyleEngine {
         document: DomHandle,
         handle: DomHandle,
         base: &Arc<ComputedValues>,
-        values: &[crate::animation_model::EffectSample],
+        values: &[EffectSample],
         parent_override: Option<&Arc<ComputedValues>>,
     ) -> Arc<ComputedValues> {
         if values.is_empty() && parent_override.is_none() {
@@ -272,8 +377,6 @@ impl MoliStyleEngine {
                     &mut trees,
                 );
                 let mut attributes = AttributeTracker::new_dummy();
-                let mut sampled_animations = PropertyDeclarationBlock::new();
-                let mut sampled_transitions = PropertyDeclarationBlock::new();
                 let guard = adapter.shared_lock().read();
                 let overriding = base
                     .rules()
@@ -310,9 +413,17 @@ impl MoliStyleEngine {
                     }
                     names
                 });
-                let mut recascade_dependencies = false;
+                let mut projection = AnimationProjection::default();
+                custom_properties::sample(
+                    values,
+                    important_custom.as_ref(),
+                    &mut projection,
+                    &mut context,
+                    base,
+                    &mut attributes,
+                );
                 let uses_underlying = values.iter().any(|v| v.from.is_none() || v.to.is_none());
-                let mut composited = std::collections::HashMap::new();
+                let mut composited = HashMap::new();
                 let order = values
                     .windows(2)
                     .any(|pair| {
@@ -330,119 +441,34 @@ impl MoliStyleEngine {
                     let sample = order
                         .as_ref()
                         .map_or(&values[index], |ordered| ordered[index]);
+                    let PropertyDeclarationId::Longhand(id) = sample.property.as_borrowed() else {
+                        continue;
+                    };
+                    // Explicit endpoints resolve logical declarations through
+                    // Stylo. Use the same physical ID for underlying values.
+                    let id = id.to_physical(context.builder.writing_mode);
+                    if sample.kind != AnimationKind::CssTransition
+                        && important_longhands.contains(id)
                     {
-                        // Stylo's explicit endpoints already resolve logical
-                        // declarations to physical animation values. Neutral
-                        // endpoints and effect-stack lookups need the same ID.
-                        let id = match sample.property.as_borrowed() {
-                            PropertyDeclarationId::Longhand(id) => PropertyDeclarationId::Longhand(
-                                id.to_physical(context.builder.writing_mode),
-                            ),
-                            id => id,
-                        };
-                        if sample.kind != crate::animation_model::AnimationKind::CssTransition
-                            && match id {
-                                PropertyDeclarationId::Longhand(id) => {
-                                    important_longhands.contains(id)
-                                }
-                                PropertyDeclarationId::Custom(name) => important_custom
-                                    .as_ref()
-                                    .is_some_and(|names| names.contains(name)),
-                            }
-                        {
-                            continue;
-                        }
-                        let mut resolve = |value: Option<&PropertyDeclaration>| {
-                            if let Some(value) = value {
-                                animation_value_from_declaration(
-                                    value,
-                                    &mut context,
-                                    base,
-                                    &mut attributes,
-                                )
-                            } else {
-                                composited
-                                    .get(&id.to_owned())
-                                    .cloned()
-                                    .or_else(|| AnimationValue::from_computed_values(id, base))
-                            }
-                        };
-                        let Some((left, right)) =
-                            resolve(sample.from.as_ref()).zip(resolve(sample.to.as_ref()))
-                        else {
-                            continue;
-                        };
-                        let computed = if sample.progress == 0.0 {
-                            left
-                        } else if sample.progress == 1.0 {
-                            right
-                        } else {
-                            left.animate(
-                                &right,
-                                Procedure::Interpolate {
-                                    progress: sample.progress,
-                                },
-                            )
-                            .unwrap_or(if sample.progress < 0.5 { left } else { right })
-                        };
-                        if uses_underlying {
-                            composited.insert(id.to_owned(), computed.clone());
-                        }
-                        let declaration = computed.uncompute();
-                        let declaration = &declaration;
-                        if matches!(
-                            declaration,
-                            PropertyDeclaration::CSSWideKeyword(_)
-                                | PropertyDeclaration::WithVariables(_)
-                        ) {
-                            continue;
-                        }
-                        if let PropertyDeclaration::Custom(custom) = declaration {
-                            recascade_dependencies = true;
-                            let registration =
-                                stylist.get_custom_property_registration(&custom.name);
-                            let value = match &custom.value {
-                                style::properties::CustomDeclarationValue::Parsed(value) => {
-                                    Some(value.to_computed_value(&context))
-                                }
-                                style::properties::CustomDeclarationValue::Unparsed(value) => Some(
-                                    style::properties_and_values::value::ComputedValue::universal(
-                                        Arc::clone(value),
-                                    ),
-                                ),
-                                // AnimationValue uncomputes the guaranteed-invalid
-                                // value as `initial`, not as a present variable.
-                                style::properties::CustomDeclarationValue::CSSWideKeyword(_) => {
-                                    None
-                                }
-                            };
-                            let properties =
-                                &mut context.builder.substitution_functions.custom_properties;
-                            if let Some(value) = value {
-                                properties.insert(registration, &custom.name, value);
-                            } else {
-                                properties.remove(registration, &custom.name);
-                            }
-                        }
-                        if let PropertyDeclarationId::Longhand(id) = declaration.id() {
-                            recascade_dependencies |=
-                                PrioritaryPropertyId::from_longhand(id).is_some();
-                            // SAFETY: id() selects this resolved declaration's exact variant.
-                            unsafe {
-                                CASCADE_PROPERTY[id as usize](declaration, &mut context);
-                            }
-                        }
-                        let sampled = if sample.kind
-                            == crate::animation_model::AnimationKind::CssTransition
-                        {
-                            &mut sampled_transitions
-                        } else {
-                            &mut sampled_animations
-                        };
-                        sampled.push(declaration.clone(), Importance::Normal);
+                        continue;
                     }
+                    let Some(value) = interpolate_sample(
+                        sample,
+                        PropertyDeclarationId::Longhand(id),
+                        &mut context,
+                        base,
+                        &mut attributes,
+                        composited.get(&id),
+                        None,
+                    ) else {
+                        continue;
+                    };
+                    if uses_underlying {
+                        composited.insert(id, value.clone());
+                    }
+                    projection.apply(value, sample.kind, &mut context);
                 }
-                if !recascade_dependencies {
+                if !projection.recascade {
                     return context.builder.build();
                 }
                 // Sampling font/zoom/writing-mode or a custom property changes
@@ -455,8 +481,8 @@ impl MoliStyleEngine {
                 let guards = StylesheetGuards::same(&guard);
                 let mut inputs = CascadeInputs::new_from_style(base);
                 for (origin, block) in [
-                    (CascadeOrigin::Animations, sampled_animations),
-                    (CascadeOrigin::Transitions, sampled_transitions),
+                    (CascadeOrigin::Animations, projection.animations),
+                    (CascadeOrigin::Transitions, projection.transitions),
                 ] {
                     if block.is_empty() {
                         continue;
