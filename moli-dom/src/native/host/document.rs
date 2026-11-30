@@ -1590,7 +1590,9 @@ impl DomHost {
             return false;
         }
         document.set_ready_state(state);
-        self.record_mutation(MutationScope::LocalState, [document_handle]);
+        // Readiness is document metadata. Layout mutations from event
+        // listeners are recorded separately.
+        self.record_mutation(MutationScope::LocalState, []);
         true
     }
 
