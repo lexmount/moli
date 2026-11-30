@@ -377,7 +377,6 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         if let Some(start) = &mut self.start_time {
             *start += signed_seconds(next, previous);
             self.hold_time = None;
-            self.previous_current_time = None;
         }
     }
 
