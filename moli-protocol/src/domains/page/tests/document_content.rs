@@ -4599,25 +4599,38 @@ async fn child_set_document_content_resumes_only_to_next_stylesheet_gate() {
         json!({ "before": "before", "afterFirst": null, "afterSecond": null }),
     );
 
+    // Wait for the child parser's DOM mutation while the second response is held.
+    let response_start = ctx.sent.len();
+    ctx.process_async(json!({
+        "id": 1146,
+        "method": "Runtime.evaluate",
+        "sessionId": "SID-1",
+        "params": {
+            "awaitPromise": true,
+            "returnByValue": true,
+            "expression": r#"new Promise(resolve => {
+                const child = document.querySelector('iframe').contentDocument;
+                const observer = new MutationObserver(check);
+                observer.observe(child, {childList: true, subtree: true});
+                check();
+                function check() {
+                    if (child.getElementById('child-after-first')) {
+                        observer.disconnect();
+                        resolve(true);
+                    }
+                }
+            })"#,
+        },
+    }))
+    .await;
     release_first.notify_one();
-    let mut first_gate_resumed = false;
-    for id in 1146..=1210 {
-        first_gate_resumed = evaluate_by_value(
-            &mut ctx,
-            id,
-            None,
-            "document.querySelector('iframe').contentDocument.getElementById('child-after-first') !== null",
-        )
-        .await
-            == json!(true);
-        if first_gate_resumed {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert!(
-        first_gate_resumed,
-        "the first stylesheet terminal must resume the child parser"
+    ctx.wait_for_test_command_response(1146, response_start)
+        .await;
+    let resumed = take_response_by_id(&mut ctx, 1146);
+    assert_eq!(
+        resumed["result"]["result"]["value"],
+        json!(true),
+        "the first stylesheet must resume the child parser: {resumed:?}"
     );
     assert_eq!(
         evaluate_by_value(

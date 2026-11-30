@@ -105,29 +105,15 @@ mod directory_tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn non_unicode_upload_name_never_falls_back_to_the_absolute_path() {
+    #[test]
+    fn non_unicode_upload_name_never_falls_back_to_the_absolute_path() {
         use std::os::unix::ffi::OsStringExt;
-        let scratch = std::env::temp_dir().join(format!(
-            "moli-directory-name-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+        // macOS filesystems can reject these bytes even though Rust paths accept them.
+        let path = PathBuf::from(std::ffi::OsString::from_vec(
+            b"/chosen/bad-\xff.txt".to_vec(),
         ));
-        fs::create_dir_all(&scratch).unwrap();
-        let file = scratch.join(std::ffi::OsString::from_vec(b"bad-\xff.txt".to_vec()));
-        fs::write(&file, b"data").unwrap();
-        let selected = selected_file_from_file_path(
-            &file,
-            &tokio::runtime::Handle::current(),
-            FileReadPolicy::ExplicitFile,
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(selected.name, "bad-\u{fffd}.txt");
-        assert!(selected.relative_path.is_empty());
-        fs::remove_dir_all(scratch).unwrap();
+        assert_eq!(selected_file_name(&path).unwrap(), "bad-\u{fffd}.txt");
+        assert!(selected_file_name(Path::new("/")).is_err());
     }
 }
 

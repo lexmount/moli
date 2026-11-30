@@ -1837,6 +1837,8 @@ async fn websocket_cdp_prepared_document_title_precedes_later_history_push_and_a
 
 #[tokio::test]
 async fn websocket_cdp_page_enable_preserves_prepared_document_before_adoption() {
+    const INLINE_SCRIPT: &str = "fetch('/api').then(r=>r.text()).catch(()=>{});\n\
+                                 //# sourceURL=prepared-document-fetch.js\n";
     for crashed in [false, true] {
         let fixture = Fixture::new();
         let (addr, server) = spawn_test_protocol_server().await;
@@ -1849,14 +1851,21 @@ async fn websocket_cdp_page_enable_preserves_prepared_document_before_adoption()
         .unwrap();
         let context = cdp_create_browser_context(&mut socket, 1).await;
         let session = cdp_create_attached_target(&mut socket, 2, &context).await;
-        configure(&mut socket, &session.session_id, crashed, false).await;
-        let mut observed = start_document(
+        let debugger = send_cdp_command(
             &mut socket,
-            &session.session_id,
-            &fixture,
-            "fetch('/api').then(r=>r.text()).catch(()=>{});",
+            27,
+            "Debugger.enable",
+            Some(&session.session_id),
+            json!({}),
         )
         .await;
+        assert!(
+            debugger.last().unwrap().get("result").is_some(),
+            "{debugger:?}"
+        );
+        configure(&mut socket, &session.session_id, crashed, false).await;
+        let mut observed =
+            start_document(&mut socket, &session.session_id, &fixture, INLINE_SCRIPT).await;
         observed.extend(
             recv_until_match(&mut socket, |message| {
                 message["method"] == "Fetch.requestPaused"
@@ -1867,6 +1876,18 @@ async fn websocket_cdp_page_enable_preserves_prepared_document_before_adoption()
             .await,
         );
         let request = observed.last().unwrap()["params"]["requestId"].clone();
+        let inline_script_parsed = |message: &Value| {
+            message["method"] == "Debugger.scriptParsed"
+                && message["sessionId"] == session.session_id
+                && message["params"]["url"] == "prepared-document-fetch.js"
+        };
+        if !observed.iter().any(inline_script_parsed) {
+            observed.extend(recv_until_match(&mut socket, inline_script_parsed).await);
+        }
+        let script_id = &observed
+            .iter()
+            .find(|message| inline_script_parsed(message))
+            .unwrap()["params"]["scriptId"];
         send_cdp_command_without_wait(
             &mut socket,
             26,
@@ -1882,24 +1903,17 @@ async fn websocket_cdp_page_enable_preserves_prepared_document_before_adoption()
             send_cdp_command(
                 &mut socket,
                 25,
-                "Runtime.terminateExecution",
+                "Debugger.getScriptSource",
                 Some(&session.session_id),
-                json!({}),
+                json!({"scriptId": script_id}),
             ),
         )
         .await
         .expect("Inspector IO must not wait for Document adoption");
         assert_eq!(
-            controlled
-                .iter()
-                .find(|message| message["id"] == 25)
-                .unwrap()["result"],
-            json!({}),
+            controlled.last().unwrap()["result"]["scriptSource"],
+            INLINE_SCRIPT,
             "{crashed}: {controlled:?}"
-        );
-        assert!(
-            !controlled.iter().any(|message| message["id"] == 26),
-            "Main waits for Document adoption while IO progresses: {controlled:?}"
         );
         let enabled = tokio::time::timeout(
             Duration::from_secs(10),
@@ -1935,6 +1949,14 @@ async fn websocket_cdp_page_enable_preserves_prepared_document_before_adoption()
         assert!(
             fulfilled.last().unwrap().get("result").is_some(),
             "{crashed}: {fulfilled:?}"
+        );
+        assert!(
+            !controlled
+                .iter()
+                .chain(&enabled)
+                .chain(&fulfilled)
+                .any(|message| message["id"] == 26),
+            "Main waits for Document adoption while IO progresses: {controlled:?} {enabled:?} {fulfilled:?}"
         );
         fixture.release.notify_one();
         let mut loaded = recv_until_match(&mut socket, |message| {
