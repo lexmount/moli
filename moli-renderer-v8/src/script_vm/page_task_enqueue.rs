@@ -252,16 +252,18 @@ impl ScriptVm {
             .svg_document_load_roots(document);
         let observes_svg_load = !roots.is_empty()
             && (self.current_main_world().is_some()
-                || roots.into_iter().any(|root| {
+                || roots.iter().any(|&root| {
                     let target = EventTargetHandle::Node(root);
                     self.prepare_main_document_event(target, target, "load")
                         .is_some()
                 }));
         if observes_svg_load
             && !self.with_default_context_scope(|scope, host_ptr| {
-                Ok(unsafe { &mut *host_ptr }.dispatch_svg_document_load_events(
+                Ok(unsafe { &mut *host_ptr }.dispatch_svg_document_load_roots(
                     scope,
                     crate::native_bridge::OwnerDispatchScope::Top,
+                    document,
+                    &roots,
                 ))
             })?
         {

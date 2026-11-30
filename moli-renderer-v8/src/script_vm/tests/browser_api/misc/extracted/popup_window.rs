@@ -1237,13 +1237,16 @@ async fn window_open_non_about_returns_lightweight_popup_and_dispatches_load() {
             r#"
             (() => {
               globalThis.__popupLoadEvents = [];
-              const url = URL.createObjectURL(new Blob(["<!doctype html><title>popup</title>"], { type: "text/html" }));
+              const markup = `<!doctype html><title>popup</title>
+                <svg onload="this.setAttribute('data-load', [document.readyState, event.target === this, event instanceof Event].join('/'))"></svg>`;
+              const url = URL.createObjectURL(new Blob([markup], { type: "text/html" }));
               const popup = open(url);
               popup.onload = () => {
                 __popupLoadEvents.push([
                   popup.location.href.startsWith("blob:https://example.com/"),
                   popup.opener === window,
-                  typeof popup.close
+                  typeof popup.close,
+                  popup.document.querySelector("svg").getAttribute("data-load")
                 ].join("|"));
               };
               return [
@@ -1269,7 +1272,7 @@ async fn window_open_non_about_returns_lightweight_popup_and_dispatches_load() {
     assert_eq!(
         vm.eval("globalThis.__popupLoadEvents.join(',')")
             .expect("popup load event log should evaluate"),
-        "true|true|function"
+        "true|true|function|complete/true/true"
     );
 }
 #[tokio::test]
