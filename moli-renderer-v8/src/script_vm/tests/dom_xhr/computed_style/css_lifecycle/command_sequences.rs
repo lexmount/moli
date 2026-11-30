@@ -36,6 +36,67 @@ async fn pending_pause_switches_to_play_without_replacing_ready() {
 }
 
 #[tokio::test]
+async fn repeated_play_clears_pending_play_without_settling_ready() {
+    assert_async_sample(
+        HTML,
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const a = document.getElementById('box').animate({opacity: [0, 1]}, 100000);
+            await a.ready;
+            a.pause();
+            a.play();
+            const ready = a.ready;
+            let outcome = 'pending';
+            ready.then(() => outcome = 'resolved', error => outcome = error.name);
+            const initiallyPending = a.pending;
+            a.play();
+            const stillPending = a.pending;
+            a.cancel();
+            await Promise.resolve();
+            return [initiallyPending, stillPending, a.ready === ready, outcome];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[true,false,true,"pending"]"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn css_play_state_changes_share_pending_ready_until_completion() {
+    assert_async_sample(
+        "<!doctype html><style>@keyframes fade{from{opacity:0}to{opacity:1}}</style><div id=box></div>",
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const box = document.getElementById('box');
+            box.style.animation = 'fade 100s linear both paused';
+            const a = box.getAnimations()[0];
+            const initial = a.ready;
+            await initial;
+
+            box.style.animationPlayState = 'running';
+            const ready = a.ready;
+            const running = [a.playState, a.pending, ready !== initial];
+            box.style.animationPlayState = 'paused';
+            const pausing = [a.playState, a.pending, a.ready === ready];
+            await ready;
+            const paused = [a.playState, a.pending, a.ready === ready];
+
+            box.style.animationPlayState = 'running';
+            const resumed = a.ready;
+            const newReady = resumed !== ready;
+            a.cancel();
+            const outcome = await resumed.then(() => 'resolved', error => error.name);
+            return [running, pausing, paused, newReady, outcome, await a.ready === a];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[["running",true,true],["paused",true,true],["paused",false,true],true,"AbortError",true]"#,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn seek_completes_pending_pause_without_an_active_timeline() {
     assert_async_sample(HTML, r#"
         globalThis.result=null;
@@ -85,11 +146,11 @@ async fn native_css_cancellation_rejects_the_pending_pause() {
             await a.ready;
             a.pause();const ready=a.ready;
             box.style.animationName='none';
-            getComputedStyle(box).opacity;
+            const replacement=a.ready;
             const outcome=await ready.then(()=> 'resolved',e=>e.name);
-            return [outcome,a.playState];
+            return [outcome,a.playState,replacement!==ready,await replacement===a];
         })().then(v=>result=JSON.stringify(v));
-    "#, r#"["AbortError","idle"]"#).await;
+    "#, r#"["AbortError","idle",true,true]"#).await;
 }
 
 #[tokio::test]

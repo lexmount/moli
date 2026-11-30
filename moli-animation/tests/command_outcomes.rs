@@ -400,3 +400,21 @@ fn css_pause_replaces_the_operation_without_consuming_ready() {
     assert!(!state.is_pending());
     assert_eq!(state.play_state(now), "paused");
 }
+
+#[test]
+fn css_unpause_at_the_effect_end_schedules_play_without_rewinding() {
+    let now = Instant::now();
+    let mut state = AnimationState::css(now);
+    state.duration = Duration::from_secs(10);
+    state.set_css_paused(true, now);
+    state.advance(now, AdvanceMode::Tick);
+    let _ = state.command(Command::Seek(10.0), now).unwrap();
+    let paused_ready = state.ready_generation();
+
+    state.set_css_paused(false, now);
+    assert!(state.is_pending());
+    assert_ne!(state.ready_generation(), paused_ready);
+    assert_eq!(state.current_seconds(now), Some(10.0));
+    state.advance(now, AdvanceMode::Tick);
+    assert_eq!(state.play_state(now), "finished");
+}

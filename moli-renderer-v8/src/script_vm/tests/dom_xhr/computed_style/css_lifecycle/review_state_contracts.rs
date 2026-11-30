@@ -131,6 +131,26 @@ fn replayed_orphan_css_animation_joins_global_order_for_rendering_and_lists() {
 }
 
 #[test]
+fn commit_styles_observes_css_timing_for_original_and_retargeted_effects() {
+    assert_sample(
+        r#"JSON.stringify((() => {
+            const box = document.getElementById('box');
+            const other = document.getElementById('other');
+            box.style.animation = 'fade 1s linear both paused';
+            const a = box.getAnimations()[0];
+            a.currentTime = 500;
+            box.style.animationDuration = '2s';
+            a.commitStyles();
+            a.effect.target = other;
+            box.style.animationDuration = '4s';
+            a.commitStyles();
+            return [box.style.opacity, other.style.opacity];
+        })())"#,
+        r#"["0.25","0.125"]"#,
+    );
+}
+
+#[test]
 fn commit_styles_endpoint_inclusion_only_applies_to_the_committing_effect() {
     for (lower_time, expected) in [(999, 0.8995), (1000, 0.5), (1001, 0.5)] {
         assert_sample(

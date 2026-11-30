@@ -244,33 +244,17 @@ pub(super) fn animation_origin<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<Instant> {
-    if let Some(instance) = instance_for_css_read(scope, animation) {
-        let instance = instance.borrow();
-        if instance.follows_css_timeline() {
-            return instance.timeline_origin;
-        }
+    let instance = instance_for_css_read(scope, animation)?;
+    let instance = instance.borrow();
+    if instance.uses_css_timeline_binding() {
+        return instance.timeline_origin;
     }
-    object_origin(scope, animation, ANIMATION_TIMELINE_ORIGIN_SLOT)
-}
-pub(super) fn set_animation_origin<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    origin: Instant,
-) {
-    let Some(base) = animation
-        .get_creation_context(scope)
-        .and_then(CommonRuntimeState::from_context)
-        .map(|c| c.animations.origin)
-    else {
-        return;
-    };
-    let offset = v8::Number::new(scope, origin_offset(origin, base));
-    set_private_value(
-        scope,
-        animation,
-        ANIMATION_TIMELINE_ORIGIN_SLOT,
-        offset.into(),
-    );
+    instance.timeline_origin.or_else(|| {
+        animation
+            .get_creation_context(scope)
+            .and_then(CommonRuntimeState::from_context)
+            .map(|common| common.animations.origin)
+    })
 }
 pub(super) fn timeline_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -306,7 +290,7 @@ pub(super) fn css_animation_timeline<'s>(
     let document = {
         let instance = instance.borrow();
         instance
-            .follows_css_timeline()
+            .uses_css_timeline_binding()
             .then_some(instance.timeline_document)?
     };
     let (_, crate::common_runtime::RuntimeExecutionContext::Window(host)) =
@@ -366,21 +350,22 @@ pub(super) fn wrapper<'s>(
         .bind(scope)
         .ok()?;
     animation_bindings::bind(scope, effect, instance.clone(), WrapperKind::Effect);
-    let document = instance.borrow().timeline_document;
+    let document = {
+        let state = instance.borrow();
+        // CSS animation timelines are read from the native association. The
+        // wrapper slot holds only JS-selected timelines or the transition's
+        // fixed document timeline.
+        (!state.uses_css_timeline_binding())
+            .then_some(state.timeline_document)
+            .flatten()
+    };
     let timeline = node_runtime_and_handle_from_object(scope, target)
         .ok()
         .map(|(host, _)| document_timeline_value(scope, host, document))
         .unwrap_or_else(|| v8::null(scope).into());
     initialize_animation_object(scope, object, effect.into(), timeline);
-    let origin = instance.borrow().timeline_origin;
-    if let Some(origin) = origin {
-        set_animation_origin(scope, object, origin);
-    }
     animation_bindings::bind(scope, object, instance.clone(), WrapperKind::Animation);
     element_registry::register(scope, object);
-    if !instance.borrow().playback.is_pending() {
-        resolve_ready(scope, object);
-    }
     sync_finished_promise(scope, object, instance);
     let finished = {
         let state = instance.borrow();
@@ -458,7 +443,12 @@ pub(crate) fn publish_animation_playback<'s>(
         if kind == "finish" {
             settle_finished_promise(scope, object);
         } else {
-            apply_promise_update(scope, object, notification.promise_update().unwrap());
+            apply_promise_update(
+                scope,
+                object,
+                instance,
+                notification.promise_update().unwrap(),
+            );
         }
     }
 }
@@ -572,10 +562,7 @@ pub(super) fn resolver<'s>(
     Some(unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(value) })
 }
 
-pub(super) fn resolve_ready<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) {
+fn resolve_ready<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) {
     if let Some(resolver) = resolver(scope, object, ANIMATION_READY_RESOLVER_SLOT) {
         set_private_value(
             scope,
@@ -628,13 +615,14 @@ pub(super) fn apply_command<'s>(
     if settles_promise && !promise_execution_is_current(scope, object) {
         return true;
     }
-    apply_promise_update(scope, object, outcome);
+    apply_promise_update(scope, object, instance, outcome);
     true
 }
 
 fn apply_promise_update<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
+    instance: &Animation,
     outcome: moli_animation::CommandOutcome,
 ) {
     if let Some(generation) = outcome.cancellation {
@@ -652,7 +640,12 @@ fn apply_promise_update<'s>(
             value.into(),
         );
     }
-    apply_ready_update(scope, object, outcome.ready);
+    if get_private_value(scope, object, ANIMATION_READY_GENERATION_SLOT).is_some()
+        && !sync_ready_promise(scope, object, instance)
+        && outcome.ready == moli_animation::ReadyPromiseUpdate::Resolve
+    {
+        resolve_ready(scope, object);
+    }
     match outcome.finished {
         moli_animation::FinishedPromiseUpdate::Unchanged => {}
         moli_animation::FinishedPromiseUpdate::Resolve => {
@@ -664,44 +657,63 @@ fn apply_promise_update<'s>(
     }
 }
 
-fn apply_ready_update<'s>(
+/// Style reconciliation can start or cancel a pending operation without a
+/// V8 scope. Each wrapper materializes the native ready generation on access
+/// or when an already exposed promise needs to be settled.
+pub(super) fn sync_ready_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-    update: moli_animation::ReadyPromiseUpdate,
-) {
-    match update {
-        moli_animation::ReadyPromiseUpdate::Pending => pending_ready(scope, object),
-        moli_animation::ReadyPromiseUpdate::Resolve => resolve_ready(scope, object),
-        moli_animation::ReadyPromiseUpdate::Reject => {
-            if let Some(resolver) = resolver(scope, object, ANIMATION_READY_RESOLVER_SLOT) {
-                set_private_value(
-                    scope,
-                    resolver.get_promise(scope).into(),
-                    ANIMATION_PROMISE_OWNER_SLOT,
-                    v8::undefined(scope).into(),
-                );
-                let error = crate::context_bootstrap::new_dom_exception_value(
-                    scope,
-                    "Animation canceled",
-                    "AbortError",
-                );
-                resolver.get_promise(scope).mark_as_handled();
-                let _ = resolver.reject(scope, error);
-            }
-            pending_ready(scope, object);
-            resolve_ready(scope, object);
-        }
-        moli_animation::ReadyPromiseUpdate::Unchanged => {}
+    instance: &Animation,
+) -> bool {
+    let (generation, rejected, pending) = {
+        let instance = instance.borrow();
+        let playback = &instance.playback;
+        (
+            playback.ready_generation(),
+            playback.rejected_ready_generation(),
+            playback.is_pending(),
+        )
+    };
+    let previous = get_private_value(scope, object, ANIMATION_READY_GENERATION_SLOT)
+        .and_then(|v| v8::Local::<v8::BigInt>::try_from(v).ok())
+        .map(|v| v.u64_value().0);
+    if previous == Some(generation) {
+        return false;
     }
-}
-
-fn pending_ready<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) {
+    let can_settle = promise_execution_is_current(scope, object);
     let Some(realm) = object.get_creation_context(scope) else {
-        return;
+        return false;
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
+    if can_settle
+        && rejected.is_some_and(|generation| previous == Some(generation))
+        && let Some(resolver) = resolver(scope, object, ANIMATION_READY_RESOLVER_SLOT)
+    {
+        let promise = resolver.get_promise(scope);
+        let unset = v8::undefined(scope);
+        set_private_value(
+            scope,
+            promise.into(),
+            ANIMATION_PROMISE_OWNER_SLOT,
+            unset.into(),
+        );
+        let error = crate::context_bootstrap::new_dom_exception_value(
+            scope,
+            "Animation canceled",
+            "AbortError",
+        );
+        promise.mark_as_handled();
+        let _ = resolver.reject(scope, error);
+    }
     let resolver = v8::PromiseResolver::new(scope).expect("Animation ready resolver");
     let promise = resolver.get_promise(scope);
+    let generation = v8::BigInt::new_from_u64(scope, generation);
+    set_private_value(
+        scope,
+        object,
+        ANIMATION_READY_GENERATION_SLOT,
+        generation.into(),
+    );
     set_private_value(scope, object, ANIMATION_READY_SLOT, promise.into());
     set_private_value(
         scope,
@@ -715,6 +727,10 @@ fn pending_ready<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8:
         ANIMATION_PROMISE_OWNER_SLOT,
         object.into(),
     );
+    if !pending && can_settle {
+        resolve_ready(scope, object);
+    }
+    true
 }
 
 pub(super) fn cancel_finished_promise<'s>(
