@@ -1,6 +1,48 @@
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 
+pub(in crate::context_bootstrap) fn install_window_console_memory<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    console: v8::Local<'s, v8::Object>,
+) -> anyhow::Result<()> {
+    let getter = v8::Function::builder(console_memory_getter)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+        .ok_or_else(|| anyhow::anyhow!("failed to create console.memory getter"))?;
+    let setter = v8::Function::builder(console_memory_setter)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .length(1)
+        .build(scope)
+        .ok_or_else(|| anyhow::anyhow!("failed to create console.memory setter"))?;
+    let mut descriptor = v8::PropertyDescriptor::new_from_get_set(getter.into(), setter.into());
+    descriptor.set_enumerable(true);
+    descriptor.set_configurable(true);
+    let key = crate::util::v8str(scope, "memory");
+    anyhow::ensure!(
+        console.define_property(scope, key.into(), &descriptor) == Some(true),
+        "failed to install console.memory"
+    );
+    Ok(())
+}
+
+fn console_memory_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(snapshot) = moli_webapi::performance::memory::legacy_memory_info(scope) {
+        rv.set(snapshot.into());
+    }
+}
+
+fn console_memory_setter(
+    _scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments<'_>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // Blink's legacy setter accepts assignments without replacing the getter.
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ConsoleMessageBuffers {
     messages: Vec<String>,

@@ -54,29 +54,35 @@ pub fn performance_memory_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let sizes = heap_sample(scope);
     let Some(context) = args.this().get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let prototype = match get_private_value(scope, args.this(), MEMORY_PROTOTYPE_SLOT)
+    if let Some(snapshot) = legacy_memory_info(scope) {
+        rv.set(snapshot.into());
+    }
+}
+
+/// Creates a coarse MemoryInfo snapshot using the current realm's prototype.
+pub fn legacy_memory_info<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let sizes = heap_sample(scope);
+    let global = scope.get_current_context().global(scope);
+    let prototype = match get_private_value(scope, global, MEMORY_PROTOTYPE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
         Some(prototype) => prototype,
         None => {
             // MemoryInfo is a legacy interface without a global constructor.
-            let Ok(prototype) = MemoryInfoPrototypeDeclaration::default().bind(scope) else {
-                return;
-            };
-            set_private_value(scope, args.this(), MEMORY_PROTOTYPE_SLOT, prototype.into());
+            let prototype = MemoryInfoPrototypeDeclaration::default().bind(scope).ok()?;
+            set_private_value(scope, global, MEMORY_PROTOTYPE_SLOT, prototype.into());
             prototype
         }
     };
-    if let Ok(snapshot) =
-        MemoryInfoObjectDeclaration::new(Some(prototype), sizes[0], sizes[1], sizes[2]).bind(scope)
-    {
-        rv.set(snapshot.into());
-    }
+    MemoryInfoObjectDeclaration::new(Some(prototype), sizes[0], sizes[1], sizes[2])
+        .bind(scope)
+        .ok()
 }
 
 fn memory_info_getter<'s>(

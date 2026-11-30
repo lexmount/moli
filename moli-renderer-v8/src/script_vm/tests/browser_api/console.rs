@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn window_console_preserves_the_native_namespace_and_shares_legacy_memory() {
+    let mut vm = new_parsed_test_vm(
+        "https://console-namespace.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  'use strict';
+  const child = document.querySelector('iframe').contentWindow;
+  for (const realm of [window, child]) {
+    const {console, Object, Symbol} = realm;
+    const prototype = Object.getPrototypeOf(console);
+    const globalDescriptor = Object.getOwnPropertyDescriptor(realm, 'console');
+    const tag = Object.getOwnPropertyDescriptor(console, Symbol.toStringTag);
+    if (!(globalDescriptor.value === console && !globalDescriptor.enumerable &&
+          globalDescriptor.configurable && globalDescriptor.writable &&
+          Object.getOwnPropertyNames(prototype).length === 0 &&
+          Object.getPrototypeOf(prototype) === Object.prototype &&
+          Object.prototype.toString.call(console) === '[object console]' &&
+          tag.value === 'console' && tag.configurable && !tag.enumerable && !tag.writable &&
+          !('exception' in console))) return false;
+    for (const name of ['log', 'dir', 'dirxml', 'timeStamp', 'context']) {
+      const method = Object.getOwnPropertyDescriptor(console, name);
+      if (!(method.enumerable && method.configurable && method.writable &&
+            typeof method.value === 'function' && method.value.name === name &&
+            method.value.length === (name === 'context' ? 1 : 0) &&
+            Object.getPrototypeOf(method.value) === realm.Function.prototype)) return false;
+    }
+    const named = console.context('fixture');
+    if (!(typeof named.log === 'function' && typeof named.timeStamp === 'function')) return false;
+    const memory = console.memory;
+    const descriptor = Object.getOwnPropertyDescriptor(console, 'memory');
+    console.memory = 1;
+    if (!(descriptor.enumerable && descriptor.configurable && descriptor.get.length === 0 &&
+          descriptor.set.length === 1 && console.memory !== memory &&
+          Object.prototype.toString.call(memory) === '[object MemoryInfo]' &&
+          Object.getPrototypeOf(memory) === Object.getPrototypeOf(realm.performance.memory) &&
+          memory.totalJSHeapSize >= memory.usedJSHeapSize)) return false;
+  }
+  return Object.getPrototypeOf(console) !== Object.getPrototypeOf(child.console) &&
+         Object.getPrototypeOf(console.memory) !== Object.getPrototypeOf(child.console.memory);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn console_reporting_does_not_add_page_object_conversions() {
     let mut vm = new_storage_test_vm("https://console-reporting.test/");
     let result = vm.eval(r#"

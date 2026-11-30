@@ -39,6 +39,36 @@ async fn worker_compression_streams_roundtrip_all_formats() {
 }
 
 #[tokio::test]
+async fn worker_console_preserves_the_native_namespace_with_no_window_memory() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const prototype = Object.getPrototypeOf(console);
+        const {value, enumerable, configurable, writable} =
+          Object.getOwnPropertyDescriptor(self, 'console');
+        postMessage([
+          value === console && !enumerable && configurable && writable,
+          Object.getOwnPropertyNames(prototype).length === 0 &&
+            Object.getPrototypeOf(prototype) === Object.prototype,
+          Object.prototype.toString.call(console) === '[object console]',
+          ['log', 'dir', 'dirxml', 'timeStamp', 'context', 'createTask'].every(name => {
+            const method = Object.getOwnPropertyDescriptor(console, name);
+            return typeof method?.value === 'function' && method.value.name === name &&
+              method.enumerable && method.configurable && method.writable &&
+              Object.getPrototypeOf(method.value) === Function.prototype;
+          }),
+          typeof console.context('worker').log === 'function',
+          !('exception' in console) && !('memory' in console)
+        ].every(Boolean));
+    "#
+        .into(),
+        "https://console-worker.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    assert_eq!(expect_post_json(message), "true");
+}
+
+#[tokio::test]
 async fn worker_console_capture_does_not_serialize_or_coerce_page_objects() {
     ensure_v8();
     let mut handle = spawn_worker(
