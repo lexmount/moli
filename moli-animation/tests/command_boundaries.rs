@@ -1,19 +1,24 @@
 use moli_animation::{
-    AdvanceMode, AnimationCommand as Command, AnimationEvent, AnimationState, CssTime, FillMode,
-    PhaseEvent, ReadyPromiseUpdate, SamplingMode,
+    AdvanceMode, AnimationCommand as Command, AnimationEvent, AnimationState, CssTime,
+    EffectTiming, FillMode, PhaseEvent, ReadyPromiseUpdate, SamplingMode,
 };
 use std::time::{Duration, Instant};
+use std::{cell::RefCell, rc::Rc};
 
 fn effect(now: Instant) -> AnimationState {
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(1);
-    state
+    AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        },
+    )
 }
 
 #[test]
 fn zero_rate_preserves_explicit_start_and_hold_together() {
     let now = Instant::now();
-    let mut state = AnimationState::new(now);
+    let mut state: AnimationState = AnimationState::new(now);
     let _ = state.command(Command::Seek(0.5), now).unwrap();
     let _ = state.command(Command::SetRate(0.0), now).unwrap();
     let _ = state
@@ -36,7 +41,7 @@ fn zero_rate_preserves_explicit_start_and_hold_together() {
 #[test]
 fn pending_cancel_rejects_ready_but_idle_cancel_has_no_notification() {
     let now = Instant::now();
-    let mut state = AnimationState::new(now);
+    let mut state: AnimationState = AnimationState::new(now);
     assert_eq!(
         state
             .command(Command::Cancel, now)
@@ -66,9 +71,14 @@ fn idle_reverse_pause_starts_at_the_end_and_rejects_an_infinite_end() {
     let now = Instant::now();
     for infinite in [false, true] {
         let mut state = AnimationState::new(now);
-        state.has_effect = true;
-        state.duration = Duration::from_secs(1);
-        state.iterations = if infinite { f64::INFINITY } else { 1.0 };
+        state.replace_effect(
+            Some(Rc::new(RefCell::new(EffectTiming {
+                duration: Duration::from_secs(1),
+                iterations: if infinite { f64::INFINITY } else { 1.0 },
+                ..EffectTiming::default()
+            }))),
+            now,
+        );
         let _ = state.command(Command::SetRate(-1.0), now).unwrap();
         assert_eq!(state.command(Command::Pause, now).is_err(), infinite);
         if !infinite {
@@ -81,7 +91,7 @@ fn idle_reverse_pause_starts_at_the_end_and_rejects_an_infinite_end() {
 fn a_reverse_infinite_animation_can_finish_at_zero() {
     let now = Instant::now();
     let mut state = effect(now);
-    state.iterations = f64::INFINITY;
+    state.effect().unwrap().borrow_mut().iterations = f64::INFINITY;
     let _ = state.command(Command::SetRate(-1.0), now).unwrap();
     let _ = state.command(Command::Seek(0.5), now).unwrap();
     let _ = state.command(Command::Finish, now).unwrap();
@@ -129,12 +139,12 @@ fn effect_endpoints_are_included_only_for_commit_sampling() {
 fn zero_duration_before_phase_uses_iteration_start_not_final_iteration() {
     let now = Instant::now();
     for (iterations, direction) in [(0.5, "normal"), (1.0, "alternate")] {
-        let mut state = effect(now);
-        state.duration = Duration::ZERO;
-        state.delay = CssTime::from_seconds(1.0).unwrap();
-        state.iterations = iterations;
-        state.direction = direction.into();
-        state.fill = FillMode::Both;
+        let state = effect(now);
+        state.effect().unwrap().borrow_mut().duration = Duration::ZERO;
+        state.effect().unwrap().borrow_mut().delay = CssTime::from_seconds(1.0).unwrap();
+        state.effect().unwrap().borrow_mut().iterations = iterations;
+        state.effect().unwrap().borrow_mut().direction = direction.into();
+        state.effect().unwrap().borrow_mut().fill = FillMode::Both;
         assert_eq!(state.progress(now).unwrap().fraction, 0.0);
     }
 }
@@ -142,11 +152,11 @@ fn zero_duration_before_phase_uses_iteration_start_not_final_iteration() {
 #[test]
 fn the_steps_before_flag_follows_the_iteration_direction() {
     let now = Instant::now();
-    let mut state = effect(now);
-    state.delay = CssTime::from_seconds(1.0).unwrap();
-    state.fill = FillMode::Both;
+    let state = effect(now);
+    state.effect().unwrap().borrow_mut().delay = CssTime::from_seconds(1.0).unwrap();
+    state.effect().unwrap().borrow_mut().fill = FillMode::Both;
     for direction in ["reverse", "alternate-reverse"] {
-        state.direction = direction.into();
+        state.effect().unwrap().borrow_mut().direction = direction.into();
         assert!(!state.progress(now).unwrap().before);
         assert!(state.progress(now + Duration::from_secs(3)).unwrap().before);
     }
@@ -219,7 +229,7 @@ fn shrinking_timing_preserves_the_observable_position() {
     let mut state = effect(now);
     let _ = state.command(Command::Seek(0.8), now).unwrap();
     state.preserve_current_time_on_timing_change(now);
-    state.duration = Duration::from_millis(500);
+    state.effect().unwrap().borrow_mut().duration = Duration::from_millis(500);
     state.advance(now, AdvanceMode::Observe);
     assert_eq!(state.current_seconds(now), Some(0.8));
     assert_eq!(state.play_state(now), "finished");

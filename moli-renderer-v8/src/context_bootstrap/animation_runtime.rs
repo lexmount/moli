@@ -9,7 +9,10 @@ use crate::util::{get_private_object, get_private_value, set_private_value};
 mod element_registry;
 mod native;
 mod timing;
-use crate::{animation_bindings, animation_model::Animation};
+use crate::{
+    animation_bindings,
+    animation_model::{Effect, KeyframeEffect},
+};
 pub(crate) use native::{dispatch_animation_playback, publish_animation_playback};
 
 const ANIMATION_ID_SLOT: &str = "__moliAnimationId";
@@ -28,6 +31,7 @@ const ANIMATION_TIMELINE_SLOT: &str = "__moliAnimationTimeline";
 const TIMELINE_DOCUMENT_SLOT: &str = "__moliTimelineDocument";
 const TIMELINE_ORIGIN_SLOT: &str = "__moliTimelineOrigin";
 const KEYFRAME_EFFECT_TARGET_SLOT: &str = "__moliKeyframeEffectTarget";
+const KEYFRAME_EFFECT_ANIMATION_SLOT: &str = "__moliKeyframeEffectAnimation";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Animation, enumerable)]
@@ -258,7 +262,7 @@ pub(super) fn animation_constructor_callback<'s>(
     } else {
         args.get(1)
     };
-    initialize_animation_object(scope, args.this(), effect, timeline);
+    initialize_animation_object(scope, args.this(), timeline);
     native::script_instance(scope, args.this(), effect);
     set_animation_timeline_value(scope, args.this(), timeline);
     rv.set(args.this().into());
@@ -280,19 +284,23 @@ pub(super) fn keyframe_effect_constructor_callback<'s>(
     let Some(frames) = timing::keyframes(scope, args.get(1), target) else {
         return;
     };
-    let Some(instance) = timing::parse_timing(scope, args.get(2), None) else {
+    let effect = std::rc::Rc::new(std::cell::RefCell::new(KeyframeEffect::new(None)));
+    if timing::update_timing(scope, args.get(2), &effect).is_none() {
         return;
-    };
-    instance.borrow_mut().set_keyframes(frames);
-    KeyframeEffectObjectDeclaration::new(args.get(0))
+    }
+    let target_handle = target
+        .and_then(|target| node_runtime_and_handle_from_object(scope, target).ok())
+        .map(|(_, handle)| handle);
+    {
+        let mut effect = effect.borrow_mut();
+        effect.target = target_handle;
+        effect.set_keyframes(frames);
+    }
+    let target = target.map_or_else(|| v8::null(scope).into(), Into::into);
+    KeyframeEffectObjectDeclaration::new(target)
         .initialize(scope, args.this())
         .expect("KeyframeEffect declaration");
-    animation_bindings::bind(
-        scope,
-        args.this(),
-        instance,
-        crate::animation_bindings::WrapperKind::Effect,
-    );
+    animation_bindings::bind_effect(scope, args.this(), effect);
     rv.set(args.this().into());
 }
 
@@ -301,33 +309,30 @@ fn keyframe_effect_set_keyframes_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_effect_receiver(scope, args.this()) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
         return;
-    }
+    };
     let target = get_private_object(scope, args.this(), KEYFRAME_EFFECT_TARGET_SLOT);
     let Some(frames) = timing::keyframes(scope, args.get(0), target) else {
         return;
     };
-    if let Some(instance) = animation_bindings::instance(scope, args.this()) {
-        instance.borrow_mut().set_keyframes(frames);
-        if instance.borrow().css_effect_source == crate::animation_model::CssEffectSource::Css {
-            instance.borrow_mut().css_effect_source =
-                crate::animation_model::CssEffectSource::ScriptKeyframes;
-        }
-        update_effect_owner(scope, &instance);
+    {
+        let mut effect = effect.borrow_mut();
+        effect.set_keyframes(frames);
+        effect.keyframes_overridden = true;
     }
+    native::register_effect_owner(scope, args.this(), &effect);
     rv.set_undefined();
 }
 
 fn initialize_animation_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
-    effect: v8::Local<'s, v8::Value>,
     timeline: v8::Local<'s, v8::Value>,
 ) {
     let finished = v8::PromiseResolver::new(scope).expect("Animation finished resolver");
     AnimationObjectDeclaration::new(
-        effect,
+        v8::null(scope).into(),
         timeline,
         finished.into(),
         finished.get_promise(scope),
@@ -346,14 +351,14 @@ fn initialize_animation_object<'s>(
 fn require_effect_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-) -> bool {
+) -> Option<Effect> {
     if web_api_interfaces::KeyframeEffect::is_instance(scope, object)
-        && animation_bindings::instance(scope, object).is_some()
+        && let Some(effect) = animation_bindings::effect(scope, object)
     {
-        return true;
+        return Some(effect);
     }
     throw_type_error(scope, "KeyframeEffect called on incompatible receiver");
-    false
+    None
 }
 
 fn require_animation_receiver<'s>(
@@ -915,28 +920,18 @@ fn set_animation_start_time_value<'s>(
     );
 }
 
-fn update_effect_owner<'s>(scope: &mut v8::PinScope<'s, '_>, instance: &Animation) {
-    let Some(common) = crate::common_runtime::CommonRuntimeState::from_scope(scope) else {
-        return;
-    };
-    let objects = common.animations.wrappers(scope, instance);
-    for object in objects {
-        native::register_instance(scope, object, instance);
-    }
-}
-
 fn keyframe_effect_update_timing_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_effect_receiver(scope, args.this()) {
-        return;
-    }
-    let Some(instance) = timing::parse_timing(scope, args.get(0), Some(args.this())) else {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
         return;
     };
-    update_effect_owner(scope, &instance);
+    if timing::update_timing(scope, args.get(0), &effect).is_none() {
+        return;
+    }
+    native::register_effect_owner(scope, args.this(), &effect);
     rv.set_undefined();
 }
 
@@ -962,23 +957,24 @@ struct EffectTimingSnapshot {
 }
 fn effect_timing_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: &Animation,
+    effect: &Effect,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let snapshot = {
-        let state = instance.borrow();
+        let effect = effect.borrow();
+        let timing = &effect.timing;
         EffectTimingSnapshot::new(
-            state.playback.delay.seconds() * 1000.0,
-            state.playback.direction.clone(),
-            if state.playback.duration_infinite {
+            timing.delay.seconds() * 1000.0,
+            timing.direction.clone(),
+            if timing.duration_infinite {
                 f64::INFINITY
             } else {
-                state.playback.duration.as_secs_f64() * 1000.0
+                timing.duration.as_secs_f64() * 1000.0
             },
-            state.easing.css.clone(),
-            state.playback.end_delay.seconds() * 1000.0,
-            state.playback.fill.as_str().to_owned(),
-            state.playback.iteration_start,
-            state.playback.iterations,
+            effect.easing.css.clone(),
+            timing.end_delay.seconds() * 1000.0,
+            timing.fill.as_str().to_owned(),
+            timing.iteration_start,
+            timing.iterations,
         )
     };
     snapshot.bind(scope).ok()
@@ -988,12 +984,11 @@ fn keyframe_effect_get_timing_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_effect_receiver(scope, args.this()) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
         return;
-    }
-    if let Some(instance) = native::instance_for_css_read(scope, args.this())
-        && let Some(snapshot) = effect_timing_snapshot(scope, &instance)
-    {
+    };
+    native::synchronize_effect_style(scope, args.this(), &effect);
+    if let Some(snapshot) = effect_timing_snapshot(scope, &effect) {
         rv.set(snapshot.into());
     }
 }
@@ -1002,39 +997,44 @@ fn keyframe_effect_get_computed_timing_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_effect_receiver(scope, args.this()) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
         return;
+    };
+    native::synchronize_effect_style(scope, args.this(), &effect);
+    let Some(snapshot) = effect_timing_snapshot(scope, &effect) else {
+        return;
+    };
+    let (end, active, animation) = {
+        let effect = effect.borrow();
+        (
+            effect.timing.end_time() * 1000.0,
+            effect
+                .timing
+                .active_duration()
+                .map_or(f64::INFINITY, |d| d.as_secs_f64() * 1000.0),
+            effect.animation(),
+        )
+    };
+    let (local, progress) = animation.map_or((None, None), |animation| {
+        let state = animation.borrow();
+        let now = native::animation_time(scope);
+        (
+            state.playback.current_seconds(now).map(|v| v * 1000.0),
+            state.progress(now),
+        )
+    });
+    for (name, value) in [
+        ("endTime", Some(end)),
+        ("activeDuration", Some(active)),
+        ("localTime", local),
+        ("progress", progress),
+    ] {
+        let value = value
+            .map(|v| v8::Number::new(scope, v).into())
+            .unwrap_or_else(|| v8::null(scope).into());
+        let _ = snapshot.create_data_property(scope, v8str(scope, name).into(), value);
     }
-    if let Some(instance) = native::instance_for_css_read(scope, args.this()) {
-        let Some(snapshot) = effect_timing_snapshot(scope, &instance) else {
-            return;
-        };
-        let (end, active, local, progress) = {
-            let state = instance.borrow();
-            let now = native::animation_time(scope);
-            (
-                state.playback.end_time() * 1000.0,
-                state
-                    .playback
-                    .active_duration()
-                    .map_or(f64::INFINITY, |d| d.as_secs_f64() * 1000.0),
-                state.playback.current_seconds(now).map(|v| v * 1000.0),
-                state.progress(now),
-            )
-        };
-        for (name, value) in [
-            ("endTime", Some(end)),
-            ("activeDuration", Some(active)),
-            ("localTime", local),
-            ("progress", progress),
-        ] {
-            let value = value
-                .map(|v| v8::Number::new(scope, v).into())
-                .unwrap_or_else(|| v8::null(scope).into());
-            let _ = snapshot.create_data_property(scope, v8str(scope, name).into(), value);
-        }
-        rv.set(snapshot.into());
-    }
+    rv.set(snapshot.into());
 }
 fn animation_current_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -1192,7 +1192,7 @@ fn keyframe_effect_target_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_effect_receiver(scope, args.this()) {
+    if require_effect_receiver(scope, args.this()).is_none() {
         return;
     }
     rv.set(
@@ -1206,20 +1206,22 @@ fn keyframe_effect_target_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_effect_receiver(scope, args.this()) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
         return;
-    }
+    };
     if !native::validate_target(scope, args.get(0)) {
         return;
     }
-    let Some(instance) = animation_bindings::instance(scope, args.this()) else {
-        return;
-    };
     let value = if args.get(0).is_null_or_undefined() {
         v8::null(scope).into()
     } else {
         args.get(0)
     };
+    let target = v8::Local::<v8::Object>::try_from(value)
+        .ok()
+        .and_then(|target| node_runtime_and_handle_from_object(scope, target).ok())
+        .map(|(_, handle)| handle);
+    effect.borrow_mut().target = target;
     set_private_value(scope, args.this(), KEYFRAME_EFFECT_TARGET_SLOT, value);
-    native::register_effect_owners(scope, &instance);
+    native::register_effect_owner(scope, args.this(), &effect);
 }

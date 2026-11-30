@@ -12,13 +12,16 @@
 //! allocation; no playback copy, browser dependency or callback is needed.
 //!
 //! ```
-//! use moli_animation::{AnimationCommand, AnimationEngine, AnimationState};
+//! use moli_animation::{AnimationCommand, AnimationEngine, AnimationState, EffectTiming};
+//! use std::{cell::RefCell, rc::Rc};
 //! use std::time::{Duration, Instant};
 //!
 //! let now = Instant::now();
 //! let mut state = AnimationState::new(now);
-//! state.has_effect = true;
-//! state.duration = Duration::from_secs(1);
+//! state.replace_effect(Some(Rc::new(RefCell::new(EffectTiming {
+//!     duration: Duration::from_secs(1),
+//!     ..EffectTiming::default()
+//! }))), now);
 //! let mut engine = AnimationEngine::default();
 //! let animation = engine.create(state);
 //! let id = animation.borrow().id();
@@ -42,10 +45,13 @@ pub use clock::AnimationClock;
 pub use engine::{Advance, AnimationEngine, AnimationUpdate, PlaybackState};
 pub use keyframes::resolve_keyframe_offsets;
 pub use playback::{
-    AdvanceMode, AnimationCommand, AnimationEvent, AnimationId, AnimationPhase, AnimationSample,
-    AnimationState, CommandOutcome, EffectProgress, FinishedPromiseUpdate, InvalidPlaybackState,
-    KeyframeValue, PhaseEvent, PlaybackNotification, PlaybackNotificationKind, PropertyKeyframes,
-    PropertySample, ReadyPromiseUpdate, SamplingMode, TimelineState,
+    AdvanceMode, AnimationCommand, AnimationEvent, AnimationId, AnimationSample, AnimationState,
+    CommandOutcome, FinishedPromiseUpdate, InvalidPlaybackState, KeyframeValue, PhaseEvent,
+    PlaybackNotification, PlaybackNotificationKind, PropertyKeyframes, PropertySample,
+    ReadyPromiseUpdate, TimelineState,
 };
-pub use timing::{CssTime, FillMode, active_duration, duration};
+pub use timing::{
+    AnimationPhase, CssTime, EffectProgress, EffectTiming, FillMode, SamplingMode, active_duration,
+    duration,
+};
 pub use transition::{ReversalTiming, reverse_transition_timing};
