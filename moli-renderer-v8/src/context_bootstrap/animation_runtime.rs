@@ -15,7 +15,6 @@ use crate::{
 };
 pub(crate) use native::{dispatch_animation_playback, publish_animation_playback};
 
-const ANIMATION_ID_SLOT: &str = "__moliAnimationId";
 const ANIMATION_READY_SLOT: &str = "__moliAnimationReady";
 const ANIMATION_FINISHED_SLOT: &str = "__moliAnimationFinished";
 const ANIMATION_FINISHED_RESOLVER_SLOT: &str = "__moliAnimationFinishedResolver";
@@ -75,8 +74,6 @@ struct AnimationEventHandlersDeclaration {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Animation)]
 struct AnimationObjectDeclaration<'s> {
-    #[webapi(slot = ANIMATION_ID_SLOT, constructor_default = "")]
-    id: &'static str,
     #[webapi(slot = ANIMATION_EFFECT_SLOT)]
     effect: v8::Local<'s, v8::Value>,
     #[webapi(slot = ANIMATION_TIMELINE_SLOT)]
@@ -96,20 +93,13 @@ fn animation_id_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::Animation::is_instance(scope, args.this())
-        || animation_bindings::instance(scope, args.this()).is_none()
-    {
-        throw_type_error(
-            scope,
-            "Animation.id getter called on incompatible receiver.",
-        );
+    if !require_animation_receiver(scope, args.this(), "id getter") {
         return;
     }
-    let id = get_private_value(scope, args.this(), ANIMATION_ID_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    if let Some(id) = v8_string(scope, &id) {
+    let Some(instance) = animation_bindings::instance(scope, args.this()) else {
+        return;
+    };
+    if let Some(id) = v8_string(scope, &instance.borrow().id) {
         rv.set(id.into());
     }
 }
@@ -119,15 +109,12 @@ fn animation_id_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::Animation::is_instance(scope, args.this())
-        || animation_bindings::instance(scope, args.this()).is_none()
-    {
-        throw_type_error(
-            scope,
-            "Animation.id setter called on incompatible receiver.",
-        );
+    if !require_animation_receiver(scope, args.this(), "id setter") {
         return;
     }
+    let Some(instance) = animation_bindings::instance(scope, args.this()) else {
+        return;
+    };
     let id = match crate::webidl::convert::<crate::webidl::DomString>(
         scope,
         args.get(0),
@@ -139,9 +126,7 @@ fn animation_id_setter_callback<'s>(
             return;
         }
     };
-    if let Some(id) = v8_string(scope, &id) {
-        set_private_value(scope, args.this(), ANIMATION_ID_SLOT, id.into());
-    }
+    instance.borrow_mut().id = id;
 }
 
 #[derive(WebApiObject)]
@@ -263,7 +248,7 @@ pub(super) fn animation_constructor_callback<'s>(
     } else {
         args.get(1)
     };
-    initialize_animation_object(scope, args.this(), timeline);
+    let _ = initialize_animation_object(scope, Some(args.this()), timeline);
     native::script_instance(scope, args.this(), effect);
     set_animation_timeline_value(scope, args.this(), timeline);
     rv.set(args.this().into());
@@ -313,7 +298,7 @@ fn keyframe_effect_set_keyframes_callback<'s>(
     let Some(effect) = require_effect_receiver(scope, args.this()) else {
         return;
     };
-    let target = get_private_object(scope, args.this(), KEYFRAME_EFFECT_TARGET_SLOT);
+    let target = native::effect_target_wrapper(scope, args.this(), &effect);
     let Some(frames) = timing::keyframes(scope, args.get(0), target) else {
         return;
     };
@@ -333,18 +318,24 @@ fn keyframe_effect_set_keyframes_callback<'s>(
 
 fn initialize_animation_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
     timeline: v8::Local<'s, v8::Value>,
-) {
+) -> Option<v8::Local<'s, v8::Object>> {
     let finished = v8::PromiseResolver::new(scope).expect("Animation finished resolver");
-    AnimationObjectDeclaration::new(
+    let declaration = AnimationObjectDeclaration::new(
         v8::null(scope).into(),
         timeline,
         finished.into(),
         finished.get_promise(scope),
-    )
-    .initialize(scope, animation)
-    .expect("Animation declaration");
+    );
+    let animation = if let Some(receiver) = receiver {
+        declaration
+            .initialize(scope, receiver)
+            .expect("Animation declaration");
+        receiver
+    } else {
+        declaration.bind(scope).ok()?
+    };
     initialize_simple_event_target(scope, animation);
     set_private_value(
         scope,
@@ -352,6 +343,7 @@ fn initialize_animation_object<'s>(
         ANIMATION_PROMISE_OWNER_SLOT,
         animation.into(),
     );
+    Some(animation)
 }
 
 fn require_effect_receiver<'s>(
@@ -436,11 +428,8 @@ pub(super) fn animation_effect_getter<'s>(
     if !require_animation_receiver(scope, args.this(), "effect getter") {
         return;
     }
-    rv.set(animation_slot_value(
-        scope,
-        args.this(),
-        ANIMATION_EFFECT_SLOT,
-    ));
+    let effect = native::animation_effect_wrapper(scope, args.this());
+    rv.set(effect.map_or_else(|| v8::null(scope).into(), Into::into));
 }
 
 pub(super) fn animation_effect_setter<'s>(
@@ -686,6 +675,7 @@ fn element_get_animations_callback<'s>(
     if let Ok((runtime, handle)) = node_runtime_and_handle_from_object(scope, args.this()) {
         let animations =
             crate::native_bridge::element::animations_for_element(unsafe { &*runtime }, handle);
+        native::synchronize_cancellations(scope, unsafe { &*runtime });
         for instance in animations {
             if let Some(object) = native::wrapper(scope, args.this(), &instance) {
                 values.push(object.into());
@@ -807,7 +797,7 @@ fn animation_timeline_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Value> {
-    native::css_animation_timeline(scope, animation)
+    native::animation_timeline(scope, animation)
         .unwrap_or_else(|| animation_slot_value(scope, animation, ANIMATION_TIMELINE_SLOT))
 }
 
@@ -840,7 +830,7 @@ fn animation_finished_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(instance) = animation_bindings::instance(scope, animation) {
+    if let Some(instance) = native::instance_for_css_read(scope, animation) {
         native::sync_finished_promise(scope, animation, &instance);
     }
     set_private_value(
@@ -1246,13 +1236,11 @@ fn keyframe_effect_target_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_effect_receiver(scope, args.this()).is_none() {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
         return;
-    }
-    rv.set(
-        get_private_value(scope, args.this(), KEYFRAME_EFFECT_TARGET_SLOT)
-            .unwrap_or_else(|| v8::null(scope).into()),
-    );
+    };
+    let target = native::effect_target_wrapper(scope, args.this(), &effect);
+    rv.set(target.map_or_else(|| v8::null(scope).into(), Into::into));
 }
 
 fn keyframe_effect_target_setter<'s>(
