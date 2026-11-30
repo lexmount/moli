@@ -41,7 +41,8 @@ use std::{
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
     LayoutPassRequest, LayoutPassResult, LayoutViewport, RetainedLayoutWorld,
-    finish_measured_layout_pass, measure_prepared_layout_pass, prepare_layout_pass_reusing,
+    finish_measured_layout_pass, measure_prepared_layout_pass,
+    prepare_layout_pass_reusing_with_updates,
 };
 use moli_page_types::ViewportSurface;
 use moli_selector::QueryContainerSizes;
@@ -243,20 +244,23 @@ fn build_document_layout_pass<'host>(
                     if profile_started.is_some() && styles_ready.is_none() {
                         styles_ready = Some(std::time::Instant::now());
                     }
-                    let changes = if retained.is_some() && !source.has_text_selection() {
-                        runtime.retained_box_tree_changes(document)
+                    let updates = if retained.is_some() && !source.has_text_selection() {
+                        runtime.retained_box_tree_updates(document, root)
                     } else {
                         None
                     };
                     if collect_screen_styles {
                         runtime.begin_screen_style_layout(document);
                     }
-                    prepare_layout_pass_reusing(
+                    prepare_layout_pass_reusing_with_updates(
                         &source,
                         styles,
                         request,
                         retained.take(),
-                        changes.as_deref(),
+                        updates.as_ref().map(|(changes, _)| changes.as_slice()),
+                        updates.as_ref().map(|(_, updates)| {
+                            updates as &moli_layout::LayoutSourceUpdates<'_, DomHandle>
+                        }),
                     )
                 },
             )

@@ -81,7 +81,7 @@ pub use pass::{
     PreparedLayoutPass, RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
     build_layout_pass_with_embedded_frames, build_screenshot_snapshot, finish_measured_layout_pass,
     finish_prepared_layout_pass, measure_prepared_layout_pass, prepare_layout_pass,
-    prepare_layout_pass_reusing,
+    prepare_layout_pass_reusing, prepare_layout_pass_reusing_with_updates,
 };
 pub use print::PrintBreaks;
 pub use scrollbar::{
@@ -105,13 +105,14 @@ pub use snapshot::{
 pub use source::{
     ChildBoxPolicy, InlineSvgConsumers, InlineSvgEmbeddedLayout, InlineSvgImageLookup,
     InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState, LayoutElementCategory,
-    LayoutElementMetadata, LayoutElementSemantics, LayoutFormControlData, LayoutFormControlKind,
-    LayoutHyperlink, LayoutImageContent, LayoutImageResource, LayoutInputControlKind,
-    LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo,
-    LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutTableData,
-    LayoutTableRole, LayoutTextSelection, ReplacedMetrics, ResolvedLayoutElementStyles,
-    ResolvedLayoutPseudoStyle, SvgDomMetrics, SvgIdLookup, SvgLayoutLookup, SvgLayoutResult,
-    SvgLayoutUpdate, SvgReferenceDependencies, html_display_contents_is_none,
+    LayoutElementMetadata, LayoutElementSemantics, LayoutElementStyleUpdate, LayoutFormControlData,
+    LayoutFormControlKind, LayoutHyperlink, LayoutImageContent, LayoutImageResource,
+    LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace,
+    LayoutPseudo, LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutSourceUpdate,
+    LayoutSourceUpdates, LayoutStyleResolver, LayoutTableData, LayoutTableRole,
+    LayoutTextSelection, ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    SvgDomMetrics, SvgIdLookup, SvgLayoutLookup, SvgLayoutResult, SvgLayoutUpdate,
+    SvgReferenceDependencies, html_display_contents_is_none,
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,

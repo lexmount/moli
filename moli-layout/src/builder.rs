@@ -15,9 +15,9 @@ use std::{
 use crate::{
     AnonymousInlineRunRole, ChildBoxPolicy, LayoutAnonymousReason, LayoutAnonymousStyleContext,
     LayoutBoxId, LayoutBoxKind, LayoutCapabilityDiagnostic, LayoutDisplay, LayoutElementCategory,
-    LayoutElementSemantics, LayoutError, LayoutFormControlKind, LayoutListboxScope, LayoutPseudo,
-    LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutWorld, ResolvedLayoutPseudoStyle,
-    ResolvedLayoutStyle,
+    LayoutElementSemantics, LayoutElementStyleUpdate, LayoutError, LayoutFormControlKind,
+    LayoutListboxScope, LayoutPseudo, LayoutSource, LayoutSourceKind, LayoutStyleResolver,
+    LayoutWorld, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
     form::form_control_context,
     replaced::ReplacedContext,
     style::LayoutOverflowMode,
@@ -27,6 +27,7 @@ use crate::{
 
 mod listbox;
 mod retained;
+use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 pub(crate) use retained::{
     can_retain_root, refresh_relayout_scope, select_relayout_scope, update_layout_world,
 };
@@ -57,6 +58,71 @@ where
     source_root: Option<S::NodeId>,
     root_is_html: bool,
     viewport_body_candidate: Option<ViewportBodyCandidate<S::NodeId>>,
+    retained: Option<RetainedBoxes<'a, S::NodeId>>,
+}
+
+enum BoxParticipation {
+    Suppressed,
+    Transparent,
+    Principal,
+}
+
+impl BoxParticipation {
+    fn classify(semantics: &LayoutElementSemantics, style: &ResolvedLayoutStyle) -> Self {
+        match style.display() {
+            _ if semantics.is_hidden_input() => Self::Suppressed,
+            LayoutDisplay::None => Self::Suppressed,
+            LayoutDisplay::Contents if semantics.display_contents_is_none() => Self::Suppressed,
+            LayoutDisplay::Contents => Self::Transparent,
+            _ => Self::Principal,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InheritedStyle<'a> {
+    Principal,
+    Transparent(&'a ResolvedLayoutStyle),
+}
+
+/// A box receives the child stream while a transparent element can supply
+/// the inherited style for part of that stream.
+#[derive(Clone, Copy)]
+struct ChildStream<'a> {
+    parent: LayoutBoxId,
+    inherited: InheritedStyle<'a>,
+    prune: bool,
+    restore_item_styles: bool,
+    listbox_children: Option<(LayoutListboxScope, LayoutElementCategory)>,
+}
+
+impl<'a> ChildStream<'a> {
+    fn principal(parent: LayoutBoxId) -> Self {
+        Self {
+            parent,
+            inherited: InheritedStyle::Principal,
+            prune: false,
+            restore_item_styles: false,
+            listbox_children: None,
+        }
+    }
+
+    fn inherited_style<'w, N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
+        &'w self,
+        world: &'w LayoutWorld<N>,
+    ) -> &'w ResolvedLayoutStyle {
+        match self.inherited {
+            InheritedStyle::Principal => &world.boxes[self.parent].style,
+            InheritedStyle::Transparent(style) => style,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ChildBoxes {
+    boxes: Vec<LayoutBoxId>,
+    changed: bool,
+    reattach: bool,
 }
 
 impl AnonymousInlineRunRole {
@@ -93,6 +159,7 @@ where
             source_root: None,
             root_is_html: false,
             viewport_body_candidate: None,
+            retained: None,
         }
     }
 
@@ -222,9 +289,16 @@ where
             {
                 return self.build_listbox(world, root_box, source_node, style);
             }
-            let children =
-                self.build_element_child_stream(world, source_node, style, before, after, None)?;
-            let _ = self.attach_children(world, root_box, source_node, style, children, false)?;
+            let mut children = ChildBoxes::default();
+            self.build_element_child_stream(
+                world,
+                source_node,
+                ChildStream::principal(root_box),
+                before,
+                after,
+                &mut children,
+            )?;
+            self.attach_children(world, root_box, source_node, style, children.boxes, false)?;
             Ok(())
         })();
         self.active_sources.remove(&source_node);
@@ -244,173 +318,387 @@ where
     fn build_source_node(
         &mut self,
         world: &mut LayoutWorld<S::NodeId>,
-        source_node: S::NodeId,
-        inherited_style: &ResolvedLayoutStyle,
-        may_replace_leaf: bool,
-    ) -> Result<Vec<LayoutBoxId>, LayoutError> {
-        let source_kind = self.source.node_kind(source_node);
-        match source_kind {
-            LayoutSourceKind::Comment | LayoutSourceKind::Other => {
-                self.validate_non_element_semantics(source_node, source_kind)?;
-                Ok(Vec::new())
+        node: S::NodeId,
+        stream: ChildStream<'_>,
+        children: &mut ChildBoxes,
+    ) -> Result<(), LayoutError> {
+        // Normalization may wrap a child in an anonymous box. Its structural
+        // owner still identifies the stream that originally contributed it.
+        let previous = self.retained.as_ref().and_then(|retained| {
+            retained
+                .sources
+                .get(&node)
+                .copied()
+                .filter(|id| world.boxes[*id].structural_parent == Some(stream.parent))
+        });
+        let was_split = self
+            .retained
+            .as_ref()
+            .is_some_and(|retained| retained.split_inline_sources.contains(&node));
+        // A split inline contributes more than its principal box. With
+        // complete hints, refresh the stream while preserving its source boxes.
+        let reusable = previous
+            .filter(|id| (!was_split || stream.prune) && can_refresh_box(&world.boxes[*id]));
+        if !was_split
+            && let Some(id) = reusable
+            && stream.prune
+            && self
+                .retained
+                .as_ref()
+                .is_some_and(|retained| retained.is_clean(node))
+        {
+            let old = &world.boxes[id];
+            if let Some(semantics) = old.element_semantics() {
+                self.record_viewport_body_candidate(node, semantics, &old.style);
+            }
+            children.boxes.push(id);
+            self.retained
+                .as_mut()
+                .expect("retained box")
+                .record_pruned_box(world.boxes.index_of(id));
+            return Ok(());
+        }
+
+        let kind = self.source.node_kind(node);
+        if stream.listbox_children.is_some() && kind != LayoutSourceKind::Element {
+            return Ok(());
+        }
+        match kind {
+            kind @ (LayoutSourceKind::Comment | LayoutSourceKind::Other) => {
+                self.validate_non_element_semantics(node, kind)?;
+                children.changed |= previous.is_some();
+                Ok(())
             }
             LayoutSourceKind::Text => {
-                let Some(text_box) = self.text_box(source_node, inherited_style)? else {
-                    return Ok(Vec::new());
-                };
-                if !may_replace_leaf {
-                    world.numeric_tree = None;
-                }
-                let id = world.allocate(text_box);
-                world.map_source(source_node, id);
-                Ok(vec![id])
+                self.build_text_child(world, node, stream, previous, children)
             }
             LayoutSourceKind::Element => {
-                self.build_element(world, source_node, may_replace_leaf, None)
+                self.enter_source(node)?;
+                let result = self.build_element(world, node, stream, previous, reusable, children);
+                self.active_sources.remove(&node);
+                result
             }
         }
     }
 
-    fn text_box(
-        &self,
-        source_node: S::NodeId,
-        inherited_style: &ResolvedLayoutStyle,
-    ) -> Result<Option<crate::LayoutBox<S::NodeId>>, LayoutError> {
-        self.validate_non_element_semantics(source_node, LayoutSourceKind::Text)?;
-        let Some(text) = self.source.text(source_node) else {
-            return Ok(None);
+    fn build_text_child(
+        &mut self,
+        world: &mut LayoutWorld<S::NodeId>,
+        node: S::NodeId,
+        stream: ChildStream<'_>,
+        previous: Option<LayoutBoxId>,
+        children: &mut ChildBoxes,
+    ) -> Result<(), LayoutError> {
+        self.validate_non_element_semantics(node, LayoutSourceKind::Text)?;
+        let Some(text) = self.source.text(node) else {
+            children.changed |= previous.is_some();
+            return Ok(());
         };
+        let previous = previous.filter(|id| world.boxes[*id].kind == LayoutBoxKind::Text);
+        let inherited = stream.inherited_style(world);
+        let selection = self.source.text_selection(node);
+        let label = self.source.label(node);
+        let id = if let Some(id) = previous {
+            let old = &world.boxes[id];
+            let same_text = old.text.as_deref() == Some(text);
+            let same_style = old
+                .style
+                .stylo_computed_values()
+                .zip(inherited.stylo_computed_values())
+                .is_some_and(|(old, inherited)| std::ptr::eq(old.as_ref(), inherited.as_ref()));
+            if same_text && same_style {
+                children.changed |= old.text_selection != selection;
+                let old = &mut world.boxes[id];
+                old.text_selection = selection;
+                old.source_label = label;
+            } else {
+                let style = ResolvedLayoutStyle::text_leaf_from(inherited);
+                if same_text
+                    && matches!(stream.inherited, InheritedStyle::Principal)
+                    && world.boxes[stream.parent].inline_layout.is_some()
+                    && old.style.same_inline_preparation(&style)
+                {
+                    // Compatible changes to a paragraph's inputs can rebreak
+                    // the text with the retained shaping context.
+                    children.changed |= old.text_selection != selection;
+                    let old = &mut world.boxes[id];
+                    old.style = style;
+                    old.text_selection = selection;
+                    old.source_label = label;
+                } else {
+                    world.replace_retained_box(
+                        id,
+                        Self::text_box(node, label, text, style, selection),
+                    );
+                    self.retained
+                        .as_mut()
+                        .expect("retained text")
+                        .rebuilt_in_place
+                        .insert(id);
+                    children.changed = true;
+                    children.reattach = true;
+                }
+            }
+            id
+        } else {
+            let style = ResolvedLayoutStyle::text_leaf_from(inherited);
+            world.numeric_tree = None;
+            world.allocate(Self::text_box(node, label, text, style, selection))
+        };
+        world.map_source(node, id);
+        children.boxes.push(id);
+        Ok(())
+    }
+
+    fn text_box(
+        node: S::NodeId,
+        label: String,
+        text: &str,
+        style: ResolvedLayoutStyle,
+        selection: Option<crate::LayoutTextSelection>,
+    ) -> crate::LayoutBox<S::NodeId> {
         let mut layout_box = LayoutWorld::new_box(
-            Some(source_node),
+            Some(node),
             None,
             None,
-            self.source.label(source_node),
+            label,
             None,
             None,
             None,
             LayoutBoxKind::Text,
-            ResolvedLayoutStyle::text_leaf_from(inherited_style),
+            style,
             Some(Arc::from(text)),
         );
-        layout_box.text_selection = self.source.text_selection(source_node);
-        Ok(Some(layout_box))
+        layout_box.text_selection = selection;
+        layout_box
+    }
+
+    fn resolve_element_input(
+        &mut self,
+        node: S::NodeId,
+        previous: Option<&crate::LayoutBox<S::NodeId>>,
+        listbox_scope: Option<LayoutListboxScope>,
+    ) -> Result<(LayoutElementSemantics, LayoutElementStyleUpdate), LayoutError> {
+        let semantics = self.validated_element_semantics(node, LayoutSourceKind::Element)?;
+        if listbox_scope
+            .is_some_and(|scope| !scope.accepts(&semantics.namespace, &semantics.local_name))
+        {
+            return Ok((semantics, LayoutElementStyleUpdate::Resolved(None)));
+        }
+        let previous = previous.filter(|old| {
+            old.element_semantics() == Some(&semantics)
+                && (semantics.replaced != Some(crate::LayoutReplacedKind::Svg)
+                    || old.replaced_context
+                        == Some(ReplacedContext::for_element(
+                            crate::LayoutReplacedKind::Svg,
+                            self.source.replaced_metrics(node),
+                        )))
+        });
+        let styles = if let Some(old) = previous {
+            self.styles.refresh_element_styles(node, &old.style)?
+        } else {
+            LayoutElementStyleUpdate::Resolved(self.styles.element_styles(node)?)
+        };
+        Ok((semantics, styles))
     }
 
     fn build_element(
         &mut self,
         world: &mut LayoutWorld<S::NodeId>,
-        source_node: S::NodeId,
-        may_replace_leaf: bool,
-        listbox_scope: Option<LayoutListboxScope>,
-    ) -> Result<Vec<LayoutBoxId>, LayoutError> {
-        self.enter_source(source_node)?;
-
-        let result = (|| {
-            let semantics =
-                self.validated_element_semantics(source_node, self.source.node_kind(source_node))?;
-            if listbox_scope
-                .is_some_and(|scope| !scope.accepts(&semantics.namespace, &semantics.local_name))
-            {
-                return Ok(Vec::new());
+        node: S::NodeId,
+        stream: ChildStream<'_>,
+        previous: Option<LayoutBoxId>,
+        reusable: Option<LayoutBoxId>,
+        children: &mut ChildBoxes,
+    ) -> Result<(), LayoutError> {
+        // Moving out of flex or grid may require projecting a previously
+        // blockified inline item again.
+        let previous_style = reusable
+            .map(|id| &world.boxes[id])
+            .filter(|old| !stream.restore_item_styles || !old.style.display().is_inline_level());
+        let listbox_scope = stream.listbox_children.map(|(scope, _)| scope);
+        let (semantics, styles) =
+            self.resolve_element_input(node, previous_style, listbox_scope)?;
+        let styles = match styles {
+            LayoutElementStyleUpdate::Unchanged => {
+                let id = reusable.expect("style was compared with a retained box");
+                return self.refresh_container(world, id, node, None, stream.prune, children);
             }
-            let Some(styles) = self.styles.element_styles(source_node)? else {
-                return Ok(Vec::new());
-            };
-            let (mut style, before, after) = styles.into_parts();
-            self.record_viewport_body_candidate(source_node, &semantics, &style);
-            let metrics = self.source.replaced_metrics(source_node);
-            style.apply_principal_box_semantics(&semantics);
-            if listbox_scope.is_some()
-                && matches!(
-                    semantics.category,
-                    LayoutElementCategory::Generic
-                        | LayoutElementCategory::FormControl(
-                            crate::LayoutFormControlKind::OptionGroup
-                        )
-                )
-                && matches!(
-                    style.display(),
-                    LayoutDisplay::Block | LayoutDisplay::FlowRoot
-                )
-                && !style.uses_horizontal_writing_mode()
-            {
-                style.set_vertical_listbox_column(false);
+            LayoutElementStyleUpdate::Resolved(styles) => styles,
+        };
+        children.changed |= previous.is_some();
+        let Some(styles) = styles else {
+            return Ok(());
+        };
+        let (mut style, before, after) = styles.into_parts();
+        self.record_viewport_body_candidate(node, &semantics, &style);
+        style.apply_principal_box_semantics(&semantics);
+        if listbox_scope.is_some()
+            && matches!(
+                semantics.category,
+                LayoutElementCategory::Generic
+                    | LayoutElementCategory::FormControl(LayoutFormControlKind::OptionGroup)
+            )
+            && matches!(
+                style.display(),
+                LayoutDisplay::Block | LayoutDisplay::FlowRoot
+            )
+            && !style.uses_horizontal_writing_mode()
+        {
+            style.set_vertical_listbox_column(false);
+        }
+        let listbox_children =
+            listbox_scope.map(|scope| (scope.descendants(semantics.category), semantics.category));
+        match BoxParticipation::classify(&semantics, &style) {
+            BoxParticipation::Suppressed => Ok(()),
+            BoxParticipation::Transparent => {
+                let first = children.boxes.len();
+                // The wrapper can supply inherited values and pseudo content
+                // without owning a box. A change to the wrapper itself requires
+                // reviewing the children even when they have no explicit hints.
+                let stream = ChildStream {
+                    inherited: InheritedStyle::Transparent(&style),
+                    listbox_children,
+                    prune: stream.prune
+                        && self
+                            .retained
+                            .as_ref()
+                            .is_some_and(|retained| !retained.review_transparent_children(node)),
+                    ..stream
+                };
+                self.build_element_child_stream(world, node, stream, before, after, children)?;
+                world.map_display_contents_source(node, &children.boxes[first..]);
+                Ok(())
             }
-
-            if semantics.is_hidden_input()
-                || (style.display() == LayoutDisplay::Contents
-                    && semantics.display_contents_is_none())
-            {
-                return Ok(Vec::new());
-            }
-
-            let listbox_children = listbox_scope
-                .map(|scope| (scope.descendants(semantics.category), semantics.category));
-            match style.display() {
-                LayoutDisplay::None => Ok(Vec::new()),
-                LayoutDisplay::Contents => {
-                    let children = self.build_element_child_stream(
+            BoxParticipation::Principal => {
+                if let Some(id) = reusable
+                    && !self
+                        .retained
+                        .as_ref()
+                        .is_some_and(|retained| retained.split_inline_sources.contains(&node))
+                    && !world.boxes[id].children.is_empty()
+                    && let Some(restore_item_styles) = self.restyle_existing_container(
                         world,
-                        source_node,
+                        id,
+                        node,
+                        &semantics,
                         &style,
-                        before,
-                        after,
-                        listbox_children,
-                    )?;
-                    world.map_display_contents_source(source_node, &children);
-                    Ok(children)
-                }
-                _ => {
-                    let kind = principal_kind(&semantics, &style);
-                    let box_node = self.principal_box(
-                        source_node,
-                        self.source.label(source_node),
-                        semantics.clone(),
-                        kind,
-                        style.clone(),
-                        metrics,
+                        before.is_some() || after.is_some(),
+                    )
+                {
+                    self.retained
+                        .as_mut()
+                        .expect("retained container")
+                        .rebuilt_in_place
+                        .insert(id);
+                    return self.refresh_container(
+                        world,
+                        id,
+                        node,
+                        Some(RestyledChildren {
+                            before,
+                            after,
+                            restore_item_styles,
+                        }),
+                        stream.prune,
+                        children,
                     );
-                    // A new principal box retires the old order held by the
-                    // numeric tree before insert makes the working order unique.
-                    if !may_replace_leaf {
-                        world.numeric_tree = None;
-                    }
-                    let id = world.allocate(box_node);
-                    if matches!(
-                        semantics.category,
-                        crate::LayoutElementCategory::FormControl(_)
-                    ) {
-                        world.boxes[id].text_selection = self.source.text_selection(source_node);
-                    }
-                    world.map_source(source_node, id);
-
-                    if semantics.is_select_listbox() {
-                        self.build_listbox(world, id, source_node, &style)?;
-                        return Ok(vec![id]);
-                    }
-                    if semantics
-                        .category
-                        .child_box_policy(semantics.is_replaced(), style.display())
-                        == ChildBoxPolicy::None
-                    {
-                        return Ok(vec![id]);
-                    }
-
-                    let children = self.build_element_child_stream(
-                        world,
-                        source_node,
-                        &style,
-                        before,
-                        after,
-                        listbox_children,
-                    )?;
-                    self.attach_children(world, id, source_node, &style, children, true)
                 }
+                self.build_principal(
+                    world,
+                    node,
+                    semantics,
+                    style,
+                    before,
+                    after,
+                    listbox_children,
+                    previous,
+                    children,
+                )
             }
-        })();
+        }
+    }
 
-        self.active_sources.remove(&source_node);
-        result
+    fn build_principal(
+        &mut self,
+        world: &mut LayoutWorld<S::NodeId>,
+        node: S::NodeId,
+        semantics: LayoutElementSemantics,
+        style: ResolvedLayoutStyle,
+        before: Option<ResolvedLayoutPseudoStyle>,
+        after: Option<ResolvedLayoutPseudoStyle>,
+        listbox_children: Option<(LayoutListboxScope, LayoutElementCategory)>,
+        previous: Option<LayoutBoxId>,
+        children: &mut ChildBoxes,
+    ) -> Result<(), LayoutError> {
+        let kind = principal_kind(&semantics, &style);
+        let policy = semantics
+            .category
+            .child_box_policy(semantics.is_replaced(), style.display());
+        let is_control = matches!(semantics.category, LayoutElementCategory::FormControl(_));
+        let listbox_style = semantics.is_select_listbox().then(|| style.clone());
+        let metrics = semantics
+            .is_replaced()
+            .then(|| self.source.replaced_metrics(node))
+            .flatten();
+        let layout_box = self.principal_box(
+            node,
+            self.source.label(node),
+            semantics,
+            kind,
+            style,
+            metrics,
+        );
+        let previous_leaf = previous.filter(|id| world.boxes[*id].children.is_empty());
+        if previous_leaf.is_none() {
+            // A new principal retires the old numeric order before inserting.
+            world.numeric_tree = None;
+        }
+        let first_new = world.boxes.len();
+        let id = world.allocate(layout_box);
+        if is_control {
+            world.boxes[id].text_selection = self.source.text_selection(node);
+        }
+        world.map_source(node, id);
+
+        let roots = if let Some(style) = listbox_style {
+            self.build_listbox(world, id, node, &style)?;
+            vec![id]
+        } else if policy == ChildBoxPolicy::None {
+            vec![id]
+        } else {
+            let mut descendants = ChildBoxes::default();
+            self.build_element_child_stream(
+                world,
+                node,
+                ChildStream {
+                    listbox_children,
+                    ..ChildStream::principal(id)
+                },
+                before,
+                after,
+                &mut descendants,
+            )?;
+            let style = world.boxes[id].style.clone();
+            self.attach_children(world, id, node, &style, descendants.boxes, true)?
+        };
+        if let Some(previous) = previous_leaf
+            && roots.as_slice() == [id]
+            && world.boxes.len() == first_new + 1
+            && world.boxes[id].children.is_empty()
+        {
+            world.replace_retained_leaf(previous, node);
+            self.retained
+                .as_mut()
+                .expect("retained leaf")
+                .rebuilt_in_place
+                .insert(previous);
+            children.reattach = true;
+            children.boxes.push(previous);
+        } else {
+            children.boxes.extend(roots);
+        }
+        Ok(())
     }
 
     fn record_viewport_body_candidate(
@@ -533,44 +821,49 @@ where
     fn build_element_child_stream(
         &mut self,
         world: &mut LayoutWorld<S::NodeId>,
-        source_node: S::NodeId,
-        style: &ResolvedLayoutStyle,
+        node: S::NodeId,
+        stream: ChildStream<'_>,
         before: Option<ResolvedLayoutPseudoStyle>,
         after: Option<ResolvedLayoutPseudoStyle>,
-        listbox_children: Option<(LayoutListboxScope, LayoutElementCategory)>,
-    ) -> Result<Vec<LayoutBoxId>, LayoutError> {
-        let mut children = Vec::new();
-        if let Some((_, category)) = listbox_children {
+        children: &mut ChildBoxes,
+    ) -> Result<(), LayoutError> {
+        if let Some((_, category)) = stream.listbox_children {
             match category {
                 LayoutElementCategory::FormControl(LayoutFormControlKind::Option) => {
-                    return Ok(self.build_listbox_text(world, source_node, style));
+                    let style = stream.inherited_style(world).clone();
+                    children
+                        .boxes
+                        .extend(self.build_listbox_text(world, node, &style));
+                    return Ok(());
                 }
                 LayoutElementCategory::FormControl(LayoutFormControlKind::OptionGroup) => {
-                    children.push(self.build_optgroup_heading(world, source_node, style)?);
+                    let style = stream.inherited_style(world).clone();
+                    children
+                        .boxes
+                        .push(self.build_optgroup_heading(world, node, &style)?);
                 }
                 _ => {}
             }
         } else {
-            if style.display().is_list_item() {
-                children.extend(self.build_list_marker(world, source_node, None)?);
+            if stream.inherited_style(world).display().is_list_item() {
+                // Numbering is finalized later using the current list order.
+                children
+                    .boxes
+                    .extend(self.build_list_marker(world, node, Some(stream.parent))?);
             }
-            children.extend(self.build_pseudo(world, source_node, LayoutPseudo::Before, before)?);
+            children
+                .boxes
+                .extend(self.build_pseudo(world, node, LayoutPseudo::Before, before)?);
         }
-        for child in self.checked_flat_children(source_node)? {
-            if let Some((scope, _)) = listbox_children {
-                // Native listbox contents use element children and generated
-                // labels. Font discovery traverses the same element stream.
-                if self.source.node_kind(child) == LayoutSourceKind::Element {
-                    children.extend(self.build_element(world, child, false, Some(scope))?);
-                }
-            } else {
-                children.extend(self.build_source_node(world, child, style, false)?);
-            }
+        for child in self.checked_flat_children(node)? {
+            self.build_source_node(world, child, stream, children)?;
         }
-        if listbox_children.is_none() {
-            children.extend(self.build_pseudo(world, source_node, LayoutPseudo::After, after)?);
+        if stream.listbox_children.is_none() {
+            children
+                .boxes
+                .extend(self.build_pseudo(world, node, LayoutPseudo::After, after)?);
         }
-        Ok(children)
+        Ok(())
     }
 
     fn build_list_marker(
@@ -1373,28 +1666,27 @@ where
         node: S::NodeId,
         kind: LayoutSourceKind,
     ) -> Result<LayoutElementSemantics, LayoutError> {
-        let source = self.source.label(node);
         if kind != LayoutSourceKind::Element {
             return Err(LayoutError::source_contract(
-                source,
+                self.source.label(node),
                 format!("element semantics requested for {kind:?} source"),
             ));
         }
         let Some(semantics) = self.source.element_semantics(node) else {
             return Err(LayoutError::source_contract(
-                source,
+                self.source.label(node),
                 "element source has no element semantics",
             ));
         };
         if semantics.local_name.is_empty() {
             return Err(LayoutError::source_contract(
-                source,
+                self.source.label(node),
                 "element local name must not be empty",
             ));
         }
         if semantics.replaced.is_none() && self.source.replaced_metrics(node).is_some() {
             return Err(LayoutError::source_contract(
-                source,
+                self.source.label(node),
                 "non-replaced element exposed replaced metrics",
             ));
         }

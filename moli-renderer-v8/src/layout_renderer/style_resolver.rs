@@ -1,6 +1,7 @@
 use moli_layout::{
-    LayoutAnonymousStyleContext, LayoutDisplay, LayoutError, LayoutSize, LayoutStyleResolver,
-    LayoutViewport, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
+    LayoutAnonymousStyleContext, LayoutDisplay, LayoutElementStyleUpdate, LayoutError, LayoutSize,
+    LayoutStyleResolver, LayoutViewport, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    ResolvedLayoutStyle,
 };
 use std::time::Instant;
 use style::{
@@ -146,25 +147,12 @@ fn layout_style_viewport(runtime: &PageScriptHost, viewport: LayoutViewport) -> 
     .with_device_pixel_ratio(screen.device_pixel_ratio)
 }
 
-impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
-    fn can_reuse_element_style(&mut self, node: DomHandle, previous: &ResolvedLayoutStyle) -> bool {
-        // Pending damage schedules the check. Intermediate computed styles can
-        // accumulate damage even when the published box already matches.
-        self.pass.element_styles(node).is_some_and(|styles| {
-            let (primary, before, after) = styles.into_element_computed_values();
-            let embedded_root = self.svg_embedded_root.is_some_and(|(root, _)| root == node);
-            (embedded_root || (before.is_none() && after.is_none()))
-                && previous
-                    .stylo_computed_values()
-                    .is_some_and(|previous| same_layout_style(previous, &primary))
-                && !suppresses_noscript_box(self.runtime.dom_host(), node, self.scripting_enabled)
-        })
-    }
-
-    fn element_styles(
+impl NativeLayoutStyleResolver<'_, '_, '_> {
+    fn resolve_element_styles(
         &mut self,
         node: DomHandle,
-    ) -> Result<Option<ResolvedLayoutElementStyles>, LayoutError> {
+        previous: Option<&ResolvedLayoutStyle>,
+    ) -> Result<LayoutElementStyleUpdate, LayoutError> {
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
         let Some(style) = self.pass.element_styles(node) else {
             if let Some(profile) = self.profile.as_mut() {
@@ -175,17 +163,13 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
                         .unwrap_or_default(),
                 );
             }
-            return Ok(None);
+            return Ok(LayoutElementStyleUpdate::Resolved(None));
         };
         let (computed, before, after) = style.into_element_computed_values();
-        if let Some((root, size)) = self.svg_embedded_root
-            && node == root
-        {
-            let style = ResolvedLayoutStyle::from_stylo(computed);
-            return Ok(Some(ResolvedLayoutElementStyles::from_primary(
-                ResolvedLayoutStyle::svg_embedded_containing_block(&style, size),
-            )));
-        }
+        let embedded_size = self
+            .svg_embedded_root
+            .filter(|&(root, _)| root == node)
+            .map(|(_, size)| size);
         let eager_pseudo_count = u64::from(before.is_some()) + u64::from(after.is_some());
         if let Some(profile) = self.profile.as_mut() {
             profile.primary_count = profile.primary_count.saturating_add(1);
@@ -194,6 +178,26 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
                     .map(|started| started.elapsed().as_nanos())
                     .unwrap_or_default(),
             );
+        }
+        let suppress_noscript =
+            suppresses_noscript_box(self.runtime.dom_host(), node, self.scripting_enabled);
+        // Pending damage schedules the check. The published primary can
+        // still match even after intermediate computed styles accumulated damage.
+        if (embedded_size.is_some() || (before.is_none() && after.is_none()))
+            && !suppress_noscript
+            && previous
+                .and_then(ResolvedLayoutStyle::stylo_computed_values)
+                .is_some_and(|previous| same_layout_style(previous, &computed))
+        {
+            return Ok(LayoutElementStyleUpdate::Unchanged);
+        }
+        if let Some(size) = embedded_size {
+            let style = ResolvedLayoutStyle::from_stylo(computed);
+            return Ok(LayoutElementStyleUpdate::Resolved(Some(
+                ResolvedLayoutElementStyles::from_primary(
+                    ResolvedLayoutStyle::svg_embedded_containing_block(&style, size),
+                ),
+            )));
         }
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
         let mut resolved = ResolvedLayoutStyle::from_stylo(computed);
@@ -218,7 +222,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             );
         }
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
-        if suppresses_noscript_box(self.runtime.dom_host(), node, self.scripting_enabled) {
+        if suppress_noscript {
             // Match Blink's HTMLNoScriptElement::LayoutObjectIsNeeded(): the
             // computed `display` remains observable, including author
             // overrides, but no layout object is generated while this exact
@@ -232,9 +236,43 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
                     .unwrap_or_default(),
             );
         }
-        Ok(Some(ResolvedLayoutElementStyles::new(
-            resolved, before, after,
+        Ok(LayoutElementStyleUpdate::Resolved(Some(
+            ResolvedLayoutElementStyles::new(resolved, before, after),
         )))
+    }
+}
+
+impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
+    fn element_styles(
+        &mut self,
+        node: DomHandle,
+    ) -> Result<Option<ResolvedLayoutElementStyles>, LayoutError> {
+        match self.resolve_element_styles(node, None)? {
+            LayoutElementStyleUpdate::Resolved(styles) => Ok(styles),
+            LayoutElementStyleUpdate::Unchanged => unreachable!("no previous element style"),
+        }
+    }
+
+    fn can_reuse_element_style(&mut self, node: DomHandle, previous: &ResolvedLayoutStyle) -> bool {
+        // Pending damage schedules the check. Intermediate computed styles can
+        // accumulate damage even when the published box already matches.
+        self.pass.element_styles(node).is_some_and(|styles| {
+            let (primary, before, after) = styles.into_element_computed_values();
+            let embedded_root = self.svg_embedded_root.is_some_and(|(root, _)| root == node);
+            (embedded_root || (before.is_none() && after.is_none()))
+                && previous
+                    .stylo_computed_values()
+                    .is_some_and(|previous| same_layout_style(previous, &primary))
+                && !suppresses_noscript_box(self.runtime.dom_host(), node, self.scripting_enabled)
+        })
+    }
+
+    fn refresh_element_styles(
+        &mut self,
+        node: DomHandle,
+        previous: &ResolvedLayoutStyle,
+    ) -> Result<LayoutElementStyleUpdate, LayoutError> {
+        self.resolve_element_styles(node, Some(previous))
     }
 
     fn marker_style(

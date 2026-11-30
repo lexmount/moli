@@ -25,18 +25,16 @@ where
             LayoutAnonymousReason::ListboxContent,
             style.clone(),
         );
-        let items = self.build_element_child_stream(
-            world,
-            select,
-            &style,
-            None,
-            None,
-            Some((
+        let stream = ChildStream {
+            listbox_children: Some((
                 LayoutListboxScope::Select,
                 LayoutElementCategory::FormControl(LayoutFormControlKind::Select),
             )),
-        )?;
-        self.attach_children(world, contents, select, &style, items, false)?;
+            ..ChildStream::principal(contents)
+        };
+        let mut items = ChildBoxes::default();
+        self.build_element_child_stream(world, select, stream, None, None, &mut items)?;
+        self.attach_children(world, contents, select, &style, items.boxes, false)?;
         world.record_structural_children(select_box, &[contents])?;
         world.replace_children(select_box, vec![contents])
     }

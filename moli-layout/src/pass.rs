@@ -1,7 +1,7 @@
 use crate::{
     DocumentLayoutServices, LayoutError, LayoutFlushReason, LayoutPassResult, LayoutSource,
-    LayoutStyleResolver, LayoutViewport, LayoutWorld, PaintCaptureRequest, PaintSnapshot,
-    PaintViewport, build_layout_world,
+    LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver, LayoutViewport, LayoutWorld,
+    PaintCaptureRequest, PaintSnapshot, PaintViewport, build_layout_world,
     form::prepare_form_controls,
     inline::prepare_inline_contexts,
     layout_tree::PublishedSvgLayouts,
@@ -365,6 +365,34 @@ impl<N: Copy> LayoutSourceChange<N> {
     }
 }
 
+fn source_update_paths<S: LayoutSource>(
+    source: &S,
+    changes: &[LayoutSourceChange<S::NodeId>],
+) -> Option<HashMap<S::NodeId, LayoutSourceUpdate>> {
+    let root = source.root();
+    let mut paths = HashMap::<_, LayoutSourceUpdate>::new();
+    for &change in changes {
+        let mut node = change.node();
+        let mut scope = match change {
+            LayoutSourceChange::Subtree(_) => LayoutSourceUpdate::Subtree,
+            _ => LayoutSourceUpdate::Node,
+        };
+        for depth in 0.. {
+            crate::error::check_layout_depth(depth).ok()?;
+            paths
+                .entry(node)
+                .and_modify(|previous| *previous = (*previous).max(scope))
+                .or_insert(scope);
+            if node == root {
+                break;
+            }
+            node = source.flat_parent(node)?;
+            scope = LayoutSourceUpdate::Descendants;
+        }
+    }
+    Some(paths)
+}
+
 /// Document-owned working tree with optional paint inputs for its publication.
 pub struct RetainedLayoutWorld<N>
 where
@@ -533,9 +561,26 @@ where
 pub fn prepare_layout_pass_reusing<S, R>(
     source: &S,
     styles: &mut R,
+    request: LayoutPassRequest,
+    retained: Option<Box<RetainedLayoutWorld<S::NodeId>>>,
+    changes: Option<&[LayoutSourceChange<S::NodeId>]>,
+) -> Result<PreparedLayoutPass<S::NodeId>, LayoutError>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    prepare_layout_pass_reusing_with_updates(source, styles, request, retained, changes, None)
+}
+
+/// Use explicit changes to select a scoped relayout, or revalidate the
+/// retained tree using the update view for its current flat tree.
+pub fn prepare_layout_pass_reusing_with_updates<S, R>(
+    source: &S,
+    styles: &mut R,
     mut request: LayoutPassRequest,
     retained: Option<Box<RetainedLayoutWorld<S::NodeId>>>,
     changes: Option<&[LayoutSourceChange<S::NodeId>]>,
+    updates: Option<&LayoutSourceUpdates<'_, S::NodeId>>,
 ) -> Result<PreparedLayoutPass<S::NodeId>, LayoutError>
 where
     S: LayoutSource,
@@ -626,7 +671,21 @@ where
                 // Shaped inputs can survive. Recheck sizes and line placement.
                 world.inline_numeric_reuse = None;
             }
-            crate::builder::update_layout_world(source, styles, &mut world, changes)?.map(
+            // Embedded SVG content has its own layout root and receives
+            // explicit changes from the enclosing SVG world.
+            let paths = changes
+                .filter(|_| updates.is_none())
+                .and_then(|changes| source_update_paths(source, changes));
+            let query_path = |node| paths.as_ref()?.get(&node).copied();
+            let local_updates = paths
+                .as_ref()
+                .map(|_| &query_path as &LayoutSourceUpdates<'_, S::NodeId>);
+            let updates = if viewport_changed {
+                None
+            } else {
+                updates.or(local_updates)
+            };
+            crate::builder::update_layout_world(source, styles, &mut world, updates)?.map(
                 |(count, pruned, reuse_numeric_layout)| {
                     let mode = if reuse_numeric_layout && !viewport_changed {
                         DocumentLayoutMode::Retained {

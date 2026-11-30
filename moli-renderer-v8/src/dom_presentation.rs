@@ -269,30 +269,10 @@ pub(crate) fn flat_children(host: &DomHost, root: DomHandle, node: DomHandle) ->
 }
 
 pub(crate) fn flat_parent(host: &DomHost, root: DomHandle, node: DomHandle) -> Option<DomHandle> {
-    if node == root {
+    // The source view omits ShadowRoot nodes and distributes their children
+    // directly under the host.
+    if node == root || host.is_shadow_root(node) {
         return None;
     }
-    if let Some(slot) = host.assigned_slot_for_node(node) {
-        return Some(slot);
-    }
-    let parent = host.node(node).and_then(Node::parent_node)?;
-    if host.is_shadow_root(parent) {
-        return host.shadow_root_host(parent);
-    }
-    if host.is_html_element_named(parent, "slot")
-        && !host
-            .assigned_nodes_for_slot_with_options(parent, false)
-            .is_empty()
-    {
-        return None;
-    }
-    if host.shadow_root_handle(parent).is_some() && native_node_is_slotable(host, node) {
-        return None;
-    }
-    Some(parent)
-}
-
-fn native_node_is_slotable(host: &DomHost, node: DomHandle) -> bool {
-    host.node(node)
-        .is_some_and(|node| node.is_element() || node.is_text())
+    host.flat_tree_parent(node)
 }

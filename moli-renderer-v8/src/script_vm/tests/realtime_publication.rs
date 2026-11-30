@@ -325,6 +325,56 @@ fn realtime_publication_rejects_changed_inputs_without_overwriting_the_screen_tr
 }
 
 #[test]
+fn realtime_publication_consumes_contents_updates_only_after_success() {
+    let (mut vm, viewport) = fixture(concat!(
+        "<!doctype html><div id=wrapper style='display:contents'><div id=child>",
+        "rendered</div></div>",
+    ));
+    assert_eq!(
+        vm.eval("String(child.getClientRects().length)").unwrap(),
+        "1"
+    );
+    let host = vm._context_host.clone();
+    let (document, root, wrapper) = {
+        let host = host.borrow();
+        let document = host.document_handle();
+        let dom = host.dom_host().dom();
+        let root = dom.document_element_handle_for_document(document).unwrap();
+        let wrapper = vm.document_runtime.get_element_by_id("wrapper").unwrap();
+        (document, root, wrapper)
+    };
+    vm.eval("wrapper.style.display='none'").unwrap();
+    let pending = || {
+        host.borrow()
+            .dom_host()
+            .tracked_layout_updates(document, root)
+            .unwrap()
+            .contains_key(&wrapper)
+    };
+    assert!(pending());
+    let request = LayoutPassRequest::new(viewport, LayoutFlushReason::Test);
+    vm.with_fresh_layout_pass(request, LayoutPublicationRequest::Transient, |_| Ok(()))
+        .unwrap();
+    assert!(pending());
+
+    let error = vm
+        .with_fresh_layout_pass::<()>(request, LayoutPublicationRequest::Screen, |_| {
+            Err(LayoutError::source_contract(
+                "test",
+                "output consumption failed",
+            ))
+        })
+        .unwrap_err();
+    assert!(matches!(error, LayoutError::SourceContract { .. }));
+    assert!(pending());
+    assert_eq!(
+        vm.eval("String(child.getClientRects().length)").unwrap(),
+        "0"
+    );
+    assert!(!pending());
+}
+
+#[test]
 fn realtime_publication_temporary_media_failure_preserves_screen_geometry() {
     let (mut vm, viewport) = fixture(
         "<!doctype html><style>#target{width:40px}@media print{#target{width:80px}}</style><div id=target></div>",
