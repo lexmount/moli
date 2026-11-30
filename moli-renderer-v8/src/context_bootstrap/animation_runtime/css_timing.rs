@@ -14,7 +14,20 @@ pub(crate) struct AnimationEvent {
     pub(crate) elapsed_time: f64,
 }
 
+impl AnimationEvent {
+    pub(crate) fn cancel(elapsed_time: f64) -> Self {
+        Self {
+            name: "animationcancel",
+            elapsed_time,
+        }
+    }
+}
+
 impl CssAnimationTiming {
+    pub(crate) fn active_time(self, current_time: f64) -> f64 {
+        (current_time - self.delay).clamp(0.0, self.active_duration)
+    }
+
     pub(crate) fn phase(self, current_time: f64) -> Phase {
         if current_time < self.delay.clamp(0.0, self.end_time()) {
             Phase::Before
@@ -76,10 +89,7 @@ impl CssAnimationTiming {
             (After, Active { .. }) => [Some(start(interval_end)), None],
             (After, Before) => [Some(start(interval_end)), Some(end(interval_start))],
             (Before | Active { .. }, Idle) => [
-                Some(AnimationEvent {
-                    name: "animationcancel",
-                    elapsed_time: (current_time - self.delay).clamp(0.0, self.active_duration),
-                }),
+                Some(AnimationEvent::cancel(self.active_time(current_time))),
                 None,
             ],
             _ => [None, None],

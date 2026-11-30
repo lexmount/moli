@@ -3,11 +3,11 @@ use std::collections::{HashMap, HashSet};
 use super::rendering_updates::PendingRenderingUpdatePayload;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::context_bootstrap::{
-    animation_start_time, clear_css_animation_seek_time, construct_css_animation_event,
-    css_animation_cancel_time, css_animation_clock_is_running, css_animation_sample_at_frame,
-    css_animation_timing,
+    animation_start_time, construct_css_animation_event, css_animation_clock_is_running,
+    css_animation_event_timing, css_animation_sample_at_frame,
     css_timing::{AnimationEvent, Phase},
-    read_animation_current_time, synchronize_css_animations,
+    read_animation_current_time, synchronize_css_animations, take_css_animation_cancellation,
+    take_css_animation_seek_time,
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::page_task_queue::RendererPageRenderingUpdateTaskKind;
@@ -52,6 +52,23 @@ struct PendingEvent<'s> {
     animation: v8::Local<'s, v8::Object>,
     event: AnimationEvent,
     scheduled_time: Option<f64>,
+}
+
+impl ObservedAnimation {
+    fn take_cancellation<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        animation: v8::Local<'s, v8::Object>,
+    ) -> Option<PendingEvent<'s>> {
+        let elapsed = take_css_animation_cancellation(scope, animation)?;
+        let previous = std::mem::replace(&mut self.phase, Phase::Idle);
+        matches!(previous, Phase::Before | Phase::Active { .. }).then_some(PendingEvent {
+            target: self.target,
+            animation,
+            event: AnimationEvent::cancel(elapsed),
+            scheduled_time: None,
+        })
+    }
 }
 
 impl PageScriptHost {
@@ -241,13 +258,14 @@ impl PageScriptHost {
         let styles = self.css_animation_style_stamp(document);
         for observed in &mut state.animations {
             let animation = v8::Local::new(scope, &observed.animation);
-            let Some(timing) = css_animation_timing(scope, animation) else {
+            let Some(timing) = css_animation_event_timing(scope, animation) else {
                 continue;
             };
-            let Some(sample) = css_animation_sample_at_frame(scope, animation) else {
+            let Some((sample, current_time)) = css_animation_sample_at_frame(scope, animation)
+            else {
                 continue;
             };
-            let current_time = sample.current_time;
+            pending.extend(observed.take_cancellation(scope, animation));
             state
                 .samples
                 .entry(observed.target)
@@ -258,10 +276,8 @@ impl PageScriptHost {
                 .animations
                 .push(sample);
             let phase = current_time.map_or(Phase::Idle, |time| timing.phase(time));
-            let elapsed = current_time
-                .or_else(|| css_animation_cancel_time(scope, animation).map(|ms| ms / 1000.0))
-                .unwrap_or(observed.current_time);
-            clear_css_animation_seek_time(scope, animation);
+            let seek_time = take_css_animation_seek_time(scope, animation).map(|ms| ms / 1000.0);
+            let elapsed = current_time.or(seek_time).unwrap_or(observed.current_time);
             let start_time = animation_start_time(scope, animation);
             pending.extend(timing.events(observed.phase, phase, elapsed).map(|event| {
                 // A reverse jump across the effect emits start then end.
@@ -375,13 +391,14 @@ impl PageScriptHost {
         let mut removed = previous.into_values().collect::<Vec<_>>();
         removed.sort_unstable_by_key(|(position, _)| *position);
         let mut reset_targets = HashSet::new();
-        for (_, observed) in removed {
+        for (_, mut observed) in removed {
             let animation = v8::Local::new(scope, &observed.animation);
+            pending.extend(observed.take_cancellation(scope, animation));
             let time = read_animation_current_time(scope, animation)
-                .or_else(|| css_animation_cancel_time(scope, animation))
+                .or_else(|| take_css_animation_seek_time(scope, animation))
                 .map(|ms| ms / 1000.0)
                 .unwrap_or(observed.current_time);
-            if let Some(timing) = css_animation_timing(scope, animation) {
+            if let Some(timing) = css_animation_event_timing(scope, animation) {
                 pending.extend(
                     timing
                         .events(observed.phase, Phase::Idle, time)
