@@ -57,6 +57,10 @@ fn changing_rate_after_completion_preserves_the_bounded_current_time() {
         assert_eq!(state.current_seconds(later), Some(0.6));
         assert!(state.command(command, later).is_ok());
         assert_eq!(state.current_seconds(later), Some(0.6));
+        if command == AnimationCommand::Reverse {
+            assert!(state.is_pending());
+            state.advance(later, moli_animation::AdvanceMode::Tick);
+        }
         assert!(
             (state
                 .current_seconds(later + Duration::from_millis(25))
