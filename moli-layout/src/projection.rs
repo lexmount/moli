@@ -1384,6 +1384,7 @@ where
                     source_utf16_range: value_offset(text.source_utf16_range.start)
                         ..value_offset(text.source_utf16_range.end),
                     rtl: text.rtl,
+                    vertical: context.fragments.vertical.is_some(),
                 },
                 rect: offset_rect(text.rect, content_origin),
                 inline_box_model: None,
