@@ -832,8 +832,10 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
         let reverse = self.rate < 0.0;
         let next = if reverse { current } else { current + 1.0 };
-        let boundary =
-            timing.delay.seconds() + (next - timing.iteration_start) * duration.as_secs_f64();
+        let boundary = timing
+            .delay
+            .add_duration(timing.iteration_elapsed(next)?)
+            .seconds();
         if compare_time(boundary, before).is_le() || compare_time(boundary, after).is_ge() {
             return None;
         }
@@ -889,16 +891,17 @@ impl CssPhaseObserver {
         if let (Some(previous), Some(current)) = (self.iteration, iteration)
             && previous != current
             && let Some(timing) = playback.effect_timing()
-            && let Some(duration) = timing.duration.finite()
         {
             let boundary = if previous > current {
                 current + 1.0
             } else {
                 current
             };
-            events.push(AnimationEvent::Iteration {
-                elapsed: (boundary - timing.iteration_start) * duration.as_secs_f64(),
-            });
+            if let Some(elapsed) = timing.iteration_elapsed(boundary) {
+                events.push(AnimationEvent::Iteration {
+                    elapsed: elapsed.as_secs_f64(),
+                });
+            }
         }
         self.iteration = iteration;
         if self.phase == Idle && next != Idle {
