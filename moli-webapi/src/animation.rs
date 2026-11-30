@@ -141,17 +141,21 @@ struct AnimationValuePrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = animation_timeline_getter,
-        setter = animation_timeline_setter
-    )]
-    timeline: (),
-
-    #[webapi(
-        accessor_property,
         getter = animation_onfinish_getter,
         setter = animation_onfinish_setter
     )]
     onfinish: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Animation, enumerable)]
+struct StandaloneAnimationTimelineDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = animation_timeline_getter,
+        setter = animation_timeline_setter
+    )]
+    timeline: (),
 }
 
 fn animation_id_getter_callback<'s>(
@@ -456,7 +460,7 @@ pub fn animation_effect_getter<'s>(
     ));
 }
 
-fn animation_timeline_getter<'s>(
+pub fn animation_timeline_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
@@ -575,13 +579,21 @@ pub fn install_value_template_bindings<'s>(
     let prototype = template.prototype_template(scope);
     match name {
         "Animation" => {
-            AnimationValuePrototypeDeclaration::initialize_prototype_template(scope, prototype)
+            install_animation_value_template_bindings(scope, prototype);
+            StandaloneAnimationTimelineDeclaration::initialize_prototype_template(scope, prototype);
         }
         "KeyframeEffect" => {
             KeyframeEffectPrototypeDeclaration::initialize_prototype_template(scope, prototype)
         }
         _ => (),
     }
+}
+
+pub fn install_animation_value_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+) {
+    AnimationValuePrototypeDeclaration::initialize_prototype_template(scope, prototype);
 }
 
 fn animation_timeline_setter<'s>(
@@ -611,15 +623,21 @@ fn animation_onfinish_setter<'s>(
     rv.set_undefined();
 }
 
-fn set_animation_timeline_value<'s>(
+pub fn set_animation_timeline_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
-) {
+) -> bool {
     let value = if value.is_null_or_undefined() {
         v8::null(scope).into()
     } else {
         value
     };
+    if get_private_value(scope, animation, ANIMATION_TIMELINE_SLOT)
+        .is_some_and(|previous| previous.strict_equals(value))
+    {
+        return false;
+    }
     set_private_value(scope, animation, ANIMATION_TIMELINE_SLOT, value);
+    true
 }
