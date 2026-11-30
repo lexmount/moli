@@ -2062,22 +2062,6 @@ impl PageScriptHost {
         )
     }
 
-    pub(crate) fn transition_values_are_eligible(
-        &self,
-        document: DomHandle,
-        handle: DomHandle,
-        base: &style::servo_arc::Arc<style::properties::ComputedValues>,
-        pair: crate::style_engine::TransitionValuePair<'_>,
-    ) -> bool {
-        self.style_engine.transition_values_are_eligible(
-            self.dom_host(),
-            document,
-            handle,
-            base,
-            pair,
-        )
-    }
-
     #[cfg(all(test, feature = "devtools"))]
     pub(crate) fn stylo_computed_style_property_reads_for_test(&self) -> u64 {
         self.stylo_computed_style_property_reads.get()
