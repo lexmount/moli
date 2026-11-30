@@ -123,72 +123,38 @@ pub(super) fn script_instance<'s>(
     );
 }
 
-fn register_instance<'s>(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AnimationChange {
+    Playback,
+    Association,
+    Finish,
+}
+
+fn commit_animation_change<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     instance: &Animation,
-    synchronous_finish: bool,
+    change: AnimationChange,
 ) -> Option<*mut PageScriptHost> {
     let realm = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let effect_target = effect_target(scope, object);
-    let registry_target = effect_target.or_else(|| current_document(scope))?;
-    let (runtime_ptr, handle) = node_runtime_and_handle_from_object(scope, registry_target).ok()?;
+    let target = effect_target(scope, object).or_else(|| current_document(scope))?;
+    let (runtime_ptr, handle) = node_runtime_and_handle_from_object(scope, target).ok()?;
     let runtime = unsafe { &*runtime_ptr };
-    let target = effect_target.map(|_| handle);
-    let (old, id, needs_service) = {
-        let mut state = instance.borrow_mut();
-        let old = std::mem::replace(&mut state.registered_target, target);
-        if let Some(effect) = state.playback.effect() {
-            effect.borrow_mut().target = target;
-        }
-        if state.execution_owner.is_none()
-            && let Some(dispatch) = runtime.owner_dispatch_scope_for_node(handle)
-        {
-            state.execution_owner =
-                runtime.current_window_document_task_target_for_dispatch_scope(dispatch);
-        }
-        (
-            old,
-            state.playback.id(),
-            old != target || state.service_owner.is_none(),
-        )
-    };
-    if let Some(old) = old
-        && Some(old) != target
-    {
-        runtime
-            .animation_transition_state()
-            .remove_script_reference(old, id);
-    }
-    if let Some(target) = target {
-        runtime
-            .animation_transition_state()
-            .index_effect(target, instance);
-    }
-    if needs_service {
-        crate::native_bridge::element::rehome_animation_service(runtime, instance);
-    }
-    crate::native_bridge::element::queue_animation_instance_sample(runtime, instance);
-    let owner = instance.borrow().service_owner;
-    if let Some(owner) = owner {
-        runtime
-            .animation_transition_state()
-            .document_mut(owner.owner())
-            .activate(instance);
-        runtime.queue_animation_timeline_tick_for_owner(owner);
-    }
-    element_registry::unregister(scope, object);
-    element_registry::register_for_target(scope, object, registry_target);
-    runtime.invalidate_animation_layout();
+    crate::native_bridge::element::commit_animation_update(
+        runtime,
+        instance,
+        handle,
+        change == AnimationChange::Association,
+    );
+    element_registry::register_for_target(scope, object, target);
     sync_finished_promise(scope, object, instance);
-    let now = runtime.animation_time();
-    if synchronous_finish {
+    if change == AnimationChange::Finish {
         clear_finish_microtask(scope, object);
     } else if instance
         .borrow()
         .playback
-        .finish_notification_is_pending(now)
+        .finish_notification_is_pending(runtime.animation_time())
     {
         queue_finish_notification(scope, object);
     }
@@ -697,7 +663,14 @@ pub(super) fn apply_command<'s>(
         return false;
     };
     let synchronous_finish = outcome.finished == moli_animation::FinishedPromiseUpdate::Resolve;
-    let runtime = register_instance(scope, object, instance, synchronous_finish);
+    let change = if synchronous_finish {
+        AnimationChange::Finish
+    } else if matches!(command, moli_animation::AnimationCommand::SetTimeline(_)) {
+        AnimationChange::Association
+    } else {
+        AnimationChange::Playback
+    };
+    let runtime = commit_animation_change(scope, object, instance, change);
     let settles_promise = matches!(
         outcome.ready,
         moli_animation::ReadyPromiseUpdate::Resolve | moli_animation::ReadyPromiseUpdate::Reject
@@ -955,7 +928,7 @@ fn set_effect_association<'s>(
     }
     set_effect_wrapper(scope, object, effect_object);
     if let (Some(wrapper), Some(previous)) = (previous_wrapper, previous) {
-        let _ = register_instance(scope, wrapper, &previous, false);
+        let _ = commit_animation_change(scope, wrapper, &previous, AnimationChange::Association);
     }
     true
 }
@@ -973,19 +946,20 @@ pub(super) fn replace_effect<'s>(
             v8::Local::<v8::Object>::try_from(value).ok(),
         )
     {
-        let _ = register_instance(scope, object, &instance, false);
+        let _ = commit_animation_change(scope, object, &instance, AnimationChange::Association);
     }
 }
 
-pub(super) fn register_effect_owner<'s>(
+pub(super) fn commit_effect_change<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     effect: &Effect,
+    change: AnimationChange,
 ) {
     let owner = effect.borrow().animation();
     if let Some(owner) = owner
         && let Some(object) = get_private_object(scope, object, KEYFRAME_EFFECT_ANIMATION_SLOT)
     {
-        let _ = register_instance(scope, object, &owner, false);
+        let _ = commit_animation_change(scope, object, &owner, change);
     }
 }
