@@ -136,6 +136,61 @@ fn unwrap_object_returns_live_value_and_context() {
     assert!(!message.is_empty());
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn native_inspector_objects_leave_runtime_bindings_pending() {
+    use crate::protocol_types::RuntimeBindingRegistration;
+    use serde_json::json;
+
+    let mut vm = super::new_parsed_test_vm(
+        "https://inspector.test/",
+        "<!doctype html><div id='target'></div>",
+    );
+    let handle = vm.element_handle_by_id_for_test("target").unwrap();
+    let session_id = Some("native-objects");
+    vm.set_inspector_session_runtime_bindings(
+        session_id,
+        &[RuntimeBindingRegistration {
+            devtools_session: Some(moli_page_types::DevToolsSessionKey::from_wire_session_id(
+                session_id,
+            )),
+            name: "pendingBinding".to_owned(),
+            execution_context_name: None,
+        }],
+    );
+
+    let remote = vm
+        .wrap_dom_node_for_inspector(session_id, handle, None, "native-objects")
+        .unwrap()
+        .expect("native DOM wrapping should create a RemoteObject");
+    let object_id = remote.as_protocol_value()["objectId"].as_str().unwrap();
+    assert_eq!(
+        vm.live_node_handle_for_runtime_object_id(session_id, object_id)
+            .unwrap(),
+        Some(handle)
+    );
+    assert!(matches!(
+        vm.dom_debugger_event_listeners(session_id, object_id, 1, false)
+            .unwrap(),
+        crate::runtime::RendererDomDebuggerEventListenersResolution::Found(_)
+    ));
+    assert_eq!(vm.eval("typeof pendingBinding").unwrap(), "undefined");
+
+    let request = json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": { "expression": "typeof pendingBinding", "returnByValue": true },
+    });
+    let response = vm
+        .dispatch_inspector_protocol_message_for_session(session_id, &request.to_string())
+        .unwrap()
+        .into_iter()
+        .map(crate::runtime::RendererRuntimeInspectorMessage::into_v8_inspector_message)
+        .find(|message| message["id"] == json!(1))
+        .expect("Runtime.evaluate response");
+    assert_eq!(response["result"]["result"]["value"], json!("function"));
+}
+
 fn extract_json_string_field(json: &str, field: &str) -> Option<String> {
     let needle = format!("\"{field}\":\"");
     let mut chars = json[json.find(&needle)? + needle.len()..].chars();

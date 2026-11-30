@@ -239,11 +239,11 @@ fn frontend_reattach_preserves_replay_state_without_exposing_internal_session() 
 
     let first_replay = sessions
         .frontend
-        .prepare_frontend(&mut backend, &connection, session_key.clone())
+        .prepare_frontend_dispatch(&mut backend, &connection, session_key.clone())
         .run(|_, _, replay| replay);
     let second_replay = sessions
         .frontend
-        .prepare_frontend(&mut backend, &connection, session_key.clone())
+        .prepare_frontend_dispatch(&mut backend, &connection, session_key.clone())
         .run(|_, _, replay| replay);
     assert_eq!(first_replay, vec![binding.clone()]);
     assert!(second_replay.is_empty(), "a live session must replay once");
@@ -270,7 +270,7 @@ fn frontend_reattach_preserves_replay_state_without_exposing_internal_session() 
     );
     let replay_after_reattach = sessions
         .frontend
-        .prepare_frontend(&mut backend, &connection, session_key)
+        .prepare_frontend_dispatch(&mut backend, &connection, session_key)
         .run(|_, _, replay| replay);
     assert!(
         replay_after_reattach.is_empty(),

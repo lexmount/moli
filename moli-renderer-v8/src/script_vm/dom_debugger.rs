@@ -2,10 +2,7 @@ use std::pin::pin;
 
 use anyhow::{Context, Result};
 
-use super::{
-    ScriptVm,
-    inspector::{PageInspectorSessionTarget, wrap_remote_object},
-};
+use super::{ScriptVm, inspector::wrap_remote_object};
 use crate::{
     context_bootstrap::{
         SimpleObjectEventListenerInspectorSnapshot,
@@ -48,10 +45,10 @@ impl ScriptVm {
                 let default_context = unsafe { v8::Local::new(scope, &*context_ptr) };
                 let scope = &mut v8::ContextScope::new(scope, default_context);
                 let host_ptr: *mut PageScriptHost = (*context_host).as_ptr();
-                page_inspector.with_session_and_outbound(
+                page_inspector.with_native_frontend_session(
                     inspector,
-                    PageInspectorSessionTarget::Frontend(inspector_session_id),
-                    |session, _, _| {
+                    inspector_session_id,
+                    |session| {
                         let (value, source_context, object_group) = match session.unwrap_object(
                             scope,
                             v8::inspector::StringView::from(object_id.as_bytes()),

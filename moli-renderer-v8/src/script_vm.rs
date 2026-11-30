@@ -1344,10 +1344,10 @@ impl ScriptVm {
                 let context = unsafe { v8::Local::new(scope, &*context_ptr) };
                 let scope = &mut v8::ContextScope::new(scope, context);
                 let expected_runtime_ptr: *mut PageScriptHost = (*context_host).as_ptr();
-                page_inspector.with_session_and_outbound(
+                page_inspector.with_native_frontend_session(
                     inspector,
-                    PageInspectorSessionTarget::Frontend(inspector_session_id),
-                    |session, _, _| -> Result<Option<DomHandle>> {
+                    inspector_session_id,
+                    |session| -> Result<Option<DomHandle>> {
                         Ok(unwrap_live_inspector_node(scope, session, object_id)
                             .filter(|(runtime, _)| *runtime == expected_runtime_ptr)
                             .map(|(_, handle)| handle))
@@ -1567,7 +1567,7 @@ impl ScriptVm {
                 let scope = &mut scope.init();
                 let context = unsafe { v8::Local::new(scope, &*context_ptr) };
                 let scope = &mut v8::ContextScope::new(scope, context);
-                page_inspector.with_session_and_outbound(
+                page_inspector.with_protocol_dispatch_session(
                     inspector,
                     PageInspectorSessionTarget::Frontend(inspector_session_id),
                     |session, outbound, runtime_bindings_to_replay| -> Result<()> {
@@ -1795,7 +1795,7 @@ impl ScriptVm {
                 let scope = &mut v8::ContextScope::new(scope, context);
                 let previous_window_dispatch_scope = inspector_window_dispatch_scope
                     .map(|owner| enter_inspector_window_dispatch_scope(scope, owner));
-                let messages = page_inspector.with_session_and_outbound(
+                let messages = page_inspector.with_protocol_dispatch_session(
                     inspector,
                     target,
                     |session, outbound, runtime_bindings_to_replay| -> Result<Vec<InspectorJson>> {

@@ -447,7 +447,7 @@ fn replacement_document_binding_does_not_adopt_previous_agent_outbound() {
         "method": "Runtime.executionContextsCleared",
         "params": {}
     });
-    initial.with_session_and_outbound(
+    initial.with_protocol_dispatch_session(
         &mut inspector_backend,
         PageInspectorSessionTarget::Frontend(None),
         |_, outbound, _| outbound.push_value(previous_message),
@@ -458,7 +458,7 @@ fn replacement_document_binding_does_not_adopt_previous_agent_outbound() {
         "method": "Runtime.consoleAPICalled",
         "params": { "agent": "current" }
     });
-    current.with_session_and_outbound(
+    current.with_protocol_dispatch_session(
         &mut inspector_backend,
         PageInspectorSessionTarget::Frontend(None),
         |_, outbound, _| outbound.push_value(current_message.clone()),
@@ -487,7 +487,7 @@ fn dropping_overlapping_peer_binding_does_not_deactivate_current_agent() {
         "method": "Runtime.consoleAPICalled",
         "params": { "agent": "current" }
     });
-    current.with_session_and_outbound(
+    current.with_protocol_dispatch_session(
         &mut inspector_backend,
         PageInspectorSessionTarget::Frontend(None),
         |_, outbound, _| outbound.push_value(current_message.clone()),

@@ -128,7 +128,19 @@ impl RendererInspectorSessionConnection {
 }
 
 impl RendererFrontendInspectorSessions {
-    pub(in crate::script_vm::inspector) fn prepare_frontend(
+    fn get_or_connect_frontend(
+        &mut self,
+        backend: &mut RendererInspectorIsolateBackend,
+        connection: &RendererInspectorSessionConnection,
+        session_key: DevToolsSessionKey,
+    ) -> &mut RendererFrontendInspectorSession {
+        self.sessions.entry(session_key.clone()).or_insert_with(|| {
+            let outbound = connection.outbound(session_key.clone());
+            connection.connect_frontend(backend, session_key, outbound, None)
+        })
+    }
+
+    pub(in crate::script_vm::inspector) fn prepare_frontend_dispatch(
         &mut self,
         backend: &mut RendererInspectorIsolateBackend,
         connection: &RendererInspectorSessionConnection,
@@ -139,10 +151,7 @@ impl RendererFrontendInspectorSessions {
             .get(&session_key)
             .cloned()
             .unwrap_or_default();
-        let session = self.sessions.entry(session_key.clone()).or_insert_with(|| {
-            let outbound = connection.outbound(session_key.clone());
-            connection.connect_frontend(backend, session_key.clone(), outbound, None)
-        });
+        let session = self.get_or_connect_frontend(backend, connection, session_key);
         session
             .replayed_runtime_bindings
             .retain(|binding| stored_runtime_bindings.contains(binding));
@@ -214,11 +223,9 @@ impl RendererFrontendInspectorSessions {
         backend: &mut RendererInspectorIsolateBackend,
         connection: &RendererInspectorSessionConnection,
         session_key: DevToolsSessionKey,
-    ) {
-        self.sessions.entry(session_key.clone()).or_insert_with(|| {
-            let outbound = connection.outbound(session_key.clone());
-            connection.connect_frontend(backend, session_key.clone(), outbound, None)
-        });
+    ) -> Rc<v8::inspector::V8InspectorSession> {
+        let session = self.get_or_connect_frontend(backend, connection, session_key);
+        Rc::clone(&session.native.session)
     }
 
     pub(in crate::script_vm::inspector) fn retain_replayed_runtime_bindings(

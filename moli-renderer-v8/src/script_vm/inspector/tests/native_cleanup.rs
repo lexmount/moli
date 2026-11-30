@@ -43,7 +43,7 @@ fn cancelled_helper_releases_late_native_results_before_deferred_publication() {
             )
         };
         let (tx, receiver) = tokio::sync::oneshot::channel();
-        let outbound = page.with_session_and_outbound(
+        let outbound = page.with_protocol_dispatch_session(
             &mut backend, PageInspectorSessionTarget::Frontend(Some("helper")),
             |session, outbound, _| {
                 outbound.register_response_callback(RendererRuntimeInspectorResponseSender::new(71, tx)
@@ -112,7 +112,7 @@ fn late_old_native_channel_cannot_release_a_reconnected_sessions_group() {
         v8::Global::new(scope, context)
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let old_outbound = page.with_session_and_outbound(
+    let old_outbound = page.with_protocol_dispatch_session(
         &mut backend,
         PageInspectorSessionTarget::Frontend(Some("reused")),
         |_, outbound, _| {
@@ -136,7 +136,7 @@ fn late_old_native_channel_cannot_release_a_reconnected_sessions_group() {
         let scope = &mut scope.init();
         v8::inspector::V8Inspector::execution_context_id(v8::Local::new(scope, &context))
     };
-    let object_id = page.with_session_and_outbound(&mut backend, PageInspectorSessionTarget::Frontend(Some("reused")), |session, outbound, _| {
+    let object_id = page.with_protocol_dispatch_session(&mut backend, PageInspectorSessionTarget::Frontend(Some("reused")), |session, outbound, _| {
         let _capture = outbound.capture_dispatch_responses();
         let request = json!({"id":73,"method":"Runtime.evaluate","params":{"expression":"({owner:'new'})","contextId":context_id,"objectGroup":"same-group"}}).to_string();
         session.dispatch_protocol_message(v8::inspector::StringView::from(request.as_bytes()));
@@ -144,10 +144,16 @@ fn late_old_native_channel_cannot_release_a_reconnected_sessions_group() {
         messages.iter().find(|m| m.id_i64()==Some(73)).unwrap().value()["result"]["result"]["objectId"].as_str().unwrap().to_owned()
     });
     old_outbound.push_response_value(72, json!({"id":72,"result":{}}));
-    page.with_session_and_outbound(&mut backend, PageInspectorSessionTarget::Frontend(Some("reused")), |session, _, _| {
-        let scope = pin!(v8::HandleScope::new(&mut isolate)); let scope = &mut scope.init();
+    page.with_native_frontend_session(&mut backend, Some("reused"), |session| {
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
         let context = v8::Local::new(scope, &context);
         let scope = &mut v8::ContextScope::new(scope, context);
-        assert!(session.unwrap_object(scope, v8::inspector::StringView::from(object_id.as_bytes())).is_ok(), "old cleanup cannot follow the shared outbound store to the replacement native session");
+        assert!(
+            session
+                .unwrap_object(scope, v8::inspector::StringView::from(object_id.as_bytes()))
+                .is_ok(),
+            "old cleanup cannot follow the shared outbound store to the replacement native session"
+        );
     });
 }
