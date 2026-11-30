@@ -27,7 +27,7 @@ use style::{
     values::{
         AtomIdent, resolved,
         specified::{
-            animation::AnimationPlayState,
+            animation::{AnimationDirection, AnimationFillMode, AnimationPlayState},
             box_::{ContentVisibility, Display, DisplayInside, DisplayOutside},
             text::TextTransformCase,
         },
@@ -76,6 +76,9 @@ pub(crate) fn take_style_resolution_context_count_for_test() -> usize {
 pub(crate) struct CssAnimationMetadata {
     pub(crate) name: String,
     pub(crate) timing: CssAnimationTiming,
+    pub(crate) iterations: f64,
+    pub(crate) fill: AnimationFillMode,
+    pub(crate) direction: AnimationDirection,
 }
 
 pub(crate) struct CssAnimationSample {
@@ -83,6 +86,9 @@ pub(crate) struct CssAnimationSample {
     pub(crate) name: String,
     pub(crate) current_time: Option<f64>,
     pub(crate) phase: CssAnimationPhase,
+    // Script timing supplies progress directly. An unresolved progress
+    // means that the effect does not contribute to the style sample.
+    pub(crate) effect_progress: Option<Option<f64>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +102,7 @@ pub(crate) enum CssAnimationPhase {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CssAnimationTiming {
     pub(crate) delay: f64,
+    pub(crate) end_delay: f64,
     pub(crate) iteration_duration: f64,
     pub(crate) active_duration: f64,
     pub(crate) paused: bool,
@@ -103,8 +110,8 @@ pub(crate) struct CssAnimationTiming {
 
 impl CssAnimationTiming {
     pub(crate) fn phase(self, current_time: f64, backwards: bool) -> CssAnimationPhase {
-        let end = self.end_time();
-        let start = self.delay.clamp(0.0, end);
+        let end = self.active_after_boundary();
+        let start = self.delay.clamp(0.0, self.end_time());
         if current_time < start || (backwards && current_time == start) {
             CssAnimationPhase::Before
         } else if current_time > end || (!backwards && current_time == end) {
@@ -125,7 +132,11 @@ impl CssAnimationTiming {
     }
 
     pub(crate) fn end_time(self) -> f64 {
-        (self.delay + self.active_duration).max(0.0)
+        (self.delay + self.active_duration + self.end_delay).max(0.0)
+    }
+
+    pub(crate) fn active_after_boundary(self) -> f64 {
+        (self.delay + self.active_duration).clamp(0.0, self.end_time())
     }
 }
 
@@ -167,8 +178,12 @@ impl MoliStyleEngine {
                         };
                         Some(CssAnimationMetadata {
                             name: name.to_string(),
+                            iterations,
+                            fill: ui.animation_fill_mode_mod(index),
+                            direction: ui.animation_direction_mod(index),
                             timing: CssAnimationTiming {
                                 delay: f64::from(ui.animation_delay_mod(index).seconds()),
+                                end_delay: 0.0,
                                 iteration_duration,
                                 active_duration,
                                 paused: ui.animation_play_state_mod(index)
