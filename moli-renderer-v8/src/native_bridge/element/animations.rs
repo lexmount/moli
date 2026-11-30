@@ -845,25 +845,27 @@ fn scan_element_animations(
     events
 }
 
+fn animation_event_target(
+    runtime: &PageScriptHost,
+    instance: &Animation,
+) -> Option<(crate::native_bridge::WindowDocumentTaskTarget, DomHandle)> {
+    let state = instance.borrow();
+    let owner = state.service_owner?;
+    (runtime.current_window_document_task_target_for_dispatch_scope(owner.dispatch_scope())
+        == Some(owner))
+    .then(|| {
+        let target = state
+            .css_owner
+            .or_else(|| state.target())
+            .unwrap_or_else(|| runtime.document_handle());
+        (owner, target)
+    })
+}
+
 pub(crate) fn queue_animation_instance_sample(runtime: &PageScriptHost, instance: &Animation) {
-    let (owner, target) = {
-        let state = instance.borrow();
-        (
-            state.service_owner,
-            state
-                .css_owner
-                .or_else(|| state.target())
-                .unwrap_or_else(|| runtime.document_handle()),
-        )
-    };
-    let Some(owner) = owner else {
+    let Some((owner, target)) = animation_event_target(runtime, instance) else {
         return;
     };
-    if runtime.current_window_document_task_target_for_dispatch_scope(owner.dispatch_scope())
-        != Some(owner)
-    {
-        return;
-    }
     let events = observe_animation_phase(instance, runtime.animation_time());
     runtime
         .animation_transition_state()
@@ -872,31 +874,21 @@ pub(crate) fn queue_animation_instance_sample(runtime: &PageScriptHost, instance
         .extend(events.into_iter().map(|event| (target, event)));
 }
 
-/// Explicit finish synchronously queues its event, including when an earlier
-/// style observation has already staged the same generation's notification.
-pub(crate) fn promote_animation_instance_finish(runtime: &PageScriptHost, instance: &Animation) {
-    let owner = instance.borrow().service_owner;
-    let Some(owner) = owner else {
+pub(crate) fn queue_animation_finish_event(
+    runtime: &PageScriptHost,
+    instance: &Animation,
+    now: Instant,
+) {
+    let Some((owner, target)) = animation_event_target(runtime, instance) else {
         return;
     };
-    if runtime.current_window_document_task_target_for_dispatch_scope(owner.dispatch_scope())
-        != Some(owner)
-    {
-        return;
-    }
-    let mut document = runtime
+    let event = CssLifecycleEvent::queued_finish(instance.clone(), now);
+    runtime
         .animation_transition_state()
-        .document_mut(owner.owner());
-    if let Some((_, CssLifecycleEvent::Playback(playback))) =
-        document.pending_events.iter_mut().find(|(_, event)| {
-            matches!(event, CssLifecycleEvent::Playback(playback)
-            if playback.notification.kind == moli_animation::PlaybackNotificationKind::Finish
-                && std::rc::Rc::ptr_eq(&playback.animation, instance)
-                && instance.borrow().playback.accepts(playback.notification))
-        })
-    {
-        playback.queue(runtime.animation_time());
-    }
+        .document_mut(owner.owner())
+        .pending_events
+        .push((target, event));
+    runtime.queue_animation_timeline_tick_for_owner(owner);
 }
 
 /// The core has already committed phase and notification history. This adapter
