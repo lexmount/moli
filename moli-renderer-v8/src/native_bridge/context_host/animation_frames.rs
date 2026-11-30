@@ -539,15 +539,15 @@ impl PageScriptHost {
         if queue_video {
             self.ensure_document_rendering_wake(scope, owner, dispatch_scope);
         }
-        self.sample_script_animations(scope, host_ptr, target, owner, resolved.document_handle);
-        if sample_css {
-            invoked |= self.dispatch_authorized_css_animation_events(
-                scope,
-                host_ptr,
-                target,
-                frame_epoch_ms,
-            );
-        }
+        invoked |= self.sample_document_frame_animations(
+            scope,
+            host_ptr,
+            target,
+            owner,
+            resolved.document_handle,
+            frame_epoch_ms,
+            sample_css,
+        );
         if sample_svg {
             invoked |= self.dispatch_authorized_svg_animation_events(
                 scope,
@@ -664,6 +664,86 @@ impl PageScriptHost {
         invoked
     }
 
+    pub(crate) fn has_pending_realtime_script_animation_frame(
+        &self,
+        target: WindowDocumentTaskTarget,
+    ) -> bool {
+        self.realtime_rendering_target_is_runnable(target)
+            && self.animation_frames.providers.iter().any(|provider| {
+                provider.dispatch_scope == target.dispatch_scope()
+                    && !provider.playback_animations.is_empty()
+                    && self.current_window_execution_context_owner(provider.dispatch_scope)
+                        == Some(provider.owner)
+            })
+    }
+
+    pub(crate) fn sample_animations_for_realtime_frame(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+        frame_epoch_ms: f64,
+    ) -> bool {
+        let dispatch_scope = target.dispatch_scope();
+        let Some(owner) = self.current_window_execution_context_owner(dispatch_scope) else {
+            return false;
+        };
+        let Some((document, context)) =
+            self.resolve_current_rendering_update_context(scope, target)
+        else {
+            return false;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let previous = dispatch_scope.enter(scope);
+        let timestamp = moli_time::relative_dom_time_millis(
+            frame_epoch_ms,
+            current_performance_time_origin(scope),
+        );
+        publish_document_timeline_sample(scope, document, timestamp);
+        let invoked = self.sample_document_frame_animations(
+            scope,
+            host_ptr,
+            target,
+            owner,
+            document,
+            frame_epoch_ms,
+            false,
+        );
+        dispatch_scope.restore(scope, previous);
+        invoked
+    }
+
+    fn sample_document_frame_animations(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+        owner: WindowExecutionContextOwner,
+        document: DomHandle,
+        frame_epoch_ms: f64,
+        sample_css: bool,
+    ) -> bool {
+        let sampled_playback =
+            self.sample_script_animations(scope, host_ptr, target, owner, document);
+        if sample_css
+            || sampled_playback
+            || self
+                .animation_playback_events
+                .rendering
+                .contains_key(&target)
+        {
+            self.dispatch_authorized_animation_events(
+                scope,
+                host_ptr,
+                target,
+                frame_epoch_ms,
+                sample_css,
+            )
+        } else {
+            false
+        }
+    }
+
     fn sample_script_animations(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -671,11 +751,12 @@ impl PageScriptHost {
         target: WindowDocumentTaskTarget,
         owner: WindowExecutionContextOwner,
         document: DomHandle,
-    ) {
+    ) -> bool {
         let Some(provider) = self.animation_frames.provider_mut(owner) else {
-            return;
+            return false;
         };
         let animations = std::mem::take(&mut provider.playback_animations);
+        let sampled = !animations.is_empty();
         for (order, animation) in animations {
             if self
                 .resolve_current_rendering_update_context(scope, target)
@@ -707,5 +788,6 @@ impl PageScriptHost {
         {
             self.ensure_document_rendering_wake(scope, owner, target.dispatch_scope());
         }
+        sampled
     }
 }

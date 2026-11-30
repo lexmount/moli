@@ -255,6 +255,7 @@ pub(crate) use self::device_sensor::{
 pub(crate) use self::dom_manipulation::{
     HtmlFragmentModuleTaskTarget, HtmlFragmentScriptTask, HtmlFragmentScriptTaskKind,
     PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
+    RendererPageAnimationPlaybackEventTask, RendererPageAnimationPlaybackEventTaskId,
     RendererPageDocumentCompletionSender, RendererPageDomManipulationCancellation,
     RendererPageDomManipulationOwner,
     RendererPageDomManipulationRoute,

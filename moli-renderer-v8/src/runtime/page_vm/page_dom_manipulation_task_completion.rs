@@ -59,7 +59,8 @@ impl PageVm {
             PageDomManipulationTurnAction::ImageDecodeRejection {
                 rejected: dispatched,
             }
-            | PageDomManipulationTurnAction::HtmlFragmentScript { dispatched } => {
+            | PageDomManipulationTurnAction::HtmlFragmentScript { dispatched }
+            | PageDomManipulationTurnAction::AnimationPlaybackEvent { dispatched } => {
                 if dispatched {
                     PageTaskCompletion::CallbackCompletion
                 } else {

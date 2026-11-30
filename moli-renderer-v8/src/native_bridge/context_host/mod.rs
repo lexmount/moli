@@ -203,6 +203,7 @@ mod resource_loading;
 mod resource_timing;
 pub(crate) use resource_timing::ResourceTimingBufferId;
 mod animation_frames;
+mod animation_playback_events;
 mod render_blocking_expect;
 mod rendering_updates;
 pub(crate) use rendering_updates::PostParseAutofocusAdmission;
@@ -1268,6 +1269,7 @@ pub(crate) struct PageScriptHost {
     claimed_child_histories: HashMap<DomHandle, HashSet<child_frames::ChildHistoryIdentity>>,
     rendering_updates: rendering_updates::RenderingUpdateState,
     css_animation_events: css_animations::CssAnimationEvents,
+    animation_playback_events: animation_playback_events::AnimationPlaybackEvents,
     expect_links: render_blocking_expect::ExpectLinkState,
     animation_frames: animation_frames::AnimationFrameState,
     svg_smil: RefCell<svg_smil::SvgSmilState>,

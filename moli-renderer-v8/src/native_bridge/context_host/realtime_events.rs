@@ -12,7 +12,7 @@ pub(super) enum RealtimeEventPayload {
     DocumentScroll { end: bool },
     ElementScroll { element: DomHandle, end: bool },
     PostParseAutofocus,
-    CssAnimationEvents,
+    AnimationEvents,
 }
 
 impl RealtimeEventPayload {
@@ -111,11 +111,9 @@ impl PageScriptHost {
                 kind,
                 &[RealtimeEventPayload::PostParseAutofocus],
             ),
-            PendingRenderingUpdatePayload::CssAnimationEvents => self.queue_realtime_events(
-                target,
-                kind,
-                &[RealtimeEventPayload::CssAnimationEvents],
-            ),
+            PendingRenderingUpdatePayload::AnimationEvents => {
+                self.queue_realtime_events(target, kind, &[RealtimeEventPayload::AnimationEvents])
+            }
             _ => unreachable!("environment notifications have their own Realtime residence"),
         }
     }
@@ -197,14 +195,14 @@ impl PageScriptHost {
         // the entire filtered batch before any callback can enqueue more.
         let mut events = state.rendering_events.borrow_mut().take(target, kind);
         // Sample the pending CSS clock during this already scheduled opportunity.
-        if kind == RendererPageRenderingUpdateTaskKind::CssAnimationEvents
+        if kind == RendererPageRenderingUpdateTaskKind::AnimationEvents
             && self.take_css_animation_rendering_wake(target)
             && events.is_empty()
         {
             events.push(PreparedRealtimeRenderingEvent {
                 target,
                 kind,
-                payload: RealtimeEventPayload::CssAnimationEvents,
+                payload: RealtimeEventPayload::AnimationEvents,
             });
         }
         events
@@ -252,12 +250,13 @@ impl PageScriptHost {
             RealtimeEventPayload::PostParseAutofocus => {
                 return self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target);
             }
-            RealtimeEventPayload::CssAnimationEvents => {
-                return self.dispatch_authorized_css_animation_events(
+            RealtimeEventPayload::AnimationEvents => {
+                return self.dispatch_authorized_animation_events(
                     scope,
                     host_ptr,
                     target,
                     frame_epoch_ms,
+                    true,
                 );
             }
             RealtimeEventPayload::DocumentScroll { end } => (None, end),

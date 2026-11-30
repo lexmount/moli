@@ -602,6 +602,7 @@ impl PageScriptHost {
             claimed_child_histories: HashMap::new(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
             css_animation_events: Default::default(),
+            animation_playback_events: Default::default(),
             expect_links: super::render_blocking_expect::ExpectLinkState::default(),
             animation_frames: super::animation_frames::AnimationFrameState::default(),
             svg_smil: RefCell::new(super::svg_smil::SvgSmilState::default()),

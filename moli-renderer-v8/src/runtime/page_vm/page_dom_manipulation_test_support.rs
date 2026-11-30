@@ -21,6 +21,7 @@ pub(crate) enum PageDomManipulationTestFamily {
     HashChange,
     ElementToggle,
     FileEntryFileCallback,
+    AnimationPlaybackEvent,
     ScriptPreparationError,
     ObjectResourceSelection,
     MainDocumentLifecycle,
@@ -61,6 +62,9 @@ impl PageDomManipulationTestFamily {
             ) | (
                 Self::FileEntryFileCallback,
                 RendererPageDomManipulationOwner::FileEntryFileCallback(_)
+            ) | (
+                Self::AnimationPlaybackEvent,
+                RendererPageDomManipulationOwner::AnimationPlaybackEvent(_)
             ) | (
                 Self::ScriptPreparationError,
                 RendererPageDomManipulationOwner::ScriptPreparationError(_)

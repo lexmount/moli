@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::animation_playback_events::AnimationPlaybackEvent;
 use super::rendering_updates::PendingRenderingUpdatePayload;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::context_bootstrap::{
@@ -50,8 +51,30 @@ struct ObservedAnimation {
 struct PendingEvent<'s> {
     target: DomHandle,
     animation: v8::Local<'s, v8::Object>,
+    animation_order: u64,
     event: AnimationEvent,
     scheduled_time: Option<f64>,
+}
+
+enum DocumentAnimationEvent<'s> {
+    Css(PendingEvent<'s>),
+    Playback(AnimationPlaybackEvent),
+}
+
+impl DocumentAnimationEvent<'_> {
+    fn scheduled_time(&self) -> Option<f64> {
+        match self {
+            Self::Css(event) => event.scheduled_time,
+            Self::Playback(event) => event.scheduled_time,
+        }
+    }
+
+    fn animation_order(&self) -> u64 {
+        match self {
+            Self::Css(event) => event.animation_order,
+            Self::Playback(event) => event.animation_order,
+        }
+    }
 }
 
 impl ObservedAnimation {
@@ -65,6 +88,7 @@ impl ObservedAnimation {
         matches!(previous, Phase::Before | Phase::Active { .. }).then_some(PendingEvent {
             target: self.target,
             animation,
+            animation_order: self.animation_order,
             event: AnimationEvent::cancel(elapsed),
             scheduled_time: None,
         })
@@ -186,11 +210,20 @@ impl PageScriptHost {
             .documents
             .entry(target)
             .or_default();
+        self.queue_animation_event_phase(target);
+    }
+
+    pub(super) fn queue_animation_event_phase(&mut self, target: WindowDocumentTaskTarget) -> bool {
         self.queue_rendering_update(
             target,
-            RendererPageRenderingUpdateTaskKind::CssAnimationEvents,
-            PendingRenderingUpdatePayload::CssAnimationEvents,
-        );
+            RendererPageRenderingUpdateTaskKind::AnimationEvents,
+            PendingRenderingUpdatePayload::AnimationEvents,
+        )
+    }
+
+    pub(super) fn discard_document_animation_events(&mut self, target: WindowDocumentTaskTarget) {
+        self.css_animation_events.documents.remove(&target);
+        self.animation_playback_events.rendering.remove(&target);
     }
 
     fn css_animation_style_stamp(&self, document: DomHandle) -> StyleStamp {
@@ -215,7 +248,7 @@ impl PageScriptHost {
             if self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)
                 != Some(target)
             {
-                self.css_animation_events.documents.remove(&target);
+                self.discard_document_animation_events(target);
                 continue;
             }
             let Some(document) = self.window_document_handle_for_dispatch_scope(dispatch_scope)
@@ -230,16 +263,17 @@ impl PageScriptHost {
         }
     }
 
-    pub(super) fn dispatch_authorized_css_animation_events(
+    pub(super) fn dispatch_authorized_animation_events(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         target: WindowDocumentTaskTarget,
         frame_epoch_ms: f64,
+        sample_css: bool,
     ) -> bool {
         let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)
         else {
-            self.css_animation_events.documents.remove(&target);
+            self.discard_document_animation_events(target);
             return false;
         };
         let scope = &mut v8::ContextScope::new(scope, resolved.context);
@@ -250,15 +284,119 @@ impl PageScriptHost {
             current_performance_time_origin(scope),
         );
         publish_document_timeline_sample(scope, document, timestamp);
-        let mut state = self
-            .css_animation_events
-            .documents
+        let collecting = self.animation_playback_events.collecting.replace(target);
+        let (css, removed_count) = if sample_css {
+            self.sample_css_animation_events(scope, target, document, frame_epoch_ms)
+        } else {
+            (Vec::new(), 0)
+        };
+
+        // Finish notifications settle promises during the rendering checkpoint.
+        // Snapshot the event queue afterward so reactions can install listeners.
+        crate::script_cleanup::perform_callback_cleanup_checkpoint(scope);
+        self.animation_playback_events.collecting = collecting;
+        if scope.is_execution_terminating()
+            || self.current_window_document_task_target_for_dispatch_scope(target.dispatch_scope())
+                != Some(target)
+        {
+            self.discard_document_animation_events(target);
+            target.dispatch_scope().restore(scope, previous);
+            return false;
+        }
+        let playback = self
+            .animation_playback_events
+            .rendering
             .remove(&target)
             .unwrap_or_default();
+        let css_order = (!playback.is_empty()).then(|| {
+            let current = self.css_animation_events.documents.get(&target);
+            css.iter()
+                .take(removed_count)
+                .map(|event| event.animation_order)
+                .chain(current.into_iter().flat_map(|state| {
+                    state
+                        .animations
+                        .iter()
+                        .map(|animation| animation.animation_order)
+                }))
+                .enumerate()
+                .map(|(position, order)| (order, position as u64))
+                .collect::<HashMap<_, _>>()
+        });
+        let mut pending: Vec<_> = css
+            .into_iter()
+            .map(DocumentAnimationEvent::Css)
+            .chain(playback.into_iter().map(DocumentAnimationEvent::Playback))
+            .collect();
+        pending.sort_by(|left, right| {
+            let left_time = left.scheduled_time();
+            let right_time = right.scheduled_time();
+            left_time
+                .is_some()
+                .cmp(&right_time.is_some())
+                .then_with(|| {
+                    left_time
+                        .unwrap_or_default()
+                        .total_cmp(&right_time.unwrap_or_default())
+                })
+                .then_with(|| {
+                    let Some(css_order) = &css_order else {
+                        return std::cmp::Ordering::Equal;
+                    };
+                    let composite_order = |event: &DocumentAnimationEvent<'_>| {
+                        let order = event.animation_order();
+                        css_order
+                            .get(&order)
+                            .map_or((true, order), |position| (false, *position))
+                    };
+                    composite_order(left).cmp(&composite_order(right))
+                })
+        });
+        let mut dispatched = false;
+        for event in pending {
+            if self.current_window_document_task_target_for_dispatch_scope(target.dispatch_scope())
+                != Some(target)
+            {
+                self.discard_document_animation_events(target);
+                break;
+            }
+            match event {
+                DocumentAnimationEvent::Css(pending) => {
+                    if let Some(event) =
+                        construct_css_animation_event(scope, pending.animation, pending.event)
+                    {
+                        let _ = self.dispatch_public_event_best_effort(
+                            scope,
+                            host_ptr,
+                            EventTargetHandle::Node(pending.target),
+                            event,
+                            "CSS animation event",
+                        );
+                        dispatched = true;
+                    }
+                }
+                DocumentAnimationEvent::Playback(event) => dispatched |= event.dispatch(scope),
+            }
+        }
+        target.dispatch_scope().restore(scope, previous);
+        dispatched
+    }
+
+    fn sample_css_animation_events<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: WindowDocumentTaskTarget,
+        document: DomHandle,
+        frame_epoch_ms: f64,
+    ) -> (Vec<PendingEvent<'s>>, usize) {
+        let Some(mut state) = self.css_animation_events.documents.remove(&target) else {
+            return (Vec::new(), 0);
+        };
         let mut pending = Vec::new();
         if state.styles != Some(self.css_animation_style_stamp(document)) {
             self.refresh_css_animation_targets(scope, document, &mut state, &mut pending);
         }
+        let removed_count = pending.len();
         let mut needs_frame = false;
         state.samples.clear();
         let styles = self.css_animation_style_stamp(document);
@@ -306,6 +444,7 @@ impl PageScriptHost {
                 PendingEvent {
                     target: observed.target,
                     animation,
+                    animation_order: observed.animation_order,
                     event,
                     scheduled_time: start_time
                         .filter(|_| rate != 0.0)
@@ -321,36 +460,7 @@ impl PageScriptHost {
         if needs_frame {
             self.queue_css_animation_rendering_wake(scope, target);
         }
-        // Finish sampling the entire document before invoking listeners. Style
-        // changes from a listener belong to the next rendering opportunity.
-        pending.sort_by(|left, right| {
-            left.scheduled_time
-                .unwrap_or(f64::NEG_INFINITY)
-                .total_cmp(&right.scheduled_time.unwrap_or(f64::NEG_INFINITY))
-        });
-        let mut dispatched = false;
-        for pending in pending {
-            if self.current_window_document_task_target_for_dispatch_scope(target.dispatch_scope())
-                != Some(target)
-            {
-                self.css_animation_events.documents.remove(&target);
-                break;
-            }
-            if let Some(event) =
-                construct_css_animation_event(scope, pending.animation, pending.event)
-            {
-                let _ = self.dispatch_public_event_best_effort(
-                    scope,
-                    host_ptr,
-                    EventTargetHandle::Node(pending.target),
-                    event,
-                    "CSS animation event",
-                );
-                dispatched = true;
-            }
-        }
-        target.dispatch_scope().restore(scope, previous);
-        dispatched
+        (pending, removed_count)
     }
 
     fn refresh_css_animation_targets<'s>(
@@ -420,6 +530,7 @@ impl PageScriptHost {
                         .map(|event| PendingEvent {
                             target: observed.target,
                             animation,
+                            animation_order: observed.animation_order,
                             event,
                             scheduled_time: None,
                         }),
