@@ -1194,15 +1194,9 @@ fn delayed_command_wake_cannot_hold_or_reorder_published_work() {
         0,
         "a stale wake must not duplicate already consumed publications"
     );
-    let (_, _, _, _, _, release) = output
-        .with_output_release_permit(super::CommandOutputReleasePermit::new(permit, None))
-        .into_parts();
+    let (_, _, _, _, _, release) = output.with_output_release_permit(permit).into_parts();
     assert_eq!(context.state(), CommandResponseFlushState::Pending);
-    assert!(
-        scheduler
-            .finish_command_dispatch_output_flush(release)
-            .is_empty()
-    );
+    release.expect("command response permit").finish();
     assert_eq!(context.state(), CommandResponseFlushState::Flushed);
 }
 
@@ -1233,9 +1227,7 @@ fn lifecycle_work_observes_only_its_existing_command_output_permit() {
         ProtocolSchedulerStep::Wait
     );
 
-    let _ = scheduler.finish_command_dispatch_output_flush(Some(
-        super::CommandOutputReleasePermit::new(second_permit, None),
-    ));
+    second_permit.finish();
     assert_eq!(first.state(), CommandResponseFlushState::Pending);
     assert_eq!(second.state(), CommandResponseFlushState::Flushed);
     assert_eq!(
@@ -1251,9 +1243,7 @@ fn lifecycle_work_observes_only_its_existing_command_output_permit() {
         ProtocolSchedulerStep::Wait
     );
 
-    let _ = scheduler.finish_command_dispatch_output_flush(Some(
-        super::CommandOutputReleasePermit::new(first_permit, None),
-    ));
+    first_permit.finish();
     assert_eq!(first.state(), CommandResponseFlushState::Flushed);
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
@@ -1353,9 +1343,7 @@ fn command_dependent_retirement_does_not_block_its_targets_output() {
                 .front()
                 .is_some_and(|work| work.publish_sequence().get() == 1)
         );
-        let _ = scheduler.finish_command_dispatch_output_flush(Some(
-            super::CommandOutputReleasePermit::new(permit, None),
-        ));
+        permit.finish();
 
         let _ = scheduler.complete_next_protocol_residence();
         assert_eq!(scheduler.queues.protocol_residence_len(), 0);
@@ -1981,9 +1969,8 @@ fn command_output_keeps_its_response_while_admitting_shared_publications() {
     assert_eq!(scheduler.queues.protocol_residence_len(), 2);
     scheduler.apply_scheduler_events(later_wake);
     assert!(
-        scheduler
-            .finish_command_dispatch_output_flush(release)
-            .is_empty()
+        release.is_none(),
+        "this fixture only materializes scheduler work"
     );
     assert_eq!(
         scheduler.queues.protocol_residence_len(),
@@ -2656,9 +2643,7 @@ async fn target_retirement_waits_for_its_command_but_not_the_load_it_cancels() {
         let (mut scheduler, _tasks) = CdpScheduler::new(conn);
         scheduler.apply_scheduler_events(wake);
         assert_eq!(scheduler.next_ready_turn(), None);
-        let _ = scheduler.finish_command_dispatch_output_flush(Some(
-            super::CommandOutputReleasePermit::new(permit, None),
-        ));
+        permit.finish();
         if bounded_drain {
             let _ = scheduler.complete_bounded_protocol_work(|_| true, true);
         } else {
@@ -3170,7 +3155,7 @@ async fn attachment_churn_needs_no_browser_readiness_waiter_and_reclaims_native_
                 super::CommandTaskStep::Complete(output) => {
                     let (messages, _, _, _, _, release) =
                         output.with_output_release_permit(permit).into_parts();
-                    scheduler.finish_command_dispatch_output_flush(release);
+                    release.expect("command response permit").finish();
                     return messages.into_messages();
                 }
             }

@@ -135,7 +135,7 @@ mod tests {
     };
 
     use super::renderer_owner_action_owner;
-    use crate::conn::{CommandWorkflowContext, ProtocolWorkflowDriver};
+    use crate::conn::CommandWorkflowContext;
     use crate::domains::activity::RendererOutputProjection;
     use crate::domains::activity::publication_route::RendererPublicationProjection;
 
@@ -149,29 +149,25 @@ mod tests {
     ) {
         let (mut context, _scope) = CommandWorkflowContext::take_from(command_context, None, None);
         for record in records {
-            let prepared = handle
+            handle
                 .with_state(|state| {
                     state.fixture(|conn| {
-                        RendererOutputProjection::prepare_record_for_route(
-                            conn,
-                            Some(owner.clone()),
-                            projection,
-                            cursor,
-                            record,
-                            &mut context,
-                            None,
-                        )
+                        if let Some((owner, prepared)) =
+                            RendererOutputProjection::prepare_record_for_route(
+                                conn,
+                                Some(owner.clone()),
+                                projection,
+                                cursor,
+                                record,
+                                &mut context,
+                                None,
+                            )
+                        {
+                            prepared.project(conn, &owner, &mut context, Some(cursor));
+                        }
                     })
                 })
-                .unwrap();
-            if let Some(prepared) = prepared {
-                prepared
-                    .project_using(
-                        &mut ProtocolWorkflowDriver::new(handle.clone()),
-                        &mut context,
-                    )
-                    .expect("retired output projection retains its owner");
-            }
+                .expect("retired output projection retains its owner");
         }
         handle
             .with_state(|state| {

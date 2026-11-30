@@ -13,16 +13,12 @@ use crate::{
         qualify_runtime_context_protocol_event_for_session_owner_typed,
     },
 };
-use moli_core::page::{
-    RendererRuntimeInspectorMessage, RendererRuntimeInspectorMessageBatch,
-    RendererRuntimeInspectorMessageResponseOrder,
-};
+use moli_core::page::{RendererRuntimeInspectorMessage, RendererRuntimeInspectorMessageBatch};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RuntimePreparedOutputs {
     binding_call_batches: Vec<RuntimeBindingCallBatch>,
     inspector_message_batches: Vec<RuntimeInspectorMessageBatch>,
-    post_response_inspector_message_batches: Vec<RuntimeInspectorMessageBatch>,
 }
 
 /// A binding invocation is a historical protocol observation, but its route is
@@ -142,8 +138,6 @@ pub(in crate::domains) const SLOT_RUNTIME_BINDING_CALLS: ProtocolOutputSlot =
     ProtocolOutputSlot::RuntimeBindingCalls;
 pub(in crate::domains) const SLOT_RUNTIME_INSPECTOR_MESSAGES: ProtocolOutputSlot =
     ProtocolOutputSlot::RuntimeInspectorMessages;
-pub(in crate::domains) const SLOT_RUNTIME_INSPECTOR_POST_RESPONSE_MESSAGES: ProtocolOutputSlot =
-    ProtocolOutputSlot::RuntimeInspectorPostResponseMessages;
 
 pub(in crate::domains) fn project_runtime_binding_calls(
     conn: &mut CdpConnection,
@@ -172,20 +166,12 @@ pub(in crate::domains) fn project_runtime_binding_calls(
 pub(in crate::domains) fn project_runtime_inspector_messages(
     conn: &mut CdpConnection,
     context: &mut ProtocolOutputProjectionContext<'_>,
-    slot: ProtocolOutputSlot,
     payloads: &mut ProtocolOutputPayloads,
 ) {
     let Some(runtime) = payloads.runtime_mut() else {
         return;
     };
-    let batches = match slot {
-        ProtocolOutputSlot::RuntimeInspectorMessages => runtime.take_inspector_messages(),
-        ProtocolOutputSlot::RuntimeInspectorPostResponseMessages => {
-            runtime.take_post_response_inspector_messages()
-        }
-        _ => unreachable!("only Runtime Inspector slots prepare these messages"),
-    };
-    let Some(batches) = batches else {
+    let Some(batches) = runtime.take_inspector_messages() else {
         return;
     };
     let mut preloads = Vec::new();
@@ -230,18 +216,10 @@ pub(in crate::domains) fn project_runtime_inspector_messages(
 impl RuntimePreparedOutputs {
     fn append_inspector_message(
         &mut self,
-        order: RendererRuntimeInspectorMessageResponseOrder,
         authority: RuntimeInspectorMessageAuthority,
         message: RuntimeInspectorMessage,
     ) {
-        let batches = match order {
-            RendererRuntimeInspectorMessageResponseOrder::BeforeCommandResponse => {
-                &mut self.inspector_message_batches
-            }
-            RendererRuntimeInspectorMessageResponseOrder::AfterCommandResponse => {
-                &mut self.post_response_inspector_message_batches
-            }
-        };
+        let batches = &mut self.inspector_message_batches;
         let created_execution_context_id = message.created_execution_context_id();
         if let Some(last) = batches.last_mut()
             && last.authority == authority
@@ -283,7 +261,6 @@ impl RuntimePreparedOutputs {
                 )],
             }],
             inspector_message_batches: Vec::new(),
-            post_response_inspector_message_batches: Vec::new(),
         }
     }
 
@@ -326,7 +303,6 @@ impl RuntimePreparedOutputs {
                 .unwrap_or(protocol_owner);
             let response_route = response_owner.resolve_route(conn);
             let renderer_agent_attachment_id = batch.renderer_agent_attachment_id();
-            let order = batch.command_response_order();
             for message in batch.messages {
                 let is_terminal_response = matches!(
                     &message,
@@ -351,7 +327,6 @@ impl RuntimePreparedOutputs {
                         expected_route.target_id(),
                     );
                     outputs.append_inspector_message(
-                        order,
                         RuntimeInspectorMessageAuthority::SessionResponse {
                             owner: response_owner.clone(),
                             expected_route,
@@ -362,7 +337,6 @@ impl RuntimePreparedOutputs {
                 }
                 if can_project_observations && let Some(attachment) = attachment.as_ref() {
                     outputs.append_inspector_message(
-                        order,
                         RuntimeInspectorMessageAuthority::Page(attachment.clone()),
                         RuntimeInspectorMessage::from_renderer_message(
                             message,
@@ -394,7 +368,6 @@ impl RuntimePreparedOutputs {
         };
         let target_id = attachment.target_id().to_owned();
         let mut outputs = Self::default();
-        let order = batch.command_response_order();
         for message in batch.messages.clone() {
             let is_terminal_response = matches!(
                 &message,
@@ -412,7 +385,6 @@ impl RuntimePreparedOutputs {
                     continue;
                 };
                 outputs.append_inspector_message(
-                    order,
                     RuntimeInspectorMessageAuthority::SessionResponse {
                         owner: response_owner.clone(),
                         expected_route: response_route.clone(),
@@ -422,7 +394,6 @@ impl RuntimePreparedOutputs {
                 continue;
             }
             outputs.append_inspector_message(
-                order,
                 RuntimeInspectorMessageAuthority::CurrentWorker(attachment.clone()),
                 RuntimeInspectorMessage::from_renderer_message(message, Some(&target_id)),
             );
@@ -434,14 +405,10 @@ impl RuntimePreparedOutputs {
         self.binding_call_batches.extend(other.binding_call_batches);
         self.inspector_message_batches
             .extend(other.inspector_message_batches);
-        self.post_response_inspector_message_batches
-            .extend(other.post_response_inspector_message_batches);
     }
 
     pub(in crate::domains) fn is_empty(&self) -> bool {
-        self.binding_call_batches.is_empty()
-            && self.inspector_message_batches.is_empty()
-            && self.post_response_inspector_message_batches.is_empty()
+        self.binding_call_batches.is_empty() && self.inspector_message_batches.is_empty()
     }
 
     pub(in crate::domains) fn append_to_output_sink(
@@ -453,9 +420,6 @@ impl RuntimePreparedOutputs {
         }
         if !self.inspector_message_batches.is_empty() {
             sink.push_produced_slot(SLOT_RUNTIME_INSPECTOR_MESSAGES);
-        }
-        if !self.post_response_inspector_message_batches.is_empty() {
-            sink.push_produced_slot(SLOT_RUNTIME_INSPECTOR_POST_RESPONSE_MESSAGES);
         }
         if !self.is_empty() {
             sink.push_prepared_payload(RuntimePreparedOutputSlot::from_outputs(self).into());
@@ -470,7 +434,6 @@ impl RuntimePreparedOutputs {
         Self {
             binding_call_batches: vec![RuntimeBindingCallBatch { attachment, calls }],
             inspector_message_batches: Vec::new(),
-            post_response_inspector_message_batches: Vec::new(),
         }
     }
 }
@@ -492,16 +455,6 @@ impl RuntimePreparedOutputSlot {
     fn take_inspector_messages(&mut self) -> Option<Vec<RuntimeInspectorMessageBatch>> {
         (!self.outputs.inspector_message_batches.is_empty())
             .then(|| std::mem::take(&mut self.outputs.inspector_message_batches))
-    }
-
-    fn take_post_response_inspector_messages(
-        &mut self,
-    ) -> Option<Vec<RuntimeInspectorMessageBatch>> {
-        (!self
-            .outputs
-            .post_response_inspector_message_batches
-            .is_empty())
-        .then(|| std::mem::take(&mut self.outputs.post_response_inspector_message_batches))
     }
 }
 
@@ -673,58 +626,6 @@ mod tests {
                 .and_then(|slot| slot.loaded_page())
                 .expect("Inspector fixture retains its Native Page"),
         )
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn renderer_inspector_batches_keep_their_command_response_side() {
-        let mut ctx = TestContext::new();
-        load_document(&mut ctx, "<!doctype html><main>batch order</main>").await;
-        let agent_token = ctx.with_fixture(|conn| {
-            conn.runtime_session_owner_slot(Some("SID-1"))
-                .expect("runtime owner slot")
-                .current_renderer_attachment()
-                .expect("current renderer attachment")
-                .agent_token()
-        });
-        let session = DevToolsSessionKey::Primary;
-        let batches = vec![
-            RendererRuntimeInspectorMessageBatch::new(
-                agent_token,
-                session.clone(),
-                renderer_messages(vec![json!({
-                    "method": "Debugger.scriptParsed",
-                    "params": {"scriptId": "1"},
-                })]),
-            ),
-            RendererRuntimeInspectorMessageBatch::new_after_command_response(
-                agent_token,
-                session,
-                renderer_messages(vec![
-                    json!({"method": "Debugger.resumed", "params": {}}),
-                    json!({"method": "Debugger.paused", "params": {"callFrames": []}}),
-                ]),
-            ),
-        ];
-
-        let outputs = ctx.with_fixture(|conn| {
-            let renderer_page =
-                inspector_fixture_page(conn, &CommandOwnerScope::for_session("SID-1"));
-            RuntimePreparedOutputs::from_page_renderer_runtime_inspector_message_batches(
-                conn,
-                &CommandOwnerScope::for_session("SID-1"),
-                renderer_page,
-                batches,
-            )
-        });
-
-        assert_eq!(outputs.inspector_message_batches.len(), 1);
-        assert_eq!(outputs.post_response_inspector_message_batches.len(), 1);
-        assert_eq!(
-            outputs.post_response_inspector_message_batches[0]
-                .messages
-                .len(),
-            2
-        );
     }
 
     async fn drain_runtime_inspector_outputs(

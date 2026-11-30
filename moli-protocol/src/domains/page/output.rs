@@ -412,36 +412,6 @@ impl PagePreparedOutputs {
     }
 
     #[cfg(test)]
-    pub(crate) fn from_child_frame_tree_event_for_test(
-        binding: crate::conn::TargetRootDocumentProtocolAttachmentIdentity,
-        frame_id: String,
-        parent_frame_id: Option<String>,
-    ) -> Self {
-        let event = match parent_frame_id {
-            Some(parent_frame_id) => PagePreparedChildFrameTreeEvent::Attached {
-                frame_id,
-                parent_frame_id,
-            },
-            None => PagePreparedChildFrameTreeEvent::Detached { frame_id },
-        };
-        let document = PagePreparedChildFrameDocumentActivity::from_parts(
-            12.5,
-            vec![event],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            String::new(),
-            String::new(),
-        );
-        Self {
-            child_frame_activities: vec![PagePreparedChildFrameActivity::from_document(
-                binding, document,
-            )],
-            ..Self::default()
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) fn from_child_frame_activity_for_test(
         binding: crate::conn::TargetRootDocumentProtocolAttachmentIdentity,
     ) -> Self {

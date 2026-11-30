@@ -1,9 +1,5 @@
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-
 use super::{CdpConnection, CdpTurnOutcome};
-use crate::domains::activity::{
-    ReadyProtocolSchedulerWork, RuntimeCommandOutputBarrierPermit, RuntimeCommandOutputBarriers,
-};
+use crate::domains::activity::ReadyProtocolSchedulerWork;
 
 mod navigation;
 pub use navigation::BackgroundNavigationProtocolReady;
@@ -14,34 +10,6 @@ mod workflow;
 pub use task::{CompletedProtocolSchedulerWork, PendingProtocolSchedulerWork};
 
 impl CdpConnection {
-    /// Barrier admission and renderer-call registration belong to this same
-    /// connection. The adapter owns only the move-only response permit.
-    pub fn admit_runtime_command_output_barrier(
-        &mut self,
-        command_id: u64,
-        session_id: Option<&str>,
-    ) -> Option<RuntimeCommandOutputBarrierPermit> {
-        self.with_runtime_command_output_barriers(|conn, barriers| {
-            barriers.admit(conn, command_id, session_id)
-        })
-    }
-
-    /// Returns only owned values; no connection or barrier borrow can escape
-    /// this finite operation. Restore the original registry while unwinding.
-    pub(crate) fn with_runtime_command_output_barriers<T: 'static>(
-        &mut self,
-        operation: impl for<'state> FnOnce(
-            &'state mut Self,
-            &'state mut RuntimeCommandOutputBarriers,
-        ) -> T,
-    ) -> T {
-        let mut barriers =
-            std::mem::take(&mut self.scheduler_state.runtime_command_output_barriers);
-        let result = catch_unwind(AssertUnwindSafe(|| operation(self, &mut barriers)));
-        self.scheduler_state.runtime_command_output_barriers = barriers;
-        result.unwrap_or_else(|payload| resume_unwind(payload))
-    }
-
     pub(crate) fn publish_renderer_fenced_protocol_output(
         &mut self,
         events: Vec<super::BackgroundProtocolEvent>,
@@ -302,14 +270,6 @@ impl CdpConnection {
             .is_projection_complete(cursor)
     }
 
-    #[cfg(test)]
-    pub(crate) fn take_unfenced_protocol_observations_for_test(
-        &mut self,
-    ) -> Vec<crate::ProtocolSchedulerWork> {
-        self.scheduler_state
-            .take_unfenced_protocol_observations_for_test()
-    }
-
     /// Materializes one already-frozen protocol output work item.
     ///
     /// This path never scans a source for payload or reconstructs a route from
@@ -367,36 +327,5 @@ impl CdpConnection {
             command_context.take_post_response_events(),
             self.take_scheduler_events(),
         )
-    }
-
-    pub(crate) fn project_released_runtime_outputs(
-        &mut self,
-        ready: Vec<crate::domains::activity::ReadyRuntimeCommandOutputProjection>,
-    ) {
-        let mut ready = std::collections::VecDeque::from(ready);
-        while let Some(projection) = ready.pop_front() {
-            let source = projection.renderer_source();
-            let target = projection.target_id(self);
-            let (permit, mut command) = projection.project(self);
-            let (mut output, boundary, after) = command.take_renderer_fenced_protocol_events();
-            assert!(
-                boundary.is_none(),
-                "Runtime notification release cannot commit navigation"
-            );
-            output.extend(after);
-            output.extend(command.take_post_response_events());
-            let predecessors = command.take_renderer_output_dependencies();
-            if !output.is_empty() || !predecessors.is_empty() {
-                self.publish_independent_output(
-                    output,
-                    predecessors.into_iter().collect(),
-                    target,
-                    source,
-                );
-            }
-            ready.extend(self.with_runtime_command_output_barriers(|_, barriers| {
-                barriers.complete_output_projection(permit)
-            }));
-        }
     }
 }

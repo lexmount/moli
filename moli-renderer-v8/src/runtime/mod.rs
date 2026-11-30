@@ -379,6 +379,7 @@ pub use self::page_state::{RendererPageState, RendererPageStateRevision};
 #[cfg(feature = "devtools")]
 pub(crate) use self::page_surface::RendererDevToolsSessionOutputHost;
 use self::page_surface::RendererPageTable;
+pub use self::page_surface::RendererPopupActivationParts;
 #[cfg(feature = "devtools")]
 pub(crate) use self::page_surface::RendererRuntimeInspectorSessionResponseSettlement;
 pub use self::page_surface::{
@@ -446,9 +447,6 @@ pub(crate) use self::page_surface::{
     RendererCommandTurnOutputRecorder, RendererRuntimeCommandOutputRecorder,
     RendererRuntimeCommandOutputSettlement, RendererRuntimeInspectorResponsePublication,
     RendererRuntimeObservableSourceQueue,
-};
-pub use self::page_surface::{
-    RendererPopupActivationParts, RendererRuntimeInspectorMessageResponseOrder,
 };
 #[cfg(feature = "molio")]
 pub use self::page_viewport::{

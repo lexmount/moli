@@ -11,10 +11,11 @@ use moli_core::{
 use moli_protocol::{
     BackgroundNavigationCompletion, BackgroundProtocolEvent, CdpCommandTaskStep, CdpConnection,
     CdpInitialStoragePartition, CdpRendererCommandAccess, CdpSchedulerEvent,
-    CdpTargetHostLifecycleObserver, CommandDispatchContext, CompletedCdpCommandDispatch,
-    DevToolsDocumentResidenceIdentity, PageScreencastCaptureCompletion, PageScreencastCaptureStart,
-    PageScreencastRegistration, PageScreencastSubscriptionStatus, ParsedCdpCommand,
-    PendingCdpCommandDispatch, PendingPageScreencastCapture, ProtocolSchedulerWork,
+    CdpTargetHostLifecycleObserver, CommandDispatchContext, CommandResponseFlushPermit,
+    CompletedCdpCommandDispatch, DevToolsDocumentResidenceIdentity,
+    PageScreencastCaptureCompletion, PageScreencastCaptureStart, PageScreencastRegistration,
+    PageScreencastSubscriptionStatus, ParsedCdpCommand, PendingCdpCommandDispatch,
+    PendingPageScreencastCapture, ProtocolSchedulerWork,
     automation::{
         AutomationCommand, AutomationResult, DevToolsError, DevToolsNavigationWait,
         FrontendProtocol,
@@ -39,7 +40,6 @@ mod protocol_residence;
 mod protocol_task;
 pub(crate) use protocol_task::ProtocolWorkCompletion;
 mod automation_dispatch;
-mod runtime_command_barrier;
 
 pub(crate) use actor::spawn_cdp_scheduler_actor;
 pub(crate) use adapter_scheduler::{
@@ -51,7 +51,6 @@ pub(crate) use automation_dispatch::{
 pub(crate) use command_dispatch::CommandTurnOutput;
 pub(crate) use frontend_control::CdpOwnerActorLifecycle;
 use protocol_residence::{ProtocolSchedulerStep, ReadyProtocolTurn, SchedulerQueues, WorkQueue};
-use runtime_command_barrier::CommandOutputReleasePermit;
 
 pub(crate) struct CdpTargetHostIntegration {
     lifecycle_observer: CdpTargetHostLifecycleObserver,
@@ -102,7 +101,7 @@ pub(crate) enum CommandStartAction {
     NeedsBackgroundNavigationFlush,
     Dispatch {
         step: CommandTaskStep,
-        output_release_permit: CommandOutputReleasePermit,
+        output_release_permit: CommandResponseFlushPermit,
         command_context: CommandDispatchContext,
     },
 }
@@ -897,7 +896,7 @@ impl CdpScheduler {
         command: &ParsedCdpCommand,
     ) -> (
         CommandTaskStep,
-        CommandOutputReleasePermit,
+        CommandResponseFlushPermit,
         CommandDispatchContext,
     ) {
         let (response_flush_permit, response_flush_context) = self
@@ -911,26 +910,8 @@ impl CdpScheduler {
                 state.start_parsed_command_dispatch_with_context(command, &mut command_context)
             })
             .expect("live protocol actor state");
-        // Dispatch registers a session-local renderer call id before the
-        // renderer task can be observed by this actor. The response barrier
-        // must use that exact id rather than infer one from the frontend CDP
-        // request id.
-        let runtime_output_barrier = if command.runtime_command_executes_page_javascript() {
-            self.state
-                .with_state(|state| {
-                    state.admit_runtime_command_output_barrier(
-                        command.request().id(),
-                        command.command_output_session_id(),
-                    )
-                })
-                .expect("live protocol actor state")
-        } else {
-            None
-        };
-        let output_release_permit =
-            CommandOutputReleasePermit::new(response_flush_permit, runtime_output_barrier);
         let step = self.materialize_command_dispatch_step(dispatch_step);
-        (step, output_release_permit, command_context)
+        (step, response_flush_permit, command_context)
     }
 
     pub(crate) fn complete_pending_command_dispatch_with_context(
@@ -2681,37 +2662,6 @@ impl CdpScheduler {
             );
         }
         output
-    }
-
-    pub(crate) fn finish_command_dispatch_output_flush(
-        &mut self,
-        output_release_permit: Option<CommandOutputReleasePermit>,
-    ) -> ProtocolOutputSequence {
-        if moli_trace::cdp_runtime_trace_enabled() {
-            tracing::info!(
-                target: "moli_cdp_runtime",
-                stage = "command_output_boundary_finish",
-                protocol_residence_len = self.queues.protocol_residence_len(),
-            );
-        }
-        let Some(permit) = output_release_permit else {
-            return ProtocolOutputSequence::empty();
-        };
-        let Some(runtime_barrier) = permit.finish_response() else {
-            return ProtocolOutputSequence::empty();
-        };
-        let completion = self
-            .state
-            .with_state(|state| state.release_runtime_command_output_barrier_turn(runtime_barrier))
-            .expect("live protocol actor state");
-        if moli_trace::cdp_runtime_trace_enabled() {
-            tracing::info!(
-                target: "moli_cdp_runtime",
-                stage = "runtime_command_output_barrier_terminal",
-                terminal = ?completion.terminal(),
-            );
-        }
-        self.apply_protocol_only_turn_outcome(completion.into_outcome())
     }
 
     fn next_protocol_scheduler_step(&self) -> ProtocolSchedulerStep {

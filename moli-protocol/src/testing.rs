@@ -18,9 +18,7 @@ use super::conn::{
     RuntimeInspectorResponseReady,
 };
 use crate::automation::{AutomationCommand, AutomationResult, DevToolsError};
-use crate::domains::activity::{
-    ProtocolSchedulerWork, RuntimeCommandOutputBarrierCompletion, RuntimeCommandOutputBarrierPermit,
-};
+use crate::domains::activity::ProtocolSchedulerWork;
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererOutputFence, RendererOutputStreamControl,
     RendererOutputStreamIdentity, RendererOutputTransportMessage, runtime::NavigationRuntimeConfig,
@@ -85,19 +83,13 @@ impl Drop for HeldFixtureRenderer {
 struct PendingTestRuntimeDeferredReply {
     pending: PendingCdpCommandDispatch,
     command_context: CommandDispatchContext,
-    runtime_output_barrier: Option<RuntimeCommandOutputBarrierPermit>,
 }
 
 impl PendingTestRuntimeDeferredReply {
-    fn new(
-        pending: PendingCdpCommandDispatch,
-        command_context: CommandDispatchContext,
-        runtime_output_barrier: Option<RuntimeCommandOutputBarrierPermit>,
-    ) -> Self {
+    fn new(pending: PendingCdpCommandDispatch, command_context: CommandDispatchContext) -> Self {
         Self {
             pending,
             command_context,
-            runtime_output_barrier,
         }
     }
 
@@ -114,14 +106,11 @@ enum TestSchedulerWork {
     BackgroundNavigationCompletion(crate::domains::page::BackgroundNavigationCompletion),
     RuntimeDeferredReplyReady(RuntimeInspectorResponseReady),
     RendererPublication(RendererOutputTransportMessage),
-    ReleaseRuntimeOutputBarrier(RuntimeCommandOutputBarrierPermit),
-    CancelRuntimeOutputBarrier(RuntimeCommandOutputBarrierPermit),
 }
 
 #[must_use = "the held test command response must be released exactly once"]
 pub(crate) struct TestCommandResponseFlushPermit {
     response_flush: CommandResponseFlushPermit,
-    runtime_output_barrier: Option<RuntimeCommandOutputBarrierPermit>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1285,7 +1274,6 @@ impl TestContext {
         let step = self.with_fixture(|conn| {
             conn.start_parsed_command_dispatch_with_context(&command, &mut command_context)
         });
-        let mut runtime_output_barrier = self.admit_runtime_output_barrier(&command);
         let mut protocol_events = Vec::new();
         let mut scheduler_events = Vec::new();
         let completed = Box::pin(self.complete_command_step_like_scheduler(
@@ -1293,7 +1281,6 @@ impl TestContext {
             &mut command_context,
             &mut protocol_events,
             &mut scheduler_events,
-            &mut runtime_output_barrier,
         ))
         .await;
         assert!(
@@ -1307,27 +1294,17 @@ impl TestContext {
         Box::pin(self.route_ready_test_command_response(command_id, response_start)).await;
         TestCommandResponseFlushPermit {
             response_flush: response_flush_permit,
-            runtime_output_barrier,
         }
     }
 
     /// Releases a response boundary held by
     /// [`Self::process_command_holding_response_flush_for_test`].
     ///
-    /// The response-flush permit becomes visible before command-owned
-    /// after-response output, matching the production scheduler's
-    /// `finish_command_dispatch_output_flush` ordering.
     pub(crate) async fn finish_held_command_response_flush_for_test(
         &mut self,
         permit: TestCommandResponseFlushPermit,
     ) {
         permit.response_flush.finish();
-        if let Some(runtime_output_barrier) = permit.runtime_output_barrier {
-            Box::pin(
-                self.release_runtime_output_barrier_like_scheduler(runtime_output_barrier, true),
-            )
-            .await;
-        }
     }
 
     /// Collects the renderer events routed during completion together with
@@ -1369,13 +1346,11 @@ impl TestContext {
         };
         let mut protocol_events = Vec::new();
         let mut scheduler_events = Vec::new();
-        let mut runtime_output_barrier = None;
         let completed = Box::pin(self.complete_command_step_like_scheduler(
             step,
             command_context,
             &mut protocol_events,
             &mut scheduler_events,
-            &mut runtime_output_barrier,
         ))
         .await;
         if completed {
@@ -1485,13 +1460,11 @@ impl TestContext {
         let step = self.with_fixture(|conn| {
             conn.start_parsed_command_dispatch_with_context(command, &mut command_context)
         });
-        let mut runtime_output_barrier = self.admit_runtime_output_barrier(command);
         let completed = Box::pin(self.complete_command_step_like_scheduler(
             step,
             &mut command_context,
             &mut protocol_events,
             &mut scheduler_events,
-            &mut runtime_output_barrier,
         ))
         .await;
 
@@ -1511,64 +1484,17 @@ impl TestContext {
         if drain_after_command {
             Box::pin(self.route_test_scheduler_causal_batch(protocol_events, scheduler_events))
                 .await;
-            if completed {
-                if let Some(runtime_output_barrier) = runtime_output_barrier {
-                    Box::pin(self.release_runtime_output_barrier_like_scheduler(
-                        runtime_output_barrier,
-                        true,
-                    ))
-                    .await;
-                }
-            } else {
-                assert!(
-                    runtime_output_barrier.is_none(),
-                    "a pending Runtime command must transfer its output barrier to the pending reply"
-                );
-            }
             if !completed && !self.pending_runtime_deferred_replies.is_empty() {
                 let _ = Box::pin(self.run_one_ready_test_scheduler_turn()).await;
             }
             Vec::new()
         } else {
             Box::pin(self.route_test_scheduler_causal_batch(protocol_events, Vec::new())).await;
-            if completed {
-                if let Some(runtime_output_barrier) = runtime_output_barrier {
-                    let mut release_scheduler_events =
-                        Box::pin(self.release_runtime_output_barrier_like_scheduler(
-                            runtime_output_barrier,
-                            false,
-                        ))
-                        .await;
-                    scheduler_events.append(&mut release_scheduler_events);
-                }
-            } else {
-                assert!(
-                    runtime_output_barrier.is_none(),
-                    "a pending Runtime command must transfer its output barrier to the pending reply"
-                );
-            }
             if !completed && !self.pending_runtime_deferred_replies.is_empty() {
                 let _ = Box::pin(self.run_one_ready_test_scheduler_turn()).await;
             }
             scheduler_events
         }
-    }
-
-    fn admit_runtime_output_barrier(
-        &mut self,
-        command: &ParsedCdpCommand,
-    ) -> Option<RuntimeCommandOutputBarrierPermit> {
-        command
-            .runtime_command_executes_page_javascript()
-            .then(|| {
-                self.with_fixture(|conn| {
-                    conn.admit_runtime_command_output_barrier(
-                        command.request().id(),
-                        command.command_output_session_id(),
-                    )
-                })
-            })
-            .flatten()
     }
 
     async fn complete_command_step_like_scheduler(
@@ -1577,7 +1503,6 @@ impl TestContext {
         command_context: &mut CommandDispatchContext,
         protocol_events: &mut Vec<BackgroundProtocolEvent>,
         scheduler_events: &mut Vec<CdpSchedulerEvent>,
-        runtime_output_barrier: &mut Option<RuntimeCommandOutputBarrierPermit>,
     ) -> bool {
         loop {
             match step {
@@ -1647,7 +1572,6 @@ impl TestContext {
                     self.enqueue_pending_runtime_deferred_reply(
                         *pending,
                         std::mem::take(command_context),
-                        runtime_output_barrier.take(),
                     );
                     return false;
                 }
@@ -1875,42 +1799,6 @@ impl TestContext {
         (self.sent.drain(sent_start..).collect(), scheduler_events)
     }
 
-    async fn release_runtime_output_barrier_like_scheduler(
-        &mut self,
-        permit: RuntimeCommandOutputBarrierPermit,
-        route_scheduler_events: bool,
-    ) -> Vec<CdpSchedulerEvent> {
-        let completion = self
-            .state
-            .with_state(|state| state.release_runtime_command_output_barrier_turn(permit))
-            .expect("live test owner");
-        let (protocol_events, scheduler_events) =
-            completion.into_outcome().into_protocol_event_parts();
-        if route_scheduler_events {
-            Box::pin(self.route_test_scheduler_causal_batch(protocol_events, scheduler_events))
-                .await;
-            Vec::new()
-        } else {
-            Box::pin(self.route_test_scheduler_causal_batch(protocol_events, Vec::new())).await;
-            scheduler_events
-        }
-    }
-
-    fn enqueue_runtime_output_barrier_completion(
-        &mut self,
-        completion: RuntimeCommandOutputBarrierCompletion,
-        work: &mut VecDeque<TestSchedulerWork>,
-    ) {
-        let (protocol_events, scheduler_events) =
-            completion.into_outcome().into_protocol_event_parts();
-        if !scheduler_events.is_empty() {
-            work.push_front(TestSchedulerWork::SchedulerEvents(scheduler_events));
-        }
-        if !protocol_events.is_empty() {
-            work.push_front(TestSchedulerWork::ProtocolEvents(protocol_events));
-        }
-    }
-
     async fn route_test_scheduler_causal_batch(
         &mut self,
         initial_events: Vec<BackgroundProtocolEvent>,
@@ -1928,8 +1816,7 @@ impl TestContext {
         Box::pin(self.route_test_scheduler_work_queue(&mut work)).await;
     }
 
-    /// Routes one explicit renderer publication through the same capture,
-    /// barrier, and concrete-residence path as the production adapter.
+    /// Routes one explicit renderer publication through the production ingress.
     ///
     /// This helper is for boundary tests that manufacture a typed publication
     /// instead of receiving it from a live renderer. It does not provide a
@@ -1968,7 +1855,6 @@ impl TestContext {
         &mut self,
         mut pending: PendingCdpCommandDispatch,
         command_context: CommandDispatchContext,
-        runtime_output_barrier: Option<RuntimeCommandOutputBarrierPermit>,
     ) {
         if let Some(command_id) = pending.command_id()
             && let Some(response_rx) = pending.take_scheduler_deferred_inspector_reply_receiver()
@@ -1993,7 +1879,6 @@ impl TestContext {
             .push_back(PendingTestRuntimeDeferredReply::new(
                 pending,
                 command_context,
-                runtime_output_barrier,
             ));
     }
 
@@ -2046,24 +1931,6 @@ impl TestContext {
                 TestSchedulerWork::RendererPublication(publication) => {
                     Box::pin(self.ingest_renderer_publication_like_scheduler(publication, work))
                         .await;
-                }
-                TestSchedulerWork::ReleaseRuntimeOutputBarrier(permit) => {
-                    let completion = self
-                        .state
-                        .with_state(|state| {
-                            state.release_runtime_command_output_barrier_turn(permit)
-                        })
-                        .expect("live test owner");
-                    self.enqueue_runtime_output_barrier_completion(completion, work);
-                }
-                TestSchedulerWork::CancelRuntimeOutputBarrier(permit) => {
-                    let completion = self
-                        .state
-                        .with_state(|state| {
-                            state.cancel_runtime_command_output_barrier_turn(permit)
-                        })
-                        .expect("live test owner");
-                    self.enqueue_runtime_output_barrier_completion(completion, work);
                 }
             }
             self.route_ready_protocol_scheduler_work_for_test_context(work)
@@ -2414,7 +2281,7 @@ impl TestContext {
                 self.sent.push(message);
                 continue;
             };
-            let mut pending = self
+            let pending = self
                 .pending_runtime_deferred_replies
                 .remove(index)
                 .expect("pending runtime deferred reply index should exist");
@@ -2430,11 +2297,6 @@ impl TestContext {
                     "message": "RuntimeDeferredReplyLooseProtocolResponse",
                 },
             }));
-            if let Some(runtime_output_barrier) = pending.runtime_output_barrier.take() {
-                work.push_front(TestSchedulerWork::CancelRuntimeOutputBarrier(
-                    runtime_output_barrier,
-                ));
-            }
             if !events.is_empty() {
                 work.push_front(TestSchedulerWork::ProtocolEvents(events));
             }
@@ -2701,28 +2563,15 @@ impl TestContext {
             .expect("live test owner");
         let mut protocol_events = Vec::new();
         let mut scheduler_events = Vec::new();
-        let completed = Box::pin(self.complete_command_step_like_scheduler(
+        Box::pin(self.complete_command_step_like_scheduler(
             step,
             &mut pending.command_context,
             &mut protocol_events,
             &mut scheduler_events,
-            &mut pending.runtime_output_barrier,
         ))
         .await;
         if !suffix_events.is_empty() {
             work.push_front(TestSchedulerWork::ProtocolEvents(suffix_events));
-        }
-        if completed {
-            if let Some(runtime_output_barrier) = pending.runtime_output_barrier {
-                work.push_front(TestSchedulerWork::ReleaseRuntimeOutputBarrier(
-                    runtime_output_barrier,
-                ));
-            }
-        } else {
-            assert!(
-                pending.runtime_output_barrier.is_none(),
-                "a still-pending Runtime command must transfer its output barrier"
-            );
         }
         if !scheduler_events.is_empty() {
             work.push_front(TestSchedulerWork::SchedulerEvents(scheduler_events));

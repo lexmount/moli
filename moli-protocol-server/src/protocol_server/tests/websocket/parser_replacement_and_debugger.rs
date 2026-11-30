@@ -2087,6 +2087,7 @@ async fn websocket_cdp_debugger_step_out_responds_before_resumed_and_caller_paus
         enabled.iter().any(|message| message["id"] == json!(4_u64)),
         "Debugger.enable should complete before the pause witness: {enabled:#?}"
     );
+    let peer = cdp_create_attached_target(&mut socket, 20, &browser_context_id).await;
 
     socket
         .send(WsMessage::Text(
@@ -2185,16 +2186,48 @@ async fn websocket_cdp_debugger_step_out_responds_before_resumed_and_caller_paus
         "stepOut must preserve response -> resumed -> caller pause: {stepped:#?}"
     );
 
-    observed.extend(
-        send_cdp_command(
-            &mut socket,
-            7,
-            "Debugger.resume",
-            Some(&session_id),
-            json!({}),
-        )
-        .await,
+    let peer_output = send_cdp_command(
+        &mut socket,
+        22,
+        "Runtime.evaluate",
+        Some(&peer.session_id),
+        json!({"expression": "6 * 7", "returnByValue": true}),
+    )
+    .await;
+    assert!(
+        peer_output
+            .iter()
+            .any(|message| { message["id"] == 22 && message["result"]["result"]["value"] == 42 })
     );
+    assert!(!peer_output.iter().any(|message| message["id"] == 5));
+
+    let mut resumed = send_cdp_command(
+        &mut socket,
+        7,
+        "Debugger.resume",
+        Some(&session_id),
+        json!({}),
+    )
+    .await;
+    let is_resumed = |message: &serde_json::Value| {
+        message["method"] == "Debugger.resumed" && message["sessionId"] == session_id
+    };
+    if !resumed.iter().any(is_resumed) {
+        resumed.extend(recv_until_match(&mut socket, is_resumed).await);
+    }
+    let resume_response = resumed
+        .iter()
+        .position(|message| message["id"] == 7)
+        .expect("Debugger.resume terminal response");
+    let resume_notification = resumed
+        .iter()
+        .position(is_resumed)
+        .expect("Debugger.resumed notification");
+    assert!(
+        resume_response < resume_notification,
+        "resume response must precede Debugger.resumed: {resumed:#?}"
+    );
+    observed.extend(resumed);
     if !observed.iter().any(|message| message["id"] == json!(5_u64)) {
         observed
             .extend(recv_until_match(&mut socket, |message| message["id"] == json!(5_u64)).await);

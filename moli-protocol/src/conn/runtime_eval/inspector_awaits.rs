@@ -165,6 +165,7 @@ impl CdpConnection {
             .renderer_call_for_frontend(cdp_request_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn renderer_runtime_command_cause_for_frontend(
         &self,
         session_id: Option<&str>,

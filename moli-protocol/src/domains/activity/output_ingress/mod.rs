@@ -7,7 +7,8 @@ pub(crate) use projection::RendererOutputProjection;
 pub(crate) use ordered_stream::{
     AdmittedRendererOutputPublication, OrderedRendererOutputIngress, RendererOutputIngressAdmission,
 };
-pub(crate) use prepared_outputs::{PreparedProtocolOutputs, ProtocolOutputProjectionMode};
+#[cfg(test)]
+pub(crate) use prepared_outputs::PreparedProtocolOutputs;
 
 use crate::conn::{CdpConnection, CommandDispatchContext, CommandOwnerScope};
 

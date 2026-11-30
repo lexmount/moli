@@ -1320,29 +1320,12 @@ fn runtime_context_restore_event_v8_inspector_message(
     }
 }
 
-/// Source ordering of one Inspector notification batch relative to the exact
-/// frontend command that caused its renderer record.
-///
-/// Most Inspector notifications are emitted before the matching command
-/// response. Debugger resume/step transitions are the important inverse: V8
-/// sends the response first, then reports `Debugger.resumed` and any following
-/// step pause. Keeping that edge on the frozen batch lets protocol preserve the
-/// producer order even though response and surrounding notifications cross
-/// separate publication boundaries.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum RendererRuntimeInspectorMessageResponseOrder {
-    #[default]
-    BeforeCommandResponse,
-    AfterCommandResponse,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct RendererRuntimeInspectorMessageBatch {
     pub agent_token: RendererDevToolsAgentToken,
     pub session: DevToolsSessionKey,
     pub v8_state_update: Option<V8InspectorSessionState>,
     pub messages: Vec<RendererRuntimeInspectorMessage>,
-    command_response_order: RendererRuntimeInspectorMessageResponseOrder,
     renderer_agent_attachment_id: Option<RendererAgentAttachmentId>,
 }
 
@@ -1357,25 +1340,8 @@ impl RendererRuntimeInspectorMessageBatch {
             session,
             v8_state_update: None,
             messages,
-            command_response_order:
-                RendererRuntimeInspectorMessageResponseOrder::BeforeCommandResponse,
             renderer_agent_attachment_id: None,
         }
-    }
-
-    pub fn command_response_order(&self) -> RendererRuntimeInspectorMessageResponseOrder {
-        self.command_response_order
-    }
-
-    pub fn new_after_command_response(
-        agent_token: RendererDevToolsAgentToken,
-        session: DevToolsSessionKey,
-        messages: Vec<RendererRuntimeInspectorMessage>,
-    ) -> Self {
-        let mut batch = Self::new(agent_token, session, messages);
-        batch.command_response_order =
-            RendererRuntimeInspectorMessageResponseOrder::AfterCommandResponse;
-        batch
     }
 
     pub fn renderer_agent_attachment_id(&self) -> Option<RendererAgentAttachmentId> {

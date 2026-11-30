@@ -416,13 +416,6 @@ impl PendingRuntimeCommandDispatch {
         &self.owner_scope
     }
 
-    pub(crate) fn executes_page_javascript(&self) -> bool {
-        matches!(
-            self.action,
-            "evaluate" | "callFunctionOn" | "awaitPromise" | "runScript"
-        )
-    }
-
     pub(crate) fn waits_for_scheduler_deferred_inspector_reply(&self) -> bool {
         matches!(
             self.pending,

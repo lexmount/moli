@@ -3,11 +3,8 @@ use serde_json::json;
 
 use super::prepared_outputs::PreparedProtocolOutputs;
 use crate::conn::{CdpConnection, CommandOwnerScope, CommandWorkflowContext};
-use crate::domains::activity::{
-    PreparedPublicationOutputProjection,
-    publication_route::{
-        RendererPublicationOwner, RendererPublicationProjection, RendererPublicationRoute,
-    },
+use crate::domains::activity::publication_route::{
+    RendererPublicationOwner, RendererPublicationProjection, RendererPublicationRoute,
 };
 
 pub(crate) struct RendererOutputProjection;
@@ -30,10 +27,10 @@ impl RendererOutputProjection {
             }));
         }
         for record in publication.into_records() {
-            if let Some(projection) =
+            if let Some((owner, prepared)) =
                 Self::prepare_record(conn, owner.clone(), cursor, record, context)
             {
-                projection.project(conn, context, Some(cursor));
+                prepared.project(conn, &owner, context, Some(cursor));
             }
         }
         Self::finish(conn, owner);
@@ -45,7 +42,7 @@ impl RendererOutputProjection {
         cursor: moli_core::RendererOutputCursor,
         record: RendererOutputRecord,
         context: &mut CommandWorkflowContext,
-    ) -> Option<PreparedPublicationOutputProjection> {
+    ) -> Option<(CommandOwnerScope, PreparedProtocolOutputs)> {
         let page_source = match &publication_owner {
             RendererPublicationOwner::PageTarget {
                 page_owner,
@@ -96,7 +93,7 @@ impl RendererOutputProjection {
             crate::conn::TargetPageResidenceIdentity,
             crate::conn::RendererPageResidenceIdentity,
         )>,
-    ) -> Option<PreparedPublicationOutputProjection> {
+    ) -> Option<(CommandOwnerScope, PreparedProtocolOutputs)> {
         let (cause, mut item) = record.into_parts();
         if !projection.admit_record(&mut item) {
             return None;
@@ -132,9 +129,8 @@ impl RendererOutputProjection {
                 (owner, outputs)
             }
             RendererOutputItem::Observation(observation) => {
-                // Native commit admission establishes the source identity
-                // even when a command barrier still holds its notifications.
-                // Fetch actions from the new parser must already be routable.
+                // Native commit admission makes Fetch actions from the new
+                // parser routable before the destination Page is adopted.
                 if let moli_core::RendererProtocolObservation::MainDocumentCommit {
                     source_document,
                     commit,
@@ -191,17 +187,7 @@ impl RendererOutputProjection {
                 unreachable!("the original Native terminal was consumed")
             }
         };
-        Some(
-            conn.with_runtime_command_output_barriers(move |conn, barriers| {
-                barriers.prepare_publication_projection(
-                    conn,
-                    owner,
-                    cause.as_ref(),
-                    Some(cursor),
-                    outputs,
-                )
-            }),
-        )
+        Some((owner, outputs))
     }
 
     pub(crate) fn finish(conn: &mut CdpConnection, publication_owner: RendererPublicationOwner) {

@@ -3,28 +3,9 @@ use crate::conn::CdpConnection;
 use super::contextual_projection::ProtocolOutputProjectionContext;
 use super::output_payloads::{ProtocolOutputPayload, ProtocolOutputPayloads};
 
-/// Whether consuming prepared output is required for browser-owner progress
-/// or only projects an already-settled fact to a protocol subscriber.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::domains) enum ProtocolOutputDelivery {
-    OwnerAction,
-    ProtocolObservation,
-}
-
-/// Where concrete output produced while a Runtime command is pending becomes
-/// visible relative to that exact command's response.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::domains) enum ProtocolOutputResponseOrder {
-    BeforeResponse,
-    AfterResponse,
-}
-
 /// Closed set of protocol output families.
 ///
-/// This enum is the projection identity. It replaces string-keyed projection
-/// handles and the canonical global slot registry, so adding a family forces
-/// exhaustive delivery, response-order, and projection decisions at compile
-/// time.
+/// Each family has one finite projection.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::domains) enum ProtocolOutputSlot {
     WebMcp,
@@ -51,7 +32,6 @@ pub(in crate::domains) enum ProtocolOutputSlot {
     RuntimeBindingCalls,
     DomMutations,
     RuntimeInspectorMessages,
-    RuntimeInspectorPostResponseMessages,
     MainDocumentCommit,
     DocumentTitleChanged,
     DocumentLifecycle,
@@ -61,84 +41,6 @@ pub(in crate::domains) enum ProtocolOutputSlot {
 }
 
 impl ProtocolOutputSlot {
-    pub(in crate::domains::activity) const fn delivery(self) -> ProtocolOutputDelivery {
-        match self {
-            #[cfg(test)]
-            Self::Download
-            | Self::JavascriptDialog
-            | Self::Popup
-            | Self::TopLevelLocationNavigation => ProtocolOutputDelivery::OwnerAction,
-            Self::PendingSubresourceContinueEvents
-            | Self::FileChooser
-            | Self::SharedWorkerTargetLifecycle
-            | Self::ServiceWorkerTargetLifecycle
-            | Self::DedicatedWorkerTargetLifecycle
-            | Self::RuntimeInspectorMessages
-            | Self::RuntimeInspectorPostResponseMessages
-            | Self::RuntimeObservable
-            | Self::ChildFrameActivity
-            | Self::SameDocumentNavigation => ProtocolOutputDelivery::OwnerAction,
-            Self::WindowOpen
-            | Self::WebMcp
-            | Self::Audits
-            | Self::Console
-            | Self::Log
-            | Self::RendererNetworkLive
-            | Self::NetworkBacklog
-            | Self::SubresourceFetchInterception
-            | Self::RuntimeBindingCalls
-            | Self::DomMutations
-            | Self::MainDocumentCommit
-            | Self::DocumentTitleChanged
-            | Self::DocumentLifecycle => ProtocolOutputDelivery::ProtocolObservation,
-        }
-    }
-
-    pub(in crate::domains::activity) const fn command_response_order(
-        self,
-    ) -> ProtocolOutputResponseOrder {
-        match self {
-            #[cfg(test)]
-            Self::Download | Self::JavascriptDialog | Self::Popup | Self::TopLevelLocationNavigation => ProtocolOutputResponseOrder::BeforeResponse,
-            // Only the producer's explicit response ordering is a reply
-            // dependency. Captured facts and accepted owner requests must not
-            // inherit one from their output family or source Page.
-            Self::RuntimeInspectorPostResponseMessages => {
-                ProtocolOutputResponseOrder::AfterResponse
-            }
-            Self::SharedWorkerTargetLifecycle
-            | Self::ServiceWorkerTargetLifecycle
-            | Self::ChildFrameActivity
-            | Self::PendingSubresourceContinueEvents
-            // Blink's file-input activation probe queues
-            // Page.fileChooserOpened synchronously. A script may continue into
-            // document.open(), but Chromium still flushes the chooser event
-            // before the invoking Runtime.evaluate response.
-            | Self::FileChooser
-            | Self::WindowOpen
-            // A blob: DedicatedWorker can be created by a Runtime command that
-            // awaits the worker's first message. With pause-on-start auto-attach,
-            // Chromium exposes attachedToTarget before that command completes so
-            // clients can send Runtime.runIfWaitingForDebugger and unblock it.
-            | Self::DedicatedWorkerTargetLifecycle
-            | Self::Audits
-            | Self::Console
-            | Self::Log
-            | Self::RendererNetworkLive
-            | Self::NetworkBacklog
-            | Self::SubresourceFetchInterception
-            | Self::RuntimeBindingCalls
-            | Self::DomMutations
-            | Self::RuntimeInspectorMessages
-            | Self::MainDocumentCommit
-            | Self::DocumentTitleChanged
-            | Self::DocumentLifecycle
-            | Self::RuntimeObservable
-            | Self::WebMcp
-            | Self::SameDocumentNavigation => ProtocolOutputResponseOrder::BeforeResponse,
-        }
-    }
-
     /// Consumes only already-frozen facts and finite owner-state changes.
     /// Domain owners receive any work required after observation.
     pub(in crate::domains::activity) fn project_finite(
@@ -177,9 +79,9 @@ impl ProtocolOutputSlot {
                     conn, context, payloads,
                 )
             }
-            Self::RuntimeInspectorMessages | Self::RuntimeInspectorPostResponseMessages => {
+            Self::RuntimeInspectorMessages => {
                 crate::domains::runtime::project_runtime_inspector_messages(
-                    conn, context, self, payloads,
+                    conn, context, payloads,
                 );
             }
             Self::RuntimeBindingCalls => {
@@ -226,70 +128,4 @@ pub(in crate::domains) trait ProtocolOutputSink {
     fn push_produced_slot(&mut self, slot: ProtocolOutputSlot);
 
     fn push_prepared_payload(&mut self, payload: ProtocolOutputPayload);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ProtocolOutputDelivery, ProtocolOutputResponseOrder, ProtocolOutputSlot};
-
-    #[test]
-    fn closed_output_families_have_explicit_ordering_metadata() {
-        use ProtocolOutputDelivery::{OwnerAction, ProtocolObservation};
-        use ProtocolOutputResponseOrder::{AfterResponse, BeforeResponse};
-        use ProtocolOutputSlot::*;
-
-        let cases = [
-            (
-                PendingSubresourceContinueEvents,
-                OwnerAction,
-                BeforeResponse,
-            ),
-            (TopLevelLocationNavigation, OwnerAction, BeforeResponse),
-            (FileChooser, OwnerAction, BeforeResponse),
-            (Download, OwnerAction, BeforeResponse),
-            (WindowOpen, ProtocolObservation, BeforeResponse),
-            (Popup, OwnerAction, BeforeResponse),
-            (SharedWorkerTargetLifecycle, OwnerAction, BeforeResponse),
-            (ServiceWorkerTargetLifecycle, OwnerAction, BeforeResponse),
-            (DedicatedWorkerTargetLifecycle, OwnerAction, BeforeResponse),
-            (Audits, ProtocolObservation, BeforeResponse),
-            (Console, ProtocolObservation, BeforeResponse),
-            (Log, ProtocolObservation, BeforeResponse),
-            (NetworkBacklog, ProtocolObservation, BeforeResponse),
-            (
-                SubresourceFetchInterception,
-                ProtocolObservation,
-                BeforeResponse,
-            ),
-            (RuntimeBindingCalls, ProtocolObservation, BeforeResponse),
-            (DomMutations, ProtocolObservation, BeforeResponse),
-            (RuntimeInspectorMessages, OwnerAction, BeforeResponse),
-            (
-                RuntimeInspectorPostResponseMessages,
-                OwnerAction,
-                AfterResponse,
-            ),
-            (MainDocumentCommit, ProtocolObservation, BeforeResponse),
-            (DocumentTitleChanged, ProtocolObservation, BeforeResponse),
-            (DocumentLifecycle, ProtocolObservation, BeforeResponse),
-            (RuntimeObservable, OwnerAction, BeforeResponse),
-            (WebMcp, ProtocolObservation, BeforeResponse),
-            (ChildFrameActivity, OwnerAction, BeforeResponse),
-            (SameDocumentNavigation, OwnerAction, BeforeResponse),
-        ];
-
-        let unique = cases
-            .iter()
-            .map(|(output, _, _)| *output)
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(unique.len(), cases.len());
-        for (output, delivery, response_order) in cases {
-            assert_eq!(output.delivery(), delivery, "{output:?}");
-            assert_eq!(
-                output.command_response_order(),
-                response_order,
-                "{output:?}"
-            );
-        }
-    }
 }
