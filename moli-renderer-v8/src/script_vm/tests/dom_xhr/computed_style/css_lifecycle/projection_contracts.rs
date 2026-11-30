@@ -59,6 +59,33 @@ fn logical_keyframes_resolve_neutral_endpoints_in_the_current_writing_mode() {
 }
 
 #[test]
+fn retargeted_css_animations_keep_owner_order_and_commit_the_exact_stack_prefix() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+            @keyframes light { from, to { opacity: .2 } }
+            @keyframes dark { from, to { opacity: .8 } }
+            #first { animation: light 10s both paused }
+            #second { animation: dark 10s both paused }
+            </style><div id=first></div><div id=second></div><div id=box></div><div id=other></div>"#,
+            r#"
+            const a = first.getAnimations()[0], b = second.getAnimations()[0];
+            a.currentTime = b.currentTime = 500;
+            const values = [];
+            for (const [target, order] of [[box, [a,b]], [other, [b,a]]]) {
+                for (const animation of order) animation.effect.target = target;
+                const presented = getComputedStyle(target).opacity;
+                a.commitStyles();
+                values.push([presented, target.style.opacity, target.getAnimations()[0] === a]);
+            }
+            JSON.stringify(values);
+            "#,
+        ),
+        r#"[["0.8","0.2",true],["0.8","0.2",true]]"#,
+    );
+}
+
+#[test]
 fn registered_custom_keyframes_interpolate_substituted_variables() {
     assert_eq!(
         sample(
