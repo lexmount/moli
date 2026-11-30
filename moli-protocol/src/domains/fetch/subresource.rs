@@ -15,7 +15,7 @@ use crate::conn::{
     PendingSubresourceFetchRequestStage, PendingSubresourceFetchRequestStageChain,
     PendingSubresourceFetchResponseRequest, monotonic_timestamp_seconds,
 };
-use crate::domains::network;
+use crate::domains::{command_output::CommandOutputPlan, network};
 use moli_core::page::SubresourceRequestInitiatorType;
 use moli_core::runtime::DetachedParserScriptFetchContinuation;
 
@@ -296,7 +296,14 @@ fn prepare_subresource_fetch_pause_sources(
                 ));
             }
             if let Some(continuation) = detached_parser_script_fetch_continuation {
-                continuation.continue_request(None);
+                // This handle owns the exact parser request. Hand it back
+                // to the owner without dispatching during fact preparation.
+                let workflow =
+                    crate::conn::PreparedCommandWorkflow::new(move |context| async move {
+                        continuation.continue_request(None);
+                        context.complete(CommandOutputPlan::default())
+                    });
+                crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
                 continue;
             }
             let Some(residence) = residence.clone() else {

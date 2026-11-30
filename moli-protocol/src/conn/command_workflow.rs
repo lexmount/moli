@@ -272,9 +272,6 @@ impl CommandWorkflowContext {
         target.append_renderer_fenced_protocol_events(events, boundary, after_boundary);
         super::dispatch::append_command_output_plan(&mut Vec::new(), target, plan, None, None);
         target.extend_post_response_events(local.take_post_response_events());
-        for permit in local.take_runtime_output_projection_permits() {
-            target.retain_runtime_output_projection_permit(permit);
-        }
         target.extend_renderer_output_dependencies(local.take_renderer_output_dependencies());
     }
 

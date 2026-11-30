@@ -1769,9 +1769,6 @@ fn complete_creation_delivery_blocks_child_across_specialized_drains() {
 #[test]
 fn fenced_creation_stays_in_the_complete_source_publication() {
     use moli_core::{RendererOutputFence, RendererOutputStreamIdentity};
-    use moli_protocol::test_support::{
-        protocol_work_from_renderer_output, renderer_fenced_output_work,
-    };
     let creation = moli_core::RendererOutputCursor::new_for_test(
         RendererOutputStreamIdentity::new_shared_worker_for_protocol_test(81),
         1,
@@ -1785,25 +1782,17 @@ fn fenced_creation_stays_in_the_complete_source_publication() {
         1,
     );
     let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
-    scheduler
-        .queues
-        .enqueue_pending_renderer_output_projection(creation);
-    scheduler
-        .queues
-        .complete_renderer_output_projection(creation, ProtocolOutputSequence::empty());
-    scheduler
-        .queues
-        .enqueue_protocol_work(protocol_work_from_renderer_output(
-            renderer_fenced_output_work(
-                1,
-                vec![BackgroundProtocolEvent::inspector_message(
-                    json!({"method":"Target.targetCreated"}),
-                    None,
-                )],
-                vec![RendererOutputFence::new_for_test(native)],
-            ),
-            creation,
-        ));
+    scheduler.apply_scheduler_events(vec![
+        moli_protocol::conn::CdpSchedulerEvent::RendererOutputProjected {
+            cursor: creation,
+            delivery_predecessor: None,
+            predecessors: vec![RendererOutputFence::new_for_test(native)],
+            output: vec![BackgroundProtocolEvent::inspector_message(
+                json!({"method": "Target.targetCreated"}),
+                None,
+            )],
+        },
+    ]);
     assert_eq!(
         scheduler.queues.protocol_residence_len(),
         1,
@@ -1867,15 +1856,6 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                     scheduler
                         .queues
                         .enqueue_pending_renderer_output_projection(native);
-                    scheduler
-                        .queues
-                        .append_renderer_output_projection(
-                            native,
-                            ProtocolOutputSequence::from_messages(vec![
-                                json!({"method":"Tracing.dataCollected"}),
-                            ]),
-                        )
-                        .unwrap();
                     let mut tail = protocol_work_after_renderer_delivery(
                         renderer_fenced_output_work(
                             1,
@@ -1939,10 +1919,8 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
                     } else {
                         scheduler.complete_next_protocol_residence()
                     };
-                    assert_eq!(
-                        commit.into_messages(),
-                        [json!({"method":"Tracing.dataCollected"})]
-                    );
+                    assert!(commit.is_empty());
+                    assert!(scheduler.queues.renderer_output(native).is_none());
                     assert_eq!(
                         scheduler.complete_next_protocol_residence().into_messages(),
                         [json!({"method":"Tracing.tracingComplete"})]
@@ -2027,19 +2005,13 @@ fn renderer_output_handoff_keeps_before_and_after_response_order() {
     scheduler
         .queues
         .enqueue_pending_renderer_output_projection(cursor);
-    scheduler
-        .queues
-        .append_renderer_output_projection(
-            cursor,
-            ProtocolOutputSequence::from_messages(vec![
-                json!({"method": "Tracing.tracingComplete"}),
-            ]),
-        )
-        .unwrap();
     assert!(scheduler.try_deliver_renderer_output(cursor).is_none());
     assert!(scheduler.queues.complete_renderer_output_projection(
         cursor,
-        ProtocolOutputSequence::from_messages(vec![json!({"method": "Debugger.paused"})])
+        ProtocolOutputSequence::from_messages(vec![
+            json!({"method": "Debugger.paused"}),
+            json!({"method": "Tracing.tracingComplete"}),
+        ])
     ));
     assert_eq!(
         scheduler
@@ -2709,28 +2681,23 @@ fn replacement_navigation_cannot_bypass_its_explicit_delivery_predecessor() {
             PageId::new_for_testing(103),
         ));
         let (mut scheduler, _tasks) = CdpScheduler::new(conn);
-        scheduler.queues.enqueue_renderer_output_publication(
-            source,
-            ProtocolOutputSequence::from_background_event(network_response_event_for_target(
+        scheduler.apply_scheduler_events(vec![CdpSchedulerEvent::RendererOutputProjected {
+            cursor: source,
+            delivery_predecessor: None,
+            predecessors: vec![RendererOutputFence::new_for_test(unresolved)],
+            output: vec![network_response_event_for_target(
                 DevToolsNetworkResourceType::Xhr,
                 "REQ-before-replacement",
                 &target,
-            )),
-        );
+            )],
+        }]);
+        assert!(scheduler.try_deliver_renderer_output(source).is_none());
         scheduler.apply_protocol_work_publications(vec![
-            moli_protocol::test_support::protocol_work_from_renderer_output(
-                moli_protocol::test_support::renderer_fenced_output_work(
-                    1,
-                    Vec::new(),
-                    vec![RendererOutputFence::new_for_test(unresolved)],
-                ),
-                source,
-            ),
             // Sharing a Target alone does not establish execution order. The
             // navigation depends on delivery of this particular publication.
             moli_protocol::test_support::protocol_work_after_renderer_delivery(
                 moli_protocol::test_support::retired_location_navigation_work_for_target(
-                    2,
+                    1,
                     context,
                     target,
                     root_document_lifecycle_identity(PageId::new_for_testing(99), 1),

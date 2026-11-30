@@ -1,114 +1,6 @@
 use super::*;
-use anyhow::Result;
 
 impl PagePreparedOutputs {
-    pub(crate) fn from_renderer_auxiliary_window_navigation(
-        page_source: Option<crate::conn::TargetPageResidenceIdentity>,
-        window: moli_core::page::RendererAuxiliaryWindow,
-        url: String,
-        kind: moli_core::page::RendererAuxiliaryNavigationKind,
-        document_response: Option<moli_core::page::RendererAuxiliaryDocumentResponse>,
-    ) -> Self {
-        let Some(residence) = page_source else {
-            return Self::default();
-        };
-        Self {
-            auxiliary_window_navigations: vec![
-                prepared_navigation::PagePreparedAuxiliaryWindowNavigation {
-                    browser_context_id: residence.browser_context_id().to_owned(),
-                    window,
-                    url,
-                    kind,
-                    document_response,
-                },
-            ],
-            ..Self::default()
-        }
-    }
-
-    pub(in crate::domains) fn append_to_auxiliary_window_navigation_output_sink(
-        self,
-        sink: &mut (impl ProtocolOutputSink + ?Sized),
-    ) {
-        if !self.auxiliary_window_navigations.is_empty() {
-            sink.push_produced_slot(ProtocolOutputSlot::NavigateAuxiliaryWindow);
-            sink.push_prepared_payload(PagePreparedOutputSlot::from_outputs(self).into());
-        }
-    }
-
-    pub(crate) fn from_renderer_auxiliary_window_close(
-        page_source: Option<crate::conn::TargetPageResidenceIdentity>,
-        window: moli_core::page::RendererAuxiliaryWindow,
-    ) -> Self {
-        let Some(residence) = page_source else {
-            return Self::default();
-        };
-        Self {
-            auxiliary_window_closes: vec![(residence.browser_context_id().to_owned(), window)],
-            ..Self::default()
-        }
-    }
-
-    pub(in crate::domains) fn append_to_auxiliary_window_close_output_sink(
-        self,
-        sink: &mut (impl ProtocolOutputSink + ?Sized),
-    ) {
-        if !self.auxiliary_window_closes.is_empty() {
-            sink.push_produced_slot(ProtocolOutputSlot::CloseAuxiliaryWindow);
-            sink.push_prepared_payload(PagePreparedOutputSlot::from_outputs(self).into());
-        }
-    }
-
-    pub(crate) fn from_renderer_javascript_dialog(
-        conn: &CdpConnection,
-        owner: &CommandOwnerScope,
-        page_source: Option<crate::conn::TargetPageResidenceIdentity>,
-        dialog: moli_core::page::RendererPendingJavaScriptDialog,
-    ) -> Self {
-        let Some(page_owner) = page_source else {
-            let _ = dialog.finish(false, String::new());
-            return Self::default();
-        };
-        let source_attachment = crate::conn::TargetPageProtocolAttachmentIdentity::new(
-            page_owner,
-            owner.session_id().map(str::to_owned),
-        );
-        let Some((root_frame_id, _, _, _)) =
-            conn.target_session_owner_frame_tree_identity_for_owner(owner)
-        else {
-            let _ = dialog.finish(false, String::new());
-            return Self::default();
-        };
-        let Some(runtime_slot) = conn.runtime_session_owner_slot_for_owner(owner) else {
-            let _ = dialog.finish(false, String::new());
-            return Self::default();
-        };
-        Self {
-            javascript_dialogs: vec![crate::conn::TargetPreparedJavaScriptDialog::capture(
-                source_attachment,
-                runtime_slot.javascript_dialog_scope_observer(),
-                &root_frame_id,
-                dialog,
-            )],
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn from_renderer_popup_activation(
-        page_owner: Option<crate::conn::TargetPageResidenceIdentity>,
-        activation: moli_core::page::RendererPendingPopupActivation,
-    ) -> Self {
-        let Some(page_owner) = page_owner else {
-            return Self::default();
-        };
-        Self {
-            popup_activations: vec![popup::PagePreparedPopupActivation::new(
-                page_owner, activation,
-            )],
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn from_renderer_window_open_event(
         conn: &CdpConnection,
         owner: &CommandOwnerScope,
@@ -120,30 +12,6 @@ impl PagePreparedOutputs {
                 event,
             )],
             ..Self::default()
-        }
-    }
-
-    pub(crate) fn from_renderer_session_history_update(
-        page_source: Option<crate::conn::TargetPageResidenceIdentity>,
-        source_document: RendererDocumentLifecycleIdentity,
-        update: moli_page_types::SessionHistoryUpdate,
-    ) -> Self {
-        let Some(residence) = page_source else {
-            return Self::default();
-        };
-        Self {
-            session_history_updates: vec![(residence, source_document, update)],
-            ..Self::default()
-        }
-    }
-
-    pub(in crate::domains) fn append_to_session_history_output_sink(
-        self,
-        sink: &mut (impl ProtocolOutputSink + ?Sized),
-    ) {
-        if !self.session_history_updates.is_empty() {
-            sink.push_produced_slot(ProtocolOutputSlot::SessionHistoryUpdate);
-            sink.push_prepared_payload(PagePreparedOutputSlot::from_outputs(self).into());
         }
     }
 
@@ -161,41 +29,6 @@ impl PagePreparedOutputs {
             same_document_navigations: vec![PagePreparedSameDocumentNavigation::new(
                 page_owner, navigation,
             )],
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn from_renderer_top_level_location_navigation(
-        page_source: Option<crate::conn::TargetPageResidenceIdentity>,
-        navigation: RendererDocumentSourcedTopLevelLocationNavigation,
-    ) -> Self {
-        let Some(page_owner) = page_source else {
-            return Self::default();
-        };
-        Self {
-            top_level_location_navigation: Some(PagePreparedTopLevelLocationNavigation::new(
-                page_owner, navigation,
-            )),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn from_renderer_top_level_history_traversal(
-        page_source: Option<crate::conn::TargetPageResidenceIdentity>,
-        owner: &CommandOwnerScope,
-        traversal: RendererPendingTopLevelHistoryTraversal,
-    ) -> Self {
-        let Some(page_owner) = page_source else {
-            return Self::default();
-        };
-        Self {
-            top_level_history_traversal: Some(Box::new(
-                crate::conn::TopLevelNavigationOwnerAction::history(
-                    owner.clone(),
-                    page_owner,
-                    traversal,
-                ),
-            )),
             ..Self::default()
         }
     }
@@ -420,13 +253,11 @@ impl PagePreparedOutputs {
     }
 
     pub(crate) fn extend(&mut self, other: Self) {
+        #[cfg(test)]
         self.javascript_dialogs.extend(other.javascript_dialogs);
         self.window_open_events.extend(other.window_open_events);
+        #[cfg(test)]
         self.popup_activations.extend(other.popup_activations);
-        self.auxiliary_window_closes
-            .extend(other.auxiliary_window_closes);
-        self.auxiliary_window_navigations
-            .extend(other.auxiliary_window_navigations);
         self.document_title_changes
             .extend(other.document_title_changes);
         self.document_lifecycle_events
@@ -436,31 +267,9 @@ impl PagePreparedOutputs {
         }
         self.same_document_navigations
             .extend(other.same_document_navigations);
+        #[cfg(test)]
         if self.top_level_location_navigation.is_none() {
             self.top_level_location_navigation = other.top_level_location_navigation;
-        }
-        if self.top_level_history_traversal.is_none() {
-            self.top_level_history_traversal = other.top_level_history_traversal;
-        }
-    }
-
-    pub(in crate::domains) fn append_to_javascript_dialog_output_sink(
-        self,
-        sink: &mut (impl ProtocolOutputSink + ?Sized),
-    ) {
-        if !self.javascript_dialogs.is_empty() {
-            sink.push_produced_slot(SLOT_JAVASCRIPT_DIALOG);
-            sink.push_prepared_payload(PagePreparedOutputSlot::from_outputs(self).into());
-        }
-    }
-
-    pub(in crate::domains) fn append_to_popup_output_sink(
-        self,
-        sink: &mut (impl ProtocolOutputSink + ?Sized),
-    ) {
-        if !self.popup_activations.is_empty() {
-            sink.push_produced_slot(SLOT_POPUP);
-            sink.push_prepared_payload(PagePreparedOutputSlot::from_outputs(self).into());
         }
     }
 
@@ -514,26 +323,6 @@ impl PagePreparedOutputs {
         }
     }
 
-    pub(in crate::domains) fn append_to_top_level_location_navigation_output_sink(
-        self,
-        sink: &mut (impl ProtocolOutputSink + ?Sized),
-    ) {
-        if self.top_level_location_navigation.is_some() {
-            sink.push_produced_slot(SLOT_TOP_LEVEL_LOCATION_NAVIGATION);
-            sink.push_prepared_payload(PagePreparedOutputSlot::from_outputs(self).into());
-        }
-    }
-
-    pub(in crate::domains) fn append_to_top_level_history_traversal_output_sink(
-        self,
-        sink: &mut (impl ProtocolOutputSink + ?Sized),
-    ) {
-        if self.top_level_history_traversal.is_some() {
-            sink.push_produced_slot(SLOT_TOP_LEVEL_HISTORY_TRAVERSAL);
-            sink.push_prepared_payload(PagePreparedOutputSlot::from_outputs(self).into());
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn from_javascript_dialogs_for_test(
         page_owner: crate::conn::TargetPageResidenceIdentity,
@@ -557,15 +346,11 @@ impl PagePreparedOutputs {
                 .collect(),
             window_open_events: Vec::new(),
             popup_activations: Vec::new(),
-            auxiliary_window_closes: Vec::new(),
-            auxiliary_window_navigations: Vec::new(),
             document_title_changes: Vec::new(),
             document_lifecycle_events: Vec::new(),
             child_frame_activities: Vec::new(),
             same_document_navigations: Vec::new(),
-            session_history_updates: Vec::new(),
             top_level_location_navigation: None,
-            top_level_history_traversal: None,
         }
     }
 
@@ -577,8 +362,6 @@ impl PagePreparedOutputs {
         Self {
             javascript_dialogs: Vec::new(),
             window_open_events: Vec::new(),
-            auxiliary_window_closes: Vec::new(),
-            auxiliary_window_navigations: Vec::new(),
             popup_activations: activations
                 .into_iter()
                 .map(|activation| {
@@ -592,9 +375,7 @@ impl PagePreparedOutputs {
             document_lifecycle_events: Vec::new(),
             child_frame_activities: Vec::new(),
             same_document_navigations: Vec::new(),
-            session_history_updates: Vec::new(),
             top_level_location_navigation: None,
-            top_level_history_traversal: None,
         }
     }
 
@@ -672,15 +453,11 @@ impl PagePreparedOutputs {
             javascript_dialogs: Vec::new(),
             window_open_events: Vec::new(),
             popup_activations: Vec::new(),
-            auxiliary_window_closes: Vec::new(),
-            auxiliary_window_navigations: Vec::new(),
             document_title_changes: Vec::new(),
             document_lifecycle_events: Vec::new(),
             child_frame_activities: vec![activity],
             same_document_navigations: Vec::new(),
-            session_history_updates: Vec::new(),
             top_level_location_navigation: None,
-            top_level_history_traversal: None,
         }
     }
 
@@ -693,8 +470,6 @@ impl PagePreparedOutputs {
             javascript_dialogs: Vec::new(),
             window_open_events: Vec::new(),
             popup_activations: Vec::new(),
-            auxiliary_window_closes: Vec::new(),
-            auxiliary_window_navigations: Vec::new(),
             document_title_changes: Vec::new(),
             document_lifecycle_events: Vec::new(),
             child_frame_activities: Vec::new(),
@@ -704,9 +479,7 @@ impl PagePreparedOutputs {
                     PagePreparedSameDocumentNavigation::new(owner.clone(), navigation)
                 })
                 .collect(),
-            session_history_updates: Vec::new(),
             top_level_location_navigation: None,
-            top_level_history_traversal: None,
         }
     }
 
@@ -719,16 +492,12 @@ impl PagePreparedOutputs {
             javascript_dialogs: Vec::new(),
             window_open_events: Vec::new(),
             popup_activations: Vec::new(),
-            auxiliary_window_closes: Vec::new(),
-            auxiliary_window_navigations: Vec::new(),
             document_title_changes: Vec::new(),
             document_lifecycle_events: Vec::new(),
             child_frame_activities: Vec::new(),
             same_document_navigations: Vec::new(),
-            session_history_updates: Vec::new(),
             top_level_location_navigation: navigation
                 .map(|navigation| PagePreparedTopLevelLocationNavigation::new(owner, navigation)),
-            top_level_history_traversal: None,
         }
     }
 }
@@ -742,6 +511,7 @@ impl PagePreparedOutputSlot {
         self.outputs.extend(other.outputs);
     }
 
+    #[cfg(test)]
     pub(super) fn take_javascript_dialogs(
         &mut self,
     ) -> Option<Vec<javascript_dialog::PreparedJavaScriptDialog>> {
@@ -749,6 +519,7 @@ impl PagePreparedOutputSlot {
             .then(|| std::mem::take(&mut self.outputs.javascript_dialogs))
     }
 
+    #[cfg(test)]
     pub(crate) fn take_popup_activations(
         &mut self,
     ) -> Option<Vec<popup::PagePreparedPopupActivation>> {
@@ -791,19 +562,11 @@ impl PagePreparedOutputSlot {
             .then(|| std::mem::take(&mut self.outputs.same_document_navigations))
     }
 
+    #[cfg(test)]
     pub(super) fn take_top_level_location_navigation(
         &mut self,
     ) -> Option<PagePreparedTopLevelLocationNavigation> {
         self.outputs.top_level_location_navigation.take()
-    }
-
-    pub(crate) fn take_top_level_history_traversal(
-        &mut self,
-    ) -> Option<crate::conn::TopLevelNavigationOwnerAction> {
-        self.outputs
-            .top_level_history_traversal
-            .take()
-            .map(|action| *action)
     }
 }
 
@@ -812,7 +575,7 @@ pub(in crate::domains) fn project_page_output_finite(
     conn: &mut CdpConnection,
     context: &mut ProtocolOutputProjectionContext<'_>,
     prepared_outputs: &mut ProtocolOutputPayloads,
-) -> Result<(), ProtocolOutputSlot> {
+) {
     let owner = context.owner().clone();
     match output {
         ProtocolOutputSlot::DocumentLifecycle => {
@@ -849,10 +612,13 @@ pub(in crate::domains) fn project_page_output_finite(
                 context.command.protocol_events_mut().extend(events);
             }
         }
+        #[cfg(test)]
         ProtocolOutputSlot::JavascriptDialog => {
-            let mut events = Vec::new();
-            emit_javascript_dialog_activity_background_events(conn, &mut events, prepared_outputs);
-            context.command.protocol_events_mut().extend(events);
+            emit_javascript_dialog_activity_background_events(
+                conn,
+                context.command.protocol_events_mut(),
+                prepared_outputs,
+            );
         }
         ProtocolOutputSlot::WindowOpen => {
             if let Some(events) = prepared_outputs
@@ -879,44 +645,7 @@ pub(in crate::domains) fn project_page_output_finite(
                 context.command.protocol_events_mut().extend(events);
             }
         }
-        ProtocolOutputSlot::NavigateAuxiliaryWindow => {
-            if let Some(slot) = prepared_outputs.page_mut() {
-                for navigation in std::mem::take(&mut slot.outputs.auxiliary_window_navigations) {
-                    let context = conn.browser_context_by_id(&navigation.browser_context_id);
-                    let target_id = context
-                        .and_then(|context| context.target_id_for_popup_id(navigation.window.id()));
-                    if !navigation.window.is_closed()
-                        && let Some(target_id) = target_id
-                        && let Some(action) = crate::conn::PopupTargetNavigationOwnerAction::capture(
-                            conn,
-                            &navigation.browser_context_id,
-                            target_id,
-                            Some(navigation.url),
-                            crate::conn::PopupTargetNavigationKind::WindowReference(
-                                navigation.kind,
-                            ),
-                        )
-                    {
-                        conn.publish_popup_target_navigation_owner_action(
-                            action.with_document_response(navigation.document_response),
-                        );
-                    }
-                }
-            }
-        }
-        ProtocolOutputSlot::SessionHistoryUpdate => {
-            if let Some(slot) = prepared_outputs.page_mut() {
-                for (residence, _source_document, update) in
-                    std::mem::take(&mut slot.outputs.session_history_updates)
-                {
-                    // document.open() does not undo committed history. Page
-                    // residence, not current Document identity, is authority.
-                    if conn.target_page_output_residence_is_current(&residence) {
-                        conn.record_session_history_update_for_owner(&owner, &update);
-                    }
-                }
-            }
-        }
+        #[cfg(test)]
         ProtocolOutputSlot::TopLevelLocationNavigation => {
             publish_prepared_top_level_navigation_owner_action(
                 conn,
@@ -935,33 +664,6 @@ pub(in crate::domains) fn project_page_output_finite(
             );
             context.command.protocol_events_mut().extend(events);
         }
-        ProtocolOutputSlot::TopLevelHistoryTraversal => {
-            publish_prepared_top_level_history_traversal_owner_action(
-                conn,
-                prepared_outputs,
-                context.renderer_source,
-            );
-        }
-        _ => return Err(output),
-    }
-    Ok(())
-}
-
-pub(in crate::domains) fn project_page_output_closes(
-    conn: &mut CdpConnection,
-    context: &mut crate::domains::activity::ProtocolOutputProjectionContext<'_>,
-    payloads: &mut ProtocolOutputPayloads,
-) {
-    let Some(page) = payloads.page_mut() else {
-        return;
-    };
-    let source = context.renderer_source;
-    let output = context.command.response_flush().clone();
-    for (browser_context_id, window) in std::mem::take(&mut page.outputs.auxiliary_window_closes) {
-        if let Some(close) =
-            super::prepare_page_output_close(conn, &browser_context_id, window, context.command)
-        {
-            close.publish(conn, output.clone(), source);
-        }
+        _ => unreachable!("only Page output families use this projector"),
     }
 }

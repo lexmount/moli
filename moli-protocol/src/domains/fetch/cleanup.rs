@@ -390,8 +390,6 @@ impl PreparedFetchCleanup {
     }
 }
 
-impl CompletedFetchCleanup {}
-
 enum CleanupSubresource {
     Request(PendingSubresourceFetchRequest),
     ContinueRequest {

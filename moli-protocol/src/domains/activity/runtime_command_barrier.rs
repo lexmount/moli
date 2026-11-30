@@ -1,5 +1,3 @@
-#[cfg(test)]
-use anyhow::Result;
 use std::collections::{BTreeMap, VecDeque};
 
 use moli_core::{RendererOutputCursor, RendererRuntimeCommandCausalIdentity};
@@ -80,9 +78,8 @@ struct HeldRuntimeCommandOutput {
     renderer_output_cursor: Option<RendererOutputCursor>,
     predecessor: Option<RuntimeCommandOutputBarrierId>,
     release_mode: HeldOutputReleaseMode,
-    // None retains this exact FIFO position while its before-response
-    // projection runs outside state. A released predecessor alone cannot
-    // make that unfinished projection ready.
+    // None retains this exact FIFO position until the before-response facts of
+    // this publication have been projected.
     outputs: Option<PreparedProtocolOutputs>,
 }
 
@@ -92,9 +89,7 @@ pub(crate) struct PreparedPublicationOutputProjection {
     pub(super) hold: Option<RuntimeCommandBeforeResponseProjection>,
 }
 
-/// The before-response projection may fill only its own reserved FIFO slot.
-/// Barrier release/cancellation can proceed while it waits, retaining the
-/// original release mode rather than reconstructing it from current state.
+/// Identifies the one FIFO slot for this publication's post-response facts.
 pub(crate) struct RuntimeCommandBeforeResponseProjection {
     hold_id: RuntimeCommandOutputHoldId,
 }
@@ -466,57 +461,38 @@ impl RuntimeCommandOutputBarriers {
 }
 
 impl PreparedPublicationOutputProjection {
-    pub(crate) fn prepare_until_wait(
-        &mut self,
+    pub(crate) fn project(
+        self,
         conn: &mut CdpConnection,
         context: &mut crate::conn::CommandWorkflowContext,
         source: Option<RendererOutputCursor>,
-    ) -> Option<super::PreparedProtocolOutputWait> {
+    ) {
         use super::ProtocolOutputProjectionMode;
         let mode = if self.hold.is_some() {
             ProtocolOutputProjectionMode::BeforeResponse
         } else {
             ProtocolOutputProjectionMode::All
         };
-        let outputs = std::mem::replace(&mut self.outputs, PreparedProtocolOutputs::empty());
-        let (outputs, pending) =
-            outputs.prepare_next_projection_step(conn, self.owner.clone(), context, mode, source);
-        if pending.is_some() {
-            self.outputs = outputs;
-            return pending;
-        }
-        let outputs = outputs.finish_projection(conn, self.owner.clone(), context, mode);
-        context.materialize_projection_output();
-        if let Some(hold) = self.hold.take() {
+        let output = self
+            .outputs
+            .project(conn, &self.owner, context, mode, source);
+        if let Some(hold) = self.hold {
             let ready = conn.with_runtime_command_output_barriers(move |_, barriers| {
-                barriers.complete_before_response_projection(hold, outputs)
+                barriers.complete_before_response_projection(hold, output)
             });
             conn.project_released_runtime_outputs(ready);
         }
-        None
     }
 
     #[cfg(test)]
-    pub(crate) async fn run_using(
-        mut self,
+    pub(crate) fn project_using(
+        self,
         driver: &mut crate::conn::ProtocolWorkflowDriver,
         context: &mut crate::conn::CommandWorkflowContext,
-    ) -> Result<()> {
-        let mut first_error = None;
-        loop {
-            let (next, pending) = context.with_state(driver, move |state, context| {
-                state.prepare_publication_projection_wait(self, context)
-            })?;
-            self = next;
-            let Some(pending) = pending else {
-                break;
-            };
-            if let Err(error) = pending.run(context).await {
-                first_error.get_or_insert(error);
-            }
-            context.materialize_projection_output();
-        }
-        first_error.map_or(Ok(()), Err)
+    ) -> anyhow::Result<()> {
+        context.with_state(driver, |state, context| {
+            state.fixture(|conn| self.project(conn, context, None))
+        })
     }
 }
 
@@ -545,18 +521,13 @@ impl ReadyRuntimeCommandOutputProjection {
         } else {
             ProtocolOutputProjectionMode::All
         };
-        let (outputs, pending) = self.outputs.prepare_next_projection_step(
+        let _ = self.outputs.project(
             conn,
-            self.owner.clone(),
+            &self.owner,
             &mut context,
             mode,
             self.renderer_output_cursor,
         );
-        assert!(
-            pending.is_none(),
-            "a Runtime response releases only frozen Inspector facts"
-        );
-        let _ = outputs.finish_projection(conn, self.owner, &mut context, mode);
         context.finish_projection(conn, &mut command);
         (self.permit, command)
     }
@@ -679,11 +650,12 @@ mod tests {
         let projection = with_barriers(ctx, |conn, barriers| {
             barriers.prepare_publication_projection(conn, owner, cause.as_ref(), cursor, outputs)
         });
-        ctx.run_fixture_projection(command, move |driver, context| {
-            Box::pin(projection.run_using(driver, context))
-        })
-        .await
-        .unwrap();
+        ctx.with_fixture(|conn| {
+            let (mut context, _) =
+                crate::conn::CommandWorkflowContext::take_from(command, None, None);
+            projection.project(conn, &mut context, cursor);
+            context.finish_projection(conn, command);
+        });
         let events = ctx.with_fixture(|conn| conn.take_scheduler_events());
         collect_projection_work(ctx, command, events).await;
     }

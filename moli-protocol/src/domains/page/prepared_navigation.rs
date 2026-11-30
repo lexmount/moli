@@ -1,18 +1,11 @@
 use moli_core::page::{
     RendererDocumentLifecycleIdentity, RendererDocumentSourcedSameDocumentNavigation,
-    RendererDocumentSourcedTopLevelLocationNavigation, RendererPendingSameDocumentNavigation,
+    RendererPendingSameDocumentNavigation,
 };
 
 use crate::conn::TargetPageResidenceIdentity;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PagePreparedAuxiliaryWindowNavigation {
-    pub(super) browser_context_id: String,
-    pub(super) window: moli_core::page::RendererAuxiliaryWindow,
-    pub(super) url: String,
-    pub(super) kind: moli_core::page::RendererAuxiliaryNavigationKind,
-    pub(super) document_response: Option<moli_core::page::RendererAuxiliaryDocumentResponse>,
-}
+#[cfg(test)]
+use moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation;
 
 /// A committed same-Document navigation from an exact Page residence and
 /// native Document. A `document.open()` lifecycle restart keeps that
@@ -50,12 +43,14 @@ impl PagePreparedSameDocumentNavigation {
 /// Keeping the source Document and Page residence distinct is intentional: the
 /// request survives `document.open()` in the same Page, but must not navigate a
 /// target after that Page has been retired or replaced.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PagePreparedTopLevelLocationNavigation {
     owner: TargetPageResidenceIdentity,
     navigation: RendererDocumentSourcedTopLevelLocationNavigation,
 }
 
+#[cfg(test)]
 impl PagePreparedTopLevelLocationNavigation {
     pub(super) fn new(
         owner: TargetPageResidenceIdentity,

@@ -19,7 +19,6 @@ pub(super) struct PendingProtocolWorkflow {
     pending: Shared<LocalBoxFuture<'static, SharedProtocolWorkflowResult>>,
     context: Rc<RefCell<CommandDispatchContext>>,
     target_id: Option<String>,
-    source_cursor: Option<moli_core::RendererOutputCursor>,
 }
 
 impl PendingProtocolWorkflow {
@@ -40,16 +39,7 @@ impl PendingProtocolWorkflow {
                 .shared(),
             context: Rc::new(RefCell::new(context)),
             target_id,
-            source_cursor: None,
         }
-    }
-
-    pub(super) fn with_renderer_source(
-        mut self,
-        cursor: Option<moli_core::RendererOutputCursor>,
-    ) -> Self {
-        self.source_cursor = cursor;
-        self
     }
 
     pub(super) async fn wait(&self) -> SharedProtocolWorkflowResult {
@@ -67,7 +57,6 @@ impl PendingProtocolWorkflow {
                 conn.take_scheduler_events(),
             );
         };
-        let scheduler_start = conn.scheduler_state.protocol_work_publication_mark();
         let mut context = std::mem::take(&mut *self.context.borrow_mut());
         let mut plan = completed.finish(conn, &mut context);
         if let Some(Err(error)) = plan.take_command_status() {
@@ -80,15 +69,7 @@ impl PendingProtocolWorkflow {
             None,
             None,
         );
-        assert!(
-            self.source_cursor.is_none() || context.renderer_output_boundary.is_none(),
-            "renderer fact projection publishes navigation as independent owner work"
-        );
         let events = conn.finish_protocol_output_projection(context, self.target_id);
-        if let Some(source) = self.source_cursor {
-            conn.scheduler_state
-                .bind_renderer_output_source_since(scheduler_start, source);
-        }
         CdpTurnOutcome::new_with_protocol_events(events, conn.take_scheduler_events())
     }
 }
@@ -137,9 +118,6 @@ impl CdpConnection {
                 );
             }
         }
-        self.finish_runtime_output_projection_permits(
-            context.take_runtime_output_projection_permits(),
-        );
         events
     }
 }

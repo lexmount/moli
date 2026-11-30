@@ -1,49 +1,38 @@
-use anyhow::Result;
-
 use super::*;
-use crate::conn::CommandWorkflowContext;
+#[cfg(test)]
+use crate::domains::activity::ProtocolOutputProjectionContext;
 
-pub(crate) struct PreparedInputOutputProjection(
-    Vec<Result<crate::conn::PreparedDownloadActivationDelivery>>,
-);
-
-impl PreparedInputOutputProjection {
-    pub(in crate::domains) fn take(
-        conn: &mut CdpConnection,
-        owner: &CommandOwnerScope,
-        payloads: &mut ProtocolOutputPayloads,
-    ) -> Option<Self> {
-        let activations = payloads.input_mut()?.take_download_activations()?;
-        Some(Self::prepare_downloads(conn, owner, activations))
+#[cfg(test)]
+pub(in crate::domains) fn project_downloads(
+    conn: &mut CdpConnection,
+    context: &mut ProtocolOutputProjectionContext<'_>,
+    payloads: &mut ProtocolOutputPayloads,
+) {
+    let Some(activations) = payloads
+        .input_mut()
+        .and_then(InputPreparedOutputSlot::take_download_activations)
+    else {
+        return;
+    };
+    let owner = context.owner().clone();
+    for activation in activations {
+        admit_renderer_download(
+            conn,
+            &owner,
+            activation,
+            context.command.protocol_events_mut(),
+        );
     }
+}
 
-    pub(super) fn prepare_downloads(
-        conn: &mut CdpConnection,
-        owner: &CommandOwnerScope,
-        activations: Vec<RendererPendingDownloadActivation>,
-    ) -> Self {
-        Self(
-            activations
-                .into_iter()
-                .map(|activation| {
-                    conn.prepare_pending_download_activation_delivery(owner, activation, true)
-                })
-                .collect(),
-        )
-    }
-
-    pub(crate) async fn run(self, context: &mut CommandWorkflowContext) {
-        let mut events = Vec::new();
-        for delivery in self.0 {
-            match delivery {
-                Ok(delivery) => delivery.run(&mut events).await,
-                Err(error) => {
-                    tracing::warn!(%error, "pending download activation failed during protocol output projection");
-                }
-            }
-        }
-        let mut output = CommandOutputPlan::default();
-        output.extend_background_events(events);
-        context.retain_output(output);
+pub(in crate::domains) fn admit_renderer_download(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    activation: RendererPendingDownloadActivation,
+    output: &mut Vec<crate::conn::BackgroundProtocolEvent>,
+) {
+    match conn.prepare_pending_download_activation_delivery(owner, activation, true) {
+        Ok(delivery) => delivery.publish(conn, output),
+        Err(error) => tracing::warn!(%error, "pending download activation admission failed"),
     }
 }

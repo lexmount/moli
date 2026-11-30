@@ -773,7 +773,7 @@ mod tests {
             Duration::from_secs(10),
             ctx.run_fixture_projection(&mut command, move |driver, context| {
                 Box::pin(async move {
-                    prepared.project_using(driver, owner, context).await?;
+                    prepared.project_using(driver, owner, context)?;
                     context.context_mut().protocol_events_mut().push(
                         crate::conn::BackgroundProtocolEvent::inspector_message(
                             json!({"method": "Runtime.consoleAPICalled", "params": {"args": []}}),

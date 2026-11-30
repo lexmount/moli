@@ -1,6 +1,3 @@
-#[cfg(test)]
-use anyhow::Result;
-
 use moli_core::{RendererOwnerAction, RendererProtocolObservation};
 
 use super::super::contextual_projection::ProtocolOutputProjectionContext;
@@ -59,105 +56,44 @@ impl PreparedProtocolOutputs {
         }
     }
 
+    pub(crate) fn project(
+        mut self,
+        conn: &mut CdpConnection,
+        owner: &CommandOwnerScope,
+        context: &mut crate::conn::CommandWorkflowContext,
+        mode: ProtocolOutputProjectionMode,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) -> Self {
+        context.materialize_projection_output();
+        self.ordered_slots.retain(|slot| {
+            if !mode.admits(*slot) {
+                return true;
+            }
+            slot.project_finite(
+                conn,
+                &mut ProtocolOutputProjectionContext::new(owner, context.context_mut())
+                    .with_renderer_source(source),
+                &mut self.payloads,
+            );
+            context.materialize_projection_output();
+            false
+        });
+        if !matches!(mode, ProtocolOutputProjectionMode::OwnerActions) {
+            self.emit_root_network_idle_if_ready(conn, owner, context.context_mut());
+        }
+        self
+    }
+
     #[cfg(test)]
-    pub(crate) async fn project_using(
+    pub(crate) fn project_using(
         self,
         driver: &mut crate::conn::ProtocolWorkflowDriver,
         owner: CommandOwnerScope,
         context: &mut crate::conn::CommandWorkflowContext,
-    ) -> Result<()> {
-        let (_, error) = self
-            .project_selected_using(driver, owner, context, ProtocolOutputProjectionMode::All)
-            .await?;
-        error.map_or(Ok(()), Err)
-    }
-
-    #[cfg(test)]
-    async fn project_selected_using(
-        mut self,
-        driver: &mut crate::conn::ProtocolWorkflowDriver,
-        owner: CommandOwnerScope,
-        context: &mut crate::conn::CommandWorkflowContext,
-        mode: ProtocolOutputProjectionMode,
-    ) -> Result<(Self, Option<anyhow::Error>)> {
-        let mut first_error = None;
-        context.materialize_projection_output();
-        while self
-            .ordered_slots
-            .iter()
-            .copied()
-            .any(|slot| mode.admits(slot))
-        {
-            let step_owner = owner.clone();
-            let source = driver.renderer_output_source();
-            let (remaining, pending) = context.with_state(driver, move |state, context| {
-                state.prepare_protocol_output_projection_step(
-                    self, step_owner, context, mode, source,
-                )
-            })?;
-            self = remaining;
-            if let Some(pending) = pending
-                && let Err(error) = pending.run(context).await
-            {
-                first_error.get_or_insert(error);
-            }
-            context.materialize_projection_output();
-        }
-        self = context.with_state(driver, move |state, context| {
-            state.finish_protocol_output_projection(self, owner, context, mode)
-        })?;
-        Ok((self, first_error))
-    }
-
-    pub(crate) fn prepare_next_projection_step(
-        mut self,
-        conn: &mut CdpConnection,
-        owner: CommandOwnerScope,
-        context: &mut crate::conn::CommandWorkflowContext,
-        mode: ProtocolOutputProjectionMode,
-        source: Option<moli_core::RendererOutputCursor>,
-    ) -> (
-        Self,
-        Option<super::super::output_slot::PreparedProtocolOutputWait>,
-    ) {
-        while let Some(index) = self
-            .ordered_slots
-            .iter()
-            .position(|slot| mode.admits(*slot))
-        {
-            let slot = self.ordered_slots.remove(index);
-            let pending = if slot
-                .project_finite(
-                    conn,
-                    &mut ProtocolOutputProjectionContext::new(&owner, context.context_mut())
-                        .with_renderer_source(source),
-                    &mut self.payloads,
-                )
-                .is_ok()
-            {
-                None
-            } else {
-                slot.prepare_wait(conn, &owner, &mut self.payloads)
-            };
-            context.materialize_projection_output();
-            if pending.is_some() {
-                return (self, pending);
-            }
-        }
-        (self, None)
-    }
-
-    pub(crate) fn finish_projection(
-        mut self,
-        conn: &mut CdpConnection,
-        owner: CommandOwnerScope,
-        context: &mut crate::conn::CommandWorkflowContext,
-        mode: ProtocolOutputProjectionMode,
-    ) -> Self {
-        if !matches!(mode, ProtocolOutputProjectionMode::OwnerActions) {
-            self.emit_root_network_idle_if_ready(conn, &owner, context.context_mut());
-        }
-        self
+    ) -> anyhow::Result<()> {
+        context.with_state(driver, move |state, context| {
+            state.project_prepared_outputs(self, owner, context, None);
+        })
     }
 
     pub(in crate::domains::activity) fn has_after_response_slots(&self) -> bool {
@@ -380,45 +316,15 @@ impl PreparedProtocolOutputs {
                 )
                 .append_to_output_sink(&mut prepared);
             }
-            RendererOwnerAction::Download(activation) => {
-                crate::domains::input::InputPreparedOutputs::from_renderer_download_activation(
-                    activation,
-                )
-                .append_to_output_sink(&mut prepared);
-            }
-            RendererOwnerAction::JavaScriptDialog(dialog) => {
-                crate::domains::page::PagePreparedOutputs::from_renderer_javascript_dialog(
-                    conn,
-                    owner,
-                    page_source.map(|(page, _)| page),
-                    dialog,
-                )
-                .append_to_javascript_dialog_output_sink(&mut prepared);
-            }
-            RendererOwnerAction::CloseAuxiliaryWindow(window) => {
-                crate::domains::page::PagePreparedOutputs::from_renderer_auxiliary_window_close(
-                    page_source.map(|(page, _)| page),
-                    window,
-                )
-                .append_to_auxiliary_window_close_output_sink(&mut prepared);
-            }
-            RendererOwnerAction::NavigateAuxiliaryWindow {
-                window,
-                url,
-                kind,
-                document_response,
-            } => {
-                crate::domains::page::PagePreparedOutputs::from_renderer_auxiliary_window_navigation(
-                    page_source.map(|(page, _)| page), window, url, kind, document_response,
-                )
-                .append_to_auxiliary_window_navigation_output_sink(&mut prepared);
-            }
-            RendererOwnerAction::Popup(activation) => {
-                crate::domains::page::PagePreparedOutputs::from_renderer_popup_activation(
-                    page_source.map(|(page, _)| page),
-                    activation,
-                )
-                .append_to_popup_output_sink(&mut prepared);
+            RendererOwnerAction::JavaScriptDialog(_)
+            | RendererOwnerAction::Download(_)
+            | RendererOwnerAction::Popup(_)
+            | RendererOwnerAction::CloseAuxiliaryWindow(_)
+            | RendererOwnerAction::NavigateAuxiliaryWindow { .. }
+            | RendererOwnerAction::SessionHistoryUpdate { .. }
+            | RendererOwnerAction::TopLevelLocationNavigation(_)
+            | RendererOwnerAction::TopLevelHistoryTraversal(_) => {
+                unreachable!("browser-owner requests are admitted before protocol projection")
             }
             RendererOwnerAction::ChildFrameTree {
                 source_document,
@@ -484,17 +390,6 @@ impl PreparedProtocolOutputs {
                 )
                 .append_to_child_frame_output_sink(&mut prepared);
             }
-            RendererOwnerAction::SessionHistoryUpdate {
-                source_document,
-                update,
-            } => {
-                crate::domains::page::PagePreparedOutputs::from_renderer_session_history_update(
-                    page_source.map(|(page, _)| page),
-                    source_document,
-                    update,
-                )
-                .append_to_session_history_output_sink(&mut prepared);
-            }
             RendererOwnerAction::SameDocumentNavigation(navigation) => {
                 crate::domains::page::PagePreparedOutputs::from_renderer_same_document_navigation(
                     conn,
@@ -503,18 +398,6 @@ impl PreparedProtocolOutputs {
                     navigation,
                 )
                 .append_to_same_document_navigation_output_sink(&mut prepared);
-            }
-            RendererOwnerAction::TopLevelLocationNavigation(navigation) => {
-                crate::domains::page::PagePreparedOutputs::
-                    from_renderer_top_level_location_navigation(
-                        page_source.map(|(page, _)| page), navigation,
-                    )
-                    .append_to_top_level_location_navigation_output_sink(&mut prepared);
-            }
-            RendererOwnerAction::TopLevelHistoryTraversal(traversal) => {
-                crate::domains::page::PagePreparedOutputs::
-                    from_renderer_top_level_history_traversal(page_source.map(|(page, _)| page), owner, traversal)
-                    .append_to_top_level_history_traversal_output_sink(&mut prepared);
             }
             RendererOwnerAction::SubresourceFetchPause {
                 source_document,

@@ -1,4 +1,90 @@
-use crate::conn::{CdpConnection, CommandOwnerScope};
+use moli_core::{RendererOutputCursor, RendererOwnerAction};
+
+use crate::conn::{
+    CdpConnection, CommandDispatchContext, CommandOwnerScope, TargetPageResidenceIdentity,
+};
+
+/// Admit Browser work directly from the ordered journal before projecting
+/// protocol facts. Actions retain their exact target and any required source
+/// delivery dependency; protocol subscriptions never drive these requests.
+pub(super) fn admit_browser_owner_action(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    page: Option<&TargetPageResidenceIdentity>,
+    action: RendererOwnerAction,
+    context: &mut CommandDispatchContext,
+    cursor: RendererOutputCursor,
+) -> Option<RendererOwnerAction> {
+    use crate::domains::{input, page};
+    match action {
+        RendererOwnerAction::Download(activation) => {
+            input::admit_renderer_download(conn, owner, activation, context.protocol_events_mut());
+        }
+        RendererOwnerAction::JavaScriptDialog(dialog) => {
+            page::admit_renderer_javascript_dialog(
+                conn,
+                owner,
+                page,
+                dialog,
+                context.protocol_events_mut(),
+            );
+        }
+        RendererOwnerAction::Popup(activation) => {
+            page::admit_renderer_popup(
+                conn,
+                page?.clone(),
+                activation,
+                Some(cursor),
+                context.protocol_events_mut(),
+            );
+        }
+        RendererOwnerAction::CloseAuxiliaryWindow(window) => {
+            page::admit_renderer_auxiliary_close(
+                conn,
+                page?.browser_context_id(),
+                window,
+                context,
+                cursor,
+            );
+        }
+        RendererOwnerAction::NavigateAuxiliaryWindow {
+            window,
+            url,
+            kind,
+            document_response,
+        } => {
+            page::admit_renderer_auxiliary_navigation(
+                conn,
+                page?.browser_context_id(),
+                window,
+                url,
+                kind,
+                document_response,
+            );
+        }
+        RendererOwnerAction::TopLevelLocationNavigation(navigation) => {
+            conn.publish_prepared_top_level_navigation_owner_action(
+                owner,
+                page?.clone(),
+                navigation,
+                Some(cursor),
+            );
+        }
+        RendererOwnerAction::TopLevelHistoryTraversal(traversal) => {
+            let action = crate::conn::TopLevelNavigationOwnerAction::history(
+                owner.clone(),
+                page?.clone(),
+                traversal,
+            );
+            conn.publish_top_level_navigation_owner_action(action, Some(cursor));
+        }
+        RendererOwnerAction::SessionHistoryUpdate { update, .. } => {
+            page::admit_renderer_session_history_update(conn, owner, page?, &update);
+        }
+        action => return Some(action),
+    }
+    None
+}
 
 pub(super) fn renderer_owner_action_owner(
     conn: &CdpConnection,
@@ -80,11 +166,10 @@ mod tests {
                 .unwrap();
             if let Some(prepared) = prepared {
                 prepared
-                    .run_using(
+                    .project_using(
                         &mut ProtocolWorkflowDriver::new(handle.clone()),
                         &mut context,
                     )
-                    .await
                     .expect("retired output projection retains its owner");
             }
         }

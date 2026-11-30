@@ -1,7 +1,4 @@
-use anyhow::Result;
-use futures_util::{FutureExt as _, future::LocalBoxFuture};
-
-use crate::conn::{CdpConnection, CommandWorkflowContext};
+use crate::conn::CdpConnection;
 
 use super::contextual_projection::ProtocolOutputProjectionContext;
 use super::output_payloads::{ProtocolOutputPayload, ProtocolOutputPayloads};
@@ -32,15 +29,16 @@ pub(in crate::domains) enum ProtocolOutputResponseOrder {
 pub(in crate::domains) enum ProtocolOutputSlot {
     WebMcp,
     PendingSubresourceContinueEvents,
+    #[cfg(test)]
     TopLevelLocationNavigation,
-    TopLevelHistoryTraversal,
     FileChooser,
+    #[cfg(test)]
     Download,
+    #[cfg(test)]
     JavascriptDialog,
     WindowOpen,
+    #[cfg(test)]
     Popup,
-    CloseAuxiliaryWindow,
-    NavigateAuxiliaryWindow,
     SharedWorkerTargetLifecycle,
     ServiceWorkerTargetLifecycle,
     DedicatedWorkerTargetLifecycle,
@@ -60,19 +58,18 @@ pub(in crate::domains) enum ProtocolOutputSlot {
     RuntimeObservable,
     ChildFrameActivity,
     SameDocumentNavigation,
-    SessionHistoryUpdate,
 }
 
 impl ProtocolOutputSlot {
     pub(in crate::domains::activity) const fn delivery(self) -> ProtocolOutputDelivery {
         match self {
-            Self::PendingSubresourceContinueEvents
-            | Self::FileChooser
-            | Self::Download
+            #[cfg(test)]
+            Self::Download
             | Self::JavascriptDialog
             | Self::Popup
-            | Self::CloseAuxiliaryWindow
-            | Self::NavigateAuxiliaryWindow
+            | Self::TopLevelLocationNavigation => ProtocolOutputDelivery::OwnerAction,
+            Self::PendingSubresourceContinueEvents
+            | Self::FileChooser
             | Self::SharedWorkerTargetLifecycle
             | Self::ServiceWorkerTargetLifecycle
             | Self::DedicatedWorkerTargetLifecycle
@@ -80,10 +77,7 @@ impl ProtocolOutputSlot {
             | Self::RuntimeInspectorPostResponseMessages
             | Self::RuntimeObservable
             | Self::ChildFrameActivity
-            | Self::SessionHistoryUpdate
-            | Self::SameDocumentNavigation
-            | Self::TopLevelLocationNavigation
-            | Self::TopLevelHistoryTraversal => ProtocolOutputDelivery::OwnerAction,
+            | Self::SameDocumentNavigation => ProtocolOutputDelivery::OwnerAction,
             Self::WindowOpen
             | Self::WebMcp
             | Self::Audits
@@ -104,18 +98,15 @@ impl ProtocolOutputSlot {
         self,
     ) -> ProtocolOutputResponseOrder {
         match self {
+            #[cfg(test)]
+            Self::Download | Self::JavascriptDialog | Self::Popup | Self::TopLevelLocationNavigation => ProtocolOutputResponseOrder::BeforeResponse,
             // Only the producer's explicit response ordering is a reply
             // dependency. Captured facts and accepted owner requests must not
             // inherit one from their output family or source Page.
             Self::RuntimeInspectorPostResponseMessages => {
                 ProtocolOutputResponseOrder::AfterResponse
             }
-            Self::CloseAuxiliaryWindow
-            | Self::NavigateAuxiliaryWindow
-            | Self::TopLevelLocationNavigation
-            | Self::TopLevelHistoryTraversal
-            | Self::Download
-            | Self::SharedWorkerTargetLifecycle
+            Self::SharedWorkerTargetLifecycle
             | Self::ServiceWorkerTargetLifecycle
             | Self::ChildFrameActivity
             | Self::PendingSubresourceContinueEvents
@@ -124,9 +115,7 @@ impl ProtocolOutputSlot {
             // document.open(), but Chromium still flushes the chooser event
             // before the invoking Runtime.evaluate response.
             | Self::FileChooser
-            | Self::JavascriptDialog
             | Self::WindowOpen
-            | Self::Popup
             // A blob: DedicatedWorker can be created by a Runtime command that
             // awaits the worker's first message. With pause-on-start auto-attach,
             // Chromium exposes attachedToTarget before that command completes so
@@ -146,19 +135,18 @@ impl ProtocolOutputSlot {
             | Self::DocumentLifecycle
             | Self::RuntimeObservable
             | Self::WebMcp
-            | Self::SessionHistoryUpdate
             | Self::SameDocumentNavigation => ProtocolOutputResponseOrder::BeforeResponse,
         }
     }
 
     /// Consumes only already-frozen facts and finite owner-state changes.
-    /// Native waits are returned to the ordinary async projection workflow.
+    /// Domain owners receive any work required after observation.
     pub(in crate::domains::activity) fn project_finite(
         self,
         conn: &mut CdpConnection,
         context: &mut ProtocolOutputProjectionContext<'_>,
         payloads: &mut ProtocolOutputPayloads,
-    ) -> Result<(), Self> {
+    ) {
         match self {
             Self::SharedWorkerTargetLifecycle
             | Self::ServiceWorkerTargetLifecycle
@@ -169,12 +157,11 @@ impl ProtocolOutputSlot {
                     projection.project(conn, context.command, context.renderer_source);
                 }
             }
-            Self::CloseAuxiliaryWindow => {
-                crate::domains::page::project_page_output_closes(conn, context, payloads)
-            }
             Self::FileChooser => {
                 crate::domains::input::file_chooser::project_file_choosers(conn, context, payloads)
             }
+            #[cfg(test)]
+            Self::Download => crate::domains::input::project_downloads(conn, context, payloads),
             Self::WebMcp => crate::domains::web_mcp::project_web_mcp(context, payloads),
             Self::PendingSubresourceContinueEvents => {
                 crate::domains::network::project_subresource_continuations(conn, context, payloads);
@@ -216,57 +203,19 @@ impl ProtocolOutputSlot {
             Self::MainDocumentCommit => {
                 crate::domains::page::project_main_document_commit(conn, context, payloads)
             }
+            #[cfg(test)]
             Self::Popup => crate::domains::page::project_popup_creation(conn, context, payloads),
+            #[cfg(test)]
+            Self::JavascriptDialog | Self::TopLevelLocationNavigation => {
+                crate::domains::page::project_page_output_finite(self, conn, context, payloads)
+            }
             Self::DocumentLifecycle
             | Self::DocumentTitleChanged
-            | Self::JavascriptDialog
             | Self::WindowOpen
             | Self::ChildFrameActivity
-            | Self::NavigateAuxiliaryWindow
-            | Self::SessionHistoryUpdate
-            | Self::TopLevelLocationNavigation
-            | Self::TopLevelHistoryTraversal
             | Self::SameDocumentNavigation => {
-                return crate::domains::page::project_page_output_finite(
-                    self, conn, context, payloads,
-                );
+                crate::domains::page::project_page_output_finite(self, conn, context, payloads);
             }
-            _ => return Err(self),
-        }
-        Ok(())
-    }
-
-    pub(super) fn prepare_wait(
-        self,
-        conn: &mut CdpConnection,
-        owner: &crate::conn::CommandOwnerScope,
-        payloads: &mut ProtocolOutputPayloads,
-    ) -> Option<PreparedProtocolOutputWait> {
-        match self {
-            Self::Download => {
-                crate::domains::input::PreparedInputOutputProjection::take(conn, owner, payloads)
-                    .map(PreparedProtocolOutputWait::Input)
-            }
-            _ => unreachable!("finite projection selects the native output family"),
-        }
-    }
-}
-
-pub(crate) enum PreparedProtocolOutputWait {
-    Input(crate::domains::input::PreparedInputOutputProjection),
-}
-
-impl PreparedProtocolOutputWait {
-    pub(in crate::domains::activity) fn run<'a>(
-        self,
-        context: &'a mut CommandWorkflowContext,
-    ) -> LocalBoxFuture<'a, Result<()>> {
-        match self {
-            Self::Input(projection) => async move {
-                projection.run(context).await;
-                Ok(())
-            }
-            .boxed_local(),
         }
     }
 }
@@ -296,12 +245,8 @@ mod tests {
                 BeforeResponse,
             ),
             (TopLevelLocationNavigation, OwnerAction, BeforeResponse),
-            (TopLevelHistoryTraversal, OwnerAction, BeforeResponse),
-            (CloseAuxiliaryWindow, OwnerAction, BeforeResponse),
-            (NavigateAuxiliaryWindow, OwnerAction, BeforeResponse),
             (FileChooser, OwnerAction, BeforeResponse),
             (Download, OwnerAction, BeforeResponse),
-            (JavascriptDialog, OwnerAction, BeforeResponse),
             (WindowOpen, ProtocolObservation, BeforeResponse),
             (Popup, OwnerAction, BeforeResponse),
             (SharedWorkerTargetLifecycle, OwnerAction, BeforeResponse),
@@ -331,7 +276,6 @@ mod tests {
             (WebMcp, ProtocolObservation, BeforeResponse),
             (ChildFrameActivity, OwnerAction, BeforeResponse),
             (SameDocumentNavigation, OwnerAction, BeforeResponse),
-            (SessionHistoryUpdate, OwnerAction, BeforeResponse),
         ];
 
         let unique = cases

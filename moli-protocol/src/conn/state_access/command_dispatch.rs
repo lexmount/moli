@@ -733,7 +733,7 @@ impl ProtocolWorkflowState<'_> {
         id: u64,
         context: &mut CommandWorkflowContext,
     ) -> Option<serde_json::Value> {
-        let outcome = finish_command(self.connection, completed, Some(context.context_mut()));
+        let outcome = finish_command(self.connection, completed);
         let (events, after, boundary, post, scheduler, predecessor) =
             outcome.into_renderer_owner_turn_parts();
         let mut response = None;
@@ -789,7 +789,7 @@ impl ProtocolWorkflowState<'_> {
         completed: CompletedCommandWorkflow,
         context: &mut CommandWorkflowContext,
     ) {
-        let outcome = finish_command(self.connection, completed, Some(context.context_mut()));
+        let outcome = finish_command(self.connection, completed);
         let (events, after, boundary, post_response, scheduler, predecessor) =
             outcome.into_renderer_owner_turn_parts();
         let mut output = CommandOutputPlan::default();
@@ -818,7 +818,7 @@ impl ProtocolWorkflowState<'_> {
         response: CommandOutputPlan,
         context: &mut CommandWorkflowContext,
     ) {
-        let outcome = finish_command(self.connection, completed, Some(context.context_mut()));
+        let outcome = finish_command(self.connection, completed);
         let output = crate::domains::target::retain_target_message_output(
             self.connection,
             outcome,
@@ -847,14 +847,13 @@ impl ProtocolWorkflowState<'_> {
         self,
         completed: CompletedCommandWorkflow,
     ) -> CdpRendererOwnerTurnOutcome {
-        finish_command(self.connection, completed, None)
+        finish_command(self.connection, completed)
     }
 }
 
 fn finish_command(
     connection: &mut CdpConnection,
     completed: CompletedCommandWorkflow,
-    parent: Option<&mut CommandDispatchContext>,
 ) -> CdpRendererOwnerTurnOutcome {
     let command_id = completed.command_id;
     let session_id = completed.session_id.clone();
@@ -868,10 +867,5 @@ fn finish_command(
     ) else {
         unreachable!("a completed command has no external wait");
     };
-    if let Some(parent) = parent {
-        for permit in context.take_runtime_output_projection_permits() {
-            parent.retain_runtime_output_projection_permit(permit);
-        }
-    }
     outcome
 }

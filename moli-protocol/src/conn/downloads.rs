@@ -252,8 +252,12 @@ enum PreparedDownloadDeliveryKind {
 }
 
 impl PreparedDownloadActivationDelivery {
-    /// An accepted download owns its progress independently of command output.
-    pub(crate) async fn run(self, out: &mut Vec<BackgroundProtocolEvent>) {
+    /// Accept the transfer and hand off any completion the caller owns.
+    fn start(
+        self,
+        out: &mut Vec<BackgroundProtocolEvent>,
+    ) -> Option<futures_util::future::BoxFuture<'static, Vec<BackgroundProtocolEvent>>> {
+        use futures_util::FutureExt as _;
         match self.kind {
             PreparedDownloadDeliveryKind::Events(events) => {
                 if let Some(sender) = self.sender {
@@ -261,6 +265,7 @@ impl PreparedDownloadActivationDelivery {
                 } else {
                     out.extend(events);
                 }
+                None
             }
             PreparedDownloadDeliveryKind::Prefetched(prepared) => {
                 let prepared = *prepared;
@@ -272,8 +277,9 @@ impl PreparedDownloadActivationDelivery {
                             let _ = sender.send(event);
                         }
                     });
+                    None
                 } else {
-                    out.extend(complete_navigation_download_async(prepared, None).await);
+                    Some(complete_navigation_download_async(prepared, None).boxed())
                 }
             }
             PreparedDownloadDeliveryKind::Fetch(prepared) => {
@@ -298,16 +304,34 @@ impl PreparedDownloadActivationDelivery {
                             let _ = sender.send(event);
                         }
                     });
+                    None
                 } else {
-                    out.extend(
+                    Some(
                         complete_download_activation_async(
                             prepared,
                             DownloadActivationStartEvents::ReturnToCaller,
                         )
-                        .await,
-                    );
+                        .boxed(),
+                    )
                 }
             }
+        }
+    }
+
+    pub(crate) fn publish(self, conn: &mut CdpConnection, out: &mut Vec<BackgroundProtocolEvent>) {
+        if let Some(completion) = self.start(out) {
+            let workflow = crate::conn::PreparedCommandWorkflow::new(move |context| async move {
+                let mut output = crate::domains::command_output::CommandOutputPlan::default();
+                output.extend_background_events(completion.await);
+                context.complete(output)
+            });
+            crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
+        }
+    }
+
+    pub(crate) async fn run(self, out: &mut Vec<BackgroundProtocolEvent>) {
+        if let Some(completion) = self.start(out) {
+            out.extend(completion.await);
         }
     }
 }

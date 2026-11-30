@@ -2241,30 +2241,11 @@ impl CdpScheduler {
         let Some(completed) = completed else {
             return Ok(ProtocolOutputSequence::empty());
         };
-        let projection = completed.renderer_projection_cursor();
         let outcome = self
             .state
             .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
             .expect("live protocol actor state");
-        let Some(source) = projection else {
-            return Ok(self.apply_protocol_only_turn_outcome(outcome));
-        };
-        let (mut events, after_renderer, boundary, after_response, scheduler) =
-            outcome.into_command_turn_parts();
-        assert!(
-            boundary.is_none(),
-            "owned output retains its concrete native fence"
-        );
-        events.extend(after_renderer);
-        events.extend(after_response);
-        assert!(
-            self.queues.complete_renderer_output_projection(
-                source,
-                ProtocolOutputSequence::from_background_events(events),
-            ),
-            "the projecting publication retains its scheduler residence"
-        );
-        Ok(self.apply_renderer_projection_completions(scheduler, Some(source)))
+        Ok(self.apply_protocol_only_turn_outcome(outcome))
     }
 
     fn take_protocol_work_tasks(&mut self) -> Vec<command_task::CommandWaitTask> {
@@ -2440,28 +2421,21 @@ impl CdpScheduler {
                 CdpSchedulerEvent::RendererOutputProjected {
                     cursor,
                     delivery_predecessor,
+                    predecessors,
                     output,
                 } => {
                     self.queues
                         .enqueue_pending_renderer_output_projection(cursor);
                     self.queues
                         .bind_renderer_delivery_predecessor(cursor, delivery_predecessor);
+                    self.queues
+                        .bind_projection_predecessors(cursor, predecessors);
                     assert!(self.queues.complete_renderer_output_projection(
                         cursor,
                         ProtocolOutputSequence::from_background_events(output)
                     ));
                 }
                 CdpSchedulerEvent::ProtocolTaskPrepared { pending } => {
-                    if let Some(cursor) = pending.renderer_projection_cursor() {
-                        self.queues
-                            .enqueue_pending_renderer_output_projection(cursor);
-                    }
-                    if let Some(cursor) = pending.renderer_projection_cursor() {
-                        self.queues.bind_renderer_delivery_predecessor(
-                            cursor,
-                            pending.renderer_delivery_predecessor(),
-                        );
-                    }
                     self.protocol_tasks.start(pending);
                 }
                 CdpSchedulerEvent::ProtocolWorkReady => {
@@ -2659,19 +2633,17 @@ impl CdpScheduler {
         )
     }
 
-    /// Materialize the whole projection turn, including source-attributed work,
-    /// before releasing its completed FIFO prefix to the waiting frontend.
+    /// Queue each already-frozen renderer publication and deliver its ready FIFO prefix.
     fn apply_renderer_projection_completions(
         &mut self,
         events: Vec<CdpSchedulerEvent>,
-        source: Option<moli_core::RendererOutputCursor>,
     ) -> ProtocolOutputSequence {
-        let completed: Vec<_> = source
-            .into_iter()
-            .chain(events.iter().filter_map(|event| match event {
+        let completed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
                 CdpSchedulerEvent::RendererOutputProjected { cursor, .. } => Some(*cursor),
                 _ => None,
-            }))
+            })
             .collect();
         self.apply_scheduler_events(events);
         let mut output = ProtocolOutputSequence::empty();
@@ -2719,7 +2691,7 @@ impl CdpScheduler {
             self.queues
                 .enqueue_pending_renderer_output_projection(cursor);
         }
-        let output = self.apply_renderer_projection_completions(scheduler_events, None);
+        let output = self.apply_renderer_projection_completions(scheduler_events);
         if let Some(started) = trace_started {
             tracing::info!(
                 target: "moli_cdp_runtime",

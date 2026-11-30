@@ -29,41 +29,25 @@ pub struct ProtocolWorkflowState<'a> {
     connection: &'a mut CdpConnection,
 }
 
-/// A workflow's revocable state handle and concrete renderer output source.
+/// A workflow accesses finite owner state through a revocable handle.
 pub(crate) struct ProtocolWorkflowDriver {
     access: ProtocolStateHandle,
-    renderer_output_source: Option<moli_core::RendererOutputCursor>,
 }
 
 impl ProtocolWorkflowDriver {
     pub(crate) fn new(access: ProtocolStateHandle) -> Self {
-        Self {
-            access,
-            renderer_output_source: None,
-        }
-    }
-
-    pub(crate) fn replace_renderer_output_source(
-        &mut self,
-        source: Option<moli_core::RendererOutputCursor>,
-    ) -> Option<moli_core::RendererOutputCursor> {
-        std::mem::replace(&mut self.renderer_output_source, source)
-    }
-
-    pub(crate) fn renderer_output_source(&self) -> Option<moli_core::RendererOutputCursor> {
-        self.renderer_output_source
+        Self { access }
     }
 
     pub(crate) fn state_access(&self) -> ProtocolStateHandle {
         self.access.clone()
     }
+
     pub(crate) fn with_state<T: 'static>(
         &mut self,
         operation: impl for<'state> FnOnce(ProtocolWorkflowState<'state>) -> T,
     ) -> Result<T> {
-        let source = self.renderer_output_source;
-        self.access
-            .with_state(move |state| state.in_renderer_output_source(source, operation))
+        self.access.with_state(operation)
     }
 }
 
@@ -73,6 +57,7 @@ impl<'a> ProtocolWorkflowState<'a> {
     }
 }
 
+#[cfg(test)]
 impl<'state> ProtocolWorkflowState<'state> {
     fn in_renderer_output_source<T>(
         self,
@@ -593,6 +578,7 @@ mod tests {
 }
 
 mod initial_document;
+#[cfg(test)]
 mod output_projection;
 mod page_command;
 mod page_runtime;

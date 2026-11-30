@@ -1,12 +1,8 @@
-use anyhow::Result;
 use moli_core::{RendererOutputItem, RendererOutputRecord};
 use serde_json::json;
-use std::collections::VecDeque;
 
 use super::prepared_outputs::PreparedProtocolOutputs;
-use crate::conn::{
-    CdpConnection, CommandOwnerScope, CommandWorkflowContext, ProtocolWorkflowDriver,
-};
+use crate::conn::{CdpConnection, CommandOwnerScope, CommandWorkflowContext};
 use crate::domains::activity::{
     PreparedPublicationOutputProjection,
     publication_route::{
@@ -14,21 +10,15 @@ use crate::domains::activity::{
     },
 };
 
-/// The stream retains its original publication and cursor until one finite
-/// output handoff. Native waits use only revocable, finite state operations.
-pub(crate) struct RendererOutputProjection {
-    records: VecDeque<RendererOutputRecord>,
-    current: Option<PreparedPublicationOutputProjection>,
-    cursor: moli_core::RendererOutputCursor,
-    owner: RendererPublicationOwner,
-}
+pub(crate) struct RendererOutputProjection;
 
 impl RendererOutputProjection {
-    pub(crate) fn new(
+    pub(crate) fn project(
         conn: &mut CdpConnection,
         publication: moli_core::RendererOutputPublication,
         owner: RendererPublicationOwner,
-    ) -> Self {
+        context: &mut CommandWorkflowContext,
+    ) {
         let cursor = publication.cursor();
         if conn.scheduler_activity_trace_enabled() {
             conn.record_scheduler_activity_trace(json!({
@@ -39,60 +29,14 @@ impl RendererOutputProjection {
                 "routeCurrent": owner.resolve(conn).is_some(),
             }));
         }
-        Self {
-            cursor,
-            records: publication.into_records().into(),
-            current: None,
-            owner,
-        }
-    }
-
-    pub(crate) async fn run(
-        mut self,
-        first_wait: crate::domains::activity::PreparedProtocolOutputWait,
-        driver: &mut ProtocolWorkflowDriver,
-        context: &mut CommandWorkflowContext,
-    ) -> Result<()> {
-        let mut first_error = None;
-        let mut pending = first_wait;
-        loop {
-            if let Err(error) = pending.run(context).await {
-                first_error.get_or_insert(error);
+        for record in publication.into_records() {
+            if let Some(projection) =
+                Self::prepare_record(conn, owner.clone(), cursor, record, context)
+            {
+                projection.project(conn, context, Some(cursor));
             }
-            context.materialize_projection_output();
-            let (next, wait) = context.with_state(driver, move |state, context| {
-                state.prepare_renderer_projection_batch(self, context)
-            })?;
-            self = next;
-            let Some(wait) = wait else { break };
-            pending = wait;
         }
-        first_error.map_or(Ok(()), Err)
-    }
-
-    pub(crate) fn prepare_batch(
-        mut self,
-        conn: &mut CdpConnection,
-        context: &mut CommandWorkflowContext,
-    ) -> (
-        Self,
-        Option<crate::domains::activity::PreparedProtocolOutputWait>,
-    ) {
-        loop {
-            if let Some(current) = self.current.as_mut() {
-                if let Some(pending) = current.prepare_until_wait(conn, context, Some(self.cursor))
-                {
-                    return (self, Some(pending));
-                }
-                self.current = None;
-            }
-            let Some(record) = self.records.pop_front() else {
-                Self::finish(conn, self.owner.clone());
-                return (self, None);
-            };
-            self.current =
-                Self::prepare_record(conn, self.owner.clone(), self.cursor, record, context);
-        }
+        Self::finish(conn, owner);
     }
 
     pub(crate) fn prepare_record(
@@ -171,6 +115,14 @@ impl RendererOutputProjection {
             RendererOutputItem::OwnerAction(action) => {
                 let owner =
                     super::renderer::renderer_owner_action_owner(conn, &owner, cause.as_ref());
+                let action = super::renderer::admit_browser_owner_action(
+                    conn,
+                    &owner,
+                    page_source.as_ref().map(|(page, _)| page),
+                    action,
+                    context.context_mut(),
+                    cursor,
+                )?;
                 let outputs = PreparedProtocolOutputs::from_renderer_owner_action(
                     conn,
                     &owner,

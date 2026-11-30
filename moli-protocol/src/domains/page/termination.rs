@@ -531,8 +531,7 @@ impl PreparedPageTargetTermination {
                 .set_renderer_output_predecessor(predecessor);
         }
         let output = context.context_mut().response_flush().clone();
-        let source = driver.renderer_output_source();
-        driver.with_state(move |state| state.publish_page_output_close(action, output, source))
+        driver.with_state(move |state| state.publish_page_output_close(action, output, None))
     }
 }
 
