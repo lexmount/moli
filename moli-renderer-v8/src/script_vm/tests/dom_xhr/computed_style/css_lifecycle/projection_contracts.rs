@@ -59,6 +59,65 @@ fn logical_keyframes_resolve_neutral_endpoints_in_the_current_writing_mode() {
 }
 
 #[test]
+fn commit_styles_uses_physical_longhands_and_only_publishes_changes() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><div id=box style="direction:ltr;opacity:0.4"></div>"#,
+            r#"
+            const unchanged = box.animate({opacity:[.4,.4]}, 1000);
+            unchanged.pause(); unchanged.currentTime = 500;
+            const observer = new MutationObserver(() => {});
+            observer.observe(box, {attributes:true, attributeOldValue:true});
+            unchanged.commitStyles();
+            const before = observer.takeRecords().length;
+            const a = box.animate({marginInlineStart:['10px','30px']},1000);
+            a.pause(); a.currentTime = 500;
+            a.commitStyles();
+            const changed = observer.takeRecords().length;
+            a.cancel();
+            const committed = [box.style.marginLeft, box.style.marginInlineStart];
+            box.style.direction = 'rtl';
+            const style = getComputedStyle(box);
+            JSON.stringify([before,changed,committed,style.marginLeft,style.marginRight]);
+            "#,
+        ),
+        r#"[0,1,["20px",""],"20px","0px"]"#,
+    );
+}
+
+#[test]
+fn commit_styles_requires_a_rendered_target_that_can_have_inline_style() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><div id=box></div><div id=parent><div id=child></div></div>"#,
+            r#"
+            const result = [];
+            const attempt = (target, change) => {
+                const a = target.animate({opacity:[.2,.6]}, 1000);
+                a.pause(); a.currentTime = 500;
+                change();
+                let outcome = 'returned';
+                try { a.commitStyles(); } catch (e) { outcome = e.name; }
+                result.push([outcome,target.style.opacity]);
+            };
+            const element = document.getElementById('box');
+            attempt(element, () => element.style.display = 'none');
+            attempt(element, () => { element.style.display = ''; element.remove(); });
+            attempt(child, () => child.parentNode.style.display = 'none');
+            attempt(child, () => child.parentNode.style.display = 'contents');
+            const foreign = document.createElementNS('https://example.test/ns', 'test');
+            document.body.append(foreign);
+            const a = child.animate({opacity:[.2,.6]}, 1000);
+            a.effect.target = foreign;
+            try { a.commitStyles(); } catch (e) { result.push([e.name,foreign.getAttribute('style')]); }
+            JSON.stringify(result);
+            "#,
+        ),
+        r#"[["InvalidStateError",""],["InvalidStateError",""],["InvalidStateError",""],["returned","0.4"],["NoModificationAllowedError",null]]"#,
+    );
+}
+
+#[test]
 fn retargeted_css_animations_keep_owner_order_and_commit_the_exact_stack_prefix() {
     assert_eq!(
         sample(

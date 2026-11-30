@@ -732,11 +732,39 @@ fn commit_animation_effect_styles<'s>(
     let Ok((runtime, handle)) = node_runtime_and_handle_from_object(scope, target) else {
         return;
     };
-    let values = crate::native_bridge::element::sample_animation_properties_through(
-        unsafe { &*runtime },
-        handle,
-        &instance,
-    );
+    let host = unsafe { &*runtime };
+    let can_set_style = host
+        .dom_host()
+        .node(handle)
+        .and_then(|node| node.as_element())
+        .is_some_and(|element| {
+            matches!(
+                element.namespace(),
+                "http://www.w3.org/1999/xhtml"
+                    | "http://www.w3.org/2000/svg"
+                    | "http://www.w3.org/1998/Math/MathML"
+            )
+        });
+    if !can_set_style {
+        let error = new_dom_exception_value(
+            scope,
+            "The effect target cannot have a style attribute",
+            "NoModificationAllowedError",
+        );
+        scope.throw_exception(error);
+        return;
+    }
+    let Some(values) =
+        crate::native_bridge::element::sample_animation_properties_through(host, handle, &instance)
+    else {
+        let error = new_dom_exception_value(
+            scope,
+            "The effect target is not rendered",
+            "InvalidStateError",
+        );
+        scope.throw_exception(error);
+        return;
+    };
     crate::native_bridge::element::commit_animation_style_values(scope, runtime, handle, &values);
 }
 

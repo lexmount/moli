@@ -99,8 +99,16 @@ pub(crate) fn commit_animation_style_values(
     let text = declaration::style_entries_css_text_with_pdb(&entries)
         .unwrap_or_else(|| crate::css_style::serialize_css_style_entries(&entries));
     let mut block = moli_css_parse::parse_declaration_block(&text);
+    use moli_css_parse::CssSetResult;
+    let mut changed = false;
     for (property, value) in values {
-        block.set_property(property, value, false);
+        changed |= matches!(
+            block.set_property(property, value, false),
+            CssSetResult::ModifiedExisting | CssSetResult::ChangedPropertySet,
+        );
+    }
+    if !changed {
+        return;
     }
     let text = block.css_text();
     crate::custom_elements::with_custom_element_reaction_scope(scope, runtime, |scope| {
