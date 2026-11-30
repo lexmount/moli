@@ -214,8 +214,9 @@ pub(in crate::native_bridge) fn slot_assign_callback<'s>(
         handles.push(handle);
     }
     let slot_assignment_changes = unsafe { &mut *runtime_ptr }
-        .dom_host_mut()
-        .assign_nodes_to_slot(slot_handle, handles);
+        .mutate_slot_assignment(runtime_ptr, |dom| {
+            dom.assign_nodes_to_slot(slot_handle, handles)
+        });
     let runtime = unsafe { &mut *runtime_ptr };
     let changed_slots = slot_assignment_changes
         .iter()
