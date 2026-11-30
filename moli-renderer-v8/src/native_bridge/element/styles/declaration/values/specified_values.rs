@@ -12,21 +12,27 @@ impl ComputedStyleRead<'_> {
 pub(crate) fn css_animation_effect_keyframes(
     style: &ComputedStyleRead<'_>,
     name: &str,
-    default_easing: &str,
+    default_easing: &style::values::computed::TimingFunction,
 ) -> Option<Vec<crate::animation_model::SpecifiedKeyframes>> {
     let selected =
         style
             .runtime
             .resolved_animation_keyframes(style.handle, name, default_easing)?;
+    let interval_easing = |function| {
+        use style::values::{computed::TimingFunction, generics::easing::TimingKeyword};
+        (!matches!(function, TimingFunction::Keyword(TimingKeyword::Linear)))
+            .then(|| std::rc::Rc::new(crate::animation_model::Easing::from_computed(function)))
+    };
     let mut builder = crate::animation_model::KeyframeTrackBuilder::default();
     for frame in selected {
         builder.push_frame(
             frame.offset,
-            (frame.easing != "linear").then_some(frame.easing),
+            interval_easing(frame.easing),
             crate::animation_model::KeyframeDeclarations::from_native(frame.declarations),
         );
     }
     let mut frames = builder.finish();
+    let default_easing = interval_easing(default_easing.clone());
     for property in &mut frames {
         for keyframe in &mut property.values {
             use style::properties::{CSSWideKeyword, CustomDeclarationValue, PropertyDeclaration};
@@ -42,21 +48,19 @@ pub(crate) fn css_animation_effect_keyframes(
                 keyword,
                 Some(CSSWideKeyword::Revert | CSSWideKeyword::RevertLayer)
             ) {
-                let underlying = style
-                    .style_snapshot()
-                    .and_then(|s| s.property_value(&property.property))
-                    .unwrap_or_default();
-                keyframe.value = crate::animation_model::KeyframeDeclarations::from_css(vec![(
-                    property.property.clone(),
-                    underlying,
-                )])
-                .into_iter()
-                .next();
+                use style::properties::animated_properties::AnimationValue;
+                keyframe.value = style.style_snapshot().and_then(|snapshot| {
+                    AnimationValue::from_computed_values(
+                        property.property.as_borrowed(),
+                        &snapshot.computed_values(),
+                    )
+                    .map(|value| value.uncompute())
+                });
             }
         }
         if property.values.first().is_none_or(|v| v.offset != 0.0) {
             let mut frame = moli_animation::KeyframeValue::underlying(0.0);
-            frame.easing = (default_easing != "linear").then(|| default_easing.to_owned());
+            frame.easing = default_easing.clone();
             property.values.insert(0, frame);
         }
         if property.values.last().is_none_or(|v| v.offset != 1.0) {
