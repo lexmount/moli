@@ -49,6 +49,15 @@ struct NodeFilterGlobalDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Window, enumerable)]
+struct WindowStorageConstantsDeclaration {
+    #[webapi(constant = "TEMPORARY", value = 0u32)]
+    _temporary: (),
+    #[webapi(constant = "PERSISTENT", value = 1u32)]
+    _persistent: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Node, enumerable)]
 struct NodeConstantsDeclaration {
     #[webapi(constant = "ELEMENT_NODE", value = 1u32)]
@@ -135,6 +144,10 @@ pub fn install_constructor_constant_template_bindings<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     match interface_name {
+        "Window" => {
+            WindowStorageConstantsDeclaration::initialize_template(scope, template);
+            WindowStorageConstantsDeclaration::initialize_prototype_template(scope, prototype);
+        }
         "Node" => {
             NodeConstantsDeclaration::initialize_template(scope, template);
             NodeConstantsDeclaration::initialize_prototype_template(scope, prototype);

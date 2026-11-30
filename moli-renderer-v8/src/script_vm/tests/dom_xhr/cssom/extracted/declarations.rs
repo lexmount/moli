@@ -716,8 +716,9 @@ fn css_style_property_accessors_keep_webidl_descriptors_when_template_installed(
     ].join(',');
   };
   return [
-    describe(CSSStyleDeclaration.prototype, 'colorAdjust'),
-    describe(CSSStyleProperties.prototype, 'color'),
+    describe(CSSStyleDeclaration.prototype, 'cssFloat'),
+    Object.hasOwn(CSSStyleDeclaration.prototype, 'colorAdjust'),
+    Object.hasOwn(CSSStyleProperties.prototype, 'color'),
     describe(CSSFontFaceDescriptors.prototype, 'fontFamily'),
     describe(CSSPageDescriptors.prototype, 'marginTop')
   ].join('|');
@@ -729,8 +730,7 @@ fn css_style_property_accessors_keep_webidl_descriptors_when_template_installed(
     assert_eq!(
         result,
         concat!(
-            "get colorAdjust,0,set colorAdjust,1,true,true|",
-            "get color,0,set color,1,true,true|",
+            "get cssFloat,0,set cssFloat,1,true,true|false|false|",
             "get fontFamily,0,set fontFamily,1,true,true|",
             "get marginTop,0,set marginTop,1,true,true",
         )
@@ -890,29 +890,48 @@ fn inline_style_attribute_lives_on_prototype() {
     );
 }
 #[test]
-fn css_style_declaration_property_attributes_are_not_own_properties() {
-    let mut vm = new_storage_test_vm("https://css-style-property-attributes.test/");
+fn css_style_declaration_exposes_named_properties_on_instances() {
+    let mut vm = new_storage_html_test_vm("https://css-style-property-attributes.test/");
 
     let result = vm
         .eval(
             r#"
 (() => {
-  const style = document.createElement('div').style;
-  style.color = 'red';
+  const element = document.body.appendChild(document.createElement('div'));
+  const inline = element.style;
+  inline.backgroundColor = 'red';
+  inline.cssFloat = 'left';
+  const sheet = new CSSStyleSheet();
+  sheet.insertRule('div { background-color: red; }');
+
+  const data = (style, name, value, writable = true) => {
+    const descriptor = Object.getOwnPropertyDescriptor(style, name);
+    return descriptor?.value === value && descriptor.writable === writable
+      && descriptor.configurable && descriptor.enumerable;
+  };
+  const cases = [[inline, 'red'], [sheet.cssRules[0].style, 'red'],
+                 [getComputedStyle(element), 'rgb(255, 0, 0)']];
   return [
-    style instanceof CSSStyleDeclaration,
-    'color' in style,
-    style.color,
-    Object.prototype.hasOwnProperty.call(style, 'color'),
-    Object.getOwnPropertyNames(style).includes('color'),
-    Object.keys(style).includes('color')
-  ].join('|');
+    inline instanceof CSSStyleDeclaration,
+    inline.cssFloat === 'left' && inline.getPropertyValue('float') === 'left',
+    !Object.hasOwn(inline, 'cssFloat'),
+    data(inline, '0', 'background-color', false),
+    cases.every(([style, value]) =>
+      data(style, 'backgroundColor', value) && data(style, 'background-color', value)
+        && Object.keys(style).includes('backgroundColor')
+        && !Object.keys(style).includes('background-color')
+        && Object.hasOwn(style, 'color') && Object.hasOwn(style, 'transform')),
+    !Object.hasOwn(CSSStyleDeclaration.prototype, 'color'),
+    !Object.hasOwn(CSSStyleDeclaration.prototype, 'transform'),
+    !Object.hasOwn(CSSStyleDeclaration.prototype, 'webkitTransform'),
+    !Object.hasOwn(CSSStyleProperties.prototype, 'color'),
+  ].every(Boolean);
 })()
 "#,
         )
-        .expect("CSSStyleDeclaration property attribute probe should evaluate");
+        .expect("CSSStyleDeclaration named property probe should evaluate");
 
-    assert_eq!(result, "true|true|red|false|false|false");
+    assert_eq!(result, "true");
 }
 #[test]
 fn live_inline_style_css_text_serializes_named_right_property() {

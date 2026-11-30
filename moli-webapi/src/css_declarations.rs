@@ -45,15 +45,16 @@ struct LightweightCssPageDescriptorsDeclaration<'scope> {
     names: v8::Local<'scope, v8::Array>,
 }
 
-pub fn build_lightweight_css_style_declaration<'s>(
+pub fn initialize_lightweight_css_style_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
+    style: v8::Local<'s, v8::Object>,
+) {
     LightweightCssStylePropertiesDeclaration {
         interface: "CSSStyleProperties",
         names: v8::Array::new(scope, 0),
     }
-    .bind(scope)
-    .expect("CSSStyleProperties declaration should bind")
+    .bind_into(scope, style)
+    .expect("CSSStyleProperties declaration should bind");
 }
 
 pub fn build_lightweight_css_font_face_descriptors<'s>(

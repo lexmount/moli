@@ -16,6 +16,7 @@ pub(in crate::native_bridge::element::styles) fn is_style_intrinsic_name(name: &
         name,
         "length"
             | "cssText"
+            | "cssFloat"
             | "setProperty"
             | "getPropertyValue"
             | "removeProperty"
@@ -228,9 +229,6 @@ fn style_property_exists(
 fn canonical_property_name_for_named_lookup(raw_key: &str) -> Option<String> {
     if raw_key.is_empty() || is_style_intrinsic_name(raw_key) {
         return None;
-    }
-    if raw_key == "cssFloat" {
-        return Some("float".to_owned());
     }
     if raw_key.starts_with('-') {
         return Some(canonical_style_property_name(raw_key));

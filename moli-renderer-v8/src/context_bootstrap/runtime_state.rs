@@ -494,10 +494,6 @@ struct WindowBootstrapGlobalSlotsDeclaration<'scope> {
     frames: v8::Local<'scope, v8::Object>,
     #[webapi(data_property = "isSecureContext", readonly)]
     is_secure_context: bool,
-    #[webapi(data_property = "TEMPORARY")]
-    temporary: u32,
-    #[webapi(data_property = "PERSISTENT")]
-    persistent: u32,
     #[webapi(data_property = "webkitStorageInfo")]
     webkit_storage_info: v8::Local<'scope, v8::Object>,
     #[webapi(slot = WINDOW_NAME_SLOT)]
@@ -1916,8 +1912,6 @@ fn install_window_runtime_state<'s>(
         global,
         global,
         secure_context_available,
-        0,
-        1,
         webkit_storage_info,
         "",
         console,
