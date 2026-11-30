@@ -91,6 +91,10 @@ impl<I: Key, K: Copy + Eq, P, T: Copy + Eq> PendingLedger<I, K, P, T> {
         self.iter().map(PendingEntry::target)
     }
 
+    pub(crate) fn contains_target(&self, target: T) -> bool {
+        self.targets().any(|pending| pending == target)
+    }
+
     pub(crate) fn find_key(
         &self,
         target: T,
@@ -112,9 +116,12 @@ impl<I: Key, K: Copy + Eq, P, T: Copy + Eq> PendingLedger<I, K, P, T> {
         self.retain_with_key(|_, entry| keep(entry));
     }
 
-    pub(crate) fn retain_with_key(&mut self, keep: impl FnMut(I, &PendingEntry<K, P, T>) -> bool) {
+    pub(crate) fn retain_with_key(
+        &mut self,
+        mut keep: impl FnMut(I, &PendingEntry<K, P, T>) -> bool,
+    ) {
         if let Some(pending) = &mut self.pending {
-            pending.retain(keep);
+            pending.retain(|key, entry| keep(key, entry));
         }
     }
 
