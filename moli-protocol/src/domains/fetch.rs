@@ -107,7 +107,7 @@ pub(in crate::domains) fn prepare_target_close(
     ))
 }
 
-pub(in crate::domains) fn prepare_page_close(
+pub(crate) fn prepare_page_close(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
     pending: DrainedFetchRequests,

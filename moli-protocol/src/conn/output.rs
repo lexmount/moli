@@ -2237,8 +2237,14 @@ impl ProtocolDeliveryEnvelope {
         self.route.ensure_wire_session_id(session_id);
     }
 
+    pub(crate) fn require_delivery_before_target_retirement(&mut self) {
+        self.route.require_delivery_before_target_retirement();
+    }
+
     pub fn should_wait_for_background_navigation_completion(&self) -> bool {
-        self.is_non_document_network_event() && !self.is_fetch_interception_control_path_event()
+        !self.route.requires_delivery_before_target_retirement()
+            && self.is_non_document_network_event()
+            && !self.is_fetch_interception_control_path_event()
     }
 
     pub fn is_non_document_network_event(&self) -> bool {

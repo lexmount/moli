@@ -9,7 +9,7 @@ use moli_core::RendererBrowserContextRuntimeId;
 
 use crate::automation::{DevToolsError, DevToolsErrorKind, DevToolsTargetKind};
 use crate::conn::{
-    BackgroundProtocolEvent, BrowserContext, CdpConnection, CdpSessionRoute, CommandOwnerScope,
+    BackgroundProtocolEvent, BrowserContext, CdpConnection, CommandOwnerScope,
     CommandWorkflowContext, PreparedCommandWorkflow, PreparedTargetHostClosure,
     ProtocolStateHandle, ProtocolWorkflowDriver,
 };
@@ -264,10 +264,7 @@ impl PreparedBrowserContextDisposal {
         };
         context.materialize_projection_output();
         let start = context.context_mut().protocol_events_mut().len();
-        let owner = CommandOwnerScope::for_route(CdpSessionRoute::BrowserContext {
-            browser_context_id: self.identity.id.clone(),
-        });
-        let result = outputs.project_using(driver, owner, context).await;
+        let result = outputs.run_owned_shutdown(driver, context).await;
         context.materialize_projection_output();
         self.state
             .borrow_mut()
@@ -321,7 +318,7 @@ impl BrowserContextDisposalIdentity {
     pub(crate) fn prepare_worker_disposal(
         &self,
         conn: &mut CdpConnection,
-    ) -> Option<crate::domains::activity::PreparedProtocolOutputs> {
+    ) -> Option<super::WorkerTargetOutputProjection> {
         if !self.is_current(conn) {
             return None;
         }

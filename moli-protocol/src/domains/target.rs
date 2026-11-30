@@ -42,10 +42,9 @@ mod tests;
 mod worker_target;
 pub(crate) use creation::TargetCreationCommit;
 pub(crate) use worker_target::{
-    CapturedWorkerAttachment, DedicatedWorkerRetirementIdentity,
-    PreparedDedicatedWorkerProjectionDisposal, PreparedDedicatedWorkerRetirement,
-    RemovedSharedWorkerAttachment, WorkerRetirementFailureCleanup, WorkerTargetLifecycleOutput,
-    WorkerTargetOutputProjection, retain_events,
+    CapturedWorkerAttachment, DedicatedWorkerRetirementIdentity, PreparedDedicatedWorkerRetirement,
+    RemovedSharedWorkerAttachment, WorkerRetirementFailureCleanup, WorkerRetirementOwnerAction,
+    WorkerRetirementWork, WorkerTargetOutputProjection,
 };
 
 #[cfg(test)]

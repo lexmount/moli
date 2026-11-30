@@ -518,7 +518,7 @@ pub(in crate::domains::target) fn prepare_browser_context_worker_targets_for_dis
     conn: &mut CdpConnection,
     browser_context_id: &str,
     reason: &'static str,
-) -> crate::domains::activity::PreparedProtocolOutputs {
+) -> WorkerTargetOutputProjection {
     let Some((renderer_runtime, shared_worker_ids, service_worker_ids)) = conn
         .browser_context_by_id(browser_context_id)
         .map(|context| {
@@ -537,9 +537,7 @@ pub(in crate::domains::target) fn prepare_browser_context_worker_targets_for_dis
             )
         })
     else {
-        return crate::domains::activity::PreparedProtocolOutputs::from_worker_target_removal(
-            TargetPreparedOutputSlot::from_outputs(TargetPreparedOutputs::default()),
-        );
+        return WorkerTargetOutputProjection::new(Vec::new());
     };
 
     let mut outputs = TargetPreparedOutputs::default();
@@ -569,9 +567,7 @@ pub(in crate::domains::target) fn prepare_browser_context_worker_targets_for_dis
         ));
     }
 
-    crate::domains::activity::PreparedProtocolOutputs::from_worker_target_removal(
-        TargetPreparedOutputSlot::from_outputs(outputs),
-    )
+    WorkerTargetOutputProjection::new(outputs.worker_target_lifecycle_outputs)
 }
 
 pub(super) fn record_service_worker_target_console_message(

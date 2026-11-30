@@ -283,6 +283,17 @@ impl SchedulerQueues {
     pub(super) fn work_source_is_pending(&self, work: &ProtocolSchedulerWork) -> bool {
         self.delivery_predecessor_is_pending(work.renderer_delivery_predecessor())
             || work
+                .retirement_cleanup_renderer_delivery_predecessors()
+                .iter()
+                .any(|fence| self.renderer_output(fence.cursor()).is_some())
+            || work
+                .cleanup_delivery_predecessor()
+                .is_some_and(|predecessor| {
+                    self.browser_output
+                        .iter()
+                        .any(|output| output.publish_sequence() == predecessor)
+                })
+            || work
                 .renderer_output_source()
                 .and_then(|cursor| self.renderer_output(cursor))
                 .is_some_and(|source| source.projection_pending)

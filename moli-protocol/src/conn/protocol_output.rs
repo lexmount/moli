@@ -74,6 +74,26 @@ impl CdpConnection {
         });
     }
 
+    /// A retirement can revoke the routes in this batch. Give it an exact
+    /// delivery predecessor on the independent browser output queue.
+    pub(crate) fn publish_cleanup_output(
+        &mut self,
+        events: Vec<super::BackgroundProtocolEvent>,
+        native: Vec<moli_core::RendererOutputFence>,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) -> crate::ProtocolWorkPublishSequence {
+        self.scheduler_state.publish_protocol_work(move |sequence| {
+            let mut work =
+                crate::domains::activity::ProtocolSchedulerWork::retirement_cleanup_output(
+                    sequence, events, native,
+                );
+            if let Some(source) = source {
+                work.bind_renderer_delivery_predecessor(source);
+            }
+            work
+        })
+    }
+
     pub(crate) fn publish_output_after_renderer_delivery(
         &mut self,
         events: Vec<super::BackgroundProtocolEvent>,
@@ -276,7 +296,11 @@ impl CdpConnection {
         &mut self,
         work: crate::domains::activity::ProtocolSchedulerWork,
     ) -> Result<CdpTurnOutcome, Box<crate::domains::activity::ProtocolSchedulerWork>> {
-        if work.kind() != crate::domains::activity::ProtocolSchedulerWorkKind::ProtocolObservation {
+        if !matches!(
+            work.kind(),
+            crate::domains::activity::ProtocolSchedulerWorkKind::ProtocolObservation
+                | crate::domains::activity::ProtocolSchedulerWorkKind::WorkerRetirementOwnerAction
+        ) {
             return Err(Box::new(work));
         }
         let events = match work.into_ready() {
@@ -294,7 +318,8 @@ impl CdpConnection {
             ReadyProtocolSchedulerWork::ProtocolObservation(work) => {
                 work.into_background_events(self)
             }
-            _ => unreachable!("only finite protocol observations were admitted"),
+            ReadyProtocolSchedulerWork::WorkerRetirementOwnerAction(action) => action.finish(self),
+            _ => unreachable!("only finite scheduler work was admitted"),
         };
         Ok(CdpTurnOutcome::new_with_protocol_events(
             events,

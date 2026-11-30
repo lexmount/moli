@@ -37,6 +37,38 @@ pub(in crate::domains::target) fn prepare_session_disposal(
     Ok((plan, detachment))
 }
 
+/// Reserves the exact binding before the owner starts any handler or Native cleanup.
+pub(crate) struct SessionDisposalReservation {
+    pub(crate) identity: SessionDisposalIdentity,
+    joining: Option<crate::conn::SessionDisposalWait>,
+}
+
+impl SessionDisposalReservation {
+    pub(crate) fn capture(conn: &mut CdpConnection, plan: SessionDisposalPlan) -> Self {
+        let identity = SessionDisposalIdentity::capture(conn, plan);
+        let joining = conn.session_disposal_wait(identity.plan().session_id());
+        if joining.is_none() {
+            conn.mark_session_closing(identity.plan());
+        }
+        Self { identity, joining }
+    }
+
+    pub(crate) fn start_live(self, conn: &mut CdpConnection) -> Option<PreparedSessionDisposal> {
+        if let Some(wait) = self.joining {
+            return Some(PreparedSessionDisposal::Join {
+                identity: self.identity,
+                wait,
+            });
+        }
+        self.identity.is_current(conn).then(|| {
+            PreparedSessionDisposal::Own(LiveSessionDisposal::prepare_for_identity(
+                conn,
+                self.identity,
+            ))
+        })
+    }
+}
+
 pub(crate) enum PreparedSessionDisposal {
     Own(LiveSessionDisposal),
     Join {
@@ -386,6 +418,14 @@ impl PreparedRemovedWorkerSession {
         conn: &mut CdpConnection,
         cleanup_plan: TargetSessionDetachCleanupPlan,
     ) -> Result<Self> {
+        let (reservation, detachment) = Self::reserve(conn, cleanup_plan)?;
+        Ok(Self::start(conn, reservation, detachment))
+    }
+
+    pub(crate) fn reserve(
+        conn: &mut CdpConnection,
+        cleanup_plan: TargetSessionDetachCleanupPlan,
+    ) -> Result<(SessionDisposalReservation, TargetSessionDetachCleanupPlan)> {
         let (plan, detachment) = prepare_session_disposal(conn, cleanup_plan)?;
         anyhow::ensure!(
             matches!(
@@ -396,15 +436,26 @@ impl PreparedRemovedWorkerSession {
             ),
             SessionDisposalError::InvalidSession
         );
-        let identity = SessionDisposalIdentity::capture(conn, plan);
-        let pending = match conn.session_disposal_wait(identity.plan().session_id()) {
+        Ok((SessionDisposalReservation::capture(conn, plan), detachment))
+    }
+
+    pub(crate) fn start(
+        conn: &mut CdpConnection,
+        reservation: SessionDisposalReservation,
+        detachment: TargetSessionDetachCleanupPlan,
+    ) -> Self {
+        let SessionDisposalReservation { identity, joining } = reservation;
+        let pending = match joining {
             Some(wait) => async move { wait.wait().await }.boxed_local().shared(),
             None => {
-                conn.mark_session_closing(identity.plan());
-                let pending = crate::domains::session::prepare_closed_handlers(
-                    conn,
-                    identity.plan().session_id(),
-                );
+                let pending = if identity.is_current(conn) {
+                    crate::domains::session::prepare_closed_handlers(
+                        conn,
+                        identity.plan().session_id(),
+                    )
+                } else {
+                    None
+                };
                 async move {
                     if let Some(pending) = pending {
                         pending.wait().await;
@@ -414,11 +465,11 @@ impl PreparedRemovedWorkerSession {
                 .shared()
             }
         };
-        Ok(Self {
+        Self {
             identity,
             detachment,
             pending,
-        })
+        }
     }
 
     pub(crate) async fn wait(&self) {

@@ -2788,6 +2788,16 @@ impl CdpConnection {
         output: CommandResponseFlushContext,
         source: Option<moli_core::RendererOutputCursor>,
     ) {
+        self.publish_page_target_termination_after_output(action, output, source, None);
+    }
+
+    pub(crate) fn publish_page_target_termination_after_output(
+        &mut self,
+        action: crate::domains::page::PageTargetTerminationOwnerAction,
+        output: CommandResponseFlushContext,
+        source: Option<moli_core::RendererOutputCursor>,
+        cleanup: Option<crate::ProtocolWorkPublishSequence>,
+    ) {
         self.publish_protocol_work(move |publish_sequence| {
             let mut work =
             crate::domains::activity::ProtocolSchedulerWork::page_target_termination_owner_action(
@@ -2798,6 +2808,7 @@ impl CdpConnection {
                 work.bind_renderer_delivery_predecessor(source);
             }
             work.after_command_output(output)
+                .after_cleanup_delivery(cleanup)
         });
     }
 

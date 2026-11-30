@@ -81,6 +81,7 @@ fn projection_output(
                 );
             }
             CdpSchedulerEvent::ProtocolTaskPrepared { pending } => work.push(pending),
+            CdpSchedulerEvent::ProtocolWorkReady => {}
             _ => panic!("unexpected Worker projection event: {event:?}"),
         }
     }
@@ -129,8 +130,19 @@ fn finish(
                 .complete_owned_protocol_scheduler_work(completed);
             let (events, work) = outcome.into_protocol_event_parts();
             let (projected, pending) = projection_output(work);
+            let conn = state.connection;
+            let retirement = conn
+                .take_published_protocol_work()
+                .into_iter()
+                .flat_map(|work| {
+                    conn.try_complete_protocol_scheduler_work_turn(work)
+                        .expect("finite retirement")
+                        .into_protocol_event_parts()
+                        .0
+                });
             let events = events
                 .into_iter()
+                .chain(retirement)
                 .filter_map(crate::conn::BackgroundProtocolEvent::into_wire_message)
                 .chain(projected)
                 .collect();
@@ -166,48 +178,68 @@ fn natural_worker_facts_resolve_sequence_gap_once_without_a_projection_task() {
 }
 
 #[tokio::test]
-async fn natural_worker_cleanup_wait_keeps_its_cursor_and_allows_independent_progress() {
+async fn natural_worker_cleanup_wait_releases_its_cursor_and_retains_terminal_output() {
     let (owner, streams) = fixture();
     let handle = owner.handle();
-    let (events, pending) = admit(&handle, streams[0], 1, vec![created(11)]);
+    let (events, pending) = admit(&handle, streams[0], 1, vec![created(11), created(13)]);
     assert!(pending.is_empty());
-    let target_id = events
+    let target_ids = events
         .iter()
-        .find(|event| event["method"] == "Target.targetCreated")
-        .unwrap()["params"]["targetInfo"]["targetId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+        .filter(|event| event["method"] == "Target.targetCreated")
+        .map(|event| {
+            event["params"]["targetInfo"]["targetId"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(target_ids.len(), 2);
     handle
         .with_state(|state| {
             let conn = state.connection;
-            let route = conn
-                .prepare_auto_attached_shared_worker_session_binding(
-                    &target_id,
-                    "SID-held-output".into(),
-                )
-                .unwrap();
-            conn.register_session_route_for_test("SID-held-output", route);
+            for (target_id, session) in target_ids
+                .iter()
+                .zip(["SID-held-output", "SID-independent"])
+            {
+                let route = conn
+                    .prepare_auto_attached_shared_worker_session_binding(target_id, session.into())
+                    .unwrap();
+                conn.register_session_route_for_test(session, route);
+            }
             conn.target_control.mark_session_closing("SID-held-output");
         })
         .unwrap();
-    let pending = admit(
+    let (immediate, mut work) = admit(
         &handle,
         streams[0],
         2,
-        vec![RendererSharedWorkerTargetEvent::Destroyed {
-            instance_id: SharedWorkerInstanceId::from_u64(11),
-        }],
-    )
-    .1
-    .pop()
-    .unwrap();
+        vec![
+            RendererSharedWorkerTargetEvent::Destroyed {
+                instance_id: SharedWorkerInstanceId::from_u64(11),
+            },
+            RendererSharedWorkerTargetEvent::Destroyed {
+                instance_id: SharedWorkerInstanceId::from_u64(13),
+            },
+        ],
+    );
+    assert!(
+        immediate.is_empty(),
+        "the terminal fact belongs to its retirement"
+    );
+    assert_eq!(work.len(), 2);
+    let independent = work.pop().unwrap();
+    let pending = work.pop().unwrap();
     let mut held = Box::pin(pending.clone().wait());
     assert!(
         held.as_mut().now_or_never().is_none(),
         "the original session cleanup is still held"
     );
-    assert!(!is_projected(&handle, streams[0], 2));
+    assert!(is_projected(&handle, streams[0], 2));
+    let (events, next) = finish(&handle, independent.wait().await);
+    assert!(next.is_empty());
+    assert!(events.iter().any(|event| {
+        event["method"] == "Target.targetDestroyed" && event["params"]["targetId"] == target_ids[1]
+    }));
     let (events, pending_work) = admit(&handle, streams[1], 1, vec![created(12)]);
     assert!(pending_work.is_empty());
     assert_eq!(
@@ -218,7 +250,7 @@ async fn natural_worker_cleanup_wait_keeps_its_cursor_and_allows_independent_pro
         1
     );
     assert!(is_projected(&handle, streams[1], 1));
-    assert!(!is_projected(&handle, streams[0], 2));
+    assert!(is_projected(&handle, streams[0], 2));
     drop(held);
     handle
         .with_state(|state| {

@@ -15,9 +15,10 @@ pub(crate) use main_document::{
     MainDocumentFailedNavigationActivity, MainDocumentLoadPublication,
     MainDocumentNavigationActivity,
 };
+pub(crate) use output_ingress::PreparedProtocolOutputs;
 pub(crate) use output_ingress::{
-    AdmittedRendererOutputPublication, OrderedRendererOutputIngress, PreparedProtocolOutputs,
-    ProtocolOutputProjectionMode, RendererOutputIngressAdmission, RendererOutputProjection,
+    AdmittedRendererOutputPublication, OrderedRendererOutputIngress, ProtocolOutputProjectionMode,
+    RendererOutputIngressAdmission, RendererOutputProjection,
     project_protocol_local_command_outputs,
 };
 pub(in crate::domains) use output_payloads::ProtocolOutputPayloads;

@@ -83,7 +83,7 @@ pub(in crate::domains) use dedicated_worker::{
 
 use event_projection::*;
 pub(crate) use event_projection::{
-    PreparedDedicatedWorkerProjectionDisposal, WorkerTargetOutputProjection, retain_events,
+    WorkerRetirementOwnerAction, WorkerRetirementWork, WorkerTargetOutputProjection,
 };
 pub(in crate::domains) use lifecycle_projection::{
     dedicated_worker_target_lifecycle_prepared_outputs_for_event,
@@ -323,10 +323,6 @@ impl TargetPreparedOutputs {
 }
 
 impl TargetPreparedOutputSlot {
-    pub(in crate::domains) fn is_empty(&self) -> bool {
-        self.outputs.is_empty()
-    }
-
     pub(in crate::domains) fn from_outputs(outputs: TargetPreparedOutputs) -> Self {
         Self { outputs }
     }

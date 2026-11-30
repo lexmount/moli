@@ -416,7 +416,7 @@ pub(super) fn try_start_close_command_dispatch(
 }
 
 pub(crate) struct PreparedPageTargetTermination {
-    cleanup: crate::domains::fetch::PreparedFetchCleanup,
+    pending: DrainedFetchRequests,
     action: PageTargetTerminationOwnerAction,
 }
 
@@ -452,28 +452,66 @@ impl PreparedPageTargetTermination {
             "Page closed",
         );
         command_context.protocol_events_mut().extend(events);
-        let cleanup = crate::domains::fetch::prepare_page_close(conn, owner, pending);
-        Self { cleanup, action }
+        Self { pending, action }
     }
 
-    pub(super) fn finish_without_native_cleanup(
+    pub(super) fn publish(
         self,
         conn: &mut CdpConnection,
-        context: &mut crate::conn::CommandWorkflowContext,
-        source: moli_core::RendererOutputCursor,
-    ) -> Option<Self> {
-        // Keep the cursor and any Fetch output it still owes in the same
-        // projection when Native cleanup is required.
-        if !self.cleanup.is_empty() {
-            return Some(self);
+        output: crate::conn::CommandResponseFlushContext,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) {
+        if self.pending.is_empty() {
+            conn.publish_page_target_termination_after_command_output(self.action, output, source);
+            return;
         }
-        let output = context.context_mut().response_flush().clone();
-        conn.publish_page_target_termination_after_command_output(
-            self.action,
-            output,
-            Some(source),
-        );
-        None
+        let access = conn.protocol_state_access();
+        let workflow = crate::conn::PreparedCommandWorkflow::new(move |context| async move {
+            let mut driver = crate::conn::ProtocolWorkflowDriver::new(access);
+            let mut events = Vec::new();
+            let result = self
+                .run_cleanup(&mut driver, &mut events)
+                .await
+                .and_then(|result| {
+                    if let Some((action, native)) = result {
+                        driver.with_state(move |state| {
+                            state.publish_page_close_after_cleanup(
+                                action, output, source, events, native,
+                            );
+                        })?;
+                    }
+                    Ok(())
+                });
+            match result {
+                Ok(()) => context.complete(CommandOutputPlan::default()),
+                Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
+            }
+        });
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+    }
+
+    async fn run_cleanup(
+        self,
+        driver: &mut crate::conn::ProtocolWorkflowDriver,
+        events: &mut Vec<BackgroundProtocolEvent>,
+    ) -> Result<
+        Option<(
+            PageTargetTerminationOwnerAction,
+            Option<moli_core::RendererOutputFence>,
+        )>,
+    > {
+        let Self { action, pending } = self;
+        let lookup = action.clone();
+        let Some(cleanup) =
+            driver.with_state(move |state| state.prepare_page_close_cleanup(&lookup, pending))?
+        else {
+            return Ok(None);
+        };
+        let result = cleanup.run_using(driver).await.into_disposal_output(events);
+        if let Some(error) = result.first_error {
+            tracing::warn!(%error, "Page close cleanup failed; retaining target retirement");
+        }
+        Ok(Some((action, result.predecessor)))
     }
 
     pub(crate) async fn run(
@@ -481,22 +519,20 @@ impl PreparedPageTargetTermination {
         driver: &mut crate::conn::ProtocolWorkflowDriver,
         context: &mut crate::conn::CommandWorkflowContext,
     ) -> Result<()> {
-        let result = self
-            .cleanup
-            .run_using(driver)
-            .await
-            .into_disposal_output(context.context_mut().protocol_events_mut());
-        if let Some(predecessor) = result.predecessor {
+        let Some((action, native)) = self
+            .run_cleanup(driver, context.context_mut().protocol_events_mut())
+            .await?
+        else {
+            return Ok(());
+        };
+        if let Some(predecessor) = native {
             context
                 .context_mut()
                 .set_renderer_output_predecessor(predecessor);
         }
-        if let Some(error) = result.first_error {
-            tracing::warn!(%error, "Page close cleanup failed; retaining target retirement");
-        }
         let output = context.context_mut().response_flush().clone();
         let source = driver.renderer_output_source();
-        driver.with_state(move |state| state.publish_page_output_close(self.action, output, source))
+        driver.with_state(move |state| state.publish_page_output_close(action, output, source))
     }
 }
 

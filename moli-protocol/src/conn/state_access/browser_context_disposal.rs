@@ -6,7 +6,7 @@ impl ProtocolWorkflowState<'_> {
     pub(crate) fn prepare_browser_context_worker_disposal(
         self,
         identity: BrowserContextDisposalIdentity,
-    ) -> Option<crate::domains::activity::PreparedProtocolOutputs> {
+    ) -> Option<crate::domains::target::WorkerTargetOutputProjection> {
         identity.prepare_worker_disposal(self.connection)
     }
 

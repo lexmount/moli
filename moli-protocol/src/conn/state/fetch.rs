@@ -34,6 +34,17 @@ pub(crate) struct DrainedFetchRequests {
     pub(crate) subresource_responses: Vec<(String, PendingSubresourceFetchResponseRequest)>,
 }
 
+impl DrainedFetchRequests {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.navigations.is_empty()
+            && self.auth_navigations.is_empty()
+            && self.response_transfers.is_empty()
+            && self.subresource_requests.is_empty()
+            && self.subresource_auth_requests.is_empty()
+            && self.subresource_responses.is_empty()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct TargetFetchState {
     pending_fetch_request_ids: HashSet<String>,

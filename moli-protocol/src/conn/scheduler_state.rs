@@ -270,7 +270,7 @@ impl CdpConnectionSchedulerState {
     pub(super) fn publish_protocol_work(
         &mut self,
         build: impl FnOnce(crate::ProtocolWorkPublishSequence) -> crate::ProtocolSchedulerWork,
-    ) {
+    ) -> crate::ProtocolWorkPublishSequence {
         self.next_protocol_work_publish_sequence = self
             .next_protocol_work_publish_sequence
             .checked_add(1)
@@ -279,6 +279,7 @@ impl CdpConnectionSchedulerState {
             self.next_protocol_work_publish_sequence,
         );
         self.published_protocol_work.push(build(sequence));
+        sequence
     }
 
     pub(super) fn protocol_work_publication_mark(&self) -> u64 {

@@ -1,64 +1,59 @@
-use anyhow::Result;
-
 use super::ProtocolWorkflowState;
-use crate::conn::{
-    CommandWorkflowContext, PreparedTargetHostDelta, TargetSessionDetachCleanupPlan,
-};
-use crate::domains::target::{
-    PreparedDedicatedWorkerProjectionDisposal, WorkerTargetLifecycleOutput,
-    session_disposal::{PreparedRemovedWorkerSession, SessionDisposalIdentity},
+use crate::conn::{BackgroundProtocolEvent, TargetSessionDetachCleanupPlan};
+use crate::domains::target::WorkerRetirementOwnerAction;
+use crate::domains::target::session_disposal::{
+    PreparedRemovedWorkerSession, PreparedSessionDisposal, SessionDisposalReservation,
 };
 
 impl ProtocolWorkflowState<'_> {
-    pub(crate) fn project_worker_event(
+    pub(crate) fn start_worker_session_cleanup(
         self,
-        event: WorkerTargetLifecycleOutput,
-        context: &mut CommandWorkflowContext,
-    ) -> Option<WorkerTargetLifecycleOutput> {
-        crate::domains::target::WorkerTargetOutputProjection::project_event(
-            self.connection,
-            context,
-            event,
-        )
+        reservation: SessionDisposalReservation,
+    ) -> Option<PreparedSessionDisposal> {
+        reservation.start_live(self.connection)
     }
 
-    pub(crate) fn prepare_removed_worker_projection(
+    pub(crate) fn start_removed_worker_session_cleanup(
         self,
-        cleanup: TargetSessionDetachCleanupPlan,
-    ) -> Result<PreparedRemovedWorkerSession> {
-        PreparedRemovedWorkerSession::prepare(self.connection, cleanup)
+        reservation: SessionDisposalReservation,
+        detachment: TargetSessionDetachCleanupPlan,
+    ) -> PreparedRemovedWorkerSession {
+        PreparedRemovedWorkerSession::start(self.connection, reservation, detachment)
     }
 
-    pub(crate) fn finish_removed_worker_projection(
+    pub(crate) fn publish_worker_retirement(
         self,
-        pending: PreparedRemovedWorkerSession,
-        context: &mut CommandWorkflowContext,
+        action: WorkerRetirementOwnerAction,
+        events: Vec<BackgroundProtocolEvent>,
+        native: Vec<moli_core::RendererOutputFence>,
+        source: Option<moli_core::RendererOutputCursor>,
     ) {
-        crate::domains::target::retain_events(context, pending.finish(self.connection));
+        let conn = self.connection;
+        let cleanup = (!events.is_empty() || !native.is_empty())
+            .then(|| conn.publish_cleanup_output(events, native, source));
+        conn.publish_protocol_work(move |sequence| {
+            let mut work =
+                crate::ProtocolSchedulerWork::worker_retirement_owner_action(sequence, action)
+                    .after_cleanup_delivery(cleanup);
+            if let Some(source) = source {
+                work.bind_renderer_delivery_predecessor(source);
+            }
+            work
+        });
     }
 
-    pub(crate) fn prepare_dedicated_worker_projection_disposal(
+    pub(crate) fn admit_context_worker_shutdown(
         self,
-        delta: Option<PreparedTargetHostDelta>,
-        cleanup: TargetSessionDetachCleanupPlan,
-        context: &mut CommandWorkflowContext,
-    ) -> Result<PreparedDedicatedWorkerProjectionDisposal> {
-        PreparedDedicatedWorkerProjectionDisposal::prepare(self.connection, delta, cleanup, context)
+        outputs: crate::domains::target::WorkerTargetOutputProjection,
+        context: &mut crate::conn::CommandWorkflowContext,
+    ) -> Vec<Vec<crate::domains::target::WorkerRetirementWork>> {
+        outputs.admit(self.connection, context)
     }
 
-    pub(crate) fn finish_dedicated_worker_projection_disposal(
+    pub(crate) fn commit_context_worker_shutdown(
         self,
-        identity: SessionDisposalIdentity,
-        cleanup: TargetSessionDetachCleanupPlan,
-        failed: bool,
-        context: &mut CommandWorkflowContext,
-    ) -> Result<()> {
-        PreparedDedicatedWorkerProjectionDisposal::finish(
-            self.connection,
-            identity,
-            cleanup,
-            failed,
-            context,
-        )
+        action: WorkerRetirementOwnerAction,
+    ) -> Vec<BackgroundProtocolEvent> {
+        action.finish(self.connection)
     }
 }

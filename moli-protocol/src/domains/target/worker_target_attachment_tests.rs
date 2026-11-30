@@ -77,7 +77,7 @@ async fn drain(
     let projection = WorkerTargetOutputProjection::take(&mut payloads).unwrap();
     let mut command = crate::conn::CommandDispatchContext::default();
     ctx.run_fixture_projection(&mut command, move |driver, context| {
-        Box::pin(projection.run(driver, context))
+        Box::pin(projection.run_owned_shutdown(driver, context))
     })
     .await
     .unwrap();
