@@ -359,6 +359,7 @@ fn text_codec_constructors_preserve_declared_private_metadata() {
 #[test]
 fn buffer_source_extended_attributes_reject_resizable_backing_stores() {
     let mut vm = new_storage_test_vm("https://buffer-source-attributes.test/");
+    enable_cross_origin_isolation_for_test(&mut vm);
 
     let result = vm
         .eval(
@@ -458,6 +459,7 @@ fn text_decoder_uses_encoding_rs_labels_and_streaming_decode() {
 #[test]
 fn text_encoder_encode_into_counts_utf16_and_writes_only_the_native_view() {
     let mut vm = new_storage_test_vm("https://encode-into-views.test/");
+    enable_cross_origin_isolation_for_test(&mut vm);
     assert_eq!(vm.eval(r#"(() => {
       const assert = ok => {if (!ok) throw Error('encodeInto view semantics');};
       const encoder = new TextEncoder();

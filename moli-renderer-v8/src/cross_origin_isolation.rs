@@ -1,4 +1,40 @@
+use std::rc::Rc;
+
 use url::Url;
+
+struct SharedArrayBufferConstructorEnabled;
+
+pub(crate) unsafe extern "C" fn shared_array_buffer_constructor_enabled(
+    context: v8::Local<'_, v8::Context>,
+) -> bool {
+    context
+        .get_slot::<SharedArrayBufferConstructorEnabled>()
+        .is_some()
+}
+
+pub(crate) fn update_shared_array_buffer_constructor(
+    scope: &mut v8::PinScope<'_, '_>,
+    cross_origin_isolated: bool,
+) {
+    let context = scope.get_current_context();
+    if cross_origin_isolated {
+        if context
+            .set_slot(Rc::new(SharedArrayBufferConstructorEnabled))
+            .is_none()
+        {
+            // V8 creates the Context before its embedder policy is available.
+            scope.install_conditional_features(context);
+        }
+    } else if context
+        .remove_slot::<SharedArrayBufferConstructorEnabled>()
+        .is_some()
+    {
+        // A navigation can reuse the initial empty Document's Context.
+        let global = context.global(scope);
+        let name = crate::util::v8str(scope, "SharedArrayBuffer");
+        let _ = global.delete(scope, name.into());
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum CrossOriginEmbedderPolicy {

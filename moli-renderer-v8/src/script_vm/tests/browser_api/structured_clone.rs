@@ -778,11 +778,41 @@ fn encoding_stream_wrappers_do_not_inherit_transform_transferability() {
 }
 
 #[test]
+fn shared_array_buffer_constructor_follows_window_realm_isolation() {
+    let mut vm = new_storage_html_test_vm("https://shared-buffer-exposure.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+            [crossOriginIsolated, typeof SharedArrayBuffer,
+             Object.getOwnPropertyDescriptor(globalThis, 'SharedArrayBuffer') === undefined].join('|')
+            "#,
+        )
+        .unwrap(),
+        "false|undefined|true",
+    );
+
+    enable_cross_origin_isolation_for_test(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+            const frame = document.createElement('iframe');
+            document.body.append(frame);
+            [crossOriginIsolated, typeof SharedArrayBuffer, new SharedArrayBuffer(8).byteLength,
+             frame.contentWindow.crossOriginIsolated,
+             typeof frame.contentWindow.SharedArrayBuffer].join('|');
+            "#,
+        )
+        .unwrap(),
+        "true|function|8|true|function",
+    );
+}
+
+#[test]
 fn shared_array_buffers_fail_consistently_at_root_and_inside_message_graphs() {
     let mut vm = new_storage_test_vm("https://shared-buffer-clone.test/");
     let result = vm.eval(r#"
       (() => {
-        const shared = new SharedArrayBuffer(8);
+        const shared = new WebAssembly.Memory({shared:true, initial:1, maximum:1}).buffer.slice(0, 8);
         const channel = new MessageChannel();
         const probe = fn => { try { fn(); return 'accepted'; } catch (error) { return error.name; } };
         return [

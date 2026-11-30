@@ -461,6 +461,7 @@ fn crypto_subtle_openssl_asymmetric_algorithms_are_reachable() {
 #[test]
 fn crypto_subtle_buffer_source_arguments_use_webidl_conversion() {
     let mut vm = new_storage_test_vm("https://example.com/");
+    enable_cross_origin_isolation_for_test(&mut vm);
 
     vm.eval(
         r#"
@@ -555,6 +556,7 @@ fn crypto_subtle_buffer_source_arguments_use_webidl_conversion() {
 #[test]
 fn crypto_subtle_shared_array_buffer_operation_parameters_reject() {
     let mut vm = new_storage_test_vm("https://example.com/");
+    enable_cross_origin_isolation_for_test(&mut vm);
 
     vm.eval(
         r#"

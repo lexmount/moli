@@ -973,6 +973,9 @@ impl RendererIsolateHolder {
         // Blink configures its main-thread isolates the same way; dedicated
         // workers keep V8's default and may use the blocking operation.
         let mut isolate = v8::Isolate::new(v8::CreateParams::default().allow_atomics_wait(false));
+        isolate.set_shared_array_buffer_constructor_enabled_callback(
+            crate::cross_origin_isolation::shared_array_buffer_constructor_enabled,
+        );
         if timing_enabled {
             tracing::info!(
                 target: "moli_cdp_nav_timing",

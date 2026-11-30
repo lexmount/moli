@@ -594,6 +594,20 @@ fn new_storage_test_vm(url: &str) -> StandaloneScriptVmHarness {
     new_storage_test_vm_with_completion_sender(url, resource_completion_queue.sender())
 }
 
+fn enable_cross_origin_isolation_for_test(vm: &mut ScriptVm) {
+    let policy = crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
+        &[
+            ("cross-origin-opener-policy".into(), b"same-origin".to_vec()),
+            (
+                "cross-origin-embedder-policy".into(),
+                b"require-corp".to_vec(),
+            ),
+        ],
+        vm.document_runtime.document_url(),
+    );
+    vm.set_main_navigation_policy_container(policy);
+}
+
 fn new_storage_html_test_vm(url: &str) -> StandaloneScriptVmHarness {
     let mut vm = new_storage_test_vm(url);
     vm.document_runtime
