@@ -401,26 +401,23 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
     }
 
-    fn boundary(&self, local: f64) -> Option<f64> {
-        if self.rate > 0.0 {
+    fn boundary(&self, local: f64, rate: f64) -> Option<f64> {
+        if rate > 0.0 {
             let end = self.end_time();
             compare_time(local, end).is_ge().then_some(end)
-        } else if self.rate < 0.0 && compare_time(local, 0.0).is_le() {
+        } else if rate < 0.0 && compare_time(local, 0.0).is_le() {
             Some(0.0)
         } else {
             None
         }
     }
 
-    fn is_finished_at(&self, local: f64) -> bool {
-        self.boundary(local).is_some()
-    }
     pub fn preserve_current_time_on_timing_change(&mut self, now: Instant) {
         self.previous_current_time = self.current_seconds(now);
     }
 
     fn limit_position(&self, advancing: f64) -> Option<f64> {
-        self.boundary(advancing).map(|boundary| {
+        self.boundary(advancing, self.rate).map(|boundary| {
             let previous = self.previous_current_time.unwrap_or(boundary);
             if self.rate > 0.0 {
                 boundary.max(previous)
@@ -438,7 +435,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             match update {
                 FinishedStateUpdate::Seek => {
                     let local = self.hold_time.unwrap_or(advancing);
-                    if self.is_finished_at(local) {
+                    if self.boundary(local, self.rate).is_some() {
                         self.hold_time = Some(local);
                     } else if self.hold_time.is_some() {
                         self.set_running_position(now, local);
@@ -608,7 +605,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             "paused"
         } else if self
             .current_seconds(now)
-            .is_some_and(|local| self.is_finished_at(local))
+            .is_some_and(|local| self.boundary(local, self.effective_rate()).is_some())
         {
             "finished"
         } else {
@@ -621,7 +618,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
         let current = self.current_seconds(now);
         let local = current.unwrap_or_else(|| {
-            if self.effective_rate() < 0.0 {
+            if self.rate < 0.0 {
                 self.end_time()
             } else {
                 0.0

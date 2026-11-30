@@ -100,6 +100,8 @@ fn reverse_before_first_ready_rewinds_without_replacing_the_pending_operation() 
         Ok(Unchanged)
     );
     assert_eq!(state.current_seconds(now), Some(1.0));
+    assert_eq!(state.playback_rate(), 1.0);
+    assert_eq!(state.play_state(now), "running");
     let events = state.advance(now, AdvanceMode::Tick);
     assert_eq!(
         events
@@ -117,12 +119,41 @@ fn reverse_before_first_ready_rewinds_without_replacing_the_pending_operation() 
 }
 
 #[test]
+fn pausing_a_detached_pending_reverse_initializes_from_the_committed_rate() {
+    use moli_animation::{ReadyPromiseUpdate, TimelineState};
+
+    for iterations in [1.0, f64::INFINITY] {
+        let now = Instant::now();
+        let mut state = effect(now);
+        state.effect().unwrap().borrow_mut().iterations = iterations;
+        let half = now + Duration::from_millis(500);
+        let _ = state.command(AnimationCommand::Reverse, half).unwrap();
+        let generation = state.ready_generation();
+        let _ = state
+            .command(AnimationCommand::SetTimeline(TimelineState::None), half)
+            .unwrap();
+        assert_eq!(state.current_seconds(half), None);
+
+        let outcome = state.command(AnimationCommand::Pause, half).unwrap();
+        assert_eq!(outcome.ready, ReadyPromiseUpdate::Unchanged);
+        assert_eq!(state.play_state(half), "paused");
+        assert_eq!(state.current_seconds(half), Some(0.0));
+        assert_eq!(state.playback_rate(), 1.0);
+        assert_eq!(state.ready_generation(), generation);
+        assert!(state.is_pending());
+    }
+}
+
+#[test]
 fn reversing_during_end_delay_keeps_the_effect_relevant() {
     let now = Instant::now();
     let mut state = effect(now);
     state.effect().unwrap().borrow_mut().end_delay = CssTime::from_seconds(0.4).unwrap();
     state.finish(now);
     let _ = state.command(AnimationCommand::Reverse, now).unwrap();
+    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.playback_rate(), 1.0);
+    assert!(state.is_pending());
     state.advance(now, AdvanceMode::Tick);
     assert_eq!(state.play_state(now), "running");
     assert!(state.is_relevant(now));
