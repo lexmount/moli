@@ -26,7 +26,6 @@ pub(crate) use materialize::{
 };
 pub(crate) use metadata::RealmKind;
 pub(in crate::context_bootstrap) use metadata::TemplateBuildProfile;
-pub(super) use metadata::constructor_spec_is_eager;
 #[cfg(test)]
 pub(crate) use metadata::dedicated_worker_lazy_interface_names_for_test;
 pub(crate) use realm_registry::has_intrinsic_interface_registry;

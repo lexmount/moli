@@ -1,8 +1,6 @@
-use super::super::shared::define_global_template_value;
 use super::super::{
     exposed_interfaces::{
-        ExposedInterfaceTemplateRegistry, TemplateBuildProfile, constructor_spec_is_eager,
-        install_window_exposed_interfaces,
+        ExposedInterfaceTemplateRegistry, TemplateBuildProfile, install_window_exposed_interfaces,
     },
     specs::constructor_specs,
     window_template::install_window_own_template_bindings,
@@ -33,7 +31,7 @@ impl ContextBootstrapAssets {
 
         let registry = ExposedInterfaceTemplateRegistry::install(
             scope,
-            constructor_specs.clone(),
+            constructor_specs,
             TemplateBuildProfile::Window,
         )?;
 
@@ -66,25 +64,6 @@ impl ContextBootstrapAssets {
         install_window_own_template_bindings(scope, global_template);
 
         install_window_exposed_interfaces(scope, global_template, &registry)?;
-        for spec in &constructor_specs {
-            if !constructor_spec_is_eager(*spec) {
-                continue;
-            }
-            let id = registry.id_by_name(spec.interface.name()).ok_or_else(|| {
-                anyhow!(
-                    "missing constructor template metadata `{}`",
-                    spec.interface.name()
-                )
-            })?;
-            let template = registry.get_or_build_template(scope, id)?;
-            define_global_template_value(
-                scope,
-                global_template,
-                spec.interface.name(),
-                template.into(),
-            )?;
-        }
-
         if timing_enabled {
             tracing::info!(
                 target: "moli_cdp_nav_timing",
