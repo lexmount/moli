@@ -97,7 +97,6 @@ pub(crate) struct InlineTextUnit {
     pub(crate) output_range: Range<usize>,
     pub(crate) style_box: LayoutBoxId,
     pub(crate) ancestors: Vec<LayoutBoxId>,
-    pub(crate) sources: Vec<SourceOrigin>,
     pub(crate) control: bool,
     /// A normalized CSS space that can still collapse at a line boundary.
     pub(crate) collapsible_whitespace: bool,
@@ -109,6 +108,17 @@ pub(crate) struct SourceOrigin {
     pub(crate) box_id: LayoutBoxId,
     pub(crate) byte_range: Range<usize>,
     pub(crate) utf16_range: Range<usize>,
+}
+
+impl SourceOrigin {
+    fn with_output_range(self, output_range: Range<usize>) -> InlineSourceMapEntry {
+        InlineSourceMapEntry {
+            output_range,
+            box_id: self.box_id,
+            source_byte_range: self.byte_range,
+            source_utf16_range: self.utf16_range,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,9 +521,7 @@ impl InlineFormattingContext {
     pub(crate) fn references_only(&self, mut contains: impl FnMut(LayoutBoxId) -> bool) -> bool {
         contains(self.root_style)
             && self.text_units.iter().all(|unit| {
-                contains(unit.style_box)
-                    && unit.ancestors.iter().copied().all(&mut contains)
-                    && unit.sources.iter().all(|source| contains(source.box_id))
+                contains(unit.style_box) && unit.ancestors.iter().copied().all(&mut contains)
             })
             && self.source_map.iter().all(|source| contains(source.box_id))
             && self.objects.iter().all(|object| {
@@ -2895,6 +2903,7 @@ fn collect_box<N>(
 struct PendingWhitespace {
     output_index: usize,
     unit_index: usize,
+    source_index: usize,
     object_index: usize,
     item_index: usize,
     style_box: LayoutBoxId,
@@ -2929,6 +2938,7 @@ struct InlineNormalizer {
     root_style: LayoutBoxId,
     text: String,
     units: Vec<InlineTextUnit>,
+    source_map: Vec<InlineSourceMapEntry>,
     objects: Vec<(usize, InlineObject, InlineBoxKind)>,
     items: Vec<InlineLogicalItem>,
     bidi_contexts: Vec<InlineBidiContext>,
@@ -2944,6 +2954,7 @@ impl InlineNormalizer {
             root_style,
             text: String::new(),
             units: Vec::new(),
+            source_map: Vec::new(),
             objects: Vec::new(),
             items: Vec::new(),
             bidi_contexts: Vec::new(),
@@ -3088,6 +3099,7 @@ impl InlineNormalizer {
         let pending = self.pending.get_or_insert_with(|| PendingWhitespace {
             output_index: self.text.len(),
             unit_index: self.units.len(),
+            source_index: self.source_map.len(),
             object_index: self.objects.len(),
             item_index: self.items.len(),
             style_box,
@@ -3129,13 +3141,26 @@ impl InlineNormalizer {
             pending.item_index,
             InlineLogicalItem::Text(pending.unit_index),
         );
+        let output_range = pending.output_index..pending.output_index + 1;
+        for entry in &mut self.source_map[pending.source_index..] {
+            entry.output_range.start += 1;
+            entry.output_range.end += 1;
+        }
+        drop(
+            self.source_map.splice(
+                pending.source_index..pending.source_index,
+                pending
+                    .sources
+                    .into_iter()
+                    .map(|source| source.with_output_range(output_range.clone())),
+            ),
+        );
         self.units.insert(
             pending.unit_index,
             InlineTextUnit {
-                output_range: pending.output_index..pending.output_index + 1,
+                output_range,
                 style_box: pending.style_box,
                 ancestors: pending.ancestors,
-                sources: pending.sources,
                 control: false,
                 collapsible_whitespace: true,
                 break_spaces_opportunity: false,
@@ -3268,11 +3293,16 @@ impl InlineNormalizer {
         let start = self.text.len();
         self.text.push(character);
         self.items.push(InlineLogicalItem::Text(self.units.len()));
+        let output_range = start..self.text.len();
+        self.source_map.extend(
+            sources
+                .into_iter()
+                .map(|source| source.with_output_range(output_range.clone())),
+        );
         self.units.push(InlineTextUnit {
-            output_range: start..self.text.len(),
+            output_range,
             style_box,
             ancestors: ancestors.to_vec(),
-            sources,
             control,
             collapsible_whitespace: false,
             break_spaces_opportunity: false,
@@ -3283,24 +3313,12 @@ impl InlineNormalizer {
         self.flush_pending_carriage_return();
         // Pending collapsed whitespace at the end of an IFC is discarded.
         self.pending = None;
-        let source_map = self
-            .units
-            .iter()
-            .flat_map(|unit| {
-                unit.sources.iter().map(|source| InlineSourceMapEntry {
-                    output_range: unit.output_range.clone(),
-                    box_id: source.box_id,
-                    source_byte_range: source.byte_range.clone(),
-                    source_utf16_range: source.utf16_range.clone(),
-                })
-            })
-            .collect();
         InlineBuildInput {
             text: self.text,
             units: self.units,
             objects: self.objects,
             items: self.items,
-            source_map,
+            source_map: self.source_map,
             root_style: self.root_style,
         }
     }
@@ -3685,13 +3703,12 @@ mod tests {
                 assert_eq!(source.source_byte_range, index..index + 1);
                 assert_eq!(source.source_utf16_range, index..index + 1);
             }
-            assert!(
+            assert!(input.units.iter().filter(|unit| unit.control).all(|unit| {
                 input
-                    .units
+                    .source_map
                     .iter()
-                    .filter(|unit| unit.control)
-                    .all(|unit| unit.sources.is_empty())
-            );
+                    .all(|entry| entry.output_range != unit.output_range)
+            }));
             assert!(output_ranges_are_monotonic(&input.source_map));
         }
     }
@@ -4195,7 +4212,7 @@ mod tests {
         );
         normalizer.push_text(
             second_text,
-            "B ",
+            " B ",
             InlineWhiteSpaceCollapse::Collapse,
             InlineTextTransform::None,
             &[second_inline],
@@ -4228,6 +4245,27 @@ mod tests {
         assert!(input.units[1].ancestors.is_empty());
         assert_eq!(input.units[4].output_range, 6..7);
         assert_eq!(input.units[4].ancestors, vec![second_inline]);
+        assert_eq!(
+            input
+                .source_map
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.box_id,
+                        entry.output_range.clone(),
+                        entry.source_utf16_range.clone(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                (first_text, 0..1, 0..1),
+                (outer_space, 1..2, 0..1),
+                (second_text, 1..2, 0..1),
+                (second_text, 5..6, 1..2),
+                (second_text, 6..7, 2..3),
+                (trailing_text, 10..11, 0..1),
+            ],
+        );
     }
 
     #[test]
