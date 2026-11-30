@@ -232,7 +232,7 @@ fn effects_for_element(runtime: &PageScriptHost, handle: DomHandle) -> Vec<Anima
         let a = a.borrow();
         a.target() == Some(handle) && seen.insert(a.playback.id())
     });
-    css.sort_by_key(|a| animation_composite_order(&a.borrow()));
+    sort_in_composite_order(runtime, &mut css);
     css
 }
 
@@ -248,15 +248,12 @@ pub(crate) fn synchronize_css_animation_style(runtime: &PageScriptHost, animatio
     }
 }
 
-fn animation_composite_order(animation: &AnimationInstance) -> (u8, u64) {
-    (
-        match animation.composite_kind() {
-            AnimationKind::CssAnimation => 0,
-            AnimationKind::Script => 1,
-            AnimationKind::CssTransition => 2,
-        },
-        animation.composite_order(),
-    )
+fn sort_in_composite_order(runtime: &PageScriptHost, effects: &mut [Animation]) {
+    effects.sort_by(|left, right| {
+        left.borrow()
+            .composite_order()
+            .compare(right.borrow().composite_order(), runtime.dom_host())
+    });
 }
 
 /// Resolve the complete dependency context through this effect before
@@ -278,7 +275,6 @@ pub(crate) fn sample_animation_properties_through(
         }
     }
     let read = ComputedStyleRead::new(runtime, handle);
-    let cutoff = animation_composite_order(&animation.borrow());
     let committing = animation.borrow().playback.id();
     let mut effects = effects_for_element(runtime, handle);
     // A no-fill effect may have left the target index after finishing. Its
@@ -288,10 +284,13 @@ pub(crate) fn sample_animation_properties_through(
         .any(|effect| std::rc::Rc::ptr_eq(effect, animation))
     {
         effects.push(animation.clone());
-        effects.sort_by_key(|effect| animation_composite_order(&effect.borrow()));
+        sort_in_composite_order(runtime, &mut effects);
     }
-    let end = effects.partition_point(|a| animation_composite_order(&a.borrow()) <= cutoff);
-    let samples = sample_effect_values_for(runtime, &effects[..end], now, Some(committing));
+    let index = effects
+        .iter()
+        .position(|effect| std::rc::Rc::ptr_eq(effect, animation))
+        .expect("the committing animation is in the effect stack");
+    let samples = sample_effect_values_for(runtime, &effects[..=index], now, Some(committing));
     if samples.is_empty() {
         return Vec::new();
     }
@@ -418,9 +417,12 @@ fn sample_effect_values_for(
     now: Instant,
     committing: Option<moli_animation::AnimationId>,
 ) -> Vec<crate::animation_model::EffectSample> {
-    // Stable per-property composition is independent of dependency ordering.
+    // Transitions have their own cascade origin. Apply that origin after
+    // animations while retaining composite order within each origin.
+    let transitions = effects
+        .partition_point(|effect| effect.borrow().composite_kind() == AnimationKind::CssTransition);
     let mut values = Vec::new();
-    for animation in effects {
+    for animation in effects[transitions..].iter().chain(&effects[..transitions]) {
         refresh_animation_timeline(runtime, animation);
         let animation = animation.borrow();
         // Endpoint inclusion belongs to the committing animation. Lower effects
@@ -458,18 +460,6 @@ pub(crate) fn animations_for_element(
     let now = runtime.animation_time();
     let mut effects = effects_for_element(runtime, handle);
     effects.retain(|a| a.borrow().playback.is_relevant(now));
-    // CSS transitions precede CSS animations in getAnimations() composite order.
-    effects.sort_by_key(|a| {
-        let a = a.borrow();
-        (
-            match a.composite_kind() {
-                AnimationKind::CssTransition => 0,
-                AnimationKind::CssAnimation => 1,
-                AnimationKind::Script => 2,
-            },
-            a.composite_order(),
-        )
-    });
     effects
 }
 
