@@ -1,5 +1,35 @@
 use super::*;
 
+#[test]
+fn escaped_custom_transition_preserves_the_computed_property_and_list_index() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-lifecycle.test/escaped-transition",
+        r#"<!doctype html><style>
+          @property --a\,b { syntax: "<length>"; inherits: false; initial-value: 0px; }
+          #box { opacity:0; transition-property: --a\,b, opacity;
+                 transition-duration: 2s, 4s; transition-timing-function: linear; }
+        </style><div id=box></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    assert_eq!(
+        vm.eval(
+            r#"
+            void getComputedStyle(box).opacity;
+            box.style.cssText = '--a\\,b:100px;opacity:1';
+            const transitions = box.getAnimations();
+            const timing = transitions.map(a => [a.transitionProperty, a.effect.getTiming().duration]);
+            for (const a of transitions) {
+                a.pause();
+                a.currentTime = 1000;
+            }
+            const style = getComputedStyle(box);
+            JSON.stringify([timing, style.getPropertyValue('--a,b'), style.opacity]);
+            "#,
+        ).unwrap(),
+        r#"[[["--a,b",2000],["opacity",4000]],"50px","0.25"]"#,
+    );
+}
+
 async fn assert_last_transition_match(transition: &str, expected: &[(&str, f64)]) {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_parsed_page_task_executor_test_vm(

@@ -1,7 +1,8 @@
 use std::{borrow::Cow, cmp::Ordering, sync::LazyLock};
 
-use style::properties::{LonghandId, PropertyId, ShorthandId};
+use style::properties::{LonghandId, PropertyDeclarationId, PropertyId, ShorthandId};
 use style::stylesheets::{CssRuleType, CssRuleTypes};
+use style::values::computed::TransitionProperty;
 
 use crate::css_style::{mask_compat_property_name, stylo_property_is_chromium_exposed};
 
@@ -108,26 +109,27 @@ static TRANSITION_ALL_LONGHANDS: LazyLock<Box<[&'static str]>> = LazyLock::new(|
 /// Expand each transition declaration into physical longhands before choosing
 /// the last matching list index. `all` and shorthands use the same Stylo metadata.
 pub(crate) fn transition_property_longhands(
-    declarations: &[&str],
+    declarations: impl IntoIterator<Item = TransitionProperty>,
     writing_mode: style::logical_geometry::WritingMode,
 ) -> Vec<(Cow<'static, str>, usize)> {
     super::ensure_stylo_browser_compat_prefs();
-    if declarations.len() == 1 && declarations[0].eq_ignore_ascii_case("all") {
+    let mut declarations = declarations.into_iter().peekable();
+    let Some(first) = declarations.next() else {
+        return Vec::new();
+    };
+    if first.is_all() && declarations.peek().is_none() {
         return TRANSITION_ALL_LONGHANDS
             .iter()
             .map(|&name| (Cow::Borrowed(name), 0))
             .collect();
     }
     let mut matched = std::collections::BTreeMap::new();
-    for (index, name) in declarations.iter().enumerate() {
-        let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
-            continue;
-        };
+    for (index, property) in std::iter::once(first).chain(declarations).enumerate() {
         match property {
-            PropertyId::Custom(_) => {
-                matched.insert(Cow::Owned((*name).to_owned()), index);
+            TransitionProperty::Custom(name) => {
+                matched.insert(PropertyDeclarationId::Custom(&name).name(), index);
             }
-            PropertyId::NonCustom(id) => {
+            TransitionProperty::NonCustom(id) => {
                 let mut admit = |id: LonghandId| {
                     let id = id.to_physical(writing_mode);
                     if id.is_animatable() && computed_property_is_queryable(id.name()) {
@@ -148,6 +150,7 @@ pub(crate) fn transition_property_longhands(
                     }
                 }
             }
+            TransitionProperty::Unsupported(_) => {}
         }
     }
     matched.into_iter().collect()
@@ -158,6 +161,7 @@ mod tests {
     use std::collections::HashSet;
 
     use style::properties::PropertyId;
+    use style::values::computed::TransitionProperty;
 
     use super::{
         computed_longhand_count, computed_longhand_name_at, computed_property_is_queryable,
@@ -174,7 +178,7 @@ mod tests {
             .filter(|id| id.is_animatable() && super::computed_property_is_queryable(id.name()))
             .map(|id| id.name())
             .collect::<std::collections::BTreeSet<_>>();
-        let cached = super::transition_property_longhands(&["all"], mode);
+        let cached = super::transition_property_longhands([TransitionProperty::all()], mode);
         assert_eq!(
             cached
                 .iter()
@@ -191,9 +195,13 @@ mod tests {
 
     #[test]
     fn transition_matching_expands_shorthands_and_preserves_last_list_index() {
+        let property = |name| match PropertyId::parse_enabled_for_all_content(name).unwrap() {
+            PropertyId::Custom(name) => TransitionProperty::Custom(name),
+            PropertyId::NonCustom(id) => TransitionProperty::NonCustom(id),
+        };
         let writing_mode = style::logical_geometry::WritingMode::horizontal_tb();
         let matched = super::transition_property_longhands(
-            &["all", "margin", "margin-left", "font-size", "--x"],
+            ["all", "margin", "margin-left", "font-size", "--x"].map(property),
             writing_mode,
         );
         let index = |name: &str| matched.iter().find(|(p, _)| p == name).map(|(_, i)| *i);
@@ -203,8 +211,10 @@ mod tests {
         assert_eq!(index("--x"), Some(4));
         assert_eq!(index("margin"), None);
         assert_eq!(index("all"), None);
-        let logical =
-            super::transition_property_longhands(&["margin-inline", "margin-left"], writing_mode);
+        let logical = super::transition_property_longhands(
+            ["margin-inline", "margin-left"].map(property),
+            writing_mode,
+        );
         assert_eq!(
             logical,
             vec![("margin-left".into(), 1), ("margin-right".into(), 0)]
