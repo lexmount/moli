@@ -535,40 +535,13 @@ fn update_focus_from_previous_with_previous_focus_within(
         if next.is_none() {
             runtime.unfocus_frame_owner(previous_handle);
         }
-        let dom = runtime.dom_host();
-        let previous_focus_within = previous_focus_within.unwrap_or_else(|| {
-            dom.focus_within_ancestors(dom.focus_within_root())
-                .collect()
-        });
-        // The shared suffix of both focus paths keeps matching
-        // :focus-within while the old element's blur callbacks run.
-        let common_ancestor = next.and_then(|target| {
-            let next_path = dom.focus_within_ancestors(Some(target)).collect::<Vec<_>>();
-            previous_focus_within
-                .iter()
-                .rev()
-                .zip(next_path.iter().rev())
-                .take_while(|(previous, next)| previous == next)
-                .last()
-                .map(|(&ancestor, _)| ancestor)
-        });
-        runtime.set_element_focus(previous, None, common_ancestor, Some(previous_focus_within));
-        let next_value = wrap_handle_value(scope, runtime_ptr, next);
-        dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous_handle);
-        if let Some(event) = construct_focus_event(scope, "blur", next_value, false) {
-            let _ = dispatch_public_event(scope, runtime_ptr, previous_handle, event);
-        }
-        if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
-            next = None;
-        }
-        let related_target = next_value.filter(|_| next.is_some());
-        if let Some(event) = construct_focus_event(scope, "focusout", related_target, true) {
-            let _ = dispatch_public_event(scope, runtime_ptr, previous_handle, event);
-        }
-        if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
-            next = None;
-        }
-        dispatch_interest_event_if_needed(scope, runtime_ptr, previous_handle, "loseinterest");
+        next = clear_element_focus_and_dispatch_blur(
+            scope,
+            runtime_ptr,
+            previous_handle,
+            next,
+            previous_focus_within,
+        );
     }
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
@@ -597,6 +570,98 @@ fn update_focus_from_previous_with_previous_focus_within(
     }
     runtime.set_element_focus(None, next, next, None);
     dispatch_element_focus_events(scope, runtime_ptr, previous, next_handle, selection)
+}
+
+fn clear_element_focus_and_dispatch_blur(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    previous: DomHandle,
+    mut next: Option<DomHandle>,
+    previous_focus_within: Option<Vec<DomHandle>>,
+) -> Option<DomHandle> {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let dom = runtime.dom_host();
+    let previous_focus_within = previous_focus_within.unwrap_or_else(|| {
+        dom.focus_within_ancestors(dom.focus_within_root())
+            .collect()
+    });
+    // The shared suffix of both focus paths keeps matching
+    // :focus-within while the old element's blur callbacks run.
+    let common_ancestor = next.and_then(|target| {
+        let next_path = dom.focus_within_ancestors(Some(target)).collect::<Vec<_>>();
+        previous_focus_within
+            .iter()
+            .rev()
+            .zip(next_path.iter().rev())
+            .take_while(|(previous, next)| previous == next)
+            .last()
+            .map(|(&ancestor, _)| ancestor)
+    });
+    runtime.set_element_focus(
+        Some(previous),
+        None,
+        common_ancestor,
+        Some(previous_focus_within),
+    );
+    let next_value = wrap_handle_value(scope, runtime_ptr, next);
+    dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
+    if let Some(event) = construct_focus_event(scope, "blur", next_value, false) {
+        let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
+    }
+    if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
+        next = None;
+    }
+    let related_target = next_value.filter(|_| next.is_some());
+    if let Some(event) = construct_focus_event(scope, "focusout", related_target, true) {
+        let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
+    }
+    if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
+        next = None;
+    }
+    dispatch_interest_event_if_needed(scope, runtime_ptr, previous, "loseinterest");
+    next
+}
+
+fn blur_focused_frame(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    frame: DomHandle,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let Some(focused_frame) = runtime.focused_frame_owner() else {
+        return;
+    };
+    let Some(document) = runtime.dom_host().owner_document_handle(frame) else {
+        return;
+    };
+    let Some(parent_window) = runtime.window_endpoint_for_document(document) else {
+        return;
+    };
+    runtime.mark_focus_changed();
+    let active = runtime.active_element_handle();
+    if active == Some(frame) {
+        // The focused element belongs to the receiving document. Change
+        // Windows before dispatching that document's element blur.
+        PageScriptHost::focus_window(scope, runtime_ptr, parent_window);
+        let runtime = unsafe { &*runtime_ptr };
+        if runtime.is_focused_window(parent_window) && runtime.active_element_handle() == active {
+            clear_element_focus_and_dispatch_blur(scope, runtime_ptr, frame, None, None);
+        }
+        return;
+    }
+    if let Some(active) = active {
+        clear_element_focus_and_dispatch_blur(scope, runtime_ptr, active, None, None);
+    }
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime.active_element_handle().is_some()
+        || runtime.focused_frame_owner() != Some(focused_frame)
+        || runtime.dom_host().owner_document_handle(frame) != Some(document)
+        || !runtime.document_is_fully_active(document)
+    {
+        return;
+    }
+    runtime.set_element_focus(None, None, None, None);
+    PageScriptHost::focus_window(scope, runtime_ptr, parent_window);
 }
 
 fn dispatch_element_focus_events(
@@ -1519,14 +1584,22 @@ pub(in crate::native_bridge) fn node_blur_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let delegated_active = runtime
-        .active_element_handle()
+    let dom = runtime.dom_host();
+    if (dom.is_html_element_named(handle, "iframe") || dom.is_html_element_named(handle, "frame"))
+        && runtime.focus_is_in_frame(handle)
+    {
+        blur_focused_frame(scope, runtime_ptr, handle);
+        rv.set_undefined();
+        return;
+    }
+    let active = runtime.active_element_handle();
+    let delegated_active = active
         .zip(runtime.dom_host().shadow_root_handle(handle))
         .is_some_and(|(active, root)| {
             runtime.dom_host().shadow_root_delegates_focus(root) == Some(true)
                 && shadow_including_contains(runtime, root, active)
         });
-    if runtime.active_element_handle() == Some(handle) || delegated_active {
+    if active == Some(handle) || delegated_active {
         update_focus(scope, runtime_ptr, None);
     }
     rv.set_undefined();
