@@ -5,26 +5,7 @@ use moli_page_types::RendererDomDebuggerDomBreakpointType;
 
 impl PageVm {
     pub(crate) fn remove_document_node_id(&mut self, node_id: crate::dom::NodeId) -> Result<bool> {
-        let payload = self.evaluate_expression_for_internal_node_reference(
-            node_id,
-            false,
-            |token| {
-                format!(
-                r#"(() => {{
-                    const node = __moliHostResolveInternalNodeReference({token});
-                    if (!node || !node.parentNode || typeof node.parentNode.removeChild !== "function") {{
-                        return false;
-                    }}
-                    node.parentNode.removeChild(node);
-                    return true;
-                }})()"#,
-            )
-            },
-        )?;
-        Ok(payload
-            .get("value")
-            .and_then(Value::as_bool)
-            .unwrap_or(false))
+        self.vm_mut().remove_node_for_inspector(node_id)
     }
 
     pub(crate) fn remove_document_node(

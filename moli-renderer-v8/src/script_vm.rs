@@ -983,8 +983,6 @@ pub(super) struct ScriptVm {
     pending_drag_gesture: Option<PendingDragGesture>,
     promise_reject_dispatch: PromiseRejectDispatchSlot,
     next_internal_runtime_evaluate_call_id: i32,
-    #[cfg(feature = "devtools")]
-    next_internal_frontend_inspector_call_id: i32,
     pending_internal_runtime_evaluates:
         HashMap<i32, tokio::sync::oneshot::Receiver<RendererRuntimeInspectorAsyncCompletion>>,
     indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
@@ -2518,8 +2516,6 @@ impl ScriptVmDefaultWorldBootstrap {
             pending_drag_gesture: None,
             promise_reject_dispatch,
             next_internal_runtime_evaluate_call_id: 1,
-            #[cfg(feature = "devtools")]
-            next_internal_frontend_inspector_call_id: -1,
             pending_internal_runtime_evaluates: HashMap::new(),
             indexed_db_manager: None,
             storage_bucket_store,
@@ -2629,20 +2625,6 @@ impl ScriptVm {
 
     pub(crate) fn cancel_page_context(&self, reason: RendererPageContextCancelReason) {
         self.page_context_cancel_tx.cancel(reason);
-    }
-
-    #[cfg(feature = "devtools")]
-    pub(super) fn register_internal_node_reference(&mut self, handle: DomHandle) -> Option<u64> {
-        self._context_host
-            .borrow_mut()
-            .register_internal_node_reference(handle)
-    }
-
-    #[cfg(feature = "devtools")]
-    pub(super) fn discard_internal_node_reference(&mut self, token: u64) {
-        self._context_host
-            .borrow_mut()
-            .discard_internal_node_reference(token);
     }
 
     pub(super) fn close_page_context_resources_for_context_teardown(&mut self) {

@@ -112,27 +112,6 @@ impl InspectorOutbound {
         Ok(())
     }
 
-    pub(in crate::script_vm) fn internal_dispatch_call_id_is_available(
-        &self,
-        call_id: i32,
-    ) -> bool {
-        let routing_available = {
-            let routing = self.response_routing.borrow();
-            !routing.pending_response_callbacks.contains_key(&call_id)
-                && !routing.canceled_response_callbacks.contains_key(&call_id)
-                && !routing
-                    .internal_dispatch_response_call_ids
-                    .contains(&call_id)
-        };
-        routing_available
-            && !self
-                .state()
-                .borrow()
-                .messages
-                .iter()
-                .any(|message| message.value.id_i64() == Some(i64::from(call_id)))
-    }
-
     #[cfg(test)]
     pub(in crate::script_vm::inspector) fn values_after(
         &self,

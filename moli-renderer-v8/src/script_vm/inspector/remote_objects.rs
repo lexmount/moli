@@ -1,3 +1,22 @@
+#[cfg(feature = "devtools")]
+pub(in crate::script_vm) fn wrap_remote_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    session: &v8::inspector::V8InspectorSession,
+    context: v8::Local<'s, v8::Context>,
+    value: v8::Local<'s, v8::Value>,
+    object_group: &str,
+) -> Option<serde_json::Value> {
+    let remote = session.wrap_object(
+        scope,
+        context,
+        value,
+        v8::inspector::StringView::from(object_group.as_bytes()),
+        false,
+    )?;
+    let json = v8::crdtp::cbor_to_json(&remote.to_bytes())?;
+    serde_json::from_slice(&json).ok()
+}
+
 /// Returns the embedder-owned CDP subtype for a value while V8 Inspector is
 /// constructing its `Runtime.RemoteObject`.
 ///

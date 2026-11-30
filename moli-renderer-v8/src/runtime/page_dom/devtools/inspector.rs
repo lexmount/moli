@@ -10,22 +10,6 @@ use moli_page_types::{
 };
 
 impl PageVm {
-    pub(crate) fn evaluate_expression_for_internal_node_reference(
-        &mut self,
-        handle: DomHandle,
-        await_promise: bool,
-        expression: impl FnOnce(u64) -> String,
-    ) -> Result<Value> {
-        let token = self
-            .vm_mut()
-            .register_internal_node_reference(handle)
-            .ok_or_else(|| anyhow!("live node handle is unavailable for internal JS reference"))?;
-        let expression = expression(token);
-        let result = self.evaluate_expression_with_await(&expression, await_promise);
-        self.vm_mut().discard_internal_node_reference(token);
-        result
-    }
-
     pub(crate) fn dispatch_runtime_protocol_message_for_inspector_session(
         &mut self,
         inspector_session_id: Option<&str>,
@@ -881,7 +865,6 @@ impl PageVm {
         execution_context_id: Option<i64>,
         object_group: Option<&str>,
     ) -> Result<Option<RendererRuntimeRemoteObject>> {
-        const INTERNAL_RUNTIME_NODE_RESOLVE_ID: u64 = 900_002;
         let context_id = if let Some(context_id) =
             self.runtime_evaluate_context_id_for_resolution(execution_context_id)?
         {
@@ -891,39 +874,12 @@ impl PageVm {
         } else {
             None
         };
-        let token = self
-            .vm_mut()
-            .register_internal_node_reference(handle)
-            .ok_or_else(|| anyhow!("live node handle is unavailable for runtime object resolve"))?;
-        let result = (|| {
-            let mut params = json!({
-                "expression": format!(
-                    "__moliHostResolveInternalNodeReference({token})"
-                ),
-                "objectGroup": object_group.unwrap_or(""),
-            });
-            if let Some(context_id) = context_id {
-                params["contextId"] = json!(context_id);
-            }
-            let request = json!({
-                "id": INTERNAL_RUNTIME_NODE_RESOLVE_ID,
-                "method": "Runtime.evaluate",
-                "params": params,
-            });
-            let raw_request = serde_json::to_string(&request)?;
-            let messages = self
-                .vm_mut()
-                .dispatch_inspector_protocol_message_for_session(
-                    inspector_session_id,
-                    &raw_request,
-                )?;
-            Ok(Self::runtime_remote_object_from_inspector_messages(
-                &messages,
-                INTERNAL_RUNTIME_NODE_RESOLVE_ID,
-            ))
-        })();
-        self.vm_mut().discard_internal_node_reference(token);
-        result
+        self.vm_mut().wrap_dom_node_for_inspector(
+            inspector_session_id,
+            handle,
+            context_id,
+            object_group.unwrap_or(""),
+        )
     }
 
     pub(crate) fn resolve_runtime_object_for_backend_node_id(
@@ -969,17 +925,6 @@ impl PageVm {
             }
             None => Ok(None),
         }
-    }
-
-    fn runtime_remote_object_from_inspector_messages(
-        messages: &[RendererRuntimeInspectorMessage],
-        response_id: u64,
-    ) -> Option<RendererRuntimeRemoteObject> {
-        let response = runtime_inspector_response_message(messages, response_id)?;
-        if response.get("error").is_some() || response["result"]["exceptionDetails"].is_object() {
-            return None;
-        }
-        RendererRuntimeRemoteObject::from_protocol_value(response["result"]["result"].clone())
     }
 
     pub(crate) fn run_document_start_script_now_with_runtime_state(

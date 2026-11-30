@@ -111,7 +111,6 @@ mod indexed_db_tasks;
 mod interaction_batch;
 pub(crate) use interaction_batch::PendingScrollObservableEffects;
 mod font_loading;
-mod internal_node_refs;
 mod intersection_observer_tasks;
 mod layout;
 pub(crate) use layout::LayoutQueryMode;
@@ -1100,8 +1099,6 @@ pub(crate) struct PageScriptHost {
     mutation_observer_delivery_depth: usize,
     #[cfg(test)]
     pending_child_frame_tree_events: Vec<crate::protocol_types::ChildFrameTreeEventSnapshot>,
-    internal_node_references: HashMap<u64, DomHandle>,
-    internal_inspector_value_references: HashMap<u64, v8::Global<v8::Value>>,
     #[cfg(test)]
     completed_child_browsing_context_loads: Vec<ChildFrameNavigationSnapshot>,
     #[cfg(test)]
@@ -1485,7 +1482,6 @@ impl PageScriptHost {
         self.child_default_context_bootstrap = None;
         self.command_turn_output = None;
         self.lightweight_popup_browsing_contexts.clear();
-        self.internal_inspector_value_references.clear();
     }
 }
 

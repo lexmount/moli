@@ -89,27 +89,8 @@ impl PageVm {
         handle: DomHandle,
         text: &str,
     ) -> Result<bool> {
-        let text_json = serde_json::to_string(text)?;
-        let payload = self.evaluate_expression_for_internal_node_reference(handle, false, |token| {
-            format!(
-            r#"(() => {{
-                const node = __moliHostResolveInternalNodeReference({token});
-                if (!node) {{
-                    return false;
-                }}
-                if (!node || node.nodeType !== 1 || String(node.localName).toLowerCase() !== "style") {{
-                    return false;
-                }}
-                node.textContent = {text};
-                return true;
-            }})()"#,
-            text = text_json,
-        )
-        })?;
-        Ok(payload
-            .get("value")
-            .and_then(Value::as_bool)
-            .unwrap_or(false))
+        self.vm_mut()
+            .set_inline_style_text_for_inspector(handle, text)
     }
 
     pub(crate) fn style_sheet_payload_for_live_handle(

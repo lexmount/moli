@@ -1815,6 +1815,20 @@ async fn async_dispatch_remove_node_removes_query_selected_live_nodes() {
         .collect::<Vec<_>>();
     assert_eq!(node_ids.len(), 2);
 
+    ctx.process_async(json!({
+        "id": 1201,
+        "method": "Runtime.evaluate",
+        "params": {
+            "expression": "Object.defineProperty(document.getElementById('one'), 'parentNode', { get() { throw new Error('page parentNode getter'); } }); true",
+            "returnByValue": true
+        }
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 1201)["result"]["result"]["value"],
+        json!(true)
+    );
+
     for (index, node_id) in node_ids.iter().copied().enumerate() {
         let id = 13 + index as u64;
         ctx.process_async(json!({

@@ -7,7 +7,6 @@ use anyhow::Result;
 use moli_webapi_declare::WebApiObject;
 
 use super::{
-    document_runtime::DomHandle,
     native_bridge::PageScriptHost,
     util::{v8_string, v8str},
 };
@@ -18,22 +17,6 @@ use crate::{context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT, util::get_pri
 struct HostBindingsDeclaration<'scope> {
     external: v8::Local<'scope, v8::External>,
 
-    #[webapi(
-        method = "__moliHostResolveInternalNodeReference",
-        callback = host_resolve_internal_node_reference_callback,
-        data = self.external,
-        readonly,
-        dont_delete
-    )]
-    resolve_internal_node_reference: (),
-    #[webapi(
-        method = "__moliHostResolveInternalInspectorValueReference",
-        callback = host_resolve_internal_inspector_value_reference_callback,
-        data = self.external,
-        readonly,
-        dont_delete
-    )]
-    resolve_internal_inspector_value_reference: (),
     #[webapi(
         method = "__moliHostResolveBackendNodeIdForObject",
         callback = host_resolve_backend_node_id_for_object_callback,
@@ -84,44 +67,6 @@ fn context_host_ptr_from_callback_data(
     }
 
     Ok(host_ptr)
-}
-
-fn callback_value_internal_node_reference_token(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> Option<u64> {
-    const JS_MAX_SAFE_INTEGER_TOKEN: f64 = ((1_u64 << 53) - 1) as f64;
-
-    let number = value.number_value(scope)?;
-    if !number.is_finite()
-        || number <= 0.0
-        || number > JS_MAX_SAFE_INTEGER_TOKEN
-        || number.fract() != 0.0
-    {
-        return None;
-    }
-
-    Some(number as u64)
-}
-
-fn set_wrapped_handle_or_null(
-    scope: &mut v8::PinScope<'_, '_>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-    host_ptr: *mut PageScriptHost,
-    handle: Option<DomHandle>,
-) {
-    let Some(handle) = handle else {
-        rv.set_null();
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    match host
-        .native_bridge_mut()
-        .wrap_handle(scope, host_ptr, handle)
-    {
-        Some(node) => rv.set(node.into()),
-        None => rv.set_null(),
-    }
 }
 
 fn host_child_frame_owner_backend_node_id_for_window_callback<'s>(
@@ -249,36 +194,6 @@ fn host_bidi_window_remote_value_callback<'s>(
     };
     let _ = result.set(scope, v8str(scope, "context").into(), context.into());
     rv.set(result.into());
-}
-
-fn host_resolve_internal_node_reference_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let handle = callback_value_internal_node_reference_token(scope, args.get(0))
-        .and_then(|token| host.take_internal_node_reference(token));
-    set_wrapped_handle_or_null(scope, &mut rv, host_ptr, handle);
-}
-
-fn host_resolve_internal_inspector_value_reference_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let value = callback_value_internal_node_reference_token(scope, args.get(0))
-        .and_then(|token| host.take_internal_inspector_value_reference(scope, token));
-    rv.set(value.unwrap_or_else(|| v8::null(scope).into()));
 }
 
 fn host_resolve_backend_node_id_for_object_callback(
