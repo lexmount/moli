@@ -17,11 +17,12 @@ use crate::{
     },
 };
 
-use super::window_document_tasks::{PendingWindowTask, WindowTaskLedger};
+use super::window_document_tasks::WindowTaskLedger;
 use super::{
     OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget,
     WindowExecutionContextBinding,
 };
+use crate::pending_ledger::PendingEntry;
 
 pub(super) type MiscPlatformApiTaskState = WindowTaskLedger<
     RendererPageMiscPlatformApiTaskId,
@@ -307,7 +308,7 @@ impl PageScriptHost {
     ) -> Option<MiscPlatformApiTask> {
         self.misc_platform_api_tasks
             .remove_exact(task_id, target, kind)
-            .map(PendingWindowTask::into_payload)
+            .map(PendingEntry::into_payload)
     }
 
     pub(crate) fn discard_pending_misc_platform_api_task(

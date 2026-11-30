@@ -206,15 +206,13 @@ impl ServiceWorkerRuntimeService {
                     .get(&request.registration_id)
                     .filter(|registration| registration.storage_key == request.storage_key)
                     .ok_or_else(|| {
-                        ServiceWorkerRegistrationError::new(
-                            ServiceWorkerRegistrationErrorKind::InvalidState,
+                        ServiceWorkerRegistrationError::invalid_state(
                             "The ServiceWorker registration has no worker.",
                         )
                     })?;
-                let newest = newest_worker_for_update_locked(&state, registration)
-                    .ok_or_else(|| {
-                        ServiceWorkerRegistrationError::new(
-                            ServiceWorkerRegistrationErrorKind::InvalidState,
+                let newest =
+                    newest_worker_for_update_locked(&state, registration).ok_or_else(|| {
+                        ServiceWorkerRegistrationError::invalid_state(
                             "The ServiceWorker registration has no worker.",
                         )
                     })?;
@@ -225,8 +223,7 @@ impl ServiceWorkerRuntimeService {
                         caller.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
                     })
                 {
-                    return Err(ServiceWorkerRegistrationError::new(
-                        ServiceWorkerRegistrationErrorKind::InvalidState,
+                    return Err(ServiceWorkerRegistrationError::invalid_state(
                         "An installing ServiceWorker cannot call update().",
                     ));
                 }

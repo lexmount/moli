@@ -6,8 +6,9 @@ use crate::{
     },
 };
 
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingWindowTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
+use crate::pending_ledger::PendingEntry;
 
 pub(super) type DeviceSensorTaskState = ExactWindowDocumentTaskLedger<
     RendererPageDeviceSensorTaskId,
@@ -61,7 +62,7 @@ impl PageScriptHost {
     ) -> Option<DevicePermissionTask> {
         self.device_sensor_tasks
             .remove_exact(task_id, target, kind)
-            .map(PendingWindowTask::into_payload)
+            .map(PendingEntry::into_payload)
     }
 
     pub(crate) fn discard_pending_device_sensor_task(

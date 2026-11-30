@@ -6,8 +6,9 @@ use crate::{
     },
 };
 
-use super::window_document_tasks::{ExactWindowDocumentTaskLedger, PendingWindowTask};
+use super::window_document_tasks::ExactWindowDocumentTaskLedger;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
+use crate::pending_ledger::PendingEntry;
 
 pub(super) type ScriptPreparationErrorState =
     ExactWindowDocumentTaskLedger<RendererPageScriptPreparationErrorTaskId, (), DomHandle>;
@@ -52,7 +53,7 @@ impl PageScriptHost {
     ) -> Option<DomHandle> {
         self.script_preparation_errors
             .remove_exact(task_id, target, ())
-            .map(PendingWindowTask::into_payload)
+            .map(PendingEntry::into_payload)
     }
 
     pub(crate) fn discard_pending_script_preparation_error_task(
