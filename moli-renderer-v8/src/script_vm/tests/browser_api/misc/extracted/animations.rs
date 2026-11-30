@@ -232,6 +232,37 @@ fn script_keyframe_updates_replace_the_snapshot_only_after_success() {
 }
 
 #[test]
+fn invalid_animation_inputs_leave_existing_effect_state_intact() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-inputs.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const effect = new KeyframeEffect(document.body, null);
+            const animation = new Animation(effect);
+            let readOptions = false;
+            const rejected = [
+              () => new Animation(effect, {}),
+              () => { animation.timeline = {}; },
+              () => new KeyframeEffect({}, null),
+              () => new KeyframeEffect(null),
+              () => new KeyframeEffect(null, 1, { get duration() { readOptions = true; } }),
+            ].map(action => {
+              try { action(); } catch (error) { return error instanceof TypeError; }
+              return false;
+            });
+            JSON.stringify([rejected, animation.effect === effect,
+                animation.timeline === document.timeline, readOptions]);
+            "#,
+        )
+        .unwrap(),
+        "[[true,true,true,true,true],true,true,false]",
+    );
+}
+
+#[test]
 fn reassigning_a_keyframe_effect_target_moves_the_running_animation() {
     let mut vm = new_parsed_test_vm(
         "https://animation-effect-target.test/",
