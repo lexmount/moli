@@ -162,17 +162,26 @@ pub struct FetchArgs {
     #[arg(long)]
     pub disable_css: bool,
 
-    /// Size the window in CSS pixels, as `WIDTHxHEIGHT`. It sets
+    /// Size the window in CSS pixels using `WIDTHxHEIGHT` or `WIDTH,HEIGHT`. It sets
     /// `innerWidth`/`innerHeight` and media queries. With --lazy or --realtime
     /// it is also the layout viewport: `screenshot` captures it and `pdf`
     /// scales its width to the paper. Defaults to 1920x1080.
-    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_viewport_arg)]
+    #[arg(
+        long,
+        visible_alias = "window-size",
+        value_name = "WIDTHxHEIGHT",
+        value_parser = parse_viewport_arg
+    )]
     pub viewport: Option<ViewportArg>,
 
     /// Set `devicePixelRatio`. Screenshots are rendered at this many device
     /// pixels per CSS pixel, and pages may choose high-resolution images.
     /// Defaults to 1.
-    #[arg(long, value_name = "FACTOR", value_parser = parse_device_scale_factor_arg)]
+    #[arg(
+        long = "force-device-scale-factor",
+        value_name = "FACTOR",
+        value_parser = parse_device_scale_factor_arg
+    )]
     pub device_scale_factor: Option<DeviceScaleFactorArg>,
 
     #[arg(long)]
@@ -456,8 +465,9 @@ pub struct ViewportArg {
 }
 
 fn parse_viewport_arg(raw: &str) -> Result<ViewportArg, String> {
-    let invalid = || "viewport must be WIDTHxHEIGHT with positive integers".to_owned();
-    let (width, height) = raw.split_once('x').ok_or_else(invalid)?;
+    let invalid =
+        || "viewport must be WIDTHxHEIGHT or WIDTH,HEIGHT with positive integers".to_owned();
+    let (width, height) = raw.split_once(['x', ',']).ok_or_else(invalid)?;
     Ok(ViewportArg {
         width: width.parse().map_err(|_| invalid())?,
         height: height.parse().map_err(|_| invalid())?,

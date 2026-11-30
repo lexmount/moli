@@ -238,7 +238,7 @@ fn fetch_viewport_and_device_scale_factor_set_the_window_surface() {
         "fetch",
         "--viewport",
         "1440x2560",
-        "--device-scale-factor",
+        "--force-device-scale-factor",
         "2",
         "https://example.com",
     ]))
@@ -276,7 +276,7 @@ fn fetch_viewport_and_device_scale_factor_set_the_window_surface() {
     let scale_only = Cli::try_parse_from(normalize_args_for_compat([
         "moli",
         "fetch",
-        "--device-scale-factor",
+        "--force-device-scale-factor",
         "1.5",
         "https://example.com",
     ]))
@@ -308,6 +308,35 @@ fn fetch_viewport_and_device_scale_factor_set_the_window_surface() {
 }
 
 #[test]
+fn viewport_and_window_size_accept_both_separators() {
+    for arg in [
+        "--viewport=800x600",
+        "--viewport=800,600",
+        "--window-size=800x600",
+        "--window-size=800,600",
+    ] {
+        let cli = Cli::try_parse_from(normalize_args_for_compat([
+            "moli",
+            "fetch",
+            arg,
+            "https://example.com",
+        ]))
+        .unwrap();
+        let Commands::Fetch(args) = cli.command else {
+            panic!("expected fetch command");
+        };
+        assert_eq!(
+            args.viewport,
+            Some(ViewportArg {
+                width: NonZeroU32::new(800).unwrap(),
+                height: NonZeroU32::new(600).unwrap(),
+            }),
+            "{arg}"
+        );
+    }
+}
+
+#[test]
 fn rejects_invalid_viewport_and_device_scale_factor() {
     for (flag, value) in [
         ("--viewport", "0x600"),
@@ -317,13 +346,16 @@ fn rejects_invalid_viewport_and_device_scale_factor() {
         ("--viewport", "800X600"),
         ("--viewport", "800.5x600"),
         ("--viewport", "-800x600"),
-        ("--device-scale-factor", "0"),
-        ("--device-scale-factor", "-1"),
-        ("--device-scale-factor", "NaN"),
-        ("--device-scale-factor", "inf"),
-        ("--device-scale-factor", "1e-50"),
-        ("--device-scale-factor", "1e39"),
-        ("--device-scale-factor", "two"),
+        ("--window-size", "800,0"),
+        ("--window-size", "800,"),
+        ("--window-size", "800,600x200"),
+        ("--force-device-scale-factor", "0"),
+        ("--force-device-scale-factor", "-1"),
+        ("--force-device-scale-factor", "NaN"),
+        ("--force-device-scale-factor", "inf"),
+        ("--force-device-scale-factor", "1e-50"),
+        ("--force-device-scale-factor", "1e39"),
+        ("--force-device-scale-factor", "two"),
     ] {
         // `=` keeps clap from reading a leading `-` as another flag.
         let arg = format!("{flag}={value}");
@@ -337,6 +369,15 @@ fn rejects_invalid_viewport_and_device_scale_factor() {
 
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation, "{arg}");
     }
+
+    let err = Cli::try_parse_from([
+        "moli",
+        "fetch",
+        "--device-scale-factor=2",
+        "https://example.com",
+    ])
+    .unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
 }
 
 #[test]
