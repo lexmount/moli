@@ -16,11 +16,7 @@ impl ProtocolWorkflowState<'_> {
         browser_context_id: String,
         target_id: String,
         event: moli_core::network::ResourceInterceptionEvent,
-    ) -> Option<(
-        Vec<crate::conn::BackgroundProtocolEvent>,
-        Vec<crate::domains::fetch::PreparedSubresourceAutoContinue>,
-        Vec<crate::domains::activity::PreparedSubresourceContinueWait>,
-    )> {
+    ) -> Option<Vec<crate::conn::BackgroundProtocolEvent>> {
         crate::domains::target::prepare_worker_resource(
             self.connection,
             browser_context_id,

@@ -1,12 +1,10 @@
 use crate::conn::{CdpConnection, CommandOwnerScope};
-use crate::conn::{CommandWorkflowContext, ProtocolWorkflowDriver};
 use crate::domains::activity::{
     PreparedSubresourceContinueAction, ProtocolOutputPayloads, ProtocolOutputProjectionContext,
     ProtocolOutputSink, ProtocolOutputSlot,
     prepare_subresource_continue_action_for_renderer_record,
 };
 use crate::domains::fetch;
-use anyhow::Result;
 
 use super::TargetSubresourceFetchPauseOutput;
 use super::output_queue::TargetNetworkBacklogPreparedDelivery;
@@ -36,70 +34,18 @@ pub(crate) struct NetworkPreparedOutputSlot {
     outputs: NetworkPreparedOutputs,
 }
 
-pub(crate) struct PreparedSubresourceProjection {
-    automatic: Vec<fetch::PreparedSubresourceAutoContinue>,
-    actions: std::vec::IntoIter<PreparedSubresourceContinueAction>,
-    pending: Option<Box<crate::domains::activity::PreparedSubresourceContinueWait>>,
-    owner: CommandOwnerScope,
-}
-
-impl PreparedSubresourceProjection {
-    pub(in crate::domains) fn take(
-        conn: &mut CdpConnection,
-        owner: &CommandOwnerScope,
-        payloads: &mut ProtocolOutputPayloads,
-        context: &mut CommandWorkflowContext,
-    ) -> Option<Self> {
-        let outputs = &mut payloads.network_mut()?.outputs;
-        let mut projection = Self {
-            automatic: std::mem::take(&mut outputs.automatic_subresource_continuations),
-            actions: std::mem::take(&mut outputs.pending_subresource_continue_actions).into_iter(),
-            pending: None,
-            owner: owner.clone(),
-        };
-        if !projection.automatic.is_empty() {
-            return Some(projection);
-        }
-        for action in projection.actions.by_ref() {
-            if let Some(pending) = crate::domains::activity::prepare_subresource_continue_action(
-                conn,
-                context.context_mut().protocol_events_mut(),
-                owner,
-                action,
-            ) {
-                projection.pending = Some(Box::new(pending));
-                return Some(projection);
-            }
-        }
-        None
-    }
-
-    pub(crate) async fn run(
-        self,
-        driver: &mut ProtocolWorkflowDriver,
-        context: &mut CommandWorkflowContext,
-    ) -> Result<()> {
-        for pending in self.automatic {
-            pending.run(driver).await?;
-        }
-        if let Some(pending) = self.pending {
-            let events = pending.run(driver).await?;
-            context.context_mut().protocol_events_mut().extend(events);
-        }
-        for action in self.actions {
-            let owner = self.owner.clone();
-            let (events, pending) = driver.with_state(move |state| {
-                state.prepare_subresource_continue_action(owner, action)
-            })?;
-            context.context_mut().protocol_events_mut().extend(events);
-            if let Some(pending) = pending {
-                context
-                    .context_mut()
-                    .protocol_events_mut()
-                    .extend(pending.run(driver).await?);
-            }
-        }
-        Ok(())
+pub(in crate::domains) fn project_subresource_continuations(
+    conn: &mut CdpConnection,
+    context: &mut ProtocolOutputProjectionContext<'_>,
+    payloads: &mut ProtocolOutputPayloads,
+) {
+    if let Some(network) = payloads.network_mut() {
+        let owner = context.owner().clone();
+        network.outputs.publish_subresource_continuations(
+            conn,
+            &owner,
+            context.command.protocol_events_mut(),
+        );
     }
 }
 
@@ -116,11 +62,7 @@ impl NetworkPreparedOutputs {
         mut self,
         conn: &mut CdpConnection,
         owner: &CommandOwnerScope,
-    ) -> (
-        Vec<crate::conn::BackgroundProtocolEvent>,
-        Vec<fetch::PreparedSubresourceAutoContinue>,
-        Vec<crate::domains::activity::PreparedSubresourceContinueWait>,
-    ) {
+    ) -> Vec<crate::conn::BackgroundProtocolEvent> {
         let mut events = Vec::new();
         super::backlog::emit_prepared_renderer_network_live_background_events(
             conn,
@@ -134,20 +76,30 @@ impl NetworkPreparedOutputs {
             &mut events,
             owner,
             &sessions,
-            self.subresource_fetch_pauses,
+            std::mem::take(&mut self.subresource_fetch_pauses),
         );
-        let mut pending = Vec::new();
-        for action in self.pending_subresource_continue_actions {
-            if let Some(wait) = crate::domains::activity::prepare_subresource_continue_action(
-                conn,
-                &mut events,
-                owner,
-                action,
-            ) {
-                pending.push(wait);
+        self.publish_subresource_continuations(conn, owner, &mut events);
+        events
+    }
+
+    fn publish_subresource_continuations(
+        &mut self,
+        conn: &mut CdpConnection,
+        owner: &CommandOwnerScope,
+        out: &mut Vec<crate::conn::BackgroundProtocolEvent>,
+    ) {
+        for continuation in std::mem::take(&mut self.automatic_subresource_continuations) {
+            continuation.publish(conn);
+        }
+        for action in std::mem::take(&mut self.pending_subresource_continue_actions) {
+            if let Some(continuation) =
+                crate::domains::activity::prepare_subresource_continue_action(
+                    conn, out, owner, action,
+                )
+            {
+                continuation.publish(conn);
             }
         }
-        (events, self.automatic_subresource_continuations, pending)
     }
 
     pub(crate) fn from_renderer_live_delivery(
@@ -739,6 +691,126 @@ mod tests {
         assert_eq!(out[0]["params"]["networkId"], json!("network-req-1"));
         assert_eq!(out[0]["params"]["frameId"], json!("FRAME-1"));
         assert_eq!(out[0]["params"]["responseStatusCode"], json!(200));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn renderer_continuation_ack_does_not_hold_later_projection_output() {
+        use futures_util::FutureExt as _;
+        use std::time::Duration;
+
+        let mut ctx = TestContext::new();
+        let mut browser = BrowserContext::new("BID-continue".to_owned());
+        browser.set_active_target_id("TID-continue");
+        browser.attach_active_session("SID-continue");
+        ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser));
+        ctx.install_navigation_fixture_for_session_owner(
+            "data:text/html,ready",
+            Some("SID-continue"),
+        )
+        .await;
+        let (owner, action) = ctx.with_fixture(|conn| {
+            let owner = CommandOwnerScope::for_session("SID-continue");
+            let page = conn
+                .target_page_residence_identity_for_owner(&owner)
+                .unwrap();
+            let document = conn
+                .target_root_document_lifecycle_identity_for_owner(&owner)
+                .unwrap();
+            let renderer = conn
+                .renderer_page_residence_identity_for_owner(&owner)
+                .unwrap();
+            let command = conn
+                .capture_document_output_command_target(&owner, &page, renderer, document)
+                .unwrap();
+            let mut request = pending_request_for_page(
+                page.clone(),
+                4200,
+                "network-continuation",
+                SubresourceNetworkRequestHandle::new(4200),
+            );
+            request.residence = crate::conn::PendingSubresourceFetchResidence::Document {
+                page_owner: page,
+                command_target: command,
+            };
+            assert!(
+                conn.register_in_flight_subresource_fetch_request_for_owner(&owner, None, request)
+            );
+            let url = Url::parse("https://example.test/resource").unwrap();
+            let outputs = NetworkPreparedOutputs::from_renderer_subresource_continue(
+                conn,
+                &owner,
+                document,
+                PendingSubresourceContinueEvent::ResponsePaused(PendingSubresourceResponseInfo {
+                    internal_id: 4200,
+                    final_url: url.clone(),
+                    url,
+                    method: "GET".to_owned(),
+                    request_headers: Vec::new().into(),
+                    request_body: None,
+                    resource_type: SubresourceResourceType::Fetch,
+                    request_cookie_report: None,
+                    network_request_headers: None,
+                    response_status: 200,
+                    response_headers: Vec::new(),
+                    response_body: SubresourceResponseBody::from_bytes(Vec::new()),
+                    from_cache: false,
+                    cache_state: Default::default(),
+                }),
+                None,
+                None,
+            );
+            (owner, outputs)
+        });
+        let hold = ctx.hold_fixture_renderer(Some("SID-continue")).await;
+        let mut command = CommandDispatchContext::default();
+        let prepared = crate::domains::activity::PreparedProtocolOutputs::from_slots_for_test(
+            [crate::domains::activity::ProtocolOutputSlot::PendingSubresourceContinueEvents],
+            ProtocolOutputPayloads::from_slot(super::NetworkPreparedOutputSlot::from_outputs(
+                action,
+            )),
+        );
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            ctx.run_fixture_projection(&mut command, move |driver, context| {
+                Box::pin(async move {
+                    prepared.project_using(driver, owner, context).await?;
+                    context.context_mut().protocol_events_mut().push(
+                        crate::conn::BackgroundProtocolEvent::inspector_message(
+                            json!({"method": "Runtime.consoleAPICalled", "params": {"args": []}}),
+                            None,
+                        ),
+                    );
+                    Ok(())
+                })
+            }),
+        )
+        .await
+        .expect("an independent observation must finish while the Native acknowledgement is held")
+        .unwrap();
+
+        assert!(
+            command
+                .take_protocol_events()
+                .iter()
+                .any(|event| event.protocol_method() == Some("Runtime.consoleAPICalled"))
+        );
+        let pending = ctx
+            .with_fixture(CdpConnection::take_scheduler_events)
+            .into_iter()
+            .find_map(|event| match event {
+                crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending } => Some(pending),
+                _ => None,
+            })
+            .expect("the continuation remains independently supervised");
+        let mut completion = Box::pin(pending.wait());
+        assert!(completion.as_mut().now_or_never().is_none());
+        drop(hold);
+        let completed = tokio::time::timeout(Duration::from_secs(10), completion)
+            .await
+            .unwrap();
+        ctx.handle()
+            .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

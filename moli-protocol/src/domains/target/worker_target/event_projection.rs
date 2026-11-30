@@ -32,10 +32,10 @@ impl WorkerTargetOutputProjection {
             let result: Result<()> = async {
                 match event {
                 WorkerTargetLifecycleOutput::Resource { browser_context_id, target_id, event } => {
-                    if let Some((events, automatic, pending)) = context.with_state(driver, move |state, _| state.prepare_worker_resource(browser_context_id,target_id,event))? {
-                        retain_events(context,events);
-                        for continuation in automatic { continuation.run(driver).await?; }
-                        for continuation in pending { retain_events(context,continuation.run(driver).await?); }
+                    if let Some(events) = context.with_state(driver, move |state, _| {
+                        state.prepare_worker_resource(browser_context_id, target_id, event)
+                    })? {
+                        retain_events(context, events);
                     }
                 }
                 WorkerTargetLifecycleOutput::DedicatedWorkerDetached {

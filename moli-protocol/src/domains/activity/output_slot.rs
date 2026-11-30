@@ -164,6 +164,9 @@ impl ProtocolOutputSlot {
                 crate::domains::input::file_chooser::project_file_choosers(conn, context, payloads)
             }
             Self::WebMcp => crate::domains::web_mcp::project_web_mcp(context, payloads),
+            Self::PendingSubresourceContinueEvents => {
+                crate::domains::network::project_subresource_continuations(conn, context, payloads);
+            }
             Self::NetworkBacklog => {
                 crate::domains::network::project_network_backlog(conn, context, payloads)
             }
@@ -233,12 +236,6 @@ impl ProtocolOutputSlot {
                 };
                 Some(PreparedProtocolOutputWait::Close(pending))
             }
-            Self::PendingSubresourceContinueEvents => {
-                crate::domains::network::PreparedSubresourceProjection::take(
-                    conn, owner, payloads, context,
-                )
-                .map(PreparedProtocolOutputWait::Subresource)
-            }
             Self::RuntimeInspectorMessages | Self::RuntimeInspectorPostResponseMessages => {
                 let projection = crate::domains::runtime::PreparedRuntimeInspectorProjection::take(
                     conn, context, self, payloads,
@@ -267,7 +264,6 @@ impl ProtocolOutputSlot {
 
 pub(crate) enum PreparedProtocolOutputWait {
     Close(crate::domains::page::PreparedPageOutputClose),
-    Subresource(crate::domains::network::PreparedSubresourceProjection),
     Worker(crate::domains::target::WorkerTargetOutputProjection),
     Runtime(crate::domains::runtime::PreparedRuntimeInspectorProjection),
     Input(crate::domains::input::PreparedInputOutputProjection),
@@ -281,7 +277,6 @@ impl PreparedProtocolOutputWait {
     ) -> LocalBoxFuture<'a, Result<()>> {
         match self {
             Self::Close(projection) => projection.run(driver, context).boxed_local(),
-            Self::Subresource(projection) => projection.run(driver, context).boxed_local(),
             Self::Worker(projection) => projection.run(driver, context).boxed_local(),
             Self::Runtime(projection) => projection.run(driver, context).boxed_local(),
             Self::Input(projection) => async move {

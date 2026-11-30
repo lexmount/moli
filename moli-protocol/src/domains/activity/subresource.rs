@@ -124,7 +124,7 @@ pub(crate) fn prepare_subresource_continue_action(
     out: &mut Vec<BackgroundProtocolEvent>,
     command_owner: &CommandOwnerScope,
     action: PreparedSubresourceContinueAction,
-) -> Option<PreparedSubresourceContinueWait> {
+) -> Option<PreparedSubresourceContinuation> {
     if action
         .owner
         .as_ref()
@@ -162,9 +162,8 @@ pub(crate) fn prepare_subresource_continue_action(
                 return None;
             };
             let Some(request_id) = in_flight.request_id else {
-                return PreparedSubresourceContinueWait::prepare(
+                return PreparedSubresourceContinuation::prepare(
                     conn,
-                    out,
                     command_owner,
                     in_flight.pending,
                     SubresourceContinuationKind::Response(response_info.internal_id),
@@ -182,9 +181,8 @@ pub(crate) fn prepare_subresource_continue_action(
                         )
                     })
             {
-                return PreparedSubresourceContinueWait::prepare(
+                return PreparedSubresourceContinuation::prepare(
                     conn,
-                    out,
                     command_owner,
                     in_flight.pending,
                     SubresourceContinuationKind::Response(response_info.internal_id),
@@ -293,9 +291,8 @@ pub(crate) fn prepare_subresource_continue_action(
                 return None;
             };
             let Some(request_id) = in_flight.request_id else {
-                return PreparedSubresourceContinueWait::prepare(
+                return PreparedSubresourceContinuation::prepare(
                     conn,
-                    out,
                     command_owner,
                     in_flight.pending,
                     SubresourceContinuationKind::FailAuth(auth_info.internal_id),
@@ -651,8 +648,8 @@ enum SubresourceContinuationKind {
     FailAuth(u64),
 }
 
-pub(crate) struct PreparedSubresourceContinueWait {
-    pending: moli_core::page::PendingResourceCommand,
+pub(crate) struct PreparedSubresourceContinuation {
+    command: moli_core::RendererPageCommand,
     completion: SubresourceContinueCompletion,
 }
 
@@ -662,10 +659,9 @@ pub(crate) struct SubresourceContinueCompletion {
     request: PendingSubresourceFetchRequest,
 }
 
-impl PreparedSubresourceContinueWait {
+impl PreparedSubresourceContinuation {
     fn prepare(
         conn: &mut CdpConnection,
-        out: &mut Vec<BackgroundProtocolEvent>,
         owner: &CommandOwnerScope,
         request: PendingSubresourceFetchRequest,
         kind: SubresourceContinuationKind,
@@ -700,34 +696,74 @@ impl PreparedSubresourceContinueWait {
                 )
             }
         };
-        let pending = conn.start_subresource_command(owner, &request.residence, native);
-        match pending {
-            Ok(pending) => Some(Self {
-                pending,
-                completion: SubresourceContinueCompletion {
-                    owner: owner.clone(),
-                    binding,
-                    request,
-                },
-            }),
-            Err(error) => {
-                tracing::debug!(%error, "automatic subresource response could not start");
-                flush_post_subresource_fetch_request_activity_for_owner_background_events(
-                    conn, out, owner, &request,
-                );
-                None
-            }
-        }
+        Some(Self {
+            command: native,
+            completion: SubresourceContinueCompletion {
+                owner: owner.clone(),
+                binding,
+                request,
+            },
+        })
     }
 
-    pub(crate) async fn run(
+    pub(crate) fn start(
+        self,
+        conn: &CdpConnection,
+    ) -> (
+        SubresourceContinueCompletion,
+        Result<moli_core::page::PendingResourceCommand>,
+    ) {
+        let pending = conn.start_subresource_command(
+            &self.completion.owner,
+            &self.completion.request.residence,
+            self.command,
+        );
+        (self.completion, pending)
+    }
+
+    pub(crate) fn publish(self, conn: &mut CdpConnection) {
+        let access = conn.protocol_state_access();
+        let workflow = crate::conn::PreparedCommandWorkflow::new(move |mut context| async move {
+            let mut driver = crate::conn::ProtocolWorkflowDriver::new(access);
+            match self.run(&mut driver).await {
+                Ok((events, predecessor)) => {
+                    let mut output = crate::domains::command_output::CommandOutputPlan::default();
+                    output.extend_background_events(events);
+                    if let Some(predecessor) = predecessor {
+                        output.set_renderer_output_predecessor(predecessor);
+                    }
+                    context.retain_output(output);
+                    context.complete(crate::domains::command_output::CommandOutputPlan::default())
+                }
+                Err(error) => context.fail(
+                    crate::domains::command_output::CommandOutputPlan::error(-32000, error),
+                ),
+            }
+        });
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+    }
+
+    async fn run(
         self,
         driver: &mut crate::conn::ProtocolWorkflowDriver,
-    ) -> Result<Vec<BackgroundProtocolEvent>> {
-        let completed = self.pending.wait().await;
-        driver.with_state(move |state| {
-            state.finish_subresource_continue_action(self.completion, completed)
-        })
+    ) -> Result<(
+        Vec<BackgroundProtocolEvent>,
+        Option<moli_core::RendererOutputFence>,
+    )> {
+        let (completion, pending) =
+            driver.with_state(move |state| state.start_subresource_continuation(self))?;
+        let completed = match pending {
+            Ok(pending) => pending.wait().await,
+            Err(error) => Err(error),
+        };
+        let predecessor = completed
+            .as_ref()
+            .ok()
+            .and_then(moli_core::page::CompletedResourceCommand::renderer_output_predecessor);
+        let events = driver.with_state(move |state| {
+            state.finish_subresource_continue_action(completion, completed)
+        })?;
+        Ok((events, predecessor))
     }
 }
 

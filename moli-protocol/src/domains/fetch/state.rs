@@ -44,6 +44,15 @@ impl PreparedSubresourceCorrelation {
         })
     }
 
+    pub(super) fn is_current(&self, conn: &CdpConnection) -> bool {
+        self.registered
+            && conn.in_flight_subresource_fetch_matches(
+                &self.owner_scope,
+                self.internal_id,
+                &self.network_request_id,
+            )
+    }
+
     pub(super) fn rollback(self, conn: &mut CdpConnection) {
         if self.registered {
             conn.rollback_in_flight_subresource_fetch_request_for_owner(

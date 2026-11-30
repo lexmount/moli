@@ -6,11 +6,7 @@ pub(crate) fn prepare(
     browser_context_id: String,
     target_id: String,
     event: ResourceInterceptionEvent,
-) -> Option<(
-    Vec<BackgroundProtocolEvent>,
-    Vec<crate::domains::fetch::PreparedSubresourceAutoContinue>,
-    Vec<crate::domains::activity::PreparedSubresourceContinueWait>,
-)> {
+) -> Option<Vec<BackgroundProtocolEvent>> {
     conn.browser_context_by_id(&browser_context_id)?
         .worker_resource_target(&target_id)?;
     let route = if conn
