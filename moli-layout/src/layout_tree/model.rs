@@ -1,6 +1,6 @@
 //! Canonical geometry values and node-local data stored by a frozen tree.
 
-use std::ops::Range;
+use std::{num::NonZeroU32, ops::Range};
 
 use style::Atom;
 
@@ -465,6 +465,17 @@ pub struct LayoutFragmentBoxModel {
     pub margin: LayoutRect,
 }
 
+impl From<&LayoutBoxGeometry> for LayoutFragmentBoxModel {
+    fn from(geometry: &LayoutBoxGeometry) -> Self {
+        Self {
+            content: geometry.content_box,
+            padding: geometry.padding_box,
+            border: geometry.border_box,
+            margin: geometry.margin_box,
+        }
+    }
+}
+
 /// A geometry fragment kind. IDs contained here are valid only in the same
 /// [`crate::FrozenLayoutTree`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -496,7 +507,7 @@ pub struct LayoutFragment {
     pub id: LayoutFragmentId,
     pub kind: LayoutFragmentKind,
     pub rect: LayoutRect,
-    pub box_model: Option<LayoutFragmentBoxModel>,
+    pub(crate) inline_box_model: Option<NonZeroU32>,
     pub coordinate_space: LayoutCoordinateSpaceId,
     pub clip_chain: Option<LayoutClipChainId>,
     pub paint_order: Option<u32>,
