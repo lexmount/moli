@@ -398,7 +398,7 @@ pub(super) fn animation_pending_getter<'s>(
     if !require_animation_receiver(scope, args.this(), "pending getter") {
         return;
     }
-    let pending = animation_bindings::instance(scope, args.this())
+    let pending = native::instance_for_css_read(scope, args.this())
         .is_some_and(|a| a.borrow().playback.is_pending());
     rv.set(v8::Boolean::new(scope, pending).into());
 }
@@ -472,11 +472,10 @@ pub(super) fn animation_timeline_getter<'s>(
     if !require_animation_receiver(scope, args.this(), "timeline getter") {
         return;
     }
-    rv.set(animation_slot_value(
-        scope,
-        args.this(),
-        ANIMATION_TIMELINE_SLOT,
-    ));
+    rv.set(
+        native::css_animation_timeline(scope, args.this())
+            .unwrap_or_else(|| animation_slot_value(scope, args.this(), ANIMATION_TIMELINE_SLOT)),
+    );
 }
 
 pub(super) fn animation_timeline_setter<'s>(
@@ -868,6 +867,7 @@ fn set_animation_timeline_value<'s>(
     }
     {
         let mut state = instance.borrow_mut();
+        state.ignore_css_timeline = true;
         state.timeline_origin = next_origin;
         state.timeline_document = v8::Local::<v8::Object>::try_from(value)
             .ok()
@@ -1050,7 +1050,7 @@ fn animation_current_time_getter<'s>(
     if !require_animation_receiver(scope, args.this(), "currentTime getter") {
         return;
     }
-    let value = animation_bindings::instance(scope, args.this()).and_then(|a| {
+    let value = native::instance_for_css_read(scope, args.this()).and_then(|a| {
         a.borrow()
             .playback
             .current_seconds(native::animation_time(scope))

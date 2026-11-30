@@ -1,5 +1,6 @@
 use moli_animation::{
-    AdvanceMode, AnimationCommand, AnimationState, FillMode, KeyframeValue, PropertyKeyframes,
+    AdvanceMode, AnimationCommand, AnimationEvent, AnimationState, FillMode, KeyframeValue,
+    PropertyKeyframes,
 };
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,65 @@ fn effect(now: Instant) -> AnimationState {
     animation.duration = Duration::from_secs(1);
     animation.fill = FillMode::Both;
     animation
+}
+
+#[test]
+fn css_iteration_events_follow_forward_reverse_and_seek_boundaries() {
+    let now = Instant::now();
+    let mut animation = AnimationState::css(now);
+    animation.duration = Duration::from_secs(1);
+    animation.iterations = 3.;
+    animation.set_iteration_events(true);
+    let iterations = |events: Vec<AnimationEvent>| {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                AnimationEvent::Iteration { elapsed } => Some(elapsed),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert!(iterations(animation.advance(now, AdvanceMode::Tick)).is_empty());
+    let first = now + Duration::from_secs(1);
+    assert_eq!(animation.next_deadline(now), Some(first));
+    assert_eq!(
+        iterations(animation.advance(first, AdvanceMode::Tick)),
+        [1.]
+    );
+    assert_eq!(
+        animation.next_deadline(first),
+        Some(now + Duration::from_secs(2))
+    );
+
+    let _ = animation
+        .command(AnimationCommand::Seek(2.5), first)
+        .unwrap();
+    assert_eq!(
+        iterations(animation.advance(first, AdvanceMode::Tick)),
+        [2.]
+    );
+    let _ = animation
+        .command(AnimationCommand::SetRate(-1.), first)
+        .unwrap();
+    let reverse = first + Duration::from_nanos(500_000_001);
+    assert_eq!(animation.next_deadline(first), Some(reverse));
+    assert_eq!(
+        iterations(animation.advance(reverse, AdvanceMode::Tick)),
+        [2.]
+    );
+
+    let _ = animation
+        .command(AnimationCommand::Seek(0.25), reverse)
+        .unwrap();
+    assert_eq!(
+        iterations(animation.advance(reverse, AdvanceMode::Tick)),
+        [1.]
+    );
+    let end = reverse + Duration::from_millis(250);
+    assert_eq!(animation.next_deadline(reverse), Some(end));
+    assert!(iterations(animation.advance(end, AdvanceMode::Tick)).is_empty());
+    assert_eq!(animation.next_deadline(end), None);
 }
 
 #[test]

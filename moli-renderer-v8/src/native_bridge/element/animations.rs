@@ -760,12 +760,39 @@ fn scan_element_animations(
         {
             let mut instance = animation.borrow_mut();
             instance.composite_order = index as u64;
-            if instance.execution_owner.is_none()
-                && !initialize_css_animation(runtime, &mut instance, handle, owner)
-            {
+            let new_animation = instance.execution_owner.is_none();
+            if new_animation && !initialize_css_animation(runtime, &mut instance, handle, owner) {
                 continue;
             }
             instance.update_css_timing(declaration.timing, changed_at);
+            if instance.follows_css_timeline() {
+                use crate::style_engine::CssAnimationTimeline;
+                use moli_animation::{AnimationCommand, TimelineState};
+                let document = (declaration.timeline == CssAnimationTimeline::Document)
+                    .then(|| runtime.dom_host().owner_document_handle(handle))
+                    .flatten();
+                if instance.timeline_document != document {
+                    instance.timeline_document = document;
+                    instance.timeline_origin =
+                        document.and_then(|doc| runtime.document_animation_origin(doc));
+                    let timeline = match document {
+                        Some(doc) if runtime.document_is_fully_active(doc) => TimelineState::Active,
+                        Some(_) => TimelineState::Inactive,
+                        None => TimelineState::None,
+                    };
+                    let _ = instance
+                        .playback
+                        .command(AnimationCommand::SetTimeline(timeline), changed_at);
+                    if new_animation
+                        && declaration.timeline == CssAnimationTimeline::None
+                        && instance.playback.play_state(changed_at) != "paused"
+                    {
+                        // A CSS animation created without a timeline starts
+                        // with a pending play and cannot advance that hold.
+                        instance.playback.play(changed_at);
+                    }
+                }
+            }
             if instance.css_effect_source == crate::animation_model::CssEffectSource::Css {
                 instance.set_keyframes(frames);
             }
@@ -855,6 +882,15 @@ fn browser_animation_events(
                 && animation.kind == AnimationKind::CssTransition)
                 .then(|| {
                     CssLifecycleEvent::Transition("transitionrun", animation.name.clone(), elapsed)
+                }),
+            AnimationEvent::Iteration { elapsed } => (animation.owned_by_css
+                && animation.kind == AnimationKind::CssAnimation)
+                .then(|| {
+                    CssLifecycleEvent::Animation(
+                        "animationiteration",
+                        animation.name.clone(),
+                        elapsed,
+                    )
                 }),
             AnimationEvent::Playback(notification) => Some(CssLifecycleEvent::playback(
                 handle.clone(),

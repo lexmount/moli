@@ -244,6 +244,12 @@ pub(super) fn animation_origin<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<Instant> {
+    if let Some(instance) = instance_for_css_read(scope, animation) {
+        let instance = instance.borrow();
+        if instance.follows_css_timeline() {
+            return instance.timeline_origin;
+        }
+    }
     object_origin(scope, animation, ANIMATION_TIMELINE_ORIGIN_SLOT)
 }
 pub(super) fn set_animation_origin<'s>(
@@ -292,6 +298,45 @@ pub(super) fn default_timeline<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Loca
         .unwrap_or_else(|| v8::null(scope).into())
 }
 
+pub(super) fn css_animation_timeline<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let instance = instance_for_css_read(scope, animation)?;
+    let document = {
+        let instance = instance.borrow();
+        instance
+            .follows_css_timeline()
+            .then_some(instance.timeline_document)?
+    };
+    let (_, crate::common_runtime::RuntimeExecutionContext::Window(host)) =
+        crate::common_runtime::CommonRuntimeBinding::from_scope(scope)?
+    else {
+        return None;
+    };
+    Some(document_timeline_value(scope, host, document))
+}
+
+fn document_timeline_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host: *mut crate::native_bridge::PageScriptHost,
+    document: Option<crate::document_runtime::DomHandle>,
+) -> v8::Local<'s, v8::Value> {
+    document
+        .and_then(|document| {
+            let value = crate::host::event_target_value(
+                scope,
+                host,
+                crate::document_runtime::EventTargetHandle::Node(document),
+            )
+            .ok()?;
+            let document = v8::Local::<v8::Object>::try_from(value).ok()?;
+            timeline_for_document(scope, document)
+        })
+        .map(Into::into)
+        .unwrap_or_else(|| v8::null(scope).into())
+}
+
 pub(super) fn wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
@@ -322,19 +367,9 @@ pub(super) fn wrapper<'s>(
         .ok()?;
     animation_bindings::bind(scope, effect, instance.clone(), WrapperKind::Effect);
     let document = instance.borrow().timeline_document;
-    let timeline = document
-        .and_then(|document| {
-            let (runtime, _) = node_runtime_and_handle_from_object(scope, target).ok()?;
-            let document = crate::host::event_target_value(
-                scope,
-                runtime,
-                crate::document_runtime::EventTargetHandle::Node(document),
-            )
-            .ok()?;
-            let document = v8::Local::<v8::Object>::try_from(document).ok()?;
-            timeline_for_document(scope, document)
-        })
-        .map(Into::into)
+    let timeline = node_runtime_and_handle_from_object(scope, target)
+        .ok()
+        .map(|(host, _)| document_timeline_value(scope, host, document))
         .unwrap_or_else(|| v8::null(scope).into());
     initialize_animation_object(scope, object, effect.into(), timeline);
     let origin = instance.borrow().timeline_origin;
@@ -343,7 +378,9 @@ pub(super) fn wrapper<'s>(
     }
     animation_bindings::bind(scope, object, instance.clone(), WrapperKind::Animation);
     element_registry::register(scope, object);
-    resolve_ready(scope, object);
+    if !instance.borrow().playback.is_pending() {
+        resolve_ready(scope, object);
+    }
     sync_finished_promise(scope, object, instance);
     let finished = {
         let state = instance.borrow();
