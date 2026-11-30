@@ -397,6 +397,7 @@ fn a_complete_priority_replacement_excludes_overridden_dependencies() {
         sample(
             r#"<!doctype html><style>
               @property --length { syntax: "<length>"; inherits: false; initial-value: 5px; }
+              @property --fixed { syntax: "<length>"; inherits: false; initial-value: 30px; }
               body { font-size: 12px; }
               #box { font-size: 10px; }
             </style><div id=box></div>"#,
@@ -413,13 +414,24 @@ fn a_complete_priority_replacement_excludes_overridden_dependencies() {
                 const style = getComputedStyle(box);
                 return [style.fontSize, style.getPropertyValue('--length')];
             };
-            const covered = read();
+            const covered = [read()];
+            for (const value of ['var(--fixed)', 'var(--missing, 30px)']) {
+                upper.effect.setKeyframes({fontSize: [value, value]});
+                covered.push(read());
+            }
+            upper.effect.setKeyframes({fontSize: ['var(--fixed)', 'var(--fixed)']});
+            const fixed = box.animate({'--fixed': ['24px', '48px']}, options);
+            fixed.pause();
+            fixed.currentTime = 500;
+            covered.push(read());
+            fixed.cancel();
             lower.effect.setKeyframes({fontSize: ['14px', '18px']});
-            upper.effect.setKeyframes([{offset: 1, fontSize: '30px'}]);
-            JSON.stringify([covered, read()]);
+            upper.effect.setKeyframes([{offset: 1, fontSize: 'var(--fixed)'}]);
+            covered.push(read());
+            JSON.stringify(covered);
             "#,
         ),
-        r#"[["30px","30px"],["23px","23px"]]"#,
+        r#"[["30px","30px"],["30px","30px"],["30px","30px"],["36px","36px"],["23px","23px"]]"#,
     );
 }
 
