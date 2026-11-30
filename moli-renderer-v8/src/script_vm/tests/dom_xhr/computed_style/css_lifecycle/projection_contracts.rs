@@ -84,6 +84,107 @@ fn registered_custom_keyframes_interpolate_substituted_variables() {
 }
 
 #[test]
+fn registered_custom_keyframes_use_the_composited_value_of_an_animated_variable() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --test { syntax: "<number>"; inherits: false; initial-value: 0; }
+              @property --static { syntax: "<number>"; inherits: false; initial-value: 0; }
+              @property --animated { syntax: "<number>"; inherits: false; initial-value: 0; }
+            </style><div id=box style="--static:100"></div>"#,
+            r#"
+            const values = [];
+            for (const sourceFirst of [false, true]) {
+                const startDependent = () => box.animate({'--test': ['var(--static)', 'var(--animated)']}, 100);
+                const startSource = () => box.animate({'--animated': ['200', '300']}, 100);
+                let dependent, source;
+                if (sourceFirst) {
+                    source = startSource();
+                    dependent = startDependent();
+                } else {
+                    dependent = startDependent();
+                    source = startSource();
+                }
+                dependent.pause();
+                source.pause();
+                for (const [dependentTime, sourceTime] of [[25, 25], [75, 25], [25, 75], [75, 75]]) {
+                    dependent.currentTime = dependentTime;
+                    source.currentTime = sourceTime;
+                    values.push(getComputedStyle(box).getPropertyValue('--test'));
+                }
+                dependent.cancel();
+                source.cancel();
+            }
+            JSON.stringify(values);
+            "#,
+        ),
+        r#"["131.25","193.75","143.75","231.25","131.25","193.75","143.75","231.25"]"#,
+    );
+}
+
+#[test]
+fn animated_variable_fallbacks_and_cycles_resolve_before_dependents() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --a { syntax: "<number>"; inherits: false; initial-value: 3; }
+              @property --b { syntax: "<number>"; inherits: false; initial-value: 4; }
+              @property --c { syntax: "<number>"; inherits: false; initial-value: 5; }
+            </style><div id=box style="--a:10;--b:20;--present:20"></div>"#,
+            r#"
+            const results = [];
+            for (const [aEnd, bEnd] of [
+                ['var(--b,70)', 'var(--a,80)'],
+                ['var(--present,var(--b))', 'var(--a)'],
+                ['var(--missing,var(--b))', 'var(--a)'],
+            ]) {
+                const animations = [
+                    box.animate({'--c': ['100', 'var(--b)']}, 100),
+                    box.animate({'--a': ['100', aEnd]}, 100),
+                    box.animate({'--b': ['200', bEnd]}, 100),
+                ];
+                for (const animation of animations) {
+                    animation.pause();
+                    animation.currentTime = 25;
+                }
+                const style = getComputedStyle(box);
+                results.push(['--a', '--b', '--c'].map(name => style.getPropertyValue(name)));
+                for (const animation of animations) animation.cancel();
+            }
+            JSON.stringify(results);
+            "#,
+        ),
+        r#"[["3","4","76"],["80","170","117.5"],["3","4","76"]]"#,
+    );
+}
+
+#[test]
+fn an_animated_dependency_samples_neutral_endpoints_in_composite_order() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --source { syntax: "<number>"; inherits: false; initial-value: 0; }
+              @property --dependent { syntax: "<number>"; inherits: false; initial-value: 0; }
+            </style><div id=box></div>"#,
+            r#"
+            const animations = [
+                box.animate({'--dependent': ['100', 'var(--source)']}, 100),
+                box.animate({'--source': ['100', '300']}, 100),
+                box.animate([{offset: 1, '--source': '450'}], 100),
+            ];
+            for (const animation of animations) {
+                animation.pause();
+                animation.currentTime = 25;
+            }
+            const style = getComputedStyle(box);
+            JSON.stringify(['--source', '--dependent'].map(name => style.getPropertyValue(name)));
+            "#,
+        ),
+        r#"["225","131.25"]"#,
+    );
+}
+
+#[test]
 fn property_order_true() {
     assert_eq!(
         sample(
