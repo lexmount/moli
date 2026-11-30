@@ -982,13 +982,13 @@ fn keyframe_effect_update_timing_callback<'s>(
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
-struct EffectTimingSnapshot {
+struct EffectTimingSnapshot<'s> {
     #[webapi(data_property, enumerable)]
     delay: f64,
     #[webapi(data_property, enumerable)]
     direction: String,
     #[webapi(data_property, enumerable)]
-    duration: f64,
+    duration: v8::Local<'s, v8::Value>,
     #[webapi(data_property, enumerable)]
     easing: String,
     #[webapi(data_property, enumerable)]
@@ -1003,17 +1003,27 @@ struct EffectTimingSnapshot {
 fn effect_timing_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     effect: &Effect,
+    computed: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let snapshot = {
         let effect = effect.borrow();
         let timing = &effect.timing;
+        let duration = match (timing.duration, computed) {
+            (moli_animation::EffectDuration::Auto, false) => v8str(scope, "auto").into(),
+            (duration, _) => v8::Number::new(scope, duration.seconds() * 1000.0).into(),
+        };
+        let fill = if computed {
+            timing.fill.resolved()
+        } else {
+            timing.fill
+        };
         EffectTimingSnapshot::new(
             timing.delay.seconds() * 1000.0,
             timing.direction.clone(),
-            timing.duration.seconds() * 1000.0,
+            duration,
             effect.easing.css_text().into_owned(),
             timing.end_delay.seconds() * 1000.0,
-            timing.fill.as_str().to_owned(),
+            fill.as_str().to_owned(),
             timing.iteration_start,
             timing.iterations,
         )
@@ -1029,7 +1039,7 @@ fn keyframe_effect_get_timing_callback<'s>(
         return;
     };
     native::synchronize_effect_style(scope, args.this(), &effect);
-    if let Some(snapshot) = effect_timing_snapshot(scope, &effect) {
+    if let Some(snapshot) = effect_timing_snapshot(scope, &effect, false) {
         rv.set(snapshot.into());
     }
 }
@@ -1042,7 +1052,7 @@ fn keyframe_effect_get_computed_timing_callback<'s>(
         return;
     };
     native::synchronize_effect_style(scope, args.this(), &effect);
-    let Some(snapshot) = effect_timing_snapshot(scope, &effect) else {
+    let Some(snapshot) = effect_timing_snapshot(scope, &effect, true) else {
         return;
     };
     let (end, active, animation) = {
@@ -1056,12 +1066,14 @@ fn keyframe_effect_get_computed_timing_callback<'s>(
             effect.animation(),
         )
     };
-    let (local, progress) = animation.map_or((None, None), |animation| {
+    let (local, progress, iteration) = animation.map_or((None, None, None), |animation| {
         let state = animation.borrow();
         let now = native::animation_time(scope);
+        let sample = state.playback.progress(now);
         (
             state.playback.current_seconds(now).map(|v| v * 1000.0),
-            state.progress(now),
+            sample.map(|sample| effect.borrow().eased_progress(sample)),
+            sample.map(|sample| sample.iteration),
         )
     });
     for (name, value) in [
@@ -1069,6 +1081,7 @@ fn keyframe_effect_get_computed_timing_callback<'s>(
         ("activeDuration", Some(active)),
         ("localTime", local),
         ("progress", progress),
+        ("currentIteration", iteration),
     ] {
         let value = value
             .map(|v| v8::Number::new(scope, v).into())
