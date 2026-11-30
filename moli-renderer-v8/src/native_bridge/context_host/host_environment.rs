@@ -18,8 +18,8 @@ use crate::{
     style_engine::{
         AdoptedStyleSheetInstallation, CssCustomPropertyRegistration, FullStyleWorldSnapshot,
         OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate, StyleMutationEffect,
-        StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot, StyloStyleEnvironment,
-        StyloStylesheetSource,
+        StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot,
+        StyloComputedStyleSnapshot, StyloStyleEnvironment, StyloStylesheetSource,
     },
     {
         RendererWebStorageHandles,
@@ -1930,6 +1930,21 @@ impl PageScriptHost {
     ) -> Vec<crate::style_engine::CssAnimationMetadata> {
         self.style_engine
             .css_animations_from_current_observation(self.dom_host(), handle, style)
+    }
+
+    pub(crate) fn css_animated_property_from_current_observation(
+        &self,
+        handle: DomHandle,
+        style: &StyloComputedStyleSnapshot,
+        property: &str,
+    ) -> Option<String> {
+        self.style_engine
+            .css_animated_property_from_current_observation(
+                self.dom_host(),
+                handle,
+                style,
+                property,
+            )
     }
 
     pub(crate) fn retained_stylesheet_query_snapshot_for_document(
