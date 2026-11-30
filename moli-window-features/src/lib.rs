@@ -33,13 +33,19 @@ impl WindowFeatures {
     }
 }
 
+/// The requested position and size of a window opened by script.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowOpenGeometry {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
 /// Parsed `window.open()` features consumed by the browser runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowOpenFeatures {
-    x: Option<i32>,
-    y: Option<i32>,
-    width: Option<i32>,
-    height: Option<i32>,
+    geometry: WindowOpenGeometry,
     menu_bar: bool,
     status_bar: bool,
     tool_bar: bool,
@@ -55,10 +61,7 @@ pub struct WindowOpenFeatures {
 impl Default for WindowOpenFeatures {
     fn default() -> Self {
         Self {
-            x: None,
-            y: None,
-            width: None,
-            height: None,
+            geometry: WindowOpenGeometry::default(),
             menu_bar: true,
             status_bar: true,
             tool_bar: true,
@@ -97,10 +100,10 @@ impl WindowOpenFeatures {
             }
 
             match name {
-                "left" => features.x = Some(value),
-                "top" => features.y = Some(value),
-                "width" => features.width = Some(value),
-                "height" => features.height = Some(value),
+                "left" => features.geometry.x = Some(value),
+                "top" => features.geometry.y = Some(value),
+                "width" => features.geometry.width = Some(value),
+                "height" => features.geometry.height = Some(value),
                 "popup" => explicit_popup = Some(value != 0),
                 "menubar" => features.menu_bar = value != 0,
                 "toolbar" | "location" => features.tool_bar |= value != 0,
@@ -143,25 +146,24 @@ impl WindowOpenFeatures {
         self.is_popup
     }
 
-    /// Returns the requested horizontal and vertical position of a new window.
-    pub fn requested_position(&self) -> (Option<i32>, Option<i32>) {
-        (self.x, self.y)
+    /// Returns the position and size requested by the caller.
+    pub fn geometry(&self) -> WindowOpenGeometry {
+        self.geometry
     }
 
     /// Returns the normalized enabled features used by the popup runtime.
     pub fn enabled_feature_strings(&self) -> Vec<String> {
         let mut enabled = Vec::new();
-        if let Some(x) = self.x {
-            enabled.push(format!("left={x}"));
-        }
-        if let Some(y) = self.y {
-            enabled.push(format!("top={y}"));
-        }
-        if let Some(width) = self.width {
-            enabled.push(format!("width={width}"));
-        }
-        if let Some(height) = self.height {
-            enabled.push(format!("height={height}"));
+        let geometry = self.geometry;
+        for (feature, value) in [
+            ("left", geometry.x),
+            ("top", geometry.y),
+            ("width", geometry.width),
+            ("height", geometry.height),
+        ] {
+            if let Some(value) = value {
+                enabled.push(format!("{feature}={value}"));
+            }
         }
         if !self.is_popup {
             enabled.push("menubar".to_owned());
@@ -278,6 +280,20 @@ mod tests {
         assert_eq!(features.get("custom"), Some("value"));
         assert_eq!(features.get("feature-without-value"), Some(""));
         assert_eq!(features.get("NoOpEnEr"), None);
+    }
+
+    #[test]
+    fn groups_geometry_aliases_and_keeps_shorthand_values() {
+        let features = WindowOpenFeatures::parse(
+            "screenX=true,screenY=-12,innerWidth=640px,innerHeight,popup=yes",
+        );
+        let geometry = features.geometry();
+        assert_eq!((geometry.x, geometry.y), (Some(1), Some(-12)));
+        assert_eq!((geometry.width, geometry.height), (Some(640), Some(1)));
+        assert_eq!(
+            &features.enabled_feature_strings()[..4],
+            ["left=1", "top=-12", "width=640", "height=1"],
+        );
     }
 
     #[test]

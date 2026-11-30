@@ -453,7 +453,7 @@ pub(crate) fn window_open_callback<'s>(
             host.initialize_lightweight_popup_screen_position(
                 scope,
                 opened_popup.window,
-                parsed_features.requested_position(),
+                parsed_features.geometry(),
             );
         }
         let session_storage_store = host.lightweight_popup_session_storage_store(popup_id);
