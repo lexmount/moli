@@ -6,12 +6,17 @@ use moli_webidl::{
     WebIdlError,
 };
 use style::{
-    moli_declaration_block::with_detached_style_context, parser::Parse, properties::PropertyId,
-    values::specified::Number,
+    moli_declaration_block::with_detached_style_context,
+    parser::Parse,
+    properties::PropertyId,
+    values::{
+        computed::easing::TimingFunction,
+        specified::{Number, animation::AnimationComposition},
+    },
 };
 use style_traits::ToCss;
 
-use super::effect_timing::parse_easing;
+use super::{effect_timing::parse_easing, style_composition};
 
 #[derive(Clone, Copy, Default, WebIdlEnum)]
 #[webidl(rename_all = "kebab-case")]
@@ -403,4 +408,50 @@ pub(super) fn snapshot<'s>(
         result.push(record.into());
     }
     Some(v8::Array::new_with_elements(scope, &result))
+}
+
+pub struct StyleKeyframe {
+    pub offset: f64,
+    pub easing: TimingFunction,
+    pub composite: AnimationComposition,
+    pub declarations: Vec<(PropertyId, String)>,
+}
+
+pub(super) fn style_keyframes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    frames: v8::Local<'s, v8::Array>,
+    composite: AnimationComposition,
+) -> Vec<StyleKeyframe> {
+    (0..frames.length())
+        .filter_map(|index| {
+            let frame = v8::Local::<v8::Object>::try_from(frames.get_index(scope, index)?).ok()?;
+            let offset = frame.get(scope, v8str(scope, "computedOffset").into())?;
+            let offset = v8::Local::<v8::Number>::try_from(offset).ok()?.value();
+            let easing = frame.get(scope, v8str(scope, "easing").into())?;
+            let easing = parse_easing(&easing.to_rust_string_lossy(scope))?
+                .to_computed_value_without_context()?;
+            let mode = frame.get(scope, v8str(scope, "composite").into())?;
+            let composite =
+                style_composition(&mode.to_rust_string_lossy(scope)).unwrap_or(composite);
+            let names = frame.get_own_property_names(scope, own_names_args())?;
+            let declarations = (0..names.length())
+                .filter_map(|index| {
+                    let key =
+                        v8::Local::<v8::String>::try_from(names.get_index(scope, index)?).ok()?;
+                    let property = StyleProperty::from_idl(key.to_rust_string_lossy(scope))?;
+                    let property =
+                        PropertyId::parse_enabled_for_all_content(&property.css_name).ok()?;
+                    let value =
+                        v8::Local::<v8::String>::try_from(frame.get(scope, key.into())?).ok()?;
+                    Some((property, value.to_rust_string_lossy(scope)))
+                })
+                .collect::<Vec<_>>();
+            (!declarations.is_empty()).then_some(StyleKeyframe {
+                offset,
+                easing,
+                composite,
+                declarations,
+            })
+        })
+        .collect()
 }

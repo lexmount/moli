@@ -7,7 +7,8 @@ pub(crate) use animation_runtime::{
     css_animation_sample_at_frame, css_timing, publish_document_timeline_sample,
     read_animation_current_time, request_css_animation_sample,
     resume_pending_animations_after_adoption, sample_script_animation_frame,
-    synchronize_css_animations, take_css_animation_cancellation, take_css_animation_seek_time,
+    script_animation_samples_for_node, synchronize_css_animations, take_css_animation_cancellation,
+    take_css_animation_seek_time,
 };
 mod assets;
 mod bar_prop;

@@ -149,13 +149,16 @@ pub(super) fn read_live_style_property<'s>(
             runtime, handle, mode, property, context,
         ));
     }
+    let script_samples =
+        crate::context_bootstrap::script_animation_samples_for_node(scope, runtime_ptr, handle);
+    let runtime = unsafe { &*runtime_ptr };
     let read = ComputedStyleRead::new_with_context(runtime, handle, context);
     if runtime.css_animation_samples_are_current(handle) {
-        return Some(read.property(property));
+        return Some(read.property_with_script_animations(property, &script_samples));
     }
     let metadata = read.active_css_animations();
     if metadata.is_empty() {
-        return Some(read.property(property));
+        return Some(read.property_with_script_animations(property, &script_samples));
     }
     drop(read);
     // The first style read can instantiate CSS animations before any
@@ -169,5 +172,8 @@ pub(super) fn read_live_style_property<'s>(
         crate::context_bootstrap::request_css_animation_sample(scope, *animation);
     }
     let runtime = unsafe { &*runtime_ptr };
-    Some(ComputedStyleRead::new_with_context(runtime, handle, context).property(property))
+    Some(
+        ComputedStyleRead::new_with_context(runtime, handle, context)
+            .property_with_script_animations(property, &script_samples),
+    )
 }

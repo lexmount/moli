@@ -42,6 +42,7 @@ pub(super) fn computed_style_property_value_after_style_update(
     prepared_inputs: Option<&FullStyleWorldSnapshot>,
     observation: Option<&dyn RetainedStyleObservation>,
     prepared_style: Option<&StyloComputedStyleSnapshot>,
+    script_samples: &[ScriptAnimationSample],
 ) -> String {
     if !computed_style_applies_with_observation(runtime, handle, observation) {
         return String::new();
@@ -70,7 +71,7 @@ pub(super) fn computed_style_property_value_after_style_update(
         return format!("{midpoint}px");
     }
     if let Some(value) = prepared_style.and_then(|style| {
-        runtime.css_animated_property_from_current_observation(handle, style, property)
+        runtime.animated_property_from_current_observation(handle, style, property, script_samples)
     }) {
         let value = normalize_stylo_computed_style_value_with_resolution(
             runtime, handle, property, &value, resolution,
@@ -242,6 +243,7 @@ pub(super) fn computed_style_property_value_with_prepared_inputs(
         Some(inputs),
         None,
         prepared_style,
+        &[],
     )
 }
 

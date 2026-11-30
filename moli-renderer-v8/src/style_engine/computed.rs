@@ -1,4 +1,6 @@
 mod css_animation;
+mod script_animation;
+pub(crate) use script_animation::ScriptAnimationSample;
 mod marker;
 mod resolution_pass;
 

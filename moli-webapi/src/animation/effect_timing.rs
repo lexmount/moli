@@ -484,7 +484,8 @@ impl EffectTiming {
             .map(|(_, progress)| progress)
     }
 
-    fn sample(&self, local_time: f64, backwards: bool) -> Option<(f64, f64)> {
+    /// Returns the current iteration and transformed progress when the effect applies.
+    pub fn sample(&self, local_time: f64, backwards: bool) -> Option<(f64, f64)> {
         let active_duration = self.active_duration();
         let end_time = self.end_time();
         let start = self.delay.clamp(0.0, end_time);

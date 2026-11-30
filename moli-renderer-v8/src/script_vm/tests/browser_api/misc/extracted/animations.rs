@@ -45,6 +45,44 @@ fn animation_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn computed_style_samples_script_animations_in_the_animation_cascade() {
+    let mut vm = new_parsed_test_vm(
+        "https://script-animation-style.test/",
+        "<!doctype html><div id=target style='opacity: .25'></div><div id=other style='opacity: .25'></div>",
+    );
+    let result = vm.eval(r#"
+        const target = document.getElementById('target');
+        const other = document.getElementById('other');
+        const liveStyle = getComputedStyle(target);
+        const paint = { opacity: [.25, .75], color: ['rgb(10, 20, 30)', 'rgb(10, 20, 30)'] };
+        const animation = target.animate(paint, {duration: 1000, fill: 'forwards'});
+        animation.currentTime = 500;
+        const result = [liveStyle.opacity, liveStyle.getPropertyValue('color'), target.style.opacity];
+
+        const extra = target.animate({opacity: [.25, .25]}, {duration: 1000, composite: 'add'});
+        extra.currentTime = 500;
+        result.push(liveStyle.opacity);
+        extra.effect.target = other;
+        result.push(liveStyle.opacity, getComputedStyle(other).opacity);
+        extra.cancel();
+        result.push(getComputedStyle(other).opacity);
+
+        target.style.setProperty('opacity', '.875', 'important');
+        result.push(liveStyle.opacity);
+        target.style.setProperty('opacity', '.25');
+        animation.finish();
+        result.push(liveStyle.opacity);
+        animation.cancel();
+        result.push(liveStyle.opacity);
+        JSON.stringify(result);
+    "#).unwrap();
+    assert_eq!(
+        result,
+        r#"["0.5","rgb(10, 20, 30)","0.25","0.75","0.5","0.5","0.25","0.875","0.75","0.25"]"#,
+    );
+}
+
+#[test]
 fn element_animate_uses_the_inert_owner_documents_timeline() {
     let mut vm = new_parsed_test_vm(
         "https://animation-detached-timeline.test/",
