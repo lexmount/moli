@@ -1,6 +1,96 @@
 use super::*;
 
 #[tokio::test]
+async fn websocket_bidi_observes_classic_parser_network_before_load() {
+    let fixture = Router::new()
+        .route(
+            "/page",
+            get(|| async {
+                (
+                    [("content-type", "text/html")],
+                    "<!doctype html><script src='/parser.js'></script><title>audit</title>",
+                )
+            }),
+        )
+        .route(
+            "/parser.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    "globalThis.parserScriptRan = true;",
+                )
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
+    let (addr, protocol_server) = spawn_test_protocol_server().await;
+    let session = classic_new_session_on_server(addr).await;
+    let mut socket = connect_classic_session_bidi_socket(addr, &session).await;
+    let subscription = send_bidi_command(&mut socket, 1, "session.subscribe", json!({
+        "events": ["network.beforeRequestSent", "network.responseStarted", "network.responseCompleted", "browsingContext.load"]
+    })).await;
+    assert_eq!(subscription["type"], "success");
+    let page = format!("{origin}/page");
+    let script = format!("{origin}/parser.js");
+    let (status, response) = classic_request_status_on_server_with_body(
+        addr,
+        "POST",
+        &format!("/session/{session}/url"),
+        json!({"url": page}),
+    )
+    .await;
+    assert_eq!(status, 200, "{response}");
+    let mut events = recv_until_match(&mut socket, |message| {
+        message["method"] == "browsingContext.load" && message["params"]["url"] == page
+    })
+    .await;
+    socket
+        .send(WsMessage::Text(
+            json!({
+                "id": 2, "method": "browsingContext.getTree", "params": {}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    events.extend(recv_until_id(&mut socket, 2).await);
+    let only = |method, url: &str| {
+        let positions: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, message)| {
+                (message["method"] == method
+                    && (message["params"]["request"]["url"] == url
+                        || message["params"]["url"] == url))
+                    .then_some(i)
+            })
+            .collect();
+        assert_eq!(positions.len(), 1, "{method} {url}: {events:#?}");
+        positions[0]
+    };
+    let root = [
+        only("network.beforeRequestSent", &page),
+        only("network.responseStarted", &page),
+        only("network.responseCompleted", &page),
+        only("browsingContext.load", &page),
+    ];
+    let resource = [
+        only("network.beforeRequestSent", &script),
+        only("network.responseStarted", &script),
+        only("network.responseCompleted", &script),
+    ];
+    assert!(
+        root.is_sorted() && resource.is_sorted() && root[1] < resource[0] && resource[2] < root[3],
+        "{events:#?}"
+    );
+    socket.close(None).await.unwrap();
+    protocol_server.abort();
+    server.abort();
+}
+
+#[tokio::test]
 async fn websocket_bidi_node_references_work_in_classic_element_commands() {
     let (addr, protocol_server) = spawn_test_protocol_server().await;
     let session_id = classic_new_session_on_server(addr).await;
