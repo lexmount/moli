@@ -4,6 +4,7 @@ use super::{
     RendererInspectorIsolateBackend, RendererInspectorObjectWrapper, RuntimeBindingRegistration,
 };
 use crate::script_vm::inspector::frontend::RendererInspectorSessionConnection;
+use crate::script_vm::inspector::wrap_remote_object;
 use moli_page_types::{DevToolsSessionKey, V8InspectorSessionState};
 use std::rc::Rc;
 
@@ -25,15 +26,7 @@ impl RendererInspectorObjectWrapper {
             .ok()
             .and_then(|object| object.get_creation_context(scope))
             .unwrap_or_else(|| scope.get_current_context());
-        let remote = session.wrap_object(
-            scope,
-            context,
-            value,
-            v8::inspector::StringView::from(&b""[..]),
-            false,
-        )?;
-        let json = v8::crdtp::cbor_to_json(&remote.to_bytes())?;
-        serde_json::from_slice(&json).ok()
+        wrap_remote_object(scope, &session, context, value, "")
     }
 }
 

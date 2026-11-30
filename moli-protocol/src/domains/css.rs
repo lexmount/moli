@@ -1477,6 +1477,20 @@ mod tests {
         let style_sheet_id = inline_style_sheet_id_for_session_async(&mut ctx, None).await;
 
         ctx.process_async(json!({
+            "id": 1051,
+            "method": "Runtime.evaluate",
+            "params": {
+                "expression": "Object.defineProperty(document.querySelector('style'), 'textContent', { set() { throw new Error('page style text setter'); } }); true",
+                "returnByValue": true
+            }
+        }))
+        .await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, 1051)["result"]["result"]["value"],
+            json!(true)
+        );
+
+        ctx.process_async(json!({
             "id": 106,
             "method": "CSS.setStyleSheetText",
             "params": {

@@ -555,8 +555,6 @@ impl PageScriptHost {
             mutation_observer_delivery_depth: 0,
             #[cfg(test)]
             pending_child_frame_tree_events: Vec::new(),
-            internal_node_references: HashMap::new(),
-            internal_inspector_value_references: HashMap::new(),
             #[cfg(test)]
             completed_child_browsing_context_loads: Vec::new(),
             #[cfg(test)]

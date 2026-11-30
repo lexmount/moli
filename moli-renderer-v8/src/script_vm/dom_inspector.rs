@@ -1,6 +1,10 @@
 use anyhow::Result;
+use std::pin::pin;
 
-use super::ScriptVm;
+use super::{
+    InspectorWindowDispatchTarget, ScriptVm,
+    inspector::{PageInspectorSessionTarget, wrap_remote_object},
+};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{Attribute, NativeDom, Node, NodeType};
 use crate::native_bridge::element::focus_live_element_for_inspector;
@@ -11,6 +15,7 @@ use crate::native_bridge::{
 use crate::parser::{HtmlParser, XmlParser};
 use crate::runtime::{
     RendererDomAttributeMutation, RendererDomAttributeMutationOutcome, RendererDomFocusOutcome,
+    RendererRuntimeRemoteObject,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -529,6 +534,106 @@ impl ScriptVm {
             .map(|child| runtime.child_default_execution_context_id(child))
     }
 
+    fn with_devtools_live_dom_node_scope<T>(
+        &mut self,
+        handle: DomHandle,
+        missing: T,
+        action: impl FnOnce(&mut v8::PinScope<'_, '_>, *mut PageScriptHost) -> Result<T>,
+    ) -> Result<T> {
+        let body = match self.child_execution_context_id_for_live_dom_handle(handle) {
+            Some(Some(execution_context_id)) => {
+                self.with_child_frame_realm_context_scope(execution_context_id, action)
+            }
+            Some(None) => Ok(missing),
+            None => self.with_default_context_scope(action),
+        };
+        self.finish_devtools_live_dom_command(body)
+    }
+
+    pub(crate) fn wrap_dom_node_for_inspector(
+        &mut self,
+        inspector_session_id: Option<&str>,
+        handle: DomHandle,
+        execution_context_id: Option<i64>,
+        object_group: &str,
+    ) -> Result<Option<RendererRuntimeRemoteObject>> {
+        self.ensure_main_world()?;
+        let target = execution_context_id
+            .map(InspectorWindowDispatchTarget::ExecutionContext)
+            .unwrap_or(InspectorWindowDispatchTarget::DefaultTop);
+        let Some(owner) = self.inspector_window_dispatch_scope_for_target(target) else {
+            return Ok(None);
+        };
+        let context_host = self._context_host.clone();
+        let page_inspector = &self.page_inspector;
+        self.renderer_document_isolate
+            .with_entered_renderer_document_isolate_and_inspector_mut(|isolate, inspector| {
+                let scope = pin!(v8::HandleScope::new(isolate));
+                let scope = &mut scope.init();
+                // SAFETY: the scope was selected from a live realm owned by
+                // this ScriptVm, which cannot change during this operation.
+                let context = unsafe { v8::Local::new(scope, &*owner.context_ptr) };
+                let scope = &mut v8::ContextScope::new(scope, context);
+                let host_ptr = context_host.as_ptr();
+                let host = unsafe { &mut *host_ptr };
+                let Some(node) = host
+                    .native_bridge_mut()
+                    .wrap_handle(scope, host_ptr, handle)
+                else {
+                    return Ok(None);
+                };
+                let remote = page_inspector.with_session_and_outbound(
+                    inspector,
+                    PageInspectorSessionTarget::Frontend(inspector_session_id),
+                    |session, _, _| {
+                        wrap_remote_object(scope, session, context, node.into(), object_group)
+                    },
+                );
+                Ok(remote.and_then(RendererRuntimeRemoteObject::from_protocol_value))
+            })
+    }
+
+    pub(crate) fn remove_node_for_inspector(&mut self, handle: DomHandle) -> Result<bool> {
+        self.with_devtools_live_dom_node_scope(handle, false, |scope, host_ptr| {
+            let Some(parent) = (unsafe { &*host_ptr }).dom_host().parent_node(handle) else {
+                return Ok(false);
+            };
+            Ok(crate::custom_elements::with_custom_element_reaction_scope(
+                scope,
+                host_ptr,
+                |scope| {
+                    unsafe { &mut *host_ptr }.remove_child_appending_to_current_reaction_queue(
+                        scope, host_ptr, parent, handle,
+                    )
+                },
+            ))
+        })
+    }
+
+    pub(crate) fn set_inline_style_text_for_inspector(
+        &mut self,
+        handle: DomHandle,
+        text: &str,
+    ) -> Result<bool> {
+        self.with_devtools_live_dom_node_scope(handle, false, |scope, host_ptr| {
+            let host = unsafe { &*host_ptr };
+            if !host
+                .dom_host()
+                .node(handle)
+                .and_then(Node::as_element)
+                .is_some_and(|element| element.is_inline_style_element())
+            {
+                return Ok(false);
+            }
+            crate::custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+                unsafe { &mut *host_ptr }.set_text_content_appending_to_current_reaction_queue(
+                    scope, host_ptr, handle, text,
+                );
+            });
+            Ok(true)
+        })
+    }
+
     pub(crate) fn edit_document_node(
         &mut self,
         edit: DomInspectorEdit,
@@ -540,17 +645,11 @@ impl ScriptVm {
             | DomInspectorEdit::SetNodeValue { node, .. }
             | DomInspectorEdit::SetOuterHtml { node, .. } => *node,
         };
-        let body = match self.child_execution_context_id_for_live_dom_handle(handle) {
-            Some(Some(execution_context_id)) => self.with_child_frame_realm_context_scope(
-                execution_context_id,
-                move |scope, runtime_ptr| Ok(run_dom_inspector_edit(scope, runtime_ptr, edit)),
-            ),
-            Some(None) => Ok(DomInspectorEditOutcome::NodeNotFound),
-            None => self.with_default_context_scope(move |scope, runtime_ptr| {
-                Ok(run_dom_inspector_edit(scope, runtime_ptr, edit))
-            }),
-        };
-        self.finish_devtools_live_dom_command(body)
+        self.with_devtools_live_dom_node_scope(
+            handle,
+            DomInspectorEditOutcome::NodeNotFound,
+            move |scope, runtime_ptr| Ok(run_dom_inspector_edit(scope, runtime_ptr, edit)),
+        )
     }
 
     pub(crate) fn mutate_document_node_attribute(

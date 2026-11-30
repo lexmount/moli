@@ -33,6 +33,8 @@ pub(super) use self::input_state::{
 };
 pub(in crate::script_vm) use self::outbound::InspectorOutbound;
 pub(super) use self::outbound::ScriptVmInspectorCommandTurnOutputScope;
+#[cfg(feature = "devtools")]
+pub(super) use self::remote_objects::wrap_remote_object;
 #[cfg(test)]
 use self::v8_backend::RendererInspectorClientUniqueIdState;
 pub(in crate::script_vm) use self::v8_backend::RendererInspectorIsolateBackend;

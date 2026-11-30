@@ -353,30 +353,6 @@ fn internal_dispatch_response_does_not_consume_same_id_deferred_frontend_callbac
     );
 }
 
-#[cfg(feature = "devtools")]
-#[test]
-fn internal_dispatch_call_id_avoids_queued_and_active_frontend_ids() {
-    let outbound = InspectorOutbound::default();
-    assert!(outbound.internal_dispatch_call_id_is_available(-1));
-
-    outbound.push_value(json!({"id": -1, "result": {}}));
-    assert!(!outbound.internal_dispatch_call_id_is_available(-1));
-    assert_eq!(outbound.take_pending_messages().len(), 1);
-
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    outbound.register_response_callback(RendererRuntimeInspectorResponseSender::new(-1, tx));
-    assert!(!outbound.internal_dispatch_call_id_is_available(-1));
-    outbound.cancel_response_callback(-1);
-    assert!(!outbound.internal_dispatch_call_id_is_available(-1));
-
-    assert!(outbound.internal_dispatch_call_id_is_available(-2));
-    {
-        let _capture = outbound.capture_internal_dispatch_response(-2);
-        assert!(!outbound.internal_dispatch_call_id_is_available(-2));
-    }
-    assert!(outbound.internal_dispatch_call_id_is_available(-2));
-}
-
 #[test]
 fn internal_response_capture_preserves_queued_responses_and_canceled_callbacks() {
     let outbound = InspectorOutbound::default();
