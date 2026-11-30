@@ -154,7 +154,13 @@ fn project_text_phase<N>(
         }
         let line_placement = context.line_placements.get(line_index);
         let mut upright = paint.vertical.map(|coordinates| {
-            vertical_line_glyphs(&line, coordinates, line_placement, PaintPoint::ZERO)
+            vertical_line_glyphs(
+                &line,
+                coordinates,
+                line_placement,
+                PaintPoint::ZERO,
+                &context.fragments.unjustified_space_advances,
+            )
         });
         for (item_index, item) in line.items().enumerate() {
             let glyph_run = match item {
@@ -220,7 +226,7 @@ fn project_text_phase<N>(
             };
             let mut upright = paint
                 .vertical
-                .map(|coordinates| vertical_line_glyphs(&line, coordinates, None, position));
+                .map(|coordinates| vertical_line_glyphs(&line, coordinates, None, position, &[]));
             let brush = layout_box.style.parley_text_style().brush;
             for item in line.items() {
                 if let PositionedLayoutItem::GlyphRun(run) = item {
@@ -249,6 +255,7 @@ fn vertical_line_glyphs<'a, 'b>(
     coordinates: VerticalInlineCoordinates,
     placement: Option<&'b InlineLinePlacement>,
     logical_offset: PaintPoint,
+    unjustified_space_advances: &'b [(usize, f32)],
 ) -> impl Iterator<Item = PaintGlyph> + use<'a, 'b> {
     let metrics = *line.metrics();
     line.positioned_visual_clusters()
@@ -258,16 +265,27 @@ fn vertical_line_glyphs<'a, 'b>(
             let block_offset = placement.map_or(0.0, |placement| {
                 placement.glyph_offset(run.index(), usize::from(cluster.style_index()))
             });
-            let center = metrics.baseline
-                + block_offset
-                + logical_offset.y
-                + (font.descent - font.ascent) * 0.5;
+            let center = metrics.baseline + block_offset + logical_offset.y;
             let glyphs = cluster.glyphs();
-            let advance = glyphs.clone().map(|glyph| glyph.advance).sum::<f32>();
+            let placed_advance = glyphs.clone().map(|glyph| glyph.advance).sum::<f32>();
             let preceding_advance = if cluster.is_rtl() && cluster.is_ligature_start() {
-                advance - cluster.advance()
+                placed_advance - cluster.advance()
             } else {
                 0.0
+            };
+            // Parley adds CSS spacing to the atom's final glyph advance.
+            // Its positioned cluster offset already takes that inline space
+            // into account. The upright glyphs need the unspaced width.
+            let brush = &cluster.style().brush;
+            let advance = if cluster.is_space_or_nbsp() {
+                let unjustified_advance = unjustified_space_advances
+                    .binary_search_by_key(&cluster.text_range().start, |&(start, _)| start)
+                    .map_or(placed_advance, |index| unjustified_space_advances[index].1);
+                unjustified_advance - brush.word_spacing - brush.letter_spacing
+            } else if cluster.is_hard_line_break() {
+                placed_advance
+            } else {
+                placed_advance - brush.letter_spacing
             };
             let x = coordinates.block_position(center) - advance * 0.5;
             let y = metrics.inline_min_coord + inline_offset + logical_offset.x - preceding_advance
@@ -391,7 +409,10 @@ impl TextRunPaint {
         let (x, baseline, decoration_transform) = if let Some(vertical) = self.vertical {
             (
                 self.logical_offset.x + glyph_run.offset(),
-                self.logical_offset.y + glyph_run.baseline() + vertical_offset,
+                self.logical_offset.y
+                    + glyph_run.baseline()
+                    + vertical_offset
+                    + (metrics.ascent - metrics.descent) * 0.5,
                 self.transform
                     .concatenate(LayoutTransform2D::translation(self.origin_x, self.origin_y))
                     .concatenate(vertical.transform()),
@@ -518,8 +539,13 @@ impl<'a> InlineTextPaint<'a> {
             let items = line.items().collect::<Vec<_>>();
             let vertical_glyphs = context.fragments.vertical.map(|coordinates| {
                 let placement = context.line_placements.get(line_index);
-                let mut upright =
-                    vertical_line_glyphs(&line, coordinates, placement, PaintPoint::ZERO);
+                let mut upright = vertical_line_glyphs(
+                    &line,
+                    coordinates,
+                    placement,
+                    PaintPoint::ZERO,
+                    &context.fragments.unjustified_space_advances,
+                );
                 items
                     .iter()
                     .map(|item| match item {

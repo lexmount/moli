@@ -141,10 +141,11 @@ async fn vertical_cjk_uses_column_geometry_for_layout_and_paint() {
             Vec::new(),
             Url::parse("https://example.com/vertical-cjk.html")?,
         );
-        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+        let fixture = include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../moli-layout/tests/fixtures/moli-cjk.ttf"
-        )));
+        ));
+        let font = base64::engine::general_purpose::STANDARD.encode(fixture);
         page.vm_mut().eval(&format!(
             r#"
 document.head.innerHTML = `<style>
@@ -166,6 +167,10 @@ html, body {{ margin: 0; background: white; }}
 #nowrap {{ left: 364px; top: 72px; white-space: nowrap; }}
 #floated {{ height: auto; border: 1px solid red; }}
 #float {{ float: left; width: 100px; height: 20px; background: lime; }}
+.spaced {{ width: 16px; height: 128px; overflow: hidden; }}
+#letters {{ left: 600px; letter-spacing: 32px; }}
+#words {{ left: 624px; word-spacing: 32px; }}
+#unspaced-words {{ left: 648px; }}
 </style>`;
 document.body.innerHTML = `
 <div class=slot style="left:8px"><div class=column id=normal>中文中文</div></div>
@@ -178,13 +183,16 @@ document.body.innerHTML = `
 <div class=case id=lr>中文中文</div>
 <div class=case id=nowrap>中文中文</div>
 <div class=slot style="left:420px"><div class=column id=floated><i id=float></i>中文中文</div></div>
+<div class="case spaced" id=letters>中文</div>
+<div class="case spaced" id=words>中 文</div>
+<div class="case spaced" id=unspaced-words>中 文</div>
 `;
 "#,
         ))?;
         page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
         let snapshot = page
             .vm_mut()
-            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(608, 152, 1.0))?
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(672, 152, 1.0))?
             .expect("vertical text paint");
         let image = moli_paint::raster_snapshot(&snapshot)?;
         let geometry = page.vm_mut().eval(
@@ -202,7 +210,11 @@ document.body.innerHTML = `
                 glyphs.push([glyph.x - rect.x, glyph.y - rect.y, glyph.width, glyph.height]);
             }
         }
-        return [box.id, {rect: [rect.x, rect.y, rect.width, rect.height], glyphs}];
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        const columns = Array.from(range.getClientRects(),
+            r => [r.x - rect.x, r.y - rect.y, r.width, r.height]);
+        return [box.id, {rect: [rect.x, rect.y, rect.width, rect.height], glyphs, columns}];
     })
 ))"#,
         )?;
@@ -210,14 +222,15 @@ document.body.innerHTML = `
         let rect = |id: &str| -> [f64; 4] {
             std::array::from_fn(|axis| geometry[id]["rect"][axis].as_f64().unwrap())
         };
-        let glyphs = |id: &str| -> Vec<[f64; 4]> {
-            geometry[id]["glyphs"]
+        let rects = |id: &str, field: &str| -> Vec<[f64; 4]> {
+            geometry[id][field]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|glyph| std::array::from_fn(|axis| glyph[axis].as_f64().unwrap()))
                 .collect()
         };
+        let glyphs = |id: &str| rects(id, "glyphs");
         let pixel = |x: usize, y: usize| {
             let offset = (y * image.width as usize + x) * 4;
             &image.rgba[offset..offset + 4]
@@ -252,11 +265,62 @@ document.body.innerHTML = `
         assert_eq!(rect("normal")[2], 16.0);
         assert_eq!(rect("tall")[2], 32.0);
 
+        let mixed = glyphs("mixed");
+        let center = mixed[0][0] + mixed[0][2] * 0.5;
+        for [x, _, width, _] in mixed {
+            assert!((x + width * 0.5 - center).abs() < 0.01, "mixed-size Range centers");
+        }
+        let mixed_center_in_viewport = rect("mixed")[0] + center;
+        let mixed_runs = snapshot.fragments.iter().filter_map(|fragment| match fragment {
+            moli_layout::PaintFragment::GlyphRun(run) if matches!(run.font_size, 8.0 | 32.0) => {
+                Some(run)
+            }
+            _ => None,
+        });
+        let mut mixed_glyph_count = 0;
+        for run in mixed_runs {
+            assert_eq!(snapshot.font(run.font).unwrap().font.data.as_ref(), fixture);
+            for glyph in &run.glyphs {
+                let center = run.transform.map_point(moli_layout::PaintPoint::new(
+                    glyph.x + run.font_size * 0.5,
+                    glyph.y,
+                ));
+                assert!((f64::from(center.x) - mixed_center_in_viewport).abs() < 0.01);
+                mixed_glyph_count += 1;
+            }
+        }
+        assert_eq!(mixed_glyph_count, 4);
+
         for id in ["rl", "lr"] {
             let [first, second, third, fourth] = glyphs(id).try_into().unwrap();
             assert_eq!([first[1], second[1], third[1], fourth[1]], [0.0, 16.0, 0.0, 16.0]);
             let direction = if id == "rl" { -1.0 } else { 1.0 };
             assert!(((third[0] - first[0]) * direction - 16.0).abs() < 0.01);
+            assert_eq!(
+                rects(id, "columns"),
+                [[first[0], 0.0, first[2], 32.0], [third[0], 0.0, third[2], 32.0]],
+                "{id} Range columns in content order"
+            );
+        }
+
+        assert_eq!(glyphs("letters")[1][1], 48.0);
+        assert_eq!(glyphs("words")[2][1], glyphs("unspaced-words")[2][1] + 32.0);
+        let [normal_x, normal_y, _, _] = rect("normal").map(|value| value as usize);
+        for id in ["letters", "words"] {
+            let [x, y, _, _] = rect(id).map(|value| value as usize);
+            let last_top = glyphs(id).last().unwrap()[1] as usize;
+            for (top, reference_top) in [(0, 0), (last_top, 16)] {
+                assert!(has_ink(x, y + top, 16, 16), "{id} glyph remains inside the clip");
+                for row in 0..16 {
+                    for col in 0..16 {
+                        assert_eq!(
+                            pixel(x + col, y + top + row),
+                            pixel(normal_x + col, normal_y + reference_top + row),
+                            "{id} glyph at {top} keeps its unspaced ink"
+                        );
+                    }
+                }
+            }
         }
 
         let [x, y, width, height] = rect("short-clamp").map(|value| value as usize);

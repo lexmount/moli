@@ -1650,11 +1650,7 @@ impl ResolvedLayoutStyle {
             line_height: parley::LineHeight::Absolute(self.line_height),
             brush: crate::stylo_to_parley::TextBrush {
                 color: self.text_color,
-                paint: true,
-                synthetic_bold: false,
-                decoration: crate::stylo_to_parley::TextDecorationBrush::default(),
-                shadows: std::sync::Arc::from([]),
-                stroke: None,
+                ..Default::default()
             },
             ..parley::TextStyle::default()
         }

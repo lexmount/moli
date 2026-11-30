@@ -482,6 +482,7 @@ where
         struct SelectedTextRect {
             box_id: LayoutOutputBoxId,
             line_index: usize,
+            source_start: usize,
             rtl: bool,
             vertical: bool,
             coordinate_space: LayoutCoordinateSpaceId,
@@ -549,6 +550,7 @@ where
                 Some(SelectedTextRect {
                     box_id: *box_id,
                     line_index: *line_index,
+                    source_start: source_utf16_range.start + selected_start,
                     rtl: *rtl,
                     vertical: *vertical,
                     coordinate_space: fragment.coordinate_space,
@@ -595,12 +597,17 @@ where
             if can_merge {
                 let previous = merged.last_mut().expect("checked above");
                 previous.rect = previous.rect.union(fragment.rect);
+                previous.source_start = previous.source_start.min(fragment.source_start);
             } else {
                 merged.push(fragment);
             }
         }
 
-        let mut quads = merged
+        // CSSOM View returns the rects in content order. A transform or a
+        // right-to-left column progression can put earlier content farther
+        // down or to the right in the viewport.
+        merged.sort_by_key(|fragment| (fragment.source_start, fragment.line_index));
+        merged
             .into_iter()
             .filter_map(|fragment| {
                 let rect = if fragment.vertical {
@@ -611,15 +618,7 @@ where
                 self.coordinate_space(fragment.coordinate_space)
                     .map(|space| space.local_to_viewport.map_rect(rect))
             })
-            .collect::<Vec<_>>();
-        quads.sort_by(|left, right| {
-            let left = left.bounding_rect();
-            let right = right.bounding_rect();
-            left.y
-                .total_cmp(&right.y)
-                .then_with(|| left.x.total_cmp(&right.x))
-        });
-        quads
+            .collect()
     }
 }
 

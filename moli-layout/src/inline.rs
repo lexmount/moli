@@ -414,6 +414,25 @@ pub(crate) struct InlineStrutMetrics {
     x_height: f32,
 }
 
+impl InlineStrutMetrics {
+    fn for_baseline(self, central: bool) -> Self {
+        if !central {
+            return self;
+        }
+        // Use the center of the font box as the ideographic baseline. Split
+        // the used line height around the same baseline.
+        let line_half = (self.line_ascent + self.line_descent) * 0.5;
+        let text_half = (self.text_ascent + self.text_descent) * 0.5;
+        Self {
+            line_ascent: line_half,
+            line_descent: line_half,
+            text_ascent: text_half,
+            text_descent: text_half,
+            x_height: self.x_height,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum InlineSelection {
     Range(Range<usize>),
@@ -687,6 +706,25 @@ pub(crate) struct InlineFragments {
     pub(crate) text: InlineTextFragments,
     pub(crate) boxes: Vec<InlineBoxFragment>,
     pub(crate) vertical: Option<VerticalInlineCoordinates>,
+    /// Atom advances before justification, indexed by output byte offset.
+    /// Parley adds justification to spaces as it produces positioned glyphs.
+    pub(crate) unjustified_space_advances: Vec<(usize, f32)>,
+}
+
+pub(crate) fn inline_space_advances(layout: &Layout<TextBrush>) -> Vec<(usize, f32)> {
+    let mut advances = layout
+        .lines()
+        .flat_map(|line| line.runs().flat_map(|run| run.clusters()))
+        .filter(|cluster| cluster.is_space_or_nbsp() && !cluster.is_ligature_continuation())
+        .map(|cluster| {
+            (
+                cluster.text_range().start,
+                cluster.glyphs().map(|glyph| glyph.advance).sum(),
+            )
+        })
+        .collect::<Vec<_>>();
+    advances.sort_unstable_by_key(|&(start, _)| start);
+    advances
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -948,11 +986,17 @@ pub(crate) fn build_inline_fragments(
                 .map(|metrics| inline_strut_metrics(metrics, true));
             let ascent = font_metrics.map_or(run_metrics.ascent, |metrics| metrics.text_ascent);
             let descent = font_metrics.map_or(run_metrics.descent, |metrics| metrics.text_descent);
+            let text_height = (ascent + descent).max(0.0);
+            let ascent = if vertical.is_some() {
+                text_height * 0.5
+            } else {
+                ascent
+            };
             let rect = PaintRect::new(
                 metrics.inline_min_coord + cluster_offset,
                 metrics.baseline - ascent + vertical_offset,
                 cluster.advance().max(0.0),
-                (ascent + descent).max(0.0),
+                text_height,
             );
             if let Some(style) = layout.styles().get(style_index)
                 && style.brush.paint
@@ -1407,6 +1451,7 @@ pub(crate) fn measure_inline_lines(
     atomic_baseline_ascents: &[Option<f32>],
     structural_edge_contributions: &[InlineEdgeContribution],
     float_line_clearances: &[f32],
+    central_baseline: bool,
 ) -> InlineLineMetrics {
     resolve_inline_lines(
         context,
@@ -1414,6 +1459,7 @@ pub(crate) fn measure_inline_lines(
         atomic_baseline_ascents,
         structural_edge_contributions,
         float_line_clearances,
+        central_baseline,
         None,
     )
 }
@@ -1424,6 +1470,7 @@ pub(crate) fn build_inline_line_placements(
     atomic_baseline_ascents: &[Option<f32>],
     structural_edge_contributions: &[InlineEdgeContribution],
     float_line_clearances: &[f32],
+    central_baseline: bool,
 ) -> (Vec<InlineLinePlacement>, InlineLineMetrics) {
     let mut placements = Vec::with_capacity(layout.lines().len());
     let metrics = resolve_inline_lines(
@@ -1432,6 +1479,7 @@ pub(crate) fn build_inline_line_placements(
         atomic_baseline_ascents,
         structural_edge_contributions,
         float_line_clearances,
+        central_baseline,
         Some(&mut placements),
     );
     (placements, metrics)
@@ -1443,6 +1491,7 @@ fn resolve_inline_lines(
     atomic_baseline_ascents: &[Option<f32>],
     structural_edge_contributions: &[InlineEdgeContribution],
     float_line_clearances: &[f32],
+    central_baseline: bool,
     mut placements: Option<&mut Vec<InlineLinePlacement>>,
 ) -> InlineLineMetrics {
     let mut result = InlineLineMetrics::default();
@@ -1455,6 +1504,9 @@ fn resolve_inline_lines(
             .iter()
             .any(|object| object.role == InlineObjectRole::OutOfFlow);
     let rtl = layout.is_rtl();
+    let parent_strut = context
+        .parent_strut
+        .map(|strut| strut.for_baseline(central_baseline));
 
     for (line_index, line) in layout.lines().enumerate() {
         let metrics = line.metrics();
@@ -1490,10 +1542,16 @@ fn resolve_inline_lines(
                         run_metrics,
                         run.line_height(),
                         context.box_includes_used_font_metrics(structural_parent),
+                        central_baseline,
                     );
+                    let baseline = if central_baseline {
+                        metrics.baseline
+                    } else {
+                        glyph_run.baseline()
+                    };
                     InlineItemVerticalGeometry {
                         bounds,
-                        initial_top: glyph_run.baseline() + bounds.top,
+                        initial_top: baseline + bounds.top,
                         structural_parent,
                         object_index: None,
                         vertical_align: InlineVerticalAlign::default(),
@@ -1584,7 +1642,7 @@ fn resolve_inline_lines(
         // resolved after that box's content rather than for the whole line.
         let line_break =
             if context.uses_quirks_line_height && line.break_reason() == BreakReason::Explicit {
-                line_break_metrics(context, layout, &line)
+                line_break_metrics(context, layout, &line, central_baseline)
             } else {
                 None
             };
@@ -1606,6 +1664,9 @@ fn resolve_inline_lines(
             geometries.iter().any(|geometry| geometry.creates_line),
         ) && !empty_caret;
         for state in &mut states {
+            state.strut = state
+                .strut
+                .map(|strut| strut.for_baseline(central_baseline));
             state.parent = state_indices.get(&state.parent_box).copied();
             state.alignment.anchor = state
                 .parent
@@ -1649,15 +1710,19 @@ fn resolve_inline_lines(
             (anchor, bounds)
         });
 
-        let fallback_root_bounds = InlineVerticalBounds {
+        let mut fallback_root_bounds = InlineVerticalBounds {
             top: metrics.block_min_coord - metrics.baseline,
             bottom: metrics.block_max_coord - metrics.baseline,
         };
-        let mut root_bounds = (!phantom && !context.uses_quirks_line_height).then(|| {
-            context
-                .parent_strut
-                .map_or(fallback_root_bounds, InlineVerticalBounds::from_strut)
-        });
+        if central_baseline {
+            let half = fallback_root_bounds.height() * 0.5;
+            fallback_root_bounds = InlineVerticalBounds {
+                top: -half,
+                bottom: half,
+            };
+        }
+        let mut root_bounds = (!phantom && !context.uses_quirks_line_height)
+            .then(|| parent_strut.map_or(fallback_root_bounds, InlineVerticalBounds::from_strut));
         for state in &mut states {
             state.line_contribution =
                 (!phantom && !context.uses_quirks_line_height && state.has_strut_content)
@@ -1712,7 +1777,7 @@ fn resolve_inline_lines(
             }
             let offset = non_edge_vertical_offset(
                 geometry.vertical_align,
-                alignment_reference(context, &states, parent),
+                alignment_reference(parent_strut, &states, parent),
                 geometry.bounds,
             );
             geometry.relative_offset = offset;
@@ -1793,7 +1858,7 @@ fn resolve_inline_lines(
             }
             let offset = non_edge_vertical_offset(
                 vertical_align,
-                alignment_reference(context, &states, parent),
+                alignment_reference(parent_strut, &states, parent),
                 state_bounds,
             );
             states[state_index].alignment.relative_offset = offset;
@@ -1989,6 +2054,7 @@ fn line_break_metrics(
     context: &InlineFormattingContext,
     layout: &Layout<TextBrush>,
     line: &parley::Line<'_, TextBrush>,
+    central_baseline: bool,
 ) -> Option<(LayoutBoxId, InlineVerticalBounds)> {
     line.runs().find_map(|run| {
         let cluster = run
@@ -2006,6 +2072,7 @@ fn line_break_metrics(
             run.font_metrics(),
             run.line_height(),
             context.box_includes_used_font_metrics(structural_parent),
+            central_baseline,
         );
         Some((structural_parent, bounds))
     })
@@ -2095,6 +2162,7 @@ fn glyph_line_bounds(
     used_font: &parley::FontMetrics,
     used_line_height: f32,
     include_used_font_metrics: bool,
+    central_baseline: bool,
 ) -> InlineVerticalBounds {
     let used_strut = inline_strut_metrics(
         InlineFontMetrics {
@@ -2105,8 +2173,10 @@ fn glyph_line_bounds(
         },
         true,
     );
-    let used_bounds = InlineVerticalBounds::from_strut(used_strut);
-    let mut bounds = primary_strut.map_or(used_bounds, InlineVerticalBounds::from_strut);
+    let used_bounds = InlineVerticalBounds::from_strut(used_strut.for_baseline(central_baseline));
+    let mut bounds = primary_strut.map_or(used_bounds, |strut| {
+        InlineVerticalBounds::from_strut(strut.for_baseline(central_baseline))
+    });
     if include_used_font_metrics {
         bounds.include(used_bounds);
     }
@@ -2221,13 +2291,13 @@ fn structural_box_depth(context: &InlineFormattingContext, mut box_id: LayoutBox
 }
 
 fn alignment_reference(
-    context: &InlineFormattingContext,
+    parent_strut: Option<InlineStrutMetrics>,
     states: &[LineInlineBoxState],
     parent: Option<usize>,
 ) -> Option<InlineStrutMetrics> {
     parent
         .and_then(|index| states.get(index).and_then(|state| state.strut))
-        .or_else(|| parent.is_none().then_some(context.parent_strut).flatten())
+        .or_else(|| parent.is_none().then_some(parent_strut).flatten())
 }
 
 fn include_in_parent(
@@ -3751,11 +3821,11 @@ mod tests {
             ..parley::FontMetrics::fallback(0.0)
         };
 
-        let explicit = glyph_line_bounds(Some(primary), &fallback, 30.0, false);
+        let explicit = glyph_line_bounds(Some(primary), &fallback, 30.0, false, false);
         assert_eq!(explicit.top, -8.0);
         assert_eq!(explicit.bottom, 2.0);
 
-        let normal = glyph_line_bounds(Some(primary), &fallback, 30.0, true);
+        let normal = glyph_line_bounds(Some(primary), &fallback, 30.0, true, false);
         assert_eq!(normal.top, -21.0);
         assert_eq!(normal.bottom, 9.0);
     }
@@ -4187,9 +4257,9 @@ mod tests {
             line_placements: Vec::new(),
             fragments: InlineFragments::default(),
         };
-        let summary = measure_inline_lines(&context, &layout, &[], &[], &[]);
+        let summary = measure_inline_lines(&context, &layout, &[], &[], &[], false);
         let (placements, materialized_summary) =
-            build_inline_line_placements(&context, &layout, &[], &[], &[]);
+            build_inline_line_placements(&context, &layout, &[], &[], &[], false);
 
         assert_eq!(summary, materialized_summary);
         assert_eq!(placements.len(), layout.lines().len());
