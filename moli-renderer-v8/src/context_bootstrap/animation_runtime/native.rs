@@ -1,8 +1,11 @@
 use super::*;
 use crate::{
     animation_bindings,
-    animation_model::{Animation, AnimationInstance, AnimationKind, Effect},
+    animation_model::{
+        Animation, AnimationInstance, AnimationKind, Effect, PlaybackEvent, PlaybackEventKind,
+    },
     common_runtime::CommonRuntimeState,
+    native_bridge::PageScriptHost,
 };
 use std::time::Instant;
 
@@ -125,19 +128,13 @@ fn register_instance<'s>(
     object: v8::Local<'s, v8::Object>,
     instance: &Animation,
     synchronous_finish: bool,
-) {
-    let Some(realm) = object.get_creation_context(scope) else {
-        return;
-    };
+) -> Option<*mut PageScriptHost> {
+    let realm = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, realm);
     let effect_target = effect_target(scope, object);
-    let Some(registry_target) = effect_target.or_else(|| current_document(scope)) else {
-        return;
-    };
-    let Ok((runtime, handle)) = node_runtime_and_handle_from_object(scope, registry_target) else {
-        return;
-    };
-    let runtime = unsafe { &*runtime };
+    let registry_target = effect_target.or_else(|| current_document(scope))?;
+    let (runtime_ptr, handle) = node_runtime_and_handle_from_object(scope, registry_target).ok()?;
+    let runtime = unsafe { &*runtime_ptr };
     let target = effect_target.map(|_| handle);
     let (old, id, needs_service) = {
         let mut state = instance.borrow_mut();
@@ -188,12 +185,14 @@ fn register_instance<'s>(
     let now = runtime.animation_time();
     if synchronous_finish {
         clear_finish_microtask(scope, object);
-        if instance.borrow_mut().mark_finish_notified(now) {
-            crate::native_bridge::element::queue_animation_finish_event(runtime, instance, now);
-        }
-    } else if instance.borrow().finish_notification_is_pending(now) {
+    } else if instance
+        .borrow()
+        .playback
+        .finish_notification_is_pending(now)
+    {
         queue_finish_notification(scope, object);
     }
+    Some(runtime_ptr)
 }
 
 pub(super) fn timeline_for_element<'s>(
@@ -390,7 +389,7 @@ pub(super) fn wrapper<'s>(
     sync_finished_promise(scope, object, instance);
     let finished = {
         let state = instance.borrow();
-        state.published_finished_generation == Some(state.playback.finished_generation())
+        state.playback.finish_notification_committed()
             && state.playback.play_state(animation_time(scope)) == "finished"
     };
     if finished {
@@ -476,81 +475,88 @@ fn finish_notification_microtask(
     else {
         return;
     };
-    let runtime = unsafe { &*host };
-    let now = runtime.animation_time();
-    if instance.borrow_mut().mark_finish_notified(now) {
-        crate::native_bridge::element::queue_animation_finish_event(runtime, &instance, now);
-        sync_finished_promise(scope, object, &instance);
+    let _ = commit_finish_notification(scope, Some(unsafe { &*host }), Some(object), &instance);
+}
+
+fn commit_finish_notification<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: Option<&PageScriptHost>,
+    object: Option<v8::Local<'s, v8::Object>>,
+    instance: &Animation,
+) -> Option<PlaybackEvent> {
+    let now = runtime.map_or_else(|| animation_time(scope), PageScriptHost::animation_time);
+    if !instance
+        .borrow_mut()
+        .playback
+        .commit_finish_notification(now)
+    {
+        return None;
+    }
+    let event = PlaybackEvent::capture(instance.clone(), PlaybackEventKind::Finish, now);
+    let undispatched = if let Some(runtime) = runtime {
+        crate::native_bridge::element::queue_animation_finish_event(runtime, event);
+        None
+    } else {
+        Some(event)
+    };
+    if let Some(object) = object {
+        sync_finished_promise(scope, object, instance);
         settle_finished_promise(scope, object);
     }
+    undispatched
 }
 
 pub(crate) fn publish_animation_playback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    playback: &mut crate::animation_model::PlaybackEvent,
-) {
-    let notification = playback.notification;
-    let kind = notification.kind.as_str();
-    let now = animation_time(scope);
-    let current = {
-        let state = playback.animation.borrow();
-        state.playback.accepts(notification)
-            && (kind != "finish" || state.playback.play_state(now) == "finished")
-    };
-    let instance = &playback.animation;
+    runtime: &PageScriptHost,
+    instance: &Animation,
+    notification: moli_animation::PlaybackNotification,
+) -> Option<PlaybackEvent> {
+    use moli_animation::PlaybackNotificationKind;
+    let now = runtime.animation_time();
+    let current = instance.borrow().playback.accepts(notification);
     let object = CommonRuntimeState::from_scope(scope)
         .and_then(|common| common.animations.wrapper(scope, instance));
-    if kind == "finish" && playback.snapshot().is_none() {
+    if notification.kind == PlaybackNotificationKind::Finish {
         if current
-            && instance.borrow().finish_notification_is_pending(now)
+            && instance
+                .borrow()
+                .playback
+                .finish_notification_is_pending(now)
             && !object.is_some_and(|object| queue_finish_notification(scope, object))
-            && instance.borrow_mut().mark_finish_notified(now)
         {
-            // A native animation may finish before it has a wrapper, or
-            // after its creator retires. Retain the event for the live owner.
-            playback.queue(now);
+            // A native-only completion can be delivered by this batch. Its
+            // snapshot does not need another rendering opportunity.
+            return commit_finish_notification(scope, None, None, instance);
         }
-        return;
+        return None;
     }
-    let Some(object) = object else {
-        return;
-    };
+    let object = object?;
     if current
         && !instance.borrow().playback.is_relevant(now)
-        && !instance.borrow().finish_notification_is_pending(now)
+        && !instance
+            .borrow()
+            .playback
+            .finish_notification_is_pending(now)
     {
         element_registry::unregister(scope, object);
     }
-    if kind == "finish" || !promise_execution_is_current(scope, object) {
-        return;
+    if !promise_execution_is_current(scope, object) {
+        return None;
     }
-    let Some(realm) = object.get_creation_context(scope) else {
-        return;
-    };
+    let realm = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, realm);
     sync_finished_promise(scope, object, instance);
-    if !current || matches!(kind, "release" | "reset") {
-        return;
+    if current && let Some(outcome) = notification.promise_update() {
+        apply_promise_update(scope, object, instance, outcome);
     }
-    apply_promise_update(
-        scope,
-        object,
-        instance,
-        notification.promise_update().unwrap(),
-    );
+    None
 }
 
 pub(crate) fn dispatch_animation_playback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    playback: &crate::animation_model::PlaybackEvent,
+    playback: &PlaybackEvent,
 ) {
-    let Some(snapshot) = playback.snapshot() else {
-        return;
-    };
-    let kind = playback.notification.kind.as_str();
-    if !matches!(kind, "finish" | "cancel") {
-        return;
-    }
     let Some(object) = CommonRuntimeState::from_scope(scope)
         .and_then(|common| common.animations.wrapper(scope, &playback.animation))
     else {
@@ -563,16 +569,27 @@ pub(crate) fn dispatch_animation_playback<'s>(
     {
         return;
     }
+    let kind = match playback.kind {
+        PlaybackEventKind::Finish => "finish",
+        PlaybackEventKind::Cancel => "cancel",
+    };
     // The rendering task's live Document owns the event. Listener realm
     // eligibility is checked by the shared EventTarget dispatcher.
     if let Ok(event) = crate::host::create_animation_playback_event(
         scope,
         kind,
         object.into(),
-        snapshot.current_time,
-        snapshot.timeline_time,
+        playback.current_time,
+        playback.timeline_time,
     ) {
         crate::context_bootstrap::dispatch_simple_event_target_event(scope, object, kind, event);
+    }
+    if kind == "finish" {
+        let now = animation_time(scope);
+        let state = playback.animation.borrow();
+        if !state.playback.is_relevant(now) && !state.playback.finish_notification_is_pending(now) {
+            element_registry::unregister(scope, object);
+        }
     }
 }
 
@@ -679,20 +696,23 @@ pub(super) fn apply_command<'s>(
         scope.throw_exception(error);
         return false;
     };
-    register_instance(
-        scope,
-        object,
-        instance,
-        outcome.finished == moli_animation::FinishedPromiseUpdate::Resolve,
-    );
+    let synchronous_finish = outcome.finished == moli_animation::FinishedPromiseUpdate::Resolve;
+    let runtime = register_instance(scope, object, instance, synchronous_finish);
     let settles_promise = matches!(
         outcome.ready,
         moli_animation::ReadyPromiseUpdate::Resolve | moli_animation::ReadyPromiseUpdate::Reject
     ) || outcome.finished != moli_animation::FinishedPromiseUpdate::Unchanged;
-    if settles_promise && !promise_execution_is_current(scope, object) {
-        return true;
+    if !settles_promise || promise_execution_is_current(scope, object) {
+        apply_promise_update(scope, object, instance, outcome);
     }
-    apply_promise_update(scope, object, instance, outcome);
+    if synchronous_finish {
+        let _ = commit_finish_notification(
+            scope,
+            runtime.map(|ptr| unsafe { &*ptr }),
+            Some(object),
+            instance,
+        );
+    }
     true
 }
 
@@ -723,14 +743,8 @@ fn apply_promise_update<'s>(
     {
         resolve_ready(scope, object);
     }
-    match outcome.finished {
-        moli_animation::FinishedPromiseUpdate::Unchanged => {}
-        moli_animation::FinishedPromiseUpdate::Resolve => {
-            settle_finished_promise(scope, object);
-        }
-        moli_animation::FinishedPromiseUpdate::RejectAndRenew => {
-            cancel_finished_promise(scope, object)
-        }
+    if outcome.finished == moli_animation::FinishedPromiseUpdate::RejectAndRenew {
+        cancel_finished_promise(scope, object);
     }
 }
 
@@ -941,7 +955,7 @@ fn set_effect_association<'s>(
     }
     set_effect_wrapper(scope, object, effect_object);
     if let (Some(wrapper), Some(previous)) = (previous_wrapper, previous) {
-        register_instance(scope, wrapper, &previous, false);
+        let _ = register_instance(scope, wrapper, &previous, false);
     }
     true
 }
@@ -959,7 +973,7 @@ pub(super) fn replace_effect<'s>(
             v8::Local::<v8::Object>::try_from(value).ok(),
         )
     {
-        register_instance(scope, object, &instance, false);
+        let _ = register_instance(scope, object, &instance, false);
     }
 }
 
@@ -972,6 +986,6 @@ pub(super) fn register_effect_owner<'s>(
     if let Some(owner) = owner
         && let Some(object) = get_private_object(scope, object, KEYFRAME_EFFECT_ANIMATION_SLOT)
     {
-        register_instance(scope, object, &owner, false);
+        let _ = register_instance(scope, object, &owner, false);
     }
 }
