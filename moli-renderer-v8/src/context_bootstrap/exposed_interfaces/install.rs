@@ -10,6 +10,7 @@ use super::metadata::{GlobalInstallation, RealmKind, TemplateBuildProfile};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
 use crate::context_bootstrap::specs::ConstructorSpec;
+use crate::definitions::define_global_template_value;
 use crate::util::{
     constructor_object, constructor_prototype_object, initialize_ecmascript_intrinsic_registry,
     register_ecmascript_intrinsic, registered_ecmascript_constructor,
@@ -17,11 +18,13 @@ use crate::util::{
 };
 
 const LEGACY_WINDOW_INTERFACE_ALIASES: &[(&str, &str)] = &[
-    ("webkitURL", "URL"),
-    ("SVGPoint", "DOMPoint"),
     ("SVGMatrix", "DOMMatrix"),
+    ("SVGPoint", "DOMPoint"),
     ("webkitAudioContext", "AudioContext"),
     ("WebKitCSSMatrix", "DOMMatrix"),
+    ("WebKitMutationObserver", "MutationObserver"),
+    ("webkitRTCPeerConnection", "RTCPeerConnection"),
+    ("webkitURL", "URL"),
 ];
 
 pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
@@ -29,20 +32,38 @@ pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
     global_template: v8::Local<'s, v8::ObjectTemplate>,
     registry: &Rc<ExposedInterfaceTemplateRegistry>,
 ) -> Result<()> {
-    for metadata in registry.metadata_entries() {
-        if metadata.installation != GlobalInstallation::Lazy
-            || !metadata.exposure.contains(RealmKind::Window)
-        {
-            continue;
+    let mut interfaces = registry
+        .metadata_entries()
+        .iter()
+        .filter(|entry| entry.exposure.contains(RealmKind::Window))
+        .collect::<Vec<_>>();
+    // V8 installs global-template members in reverse order. Submit interface
+    // names in ascending order so Window exposes the descending name order
+    // independently of how the native constructor tables are assembled.
+    interfaces.sort_unstable_by_key(|entry| entry.name);
+    for metadata in interfaces {
+        match metadata.installation {
+            GlobalInstallation::Eager => {
+                let template = registry.get_or_build_template(scope, metadata.id)?;
+                define_global_template_value(
+                    scope,
+                    global_template,
+                    metadata.name,
+                    template.into(),
+                )?;
+            }
+            GlobalInstallation::Lazy => {
+                let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
+                global_template.set_lazy_data_property_with_configuration(
+                    v8str(scope, metadata.name).into(),
+                    v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
+                        .data(data.into())
+                        .property_attribute(v8::PropertyAttribute::DONT_ENUM)
+                        .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
+                );
+            }
+            GlobalInstallation::NotExposed => {}
         }
-        let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
-        global_template.set_lazy_data_property_with_configuration(
-            v8str(scope, metadata.name).into(),
-            v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
-                .data(data.into())
-                .property_attribute(v8::PropertyAttribute::DONT_ENUM)
-                .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
-        );
     }
     for &(alias, interface) in LEGACY_WINDOW_INTERFACE_ALIASES {
         let Some(interface_id) = registry.id_by_name(interface) else {

@@ -833,3 +833,29 @@ fn window_dialog_and_open_arguments_use_webidl_conversion() {
         "undefined|TypeError|false|RangeError|null|TypeError|[object Window]|TypeError|TypeError|RangeError"
     );
 }
+
+#[test]
+fn window_interface_registration_preserves_public_order_and_alias_identity() {
+    let mut vm = new_storage_test_vm("https://window-interface-order.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+              const names = Object.getOwnPropertyNames(window);
+              const html = ['HTMLVideoElement', 'HTMLUnknownElement', 'HTMLUListElement',
+                'HTMLTableElement', 'HTMLElement', 'HTMLAudioElement', 'HTMLAnchorElement'];
+              const positions = html.map(name => names.indexOf(name));
+              return [
+                positions.every((index, i) => index >= 0 && (i === 0 || index > positions[i - 1])),
+                Object.getOwnPropertyNames(Navigator.prototype).slice(0, 5).join(','),
+                WebKitMutationObserver === MutationObserver,
+                webkitRTCPeerConnection === RTCPeerConnection,
+                names.join('|') === Object.getOwnPropertyNames(window).join('|')
+              ].join(';');
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "true;vendorSub,productSub,vendor,maxTouchPoints,userActivation;true;true;true"
+    );
+}

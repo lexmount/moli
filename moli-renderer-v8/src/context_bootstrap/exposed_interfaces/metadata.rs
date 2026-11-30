@@ -503,10 +503,6 @@ fn exposure_for_name(name: &str) -> ExposureSet {
     }
 }
 
-pub(in crate::context_bootstrap) fn constructor_spec_is_eager(spec: ConstructorSpec) -> bool {
-    installation_for_spec(spec) == GlobalInstallation::Eager
-}
-
 fn validate_materialization_cycles(entries: &[ExposedInterfaceMetadata]) -> Result<()> {
     fn visit(
         id: InterfaceId,
