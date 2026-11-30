@@ -214,6 +214,9 @@ impl RuntimeCommandOutputBarriers {
             owner,
             hold: None,
         };
+        if !outputs.has_after_response_slots() {
+            return unheld(owner, outputs);
+        }
         let Some(route) = RuntimeCommandOutputRoute::capture_for_scope(conn, owner.clone()) else {
             return unheld(owner, outputs);
         };
@@ -223,35 +226,29 @@ impl RuntimeCommandOutputBarriers {
                 .then_some(*id)
         });
         let barrier_id = matching.next();
-        // A command response can release the predecessor before its owned
-        // projection reaches the output boundary. Later after-response slots
-        // still belong behind that original route front.
-        if barrier_id.is_none() && !self.held_routes.iter().any(|held| held.route == route) {
-            return unheld(owner, outputs);
-        }
         assert!(
             matching.next().is_none(),
             "one Runtime cause has one output barrier"
         );
-        let hold = outputs.has_after_response_slots().then(|| {
-            let hold_id = self.next_hold_id;
-            self.next_hold_id = self.next_hold_id.checked_next();
-            self.push_held_output(
-                route.clone(),
-                HeldRuntimeCommandOutput {
-                    id: hold_id,
-                    renderer_output_cursor: cursor,
-                    predecessor: barrier_id,
-                    release_mode: HeldOutputReleaseMode::All,
-                    outputs: None,
-                },
-            );
-            RuntimeCommandBeforeResponseProjection { hold_id }
-        });
+        // After-response facts use the same browser output queue even after
+        // the barrier is released. A preceding fact can already be queued for
+        // delivery when the next renderer publication is projected.
+        let hold_id = self.next_hold_id;
+        self.next_hold_id = self.next_hold_id.checked_next();
+        self.push_held_output(
+            route,
+            HeldRuntimeCommandOutput {
+                id: hold_id,
+                renderer_output_cursor: cursor,
+                predecessor: barrier_id,
+                release_mode: HeldOutputReleaseMode::All,
+                outputs: None,
+            },
+        );
         PreparedPublicationOutputProjection {
             outputs,
-            owner: route.delivery_scope,
-            hold,
+            owner,
+            hold: Some(RuntimeCommandBeforeResponseProjection { hold_id }),
         }
     }
 
@@ -1534,6 +1531,71 @@ mod tests {
         assert_eq!(
             with_barriers(&ctx, |_conn, barriers| barriers.held_output_count()),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn late_post_response_output_stays_behind_already_queued_output() {
+        let mut ctx = connection_with_loaded_page().await;
+        let permit = with_barriers(&ctx, |conn, barriers| {
+            admit_registered_command(conn, barriers, 83)
+        });
+        let cause = ctx.with_fixture(|conn| renderer_cause_for_permit(conn, &permit));
+        let mut command = CommandDispatchContext::default();
+        let resumed =
+            ctx.with_fixture(|conn| explicit_post_response_outputs(conn, "Debugger.resumed"));
+        let owner = CommandOwnerScope::for_session(SESSION_ID);
+        project_publication(
+            &mut ctx,
+            owner.clone(),
+            Some(cause.clone()),
+            None,
+            resumed,
+            &mut command,
+        )
+        .await;
+        assert!(produced_events(&mut command).is_empty());
+
+        let outcome = ctx
+            .state
+            .with_state(|state| state.release_runtime_command_output_barrier_turn(permit))
+            .unwrap();
+        assert_eq!(
+            outcome.terminal(),
+            RuntimeCommandOutputBarrierTerminal::Released
+        );
+        let (events, mut scheduler_events) = outcome.into_outcome().into_protocol_event_parts();
+        assert!(events.is_empty());
+        assert_eq!(
+            with_barriers(&ctx, |_, barriers| barriers.held_output_count()),
+            0
+        );
+
+        // The resume output has been queued but has not reached the frontend.
+        let paused =
+            ctx.with_fixture(|conn| explicit_post_response_outputs(conn, "Debugger.paused"));
+        let projection = with_barriers(&ctx, |conn, barriers| {
+            barriers.prepare_publication_projection(conn, owner, Some(&cause), None, paused)
+        });
+        ctx.with_fixture(|conn| {
+            let (mut context, _) =
+                crate::conn::CommandWorkflowContext::take_from(&mut command, None, None);
+            projection.project(conn, &mut context, None);
+            context.finish_projection(conn, &mut command);
+            scheduler_events.extend(conn.take_scheduler_events());
+        });
+        assert!(
+            produced_events(&mut command).is_empty(),
+            "a late pause stays in the browser output queue"
+        );
+        collect_projection_work(&mut ctx, &mut command, scheduler_events).await;
+        let events = produced_events(&mut command);
+        assert_eq!(
+            events
+                .iter()
+                .filter_map(crate::conn::BackgroundProtocolEvent::protocol_method)
+                .collect::<Vec<_>>(),
+            ["Debugger.resumed", "Debugger.paused"]
         );
     }
 
