@@ -1,12 +1,14 @@
 use super::*;
 use crate::web_api_interfaces;
-use moli_webapi::animation::animation_creation_order;
 pub(super) use moli_webapi::animation::{
     ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_FINISHED_RESOLVE_SLOT,
     ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT,
     KEYFRAME_EFFECT_END_TIME_SLOT, KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT,
     animation_effect_getter, animation_start_time_getter, initialize_animation_object,
     keyframe_effect_constructor_callback, require_animation_receiver,
+};
+use moli_webapi::animation::{
+    animation_creation_order, animation_timeline_getter, set_animation_timeline_value,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -39,6 +41,12 @@ const CSS_TRANSITION_PROPERTY_SLOT: &str = "__moliCssTransitionProperty";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Animation, enumerable)]
 struct AnimationPrototypeMethodsDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = animation_timeline_getter,
+        setter = animation_timeline_setter
+    )]
+    timeline: (),
     #[webapi(
         accessor_property,
         getter = animation_current_time_getter,
@@ -132,11 +140,18 @@ pub(super) fn install_animation_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
-    moli_webapi::animation::install_value_template_bindings(scope, template, interface_name);
     let prototype = template.prototype_template(scope);
     match interface_name {
         "Animation" => {
+            moli_webapi::animation::install_animation_value_template_bindings(scope, prototype);
             AnimationPrototypeMethodsDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "KeyframeEffect" => {
+            moli_webapi::animation::install_value_template_bindings(
+                scope,
+                template,
+                interface_name,
+            );
         }
         "CSSAnimation" => {
             CssAnimationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
@@ -640,6 +655,32 @@ pub(crate) fn take_css_animation_seek_time<'s>(
         v8::null(scope).into(),
     );
     Some(time)
+}
+
+fn animation_timeline_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    if !set_animation_timeline_value(scope, animation, args.get(0))
+        || get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
+    {
+        return;
+    }
+    // A later assignment can restore the same timeline. Discard its cached
+    // frame timestamp now so it cannot resume at an earlier rendering sample.
+    set_private_value(
+        scope,
+        animation,
+        CSS_ANIMATION_SAMPLED_TIMELINE_SLOT,
+        v8::null(scope).into(),
+    );
+    if timeline_time(scope, animation).is_some() {
+        take_css_animation_seek_time(scope, animation);
+    }
+    request_css_animation_sample(scope, animation);
 }
 
 fn animation_current_time_getter<'s>(
