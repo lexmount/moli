@@ -119,6 +119,7 @@ pub struct KeyInput {
     pub event: &'static str,
     pub key: String,
     pub code: String,
+    pub text: Option<String>,
     pub modifiers: u8,
     pub repeat: bool,
 }
@@ -555,9 +556,10 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
                         let enter = input.event == "keydown"
                             && input.key == "Enter"
                             && input.modifiers & 0b111 == 0;
+                        let text = input.text.as_deref().or(enter.then_some("\r"));
                         let result = page.dispatch_key_event_with_outcome_async(
-                            input.event, &input.key, &input.code, if enter { "\r" } else { "" },
-                            input.modifiers, input.repeat, enter,
+                            input.event, &input.key, &input.code, text.unwrap_or_default(),
+                            input.modifiers, input.repeat, text.is_some(),
                         ).await.map(|outcome| {
                             if let Some(activation) = outcome.pending_download {
                                 downloads.start(activation);

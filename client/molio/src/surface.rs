@@ -717,7 +717,7 @@ impl MoliSurface {
                     }
                 }
                 _ => {
-                    self.key("keydown", &event.keystroke, event.is_held);
+                    self.key("keydown", &event.keystroke, event.is_held, None);
                     return;
                 }
             }
@@ -725,8 +725,18 @@ impl MoliSurface {
             window.prevent_default();
             return;
         }
-        self.key("keydown", &event.keystroke, event.is_held);
-        if event.keystroke.key == "enter" {
+        let keystroke = &event.keystroke;
+        let text = if !composing && keystroke.modifiers.is_subset_of(&Modifiers::shift()) {
+            keystroke
+                .key_char
+                .as_deref()
+                .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        } else {
+            None
+        };
+        self.key("keydown", keystroke, event.is_held, text);
+        if text.is_some() || keystroke.key == "enter" {
+            // The renderer owns the default text action for this key.
             window.prevent_default();
             cx.stop_propagation();
         }
@@ -745,15 +755,16 @@ impl MoliSurface {
     }
 
     fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.key("keyup", &event.keystroke, false);
+        self.key("keyup", &event.keystroke, false, None);
     }
 
-    fn key(&self, event: &'static str, keystroke: &Keystroke, repeat: bool) {
+    fn key(&self, event: &'static str, keystroke: &Keystroke, repeat: bool, text: Option<&str>) {
         let (key, code) = dom_key(keystroke);
         self.send(TabCommand::Key(KeyInput {
             event,
             key,
             code,
+            text: text.map(str::to_owned),
             repeat,
             modifiers: modifiers(keystroke.modifiers),
         }));
@@ -1058,6 +1069,45 @@ mod tests {
             document: RendererDocumentToken::new_for_testing(page_id, 1),
             epoch: RendererLifecycleEpoch(0),
         }
+    }
+
+    #[test]
+    fn printable_text_is_forwarded_with_keydown() -> anyhow::Result<()> {
+        let mut app = TestAppContext::single();
+        let handle = app.open_window(size(px(160.), px(120.)), MoliSurface::new);
+        let mut cx = VisualTestContext::from_window(handle.into(), &app);
+        let (commands, mut received) = mpsc::unbounded_channel();
+        handle.update(&mut cx, |surface, window, cx| {
+            surface.commands = Some(commands);
+            surface.focus_page(window, cx);
+        })?;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        for (keystroke, expected) in [("a", "a"), ("shift-a", "A")] {
+            cx.simulate_keystrokes(keystroke);
+            let keyboard: Vec<_> = std::iter::from_fn(|| received.try_recv().ok())
+                .filter(|command| {
+                    matches!(
+                        command,
+                        TabCommand::Key(_) | TabCommand::InsertText(_) | TabCommand::Edit(_)
+                    )
+                })
+                .collect();
+            assert!(
+                matches!(
+                    keyboard.as_slice(),
+                    [TabCommand::Key(input)] if input.event == "keydown"
+                        && input.text.as_deref() == Some(expected)
+                ),
+                "a printable keystroke must carry its default text in one command"
+            );
+        }
+
+        handle.update(&mut cx, |surface, window, cx| {
+            surface.replace_text_in_range(None, "你", window, cx);
+        })?;
+        assert!(matches!(received.try_recv(), Ok(TabCommand::InsertText(text)) if text == "你"));
+        Ok(())
     }
 
     #[test]
