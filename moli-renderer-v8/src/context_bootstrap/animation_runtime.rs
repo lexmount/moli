@@ -724,6 +724,7 @@ fn animation_timeline_setter<'s>(
     let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Animation receiver validation");
     let old_document = animation_playback_document(scope, animation);
+    let previous_time = read_animation_current_time(scope, animation);
     if !set_animation_timeline_value(scope, animation, args.get(0)) {
         return;
     }
@@ -733,14 +734,21 @@ fn animation_timeline_setter<'s>(
         let order = animation_creation_order(scope, animation);
         unsafe { &mut *host }.remove_script_animation_frame(order);
     }
-    playback::schedule_if_needed(scope, animation);
-    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none() {
-        return;
+    let start = animation_start_time(scope, animation);
+    if start.is_some() {
+        set_animation_clock(scope, animation, start, None);
     }
+    // An inactive timeline leaves the last explicit seek for animationcancel.
     if timeline_time(scope, animation).is_some() {
         take_css_animation_seek_time(scope, animation);
     }
+    playback::update_finished_state(
+        scope,
+        animation,
+        playback::ClockChange::Timeline { previous_time },
+    );
     request_css_animation_sample(scope, animation);
+    playback::schedule_if_needed(scope, animation);
 }
 
 fn animation_current_time_getter<'s>(
@@ -822,6 +830,11 @@ fn set_animation_playback_rate<'s>(
     if let Some(current_time) = current_time {
         seek_animation_clock(scope, animation, current_time);
     }
+    playback::update_finished_state(
+        scope,
+        animation,
+        playback::ClockChange::Seek { time: current_time },
+    );
     request_css_animation_sample(scope, animation);
     playback::schedule_if_needed(scope, animation);
 }
@@ -846,13 +859,22 @@ fn animation_current_time_setter<'s>(
         return;
     };
     seek_animation_clock(scope, animation, time);
+    let seek_time =
+        if playback::pending_task(scope, animation) == Some(playback::PendingTask::Pause) {
+            playback::apply_pending_rate(scope, animation);
+            set_animation_clock(scope, animation, None, Some(time));
+            playback::remove_frame(scope, animation);
+            playback::complete_task(scope, animation);
+            None
+        } else {
+            Some(time)
+        };
+    playback::update_finished_state(
+        scope,
+        animation,
+        playback::ClockChange::Seek { time: seek_time },
+    );
     request_css_animation_sample(scope, animation);
-    if playback::pending_task(scope, animation) == Some(playback::PendingTask::Pause) {
-        playback::apply_pending_rate(scope, animation);
-        set_animation_clock(scope, animation, None, Some(time));
-        playback::remove_frame(scope, animation);
-        playback::complete_task(scope, animation);
-    }
     playback::schedule_if_needed(scope, animation);
 }
 
@@ -891,30 +913,15 @@ fn seek_animation_clock<'s>(
     time: f64,
 ) {
     let start = animation_start_time(scope, animation);
-    if let Some(start) = start
-        && let Some(now) = timeline_time(scope, animation)
+    let timeline = timeline_time(scope, animation);
+    if start.is_some()
+        && let Some(now) = timeline
+        && animation_playback_rate(scope, animation) != 0.0
+        && animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT).is_none()
     {
-        if animation_playback_rate(scope, animation) == 0.0 {
-            set_animation_clock(scope, animation, Some(start), Some(time));
-        } else {
-            start_animation_clock(scope, animation, now, time);
-        }
-        if animation_play_state(scope, animation) != "paused"
-            && playback::pending_task(scope, animation).is_none()
-            && reached_animation_finish_limit(scope, animation, time).is_some()
-        {
-            let start = animation_start_time(scope, animation);
-            if let Some(token) = finish_animation_clock(scope, animation, start, time) {
-                queue_animation_finish_microtask(scope, animation, token);
-            }
-        } else if animation_play_state(scope, animation) == "finished" {
-            set_animation_play_state(scope, animation, "running");
-        }
+        start_animation_clock(scope, animation, now, time);
     } else {
-        set_animation_clock(scope, animation, None, Some(time));
-    }
-    if animation_play_state(scope, animation) == "idle" {
-        set_animation_play_state(scope, animation, "paused");
+        set_animation_clock(scope, animation, timeline.and(start), Some(time));
     }
     if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some() {
         // Keep a script seek exact through the rest of this turn. The sampled
@@ -1553,60 +1560,14 @@ fn update_animation_after_effect_change<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(current) = read_animation_current_time(scope, animation) {
-        let token = match playback::pending_task(scope, animation) {
-            Some(playback::PendingTask::Play) => {
-                if reached_animation_finish_limit(scope, animation, current).is_some() {
-                    mark_animation_finished(scope, animation)
-                } else {
-                    resume_finished_animation(scope, animation);
-                    None
-                }
-            }
-            Some(playback::PendingTask::Pause) => None,
-            None => {
-                if let Some(start) = animation_start_time(scope, animation)
-                    && let Some(now) = timeline_time(scope, animation)
-                    && animation_playback_rate(scope, animation) != 0.0
-                {
-                    let rate = animation_playback_rate(scope, animation);
-                    let unconstrained = (now - start) * rate;
-                    if let Some(limit) =
-                        reached_animation_finish_limit(scope, animation, unconstrained)
-                    {
-                        let hold = if rate > 0.0 {
-                            current.max(limit)
-                        } else {
-                            current.min(limit)
-                        };
-                        finish_animation_clock(scope, animation, Some(start), hold)
-                    } else {
-                        set_animation_clock(scope, animation, Some(start), None);
-                        take_css_animation_seek_time(scope, animation);
-                        resume_finished_animation(scope, animation);
-                        None
-                    }
-                } else {
-                    None
-                }
-            }
-        };
-        if let Some(token) = token {
-            queue_animation_finish_microtask(scope, animation, token);
-        }
-    }
+    let previous_time = read_animation_current_time(scope, animation);
+    playback::update_finished_state(
+        scope,
+        animation,
+        playback::ClockChange::Timeline { previous_time },
+    );
     request_css_animation_sample(scope, animation);
     playback::schedule_if_needed(scope, animation);
-}
-
-fn resume_finished_animation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) {
-    if animation_play_state(scope, animation) == "finished" {
-        set_animation_play_state(scope, animation, "running");
-        element_registry::register(scope, animation);
-    }
 }
 
 fn set_animation_start_time_value<'s>(
@@ -1614,57 +1575,34 @@ fn set_animation_start_time_value<'s>(
     animation: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
 ) {
-    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none() {
-        let start = if value.is_null_or_undefined() {
-            None
-        } else {
-            let Some(time) = convert_animation_time(scope, value, "startTime") else {
-                return;
-            };
-            Some(time)
-        };
-        let current = read_animation_current_time(scope, animation);
-        playback::apply_pending_rate(scope, animation);
-        let hold = if start.is_none() || animation_playback_rate(scope, animation) == 0.0 {
-            current
-        } else {
-            None
-        };
-        set_animation_clock(scope, animation, start, hold);
-        if start.is_some() {
-            set_animation_play_state(scope, animation, "running");
-            element_registry::register(scope, animation);
-        } else if hold.is_some() {
-            set_animation_play_state(scope, animation, "paused");
-        } else {
-            set_animation_play_state(scope, animation, "idle");
-            element_registry::unregister(scope, animation);
-        }
-        playback::complete_task(scope, animation);
-        playback::schedule_if_needed(scope, animation);
-        return;
-    }
-    let stored = if value.is_null_or_undefined() {
-        v8::null(scope).into()
+    let start = if value.is_null_or_undefined() {
+        None
     } else {
         let Some(time) = convert_animation_time(scope, value, "startTime") else {
             return;
         };
-        v8::Number::new(scope, time).into()
+        Some(time)
     };
-    set_private_value(scope, animation, ANIMATION_START_TIME_SLOT, stored);
-    if !value.is_null_or_undefined() {
-        if animation_playback_rate(scope, animation) != 0.0 {
-            set_private_value(
-                scope,
-                animation,
-                ANIMATION_HOLD_TIME_SLOT,
-                v8::null(scope).into(),
-            );
-        }
-        animation_play(scope, animation);
-    }
+    let timeline = timeline_time(scope, animation);
+    let previous_time = if start.is_none() {
+        read_animation_current_time(scope, animation)
+    } else {
+        None
+    };
+    playback::apply_pending_rate(scope, animation);
+    let hold = if start.is_none() {
+        previous_time
+    } else if timeline.is_some() && animation_playback_rate(scope, animation) == 0.0 {
+        animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT)
+    } else {
+        None
+    };
+    set_animation_clock(scope, animation, start, hold);
+    take_css_animation_seek_time(scope, animation);
+    playback::complete_task(scope, animation);
+    playback::update_finished_state(scope, animation, playback::ClockChange::Seek { time: None });
     request_css_animation_sample(scope, animation);
+    playback::schedule_if_needed(scope, animation);
 }
 
 fn animation_play_state<'s>(
