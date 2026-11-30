@@ -59,6 +59,31 @@ fn logical_keyframes_resolve_neutral_endpoints_in_the_current_writing_mode() {
 }
 
 #[test]
+fn registered_custom_keyframes_interpolate_substituted_variables() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --distance { syntax: "<length>"; inherits: false; initial-value: 0px; }
+            </style><div id=box style="--target:40px"></div>"#,
+            r#"
+            const animation = box.animate({'--distance':['0px', 'var(--target)']}, {
+                duration:1000, fill:'both',
+            });
+            animation.pause();
+            const distance = () => getComputedStyle(box).getPropertyValue('--distance');
+            animation.currentTime = 250;
+            const first = distance();
+            animation.currentTime = 750;
+            const second = distance();
+            box.style.setProperty('--target', '80px');
+            JSON.stringify([first, second, distance()]);
+            "#,
+        ),
+        r#"["10px","30px","60px"]"#,
+    );
+}
+
+#[test]
 fn property_order_true() {
     assert_eq!(
         sample(
