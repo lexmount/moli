@@ -116,6 +116,37 @@ fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
     );
 }
 
+#[test]
+fn reassigning_a_keyframe_effect_target_moves_the_running_animation() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-effect-target.test/",
+        "<!doctype html><body><div id=\"first\"></div><div id=\"second\"></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const first = document.getElementById("first");
+            const second = document.getElementById("second");
+            const animation = first.animate([], 1000);
+            const effect = animation.effect;
+            const copy = new KeyframeEffect(effect);
+            const initial = effect.target === first && copy.target === first;
+            effect.target = second;
+            let invalid;
+            try { effect.target = {}; } catch (error) { invalid = error instanceof TypeError; }
+            const moved = first.getAnimations().length === 0 &&
+              second.getAnimations()[0] === animation && effect.target === second;
+            effect.target = null;
+            JSON.stringify([
+              initial, moved, invalid, effect.target, second.getAnimations().length, copy.target === first
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true,null,0,true]",
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn finishing_an_already_finished_animation_preserves_its_start_time() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");

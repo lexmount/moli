@@ -172,6 +172,9 @@ pub(super) fn install_animation_template_bindings<'s>(
                 template,
                 interface_name,
             );
+            element_registry::KeyframeEffectTargetDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
         }
         "CSSAnimation" => {
             CssAnimationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
@@ -419,6 +422,8 @@ fn element_get_animations_callback<'s>(
     if let Some(animation) = animations.first() {
         request_css_animation_sample(scope, *animation);
     }
+    animations
+        .retain(|animation| element_registry::effect_target(scope, *animation) == Some(target));
     let mut scripted = script_animations_for_element(scope, target, &animations);
     scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
     animations.extend(scripted);
@@ -450,10 +455,13 @@ fn tree_get_animations_callback<'s>(
             let Some(target) = target else {
                 continue;
             };
-            let css = synchronize_css_animations(scope, target, &metadata);
+            let mut css = synchronize_css_animations(scope, target, &metadata);
             if let Some(animation) = css.first() {
                 request_css_animation_sample(scope, *animation);
             }
+            css.retain(|animation| {
+                element_registry::effect_target(scope, *animation) == Some(target)
+            });
             scripted.extend(script_animations_for_element(scope, target, &css));
             animations.extend(css);
         }
