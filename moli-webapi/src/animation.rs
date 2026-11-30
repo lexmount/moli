@@ -11,6 +11,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
 pub mod effect_timing;
+mod keyframes;
 
 use effect_timing::EffectTiming;
 
@@ -84,6 +85,9 @@ struct KeyframeEffectObjectDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::KeyframeEffect, enumerable)]
 struct KeyframeEffectPrototypeDeclaration {
+    #[webapi(method, length = 0, callback = keyframe_effect_get_keyframes_callback)]
+    get_keyframes: (),
+
     #[webapi(method, length = 1, callback = keyframe_effect_set_keyframes_callback, receiver = false)]
     set_keyframes: (),
 }
@@ -251,7 +255,18 @@ pub fn keyframe_effect_constructor_callback<'s>(
                 return;
             }
         };
-        (args.get(0), args.get(1), timing)
+        let keyframes = match keyframes::parse(
+            scope,
+            args.get(1),
+            webidl::Context::argument("KeyframeEffect", 2),
+        ) {
+            Ok(keyframes) => keyframes,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        };
+        (args.get(0), keyframes.into(), timing)
     };
     KeyframeEffectObjectDeclaration::new(target, keyframes)
         .initialize(scope, args.this())
@@ -272,17 +287,42 @@ pub fn new_keyframe_effect_object<'s>(
     Some(effect)
 }
 
+fn keyframe_effect_get_keyframes_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated KeyframeEffect receiver validation");
+    let frames = animation_slot_value(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT);
+    if let Ok(frames) = v8::Local::<v8::Array>::try_from(frames) {
+        if let Some(snapshot) = keyframes::snapshot(scope, frames) {
+            rv.set(snapshot.into());
+        }
+    } else {
+        rv.set(v8::Array::new(scope, 0).into());
+    }
+}
+
 fn keyframe_effect_set_keyframes_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_private_value(
-        scope,
-        args.this(),
-        KEYFRAME_EFFECT_KEYFRAMES_SLOT,
-        args.get(0),
-    );
+    let context = webidl::Context::argument("KeyframeEffect.setKeyframes", 1);
+    if args.length() == 0 {
+        webidl::throw_error(scope, &webidl::WebIdlError::missing_required(context));
+        return;
+    }
+    match keyframes::parse(scope, args.get(0), context) {
+        Ok(frames) => set_private_value(
+            scope,
+            args.this(),
+            KEYFRAME_EFFECT_KEYFRAMES_SLOT,
+            frames.into(),
+        ),
+        Err(error) => webidl::throw_error(scope, &error),
+    }
     rv.set_undefined();
 }
 

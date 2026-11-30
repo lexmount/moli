@@ -549,7 +549,7 @@ fn read_css_overrides<'s>(
     get_private_value(scope, effect, CSS_OVERRIDES_SLOT)?.uint32_value(scope)
 }
 
-fn parse_easing(text: &str) -> Option<TimingFunction> {
+pub(super) fn parse_easing(text: &str) -> Option<TimingFunction> {
     let url = UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"));
     let context = ParserContext::new(
         Origin::Author,

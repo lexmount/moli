@@ -34,6 +34,7 @@ stylo = "0.22"
 style_traits = { package = "stylo_traits", version = "0.22" }
 moli-web-errors = { path = "../moli-web-errors" }
 moli-canvas = { path = "../moli-canvas" }
+moli-css-parse = { path = "../moli-css-parse" }
 moli-geometry = { path = "../moli-geometry" }
 moli-svg = { path = "../moli-svg" }
 moli-v8-util = { path = "../moli-v8-util" }
