@@ -547,6 +547,24 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     pub fn end_time(&self) -> f64 {
         self.effect_timing().map_or(0.0, |timing| timing.end_time())
     }
+    /// Convert an animation boundary to the monotonic clock used for event ordering.
+    pub fn instant_at(&self, local_time: f64) -> Option<Instant> {
+        if !self.timeline.is_active() || self.rate == 0.0 {
+            return None;
+        }
+        let offset = self.start_time? + local_time / self.rate;
+        let duration = Duration::try_from_secs_f64(offset.abs()).ok()?;
+        if offset < 0.0 {
+            self.anchor.checked_sub(duration)
+        } else {
+            self.anchor.checked_add(duration)
+        }
+    }
+
+    pub fn effect_event_instant(&self, elapsed: f64) -> Option<Instant> {
+        self.instant_at(self.effect_timing()?.delay.seconds() + elapsed)
+    }
+
     fn timeline_position(&self, now: Instant) -> Option<f64> {
         if !self.timeline.is_active() {
             return None;
