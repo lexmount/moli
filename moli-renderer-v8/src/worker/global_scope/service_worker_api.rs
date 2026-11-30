@@ -374,7 +374,10 @@ pub(super) fn service_worker_registration_update_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     if get_worker_state(scope).is_some_and(|state| {
-        !matches!(state.borrow().global_kind, crate::worker::thread::WorkerGlobalKind::Service { .. })
+        !matches!(
+            state.borrow().global_kind,
+            crate::worker::thread::WorkerGlobalKind::Service { .. }
+        )
     }) {
         update_worker_container_registration(scope, args, rv);
         return;
@@ -1528,18 +1531,15 @@ pub(super) fn service_worker_clients_claim_callback<'s>(
             .borrow_mut()
             .service_worker_requests()
             .client_claims
-            .publish_request(
-                v8::Global::new(scope, resolver),
-                |request_id| {
-                    parent_tx
-                        .send(WorkerToParentMessage::ServiceWorkerClientsClaim {
-                            registration_id,
-                            version_id,
-                            request_id,
-                        })
-                        .is_ok()
-                },
-            )
+            .publish_request(v8::Global::new(scope, resolver), |request_id| {
+                parent_tx
+                    .send(WorkerToParentMessage::ServiceWorkerClientsClaim {
+                        registration_id,
+                        version_id,
+                        request_id,
+                    })
+                    .is_ok()
+            })
     {
         return;
     }

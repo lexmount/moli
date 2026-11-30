@@ -9,9 +9,9 @@ use crate::service_worker_request_ids::{
     ServiceWorkerPeriodicSyncUnregistrationRequestId, ServiceWorkerPushGetSubscriptionRequestId,
     ServiceWorkerPushSubscribeRequestId, ServiceWorkerPushUnsubscribeRequestId,
     ServiceWorkerRegistrationQueryRequestId, ServiceWorkerRegistrationUpdateRequestId,
-    ServiceWorkerShowNotificationRequestId,
-    ServiceWorkerSkipWaitingRequestId, ServiceWorkerSyncGetTagsRequestId,
-    ServiceWorkerSyncRegistrationRequestId, ServiceWorkerUnregisterRequestId,
+    ServiceWorkerShowNotificationRequestId, ServiceWorkerSkipWaitingRequestId,
+    ServiceWorkerSyncGetTagsRequestId, ServiceWorkerSyncRegistrationRequestId,
+    ServiceWorkerUnregisterRequestId,
 };
 
 use super::*;

@@ -110,11 +110,7 @@ impl PageScriptHost {
             return false;
         }
         let target = RenderingUpdateTarget::Generation(target);
-        if self
-            .rendering_updates
-            .targets()
-            .any(|pending| pending == target)
-        {
+        if self.rendering_updates.contains_target(target) {
             return true;
         }
         self.queue_rendering_update(

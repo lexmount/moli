@@ -3578,7 +3578,7 @@ async fn assert_queued_reregistration_keeps_the_controlled_page(
                 await Promise.all([updating, unregistering, registering]);
             registrationOrder = JSON.stringify({
                 order, removed, updatedInPlace: updated === registration,
-                registeredInPlace: registered === registration,
+                replacementCreated: registered !== registration,
                 keptController: controller !== null && sw.controller === controller
             });
         })().catch(error => { registrationOrder = String(error); });
@@ -3595,7 +3595,7 @@ async fn assert_queued_reregistration_keeps_the_controlled_page(
     .await;
     assert_eq!(
         vm.eval("registrationOrder").unwrap(),
-        r#"{"order":["update","unregister","register"],"removed":true,"updatedInPlace":true,"registeredInPlace":true,"keptController":true}"#
+        r#"{"order":["update","unregister","register"],"removed":true,"updatedInPlace":true,"replacementCreated":true,"keptController":true}"#
     );
     server.await.unwrap();
 }
@@ -3887,8 +3887,12 @@ async fn service_worker_global_scope_registration_update_rejects_while_installin
             worker.postMessage(payload, [channel.port2]);
           });
           (async () => {
+            const initiallyClaimed = new Promise(resolve => {
+              navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
+            });
             const reg = await navigator.serviceWorker.register("worker.js", { scope: "./" });
             await navigator.serviceWorker.ready;
+            await initiallyClaimed;
             const controllerChanged = new Promise(resolve => {
               navigator.serviceWorker.addEventListener("controllerchange", () => resolve(true), { once: true });
             });
@@ -3978,6 +3982,8 @@ async fn service_worker_global_scope_top_level_update_succeeds_after_worker_rest
           event.ports[0].postMessage(JSON.stringify({ version: "v2" }));
         });
     "#;
+    // Restart runs the installed script from the resource map. The update
+    // check fetches v2 and supplies it directly to the replacement worker.
     let (base_url, server) = spawn_service_worker_response_server(vec![
         (
             "/app/worker.js",
@@ -4009,8 +4015,12 @@ async fn service_worker_global_scope_top_level_update_succeeds_after_worker_rest
             worker.postMessage("status", [channel.port2]);
           });
           (async () => {
+            const initiallyClaimed = new Promise(resolve => {
+              navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
+            });
             const reg = await navigator.serviceWorker.register("worker.js", { scope: "./" });
             await navigator.serviceWorker.ready;
+            await initiallyClaimed;
             globalThis.__swRestartReg = reg;
             const initialReply = await globalThis.__swRestartAskWorker(reg.active);
             globalThis.__swRestartStep1Probe = JSON.stringify({
