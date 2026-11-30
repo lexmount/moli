@@ -120,10 +120,11 @@ pub(super) fn script_instance<'s>(
     );
 }
 
-pub(super) fn register_instance<'s>(
+fn register_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     instance: &Animation,
+    synchronous_finish: bool,
 ) {
     let Some(realm) = object.get_creation_context(scope) else {
         return;
@@ -184,6 +185,15 @@ pub(super) fn register_instance<'s>(
     element_registry::register_for_target(scope, object, registry_target);
     runtime.invalidate_animation_layout();
     sync_finished_promise(scope, object, instance);
+    let now = runtime.animation_time();
+    if synchronous_finish {
+        clear_finish_microtask(scope, object);
+        if instance.borrow_mut().mark_finish_notified(now) {
+            crate::native_bridge::element::queue_animation_finish_event(runtime, instance, now);
+        }
+    } else if instance.borrow().finish_notification_is_pending(now) {
+        queue_finish_notification(scope, object);
+    }
 }
 
 pub(super) fn timeline_for_element<'s>(
@@ -407,6 +417,74 @@ pub(super) fn promise_execution_is_current<'s>(
         .is_some_and(|identity| host.window_execution_context_identity_is_current(identity))
 }
 
+fn clear_finish_microtask<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) {
+    let unset = v8::undefined(scope);
+    set_private_value(scope, object, ANIMATION_FINISH_MICROTASK_SLOT, unset.into());
+}
+
+fn queue_finish_notification<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> bool {
+    if !promise_execution_is_current(scope, object) {
+        return false;
+    }
+    if get_private_object(scope, object, ANIMATION_FINISH_MICROTASK_SLOT).is_some() {
+        return true;
+    }
+    let Some(realm) = object.get_creation_context(scope) else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    // Token identity lets finish() supersede this job without consuming a
+    // later finish notification enqueued for the same object.
+    let token = v8::Array::new_with_elements(scope, &[object.into()]);
+    let Some(callback) = v8::Function::builder(finish_notification_microtask)
+        .data(token.into())
+        .build(scope)
+    else {
+        return false;
+    };
+    set_private_value(scope, object, ANIMATION_FINISH_MICROTASK_SLOT, token.into());
+    scope.enqueue_microtask(callback);
+    true
+}
+
+fn finish_notification_microtask(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    _: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Ok(token) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    let Some(object) = token
+        .get_index(scope, 0)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return;
+    };
+    if get_private_value(scope, object, ANIMATION_FINISH_MICROTASK_SLOT) != Some(token.into()) {
+        return;
+    }
+    clear_finish_microtask(scope, object);
+    let Some(instance) = animation_bindings::instance(scope, object) else {
+        return;
+    };
+    let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
+        crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
+    else {
+        return;
+    };
+    let runtime = unsafe { &*host };
+    let now = runtime.animation_time();
+    if instance.borrow_mut().mark_finish_notified(now) {
+        crate::native_bridge::element::queue_animation_finish_event(runtime, &instance, now);
+        sync_finished_promise(scope, object, &instance);
+        settle_finished_promise(scope, object);
+    }
+}
+
 pub(crate) fn publish_animation_playback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     playback: &mut crate::animation_model::PlaybackEvent,
@@ -419,26 +497,31 @@ pub(crate) fn publish_animation_playback<'s>(
         state.playback.accepts(notification)
             && (kind != "finish" || state.playback.play_state(now) == "finished")
     };
-    if current && kind == "finish" {
-        playback.queue(now);
-        let generation = playback.animation.borrow().playback.finished_generation();
-        playback
-            .animation
-            .borrow_mut()
-            .published_finished_generation = Some(generation);
-    }
     let instance = &playback.animation;
-    let Some(object) = CommonRuntimeState::from_scope(scope)
-        .and_then(|common| common.animations.wrapper(scope, instance))
-    else {
+    let object = CommonRuntimeState::from_scope(scope)
+        .and_then(|common| common.animations.wrapper(scope, instance));
+    if kind == "finish" && playback.snapshot().is_none() {
+        if current
+            && instance.borrow().finish_notification_is_pending(now)
+            && !object.is_some_and(|object| queue_finish_notification(scope, object))
+            && instance.borrow_mut().mark_finish_notified(now)
+        {
+            // A native animation may finish before it has a wrapper, or
+            // after its creator retires. Retain the event for the live owner.
+            playback.queue(now);
+        }
+        return;
+    }
+    let Some(object) = object else {
         return;
     };
-    // Native registration and event queueing do not depend on the promise
-    // realm's execution eligibility.
-    if current && !instance.borrow().playback.is_relevant(now) {
+    if current
+        && !instance.borrow().playback.is_relevant(now)
+        && !instance.borrow().finish_notification_is_pending(now)
+    {
         element_registry::unregister(scope, object);
     }
-    if !promise_execution_is_current(scope, object) {
+    if kind == "finish" || !promise_execution_is_current(scope, object) {
         return;
     }
     let Some(realm) = object.get_creation_context(scope) else {
@@ -449,16 +532,12 @@ pub(crate) fn publish_animation_playback<'s>(
     if !current || matches!(kind, "release" | "reset") {
         return;
     }
-    if kind == "finish" {
-        settle_finished_promise(scope, object);
-    } else {
-        apply_promise_update(
-            scope,
-            object,
-            instance,
-            notification.promise_update().unwrap(),
-        );
-    }
+    apply_promise_update(
+        scope,
+        object,
+        instance,
+        notification.promise_update().unwrap(),
+    );
 }
 
 pub(crate) fn dispatch_animation_playback<'s>(
@@ -600,21 +679,12 @@ pub(super) fn apply_command<'s>(
         scope.throw_exception(error);
         return false;
     };
-    register_instance(scope, object, instance);
-    if outcome.finished == moli_animation::FinishedPromiseUpdate::Resolve {
-        let generation = instance.borrow().playback.finished_generation();
-        let already_published = instance.borrow().published_finished_generation == Some(generation);
-        instance.borrow_mut().published_finished_generation = Some(generation);
-        if !already_published
-            && let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
-                crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
-        {
-            crate::native_bridge::element::promote_animation_instance_finish(
-                unsafe { &*host },
-                instance,
-            );
-        }
-    }
+    register_instance(
+        scope,
+        object,
+        instance,
+        outcome.finished == moli_animation::FinishedPromiseUpdate::Resolve,
+    );
     let settles_promise = matches!(
         outcome.ready,
         moli_animation::ReadyPromiseUpdate::Resolve | moli_animation::ReadyPromiseUpdate::Reject
@@ -871,7 +941,7 @@ fn set_effect_association<'s>(
     }
     set_effect_wrapper(scope, object, effect_object);
     if let (Some(wrapper), Some(previous)) = (previous_wrapper, previous) {
-        register_instance(scope, wrapper, &previous);
+        register_instance(scope, wrapper, &previous, false);
     }
     true
 }
@@ -889,7 +959,7 @@ pub(super) fn replace_effect<'s>(
             v8::Local::<v8::Object>::try_from(value).ok(),
         )
     {
-        register_instance(scope, object, &instance);
+        register_instance(scope, object, &instance, false);
     }
 }
 
@@ -902,6 +972,6 @@ pub(super) fn register_effect_owner<'s>(
     if let Some(owner) = owner
         && let Some(object) = get_private_object(scope, object, KEYFRAME_EFFECT_ANIMATION_SLOT)
     {
-        register_instance(scope, object, &owner);
+        register_instance(scope, object, &owner, false);
     }
 }

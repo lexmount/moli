@@ -783,6 +783,9 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             ReadyPromiseUpdate::Unchanged
         });
         self.cycle = self.cycle.wrapping_add(1);
+        if std::mem::take(&mut self.finish_notified) {
+            self.finished_generation = self.finished_generation.wrapping_add(1);
+        }
         self.idle = true;
         self.pending = PendingOperation::None;
     }
