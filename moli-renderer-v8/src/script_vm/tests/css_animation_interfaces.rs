@@ -367,6 +367,47 @@ async fn css_animation_events_follow_cancellation_and_effect_removal() {
     );
 }
 
+#[tokio::test]
+async fn css_animation_timeline_changes_refresh_animation_events() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://css-animation.test/",
+        "<!doctype html><style>@keyframes fade {} div { animation: fade 100s }</style><div></div>",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const item = document.querySelector('div');
+        const animation = item.getAnimations()[0];
+        const events = [];
+        item.addEventListener('animationstart', event => events.push([event.type, event.elapsedTime]));
+        item.addEventListener('animationcancel', event => events.push([event.type, event.elapsedTime]));
+        "#,
+    )
+    .unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    vm.eval("animation.currentTime = 250; animation.timeline = null;")
+        .unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("animation.currentTime === null").unwrap(), "true");
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["animationstart",0],["animationcancel",0.25]]"#,
+    );
+    vm.eval("animation.timeline = document.timeline;").unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["animationstart",0],["animationcancel",0.25],["animationstart",0]]"#,
+    );
+}
+
 #[test]
 fn css_animation_interfaces_sample_live_css_variables_after_a_seek() {
     let mut vm = new_parsed_test_vm(
