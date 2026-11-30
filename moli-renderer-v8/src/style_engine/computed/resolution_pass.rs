@@ -25,7 +25,7 @@ use style::{
     servo_arc::Arc as ServoArc,
     shared_lock::StylesheetGuards,
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
-    stylist::RuleInclusion,
+    stylist::{RuleInclusion, Stylist},
     thread_state::{self, ThreadState},
     traversal::{resolve_style, restyle_element},
     traversal_flags::TraversalFlags,
@@ -57,6 +57,11 @@ impl<'dom> ResolutionContext<'_, 'dom> {
             install_shadow_cascade_data_for_resolution(self.world, self.adapter);
             self.shadow_cascade_installed = true;
         }
+    }
+
+    pub(super) fn stylist(&mut self) -> &Stylist {
+        self.install_shadow_cascade();
+        self.shared.stylist
     }
 
     pub(in crate::style_engine) fn with_stylo<R>(
