@@ -4,7 +4,7 @@ pub(super) use moli_webapi::animation::{
     ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_FINISHED_RESOLVE_SLOT,
     ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT,
     KEYFRAME_EFFECT_END_TIME_SLOT, KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT,
-    animation_effect_getter, animation_start_time_getter, keyframe_effect_constructor_callback,
+    animation_effect_getter, animation_start_time_getter, dom_keyframe_effect_constructor_callback,
     require_animation_receiver,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
