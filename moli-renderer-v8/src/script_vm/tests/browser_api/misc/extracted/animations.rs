@@ -166,6 +166,34 @@ fn animation_time_properties_convert_native_css_numbers() {
 }
 
 #[test]
+fn script_keyframe_updates_replace_the_snapshot_only_after_success() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-keyframes.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const input = { left: ['10px', '20px'], offset: [0, 1] };
+            const effect = new KeyframeEffect(null, input);
+            const copy = new KeyframeEffect(effect);
+            input.left[0] = '40px';
+            effect.getKeyframes()[0].left = '30px';
+            let rejected = false;
+            try { effect.setKeyframes([{ left: '50px', offset: 2 }]); }
+            catch (error) { rejected = error instanceof TypeError; }
+            const before = effect.getKeyframes().map(frame => frame.left);
+            effect.setKeyframes([{ left: '60px' }]);
+            JSON.stringify([rejected, before, effect.getKeyframes()[0].left,
+                copy.getKeyframes()[0].left]);
+            "#,
+        )
+        .unwrap(),
+        r#"[true,["10px","20px"],"60px","10px"]"#,
+    );
+}
+
+#[test]
 fn reassigning_a_keyframe_effect_target_moves_the_running_animation() {
     let mut vm = new_parsed_test_vm(
         "https://animation-effect-target.test/",
