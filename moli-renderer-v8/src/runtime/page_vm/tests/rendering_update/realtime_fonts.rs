@@ -117,12 +117,25 @@ fn realtime_font_ready_waits_for_document_completion_and_refreshes_resolved_read
         assert_eq!(drain_font_tasks(&mut page, &loader).await, 1);
         assert_eq!(page.vm_mut().eval("String(ready)").unwrap(), "false");
         assert_eq!(page.vm().layout_pass_observability_for_test().1, 0);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        let builds = page.vm().layout_pass_observability_for_test().1;
+        assert_eq!(builds, 1);
+
         page.vm_mut()
             .set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
             .unwrap();
         assert_eq!(drain_font_tasks(&mut page, &loader).await, 1);
-        assert_eq!(page.vm_mut().eval("String(ready)").unwrap(), "true");
-        let builds = page.vm().layout_pass_observability_for_test().1;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify([document.readyState, ready])")
+                .unwrap(),
+            r#"["complete",true]"#
+        );
+        assert_eq!(
+            page.vm().layout_pass_observability_for_test().1,
+            builds,
+            "completing the document must reuse current geometry"
+        );
         page.vm_mut()
             .eval("target.style.width='240px';globalThis.same=promise===document.fonts.ready")
             .unwrap();
