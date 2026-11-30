@@ -163,7 +163,7 @@ mod tests {
             let state = AnimationState::css(
                 now,
                 EffectTiming {
-                    duration: Duration::from_millis(1),
+                    duration: Duration::from_millis(1).into(),
                     ..EffectTiming::default()
                 },
             );

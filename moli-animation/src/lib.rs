@@ -19,7 +19,7 @@
 //! let now = Instant::now();
 //! let mut state = AnimationState::new(now);
 //! state.replace_effect(Some(Rc::new(RefCell::new(EffectTiming {
-//!     duration: Duration::from_secs(1),
+//!     duration: Duration::from_secs(1).into(),
 //!     ..EffectTiming::default()
 //! }))), now);
 //! let mut engine = AnimationEngine::default();
@@ -51,7 +51,7 @@ pub use playback::{
     PlaybackNotificationKind, ReadyPromiseUpdate, TimelineState,
 };
 pub use timing::{
-    AnimationPhase, CssTime, EffectProgress, EffectTiming, FillMode, SamplingMode, active_duration,
-    duration,
+    AnimationPhase, CssTime, EffectDuration, EffectProgress, EffectTiming, FillMode, SamplingMode,
+    active_duration, duration,
 };
 pub use transition::{ReversalTiming, reverse_transition_timing};

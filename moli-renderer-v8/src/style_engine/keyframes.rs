@@ -56,7 +56,8 @@ pub(crate) fn css_animation_declarations(
                     .unwrap_or_default(),
                     duration: moli_animation::duration(f64::from(
                         ui.animation_duration_mod(index).seconds(),
-                    )),
+                    ))
+                    .into(),
                     iterations: f64::from(ui.animation_iteration_count_mod(index).0),
                     paused: ui.animation_play_state_mod(index) == AnimationPlayState::Paused,
                     fill: match ui.animation_fill_mode_mod(index) {

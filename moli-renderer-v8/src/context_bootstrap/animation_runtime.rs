@@ -982,11 +982,7 @@ fn effect_timing_snapshot<'s>(
         EffectTimingSnapshot::new(
             timing.delay.seconds() * 1000.0,
             timing.direction.clone(),
-            if timing.duration_infinite {
-                f64::INFINITY
-            } else {
-                timing.duration.as_secs_f64() * 1000.0
-            },
+            timing.duration.seconds() * 1000.0,
             effect.easing.css_text().into_owned(),
             timing.end_delay.seconds() * 1000.0,
             timing.fill.as_str().to_owned(),
