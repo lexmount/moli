@@ -376,7 +376,7 @@ pub(super) fn matches_dimension<'s>(
     }
 }
 
-pub(super) use conversion::to_unit_number;
+pub(in crate::context_bootstrap) use conversion::to_unit_number;
 pub(super) use graph::equals as equal_values;
 
 fn type_callback<'s>(
