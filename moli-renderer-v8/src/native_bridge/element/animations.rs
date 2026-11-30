@@ -1,8 +1,8 @@
-use moli_animation::{AnimationPhase, CssTime, FillMode, SamplingMode};
-use std::time::{Duration, Instant};
+use moli_animation::{AnimationPhase, FillMode, SamplingMode};
+use std::time::Instant;
 
 use crate::animation_model::{
-    Animation, AnimationInstance, AnimationKind, AnimationUpdates, CssLifecycleEvent, Easing,
+    Animation, AnimationInstance, AnimationKind, AnimationUpdates, CssLifecycleEvent,
     PlaybackEvent, PlaybackEventKind,
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
@@ -72,83 +72,6 @@ pub(crate) fn element_tree_has_inline_css_lifecycle(
     document_elements_in_tree_order(runtime, root)
         .into_iter()
         .any(|handle| element_has_inline_css_lifecycle(runtime, handle))
-}
-
-struct TransitionDeclaration {
-    property: std::borrow::Cow<'static, str>,
-    allow_discrete: bool,
-    delay: CssTime,
-    duration: Duration,
-    easing: std::rc::Rc<Easing>,
-}
-
-fn transition_declarations(
-    style: &crate::style_engine::StyloComputedStyleSnapshot,
-    durations: &[Duration],
-    delays: &[CssTime],
-) -> Vec<TransitionDeclaration> {
-    let mut easings = crate::css_style::top_level_comma_separated_component_values(
-        &style
-            .property_value("transition-timing-function")
-            .unwrap_or_default(),
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .map(|css| std::rc::Rc::new(Easing::parse(&css).unwrap_or_else(Easing::linear)))
-    .collect::<Vec<_>>();
-    if easings.is_empty() {
-        easings.push(std::rc::Rc::new(Easing::linear()));
-    }
-    let behavior = style
-        .property_value("transition-behavior")
-        .unwrap_or_default();
-    let behaviors = css_list(&behavior).collect::<Vec<_>>();
-    let computed = style.computed_values();
-    crate::style_engine::transition_property_longhands(
-        computed.get_ui().transition_property_iter(),
-        computed.writing_mode,
-    )
-    .into_iter()
-    .map(|(property, index)| TransitionDeclaration {
-        allow_discrete: cyclic_list_item(&behaviors, index)
-            .is_some_and(|v| v.eq_ignore_ascii_case("allow-discrete")),
-        delay: cyclic_list_item(delays, index).unwrap_or_default(),
-        duration: cyclic_list_item(durations, index).unwrap_or_default(),
-        easing: easings[index % easings.len()].clone(),
-        property,
-    })
-    .collect()
-}
-
-fn css_time_list(value: &str) -> Vec<Duration> {
-    css_list(value)
-        .map(|value| parse_css_time(value).unwrap_or_default())
-        .collect()
-}
-
-fn css_delay_list(value: &str) -> Vec<CssTime> {
-    css_list(value)
-        .map(|value| {
-            parse_css_seconds(value)
-                .and_then(CssTime::from_seconds)
-                .unwrap_or_default()
-        })
-        .collect()
-}
-
-fn cyclic_list_item<T: Copy>(items: &[T], index: usize) -> Option<T> {
-    if items.is_empty() {
-        None
-    } else {
-        Some(items[index % items.len()])
-    }
-}
-
-fn css_list(value: &str) -> impl Iterator<Item = &str> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
 }
 
 fn lifecycle_owner_is_current(
@@ -1226,20 +1149,15 @@ fn scan_element_transitions(
     };
     // A layout pass may be holding its geometry state while it reads styles.
     // Transition reconciliation only needs the canonical cascade.
-    let durations = css_time_list(
-        &canonical
-            .property_value("transition-duration")
-            .unwrap_or_default(),
-    );
-    let delays = css_delay_list(
-        &canonical
-            .property_value("transition-delay")
-            .unwrap_or_default(),
-    );
-    let has_timing = durations.iter().any(|duration| !duration.is_zero())
-        || delays.iter().any(|delay| delay.is_positive());
+    let values = canonical.computed_values();
+    let ui = values.get_ui();
     // Timing changes affect new transitions, not the lifetime of existing ones.
-    if !has_timing && !has_running {
+    if !has_running
+        && !ui
+            .transition_duration_iter()
+            .any(|time| time.seconds() > 0.0)
+        && !ui.transition_delay_iter().any(|time| time.seconds() > 0.0)
+    {
         return AnimationUpdates::default();
     }
     // Compare before/after animation-origin values at one instant. Transitions
@@ -1254,7 +1172,7 @@ fn scan_element_transitions(
     let current_values = current_style.computed_values();
     // Finish style reads before borrowing state; even a lazy fallback may make
     // another ordinary style observation and establish its initial baseline.
-    let declarations = transition_declarations(canonical, &durations, &delays);
+    let declarations = crate::style_engine::transition_declarations(&values);
     // Style dependency projection can observe ancestors in this Document.
     // Keep no mutable Document borrow while calculating interrupted effects.
     let mut running = {
@@ -1282,7 +1200,7 @@ fn scan_element_transitions(
             false
         }
     });
-    for TransitionDeclaration {
+    for crate::style_engine::TransitionDeclaration {
         property,
         allow_discrete,
         delay,
@@ -1426,20 +1344,6 @@ fn scan_element_transitions(
     updates
 }
 
-fn parse_css_seconds(value: &str) -> Option<f64> {
-    moli_css_parse::resolve_css_numeric(
-        value,
-        moli_css_parse::CssNumericKind::Time,
-        moli_css_parse::CssNumericContext::supports_probe(),
-    )?
-    .time_seconds()
-}
-
-fn parse_css_time(value: &str) -> Option<Duration> {
-    let seconds = parse_css_seconds(value)?;
-    (seconds >= 0.0).then(|| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
-}
-
 fn dispatch_lifecycle_events(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -1505,32 +1409,4 @@ fn dispatch_lifecycle_events(
         }
     }
     dispatched
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn css_timing_lists_repeat_every_component() {
-        let values = css_time_list("1s, 2s");
-        for (index, seconds) in [1, 2, 1, 2, 1, 2].into_iter().enumerate() {
-            assert_eq!(
-                cyclic_list_item(&values, index).unwrap_or_default(),
-                Duration::from_secs(seconds)
-            );
-        }
-        assert_eq!(cyclic_list_item::<Duration>(&[], 3), None);
-    }
-
-    #[test]
-    fn css_times_outside_duration_range_do_not_panic() {
-        assert!(
-            parse_css_time("0.1s")
-                .unwrap()
-                .abs_diff(Duration::from_millis(100))
-                < Duration::from_micros(1)
-        );
-        assert_eq!(parse_css_time("1e30s"), Some(Duration::MAX));
-    }
 }
