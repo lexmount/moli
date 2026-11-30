@@ -10,7 +10,7 @@ pub(super) use moli_webapi::animation::{
 use moli_webapi::animation::{
     ANIMATION_PENDING_TASK_SLOT, AnimationPromise, KeyframeAnimationOptions,
     animation_creation_order, animation_timeline_getter, convert_animation_timeline,
-    effect_timing::EffectTiming, set_animation_timeline_value,
+    effect_timing::EffectTiming, keyframe_effect_style, set_animation_timeline_value,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -19,6 +19,7 @@ use moli_webidl as webidl;
 use crate::native_bridge::node_runtime_and_handle_from_object;
 use crate::style_engine::{
     CssAnimationMetadata, CssAnimationPhase, CssAnimationSample, CssAnimationTiming,
+    ScriptAnimationSample,
 };
 use crate::util::{get_private_object, get_private_value, set_private_value};
 
@@ -961,6 +962,46 @@ pub(crate) fn request_css_animation_sample<'s>(
     }
 }
 
+pub(crate) fn script_animation_samples_for_node<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+) -> Vec<ScriptAnimationSample> {
+    element_registry::for_node(scope, host_ptr, handle)
+        .into_iter()
+        .filter_map(|animation| {
+            let (effect, iteration, progress) = script_animation_progress(scope, animation)?;
+            let effect = keyframe_effect_style(scope, effect)?;
+            Some(ScriptAnimationSample {
+                progress,
+                iteration,
+                effect,
+            })
+        })
+        .collect()
+}
+
+fn script_animation_progress<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<(v8::Local<'s, v8::Object>, f64, f64)> {
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some() {
+        return None;
+    }
+    let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
+    let local_time = read_animation_current_time(scope, animation)?;
+    let backwards = animation_playback_rate(scope, animation) < 0.0;
+    let (iteration, progress) = EffectTiming::read(scope, effect).sample(local_time, backwards)?;
+    Some((effect, iteration, progress))
+}
+
+fn has_script_animation_effect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> bool {
+    script_animation_progress(scope, animation).is_some()
+}
+
 fn css_animation_style_sample<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
@@ -1407,10 +1448,14 @@ fn mark_animation_finished<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<u32> {
+    if has_script_animation_effect(scope, animation) {
+        element_registry::register(scope, animation);
+    } else {
+        element_registry::unregister(scope, animation);
+    }
     if animation_play_state(scope, animation) == "finished" {
         return None;
     }
-    element_registry::unregister(scope, animation);
     set_animation_play_state(scope, animation, "finished");
     Some(bump_animation_finish_token(scope, animation))
 }
@@ -1548,9 +1593,7 @@ fn set_animation_effect_value<'s>(
     if pending {
         element_registry::set_pending_membership(scope, animation, false);
     }
-    if is_current {
-        element_registry::unregister(scope, animation);
-    }
+    element_registry::unregister(scope, animation);
     if let Some(previous) = previous {
         effect_timing::detach(scope, previous);
     }

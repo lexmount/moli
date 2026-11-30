@@ -16,9 +16,9 @@ use crate::{
             read_bounding_client_rect,
         },
         style_engine::{
-            ComputedRenderedStyleFacts, FullStyleWorldSnapshot, StyleViewport,
-            StylesheetResourceSnapshot, StyloComputedStyleSnapshot, StyloStylesheetSource,
-            computed_property_is_queryable,
+            ComputedRenderedStyleFacts, FullStyleWorldSnapshot, ScriptAnimationSample,
+            StyleViewport, StylesheetResourceSnapshot, StyloComputedStyleSnapshot,
+            StyloStylesheetSource, computed_property_is_queryable,
         },
     },
 };
@@ -146,6 +146,7 @@ impl<'a> StyleResolutionContext<'a> {
                 None,
                 Some(observation),
                 Some(&style),
+                &[],
             );
         }
         style_property_value_with_context(
@@ -196,10 +197,18 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     pub(crate) fn property(&self, property: &str) -> String {
+        self.property_with_script_animations(property, &[])
+    }
+
+    pub(in crate::native_bridge::element::styles) fn property_with_script_animations(
+        &self,
+        property: &str,
+        script_samples: &[ScriptAnimationSample],
+    ) -> String {
         let Some(property) = canonical_computed_cssom_query_property_name(property) else {
             return String::new();
         };
-        self.property_in_prepared_scope(&property)
+        self.property_in_prepared_scope(&property, script_samples)
     }
 
     fn resolution_context(&self) -> StyleResolutionContext<'_> {
@@ -288,7 +297,11 @@ impl<'a> ComputedStyleRead<'a> {
             .map(|snapshot| snapshot.computed_values())
     }
 
-    fn property_in_prepared_scope(&self, property: &str) -> String {
+    fn property_in_prepared_scope(
+        &self,
+        property: &str,
+        script_samples: &[ScriptAnimationSample],
+    ) -> String {
         let stylesheet_query_snapshot =
             computed_property_requires_stylesheet_sources(property, self.stylo_style.as_ref())
                 .then(|| self.observation_inputs.stylesheet_query_snapshot());
@@ -300,6 +313,7 @@ impl<'a> ComputedStyleRead<'a> {
             stylesheet_query_snapshot.as_deref(),
             Some(self.observation_inputs.as_ref()),
             self.stylo_style.as_ref(),
+            script_samples,
         )
     }
 
@@ -348,7 +362,7 @@ impl<'a> ComputedStyleRead<'a> {
         self.property_names()
             .into_iter()
             .map(|name| {
-                let value = self.property_in_prepared_scope(&name);
+                let value = self.property_in_prepared_scope(&name, &[]);
                 (name, value)
             })
             .collect()
