@@ -36,7 +36,7 @@ pub(super) enum RenderingEvent {
     PostParseAutofocus,
     FocusFixup,
     SvgAnimationEvents,
-    CssAnimationEvents,
+    AnimationEvents,
     FullscreenError(DomHandle),
 }
 
@@ -46,7 +46,7 @@ impl RenderingEvent {
             Self::DocumentScroll { .. } | Self::ElementScroll { .. } => RenderingEventPhase::Scroll,
             Self::FocusFixup => RenderingEventPhase::FocusFixup,
             Self::PostParseAutofocus => RenderingEventPhase::Autofocus,
-            Self::CssAnimationEvents | Self::SvgAnimationEvents => RenderingEventPhase::Animation,
+            Self::AnimationEvents | Self::SvgAnimationEvents => RenderingEventPhase::Animation,
             Self::FullscreenError(_) => RenderingEventPhase::Fullscreen,
         }
     }
@@ -145,7 +145,7 @@ impl PageScriptHost {
         _scope: &mut v8::PinScope<'_, '_>,
         target: WindowDocumentTaskTarget,
     ) {
-        self.queue_rendering_events(target, &[RenderingEvent::CssAnimationEvents]);
+        self.queue_rendering_events(target, &[RenderingEvent::AnimationEvents]);
     }
 
     pub(super) fn queue_rendering_events(
@@ -342,11 +342,12 @@ impl PageScriptHost {
             RenderingEvent::PostParseAutofocus => {
                 super::super::element::process_post_parse_autofocus(scope, host_ptr, document)
             }
-            RenderingEvent::CssAnimationEvents => self.dispatch_authorized_css_animation_events(
+            RenderingEvent::AnimationEvents => self.dispatch_authorized_animation_events(
                 scope,
                 host_ptr,
                 target,
                 frame_epoch_ms,
+                true,
             ),
         };
         target.dispatch_scope().restore(scope, previous_scope);

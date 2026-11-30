@@ -258,6 +258,7 @@ impl PageScriptHost {
             super::resource_timing::SharedResourceTimingBufferRegistry::new();
         drop(std::mem::take(&mut self.history_queue));
         drop(std::mem::take(&mut self.rendering_updates));
+        drop(std::mem::take(&mut self.animation_playback_events));
         drop(std::mem::take(&mut self.view_transition_updates));
         drop(std::mem::take(&mut self.media_element_events));
         drop(std::mem::take(&mut self.element_toggle_events));

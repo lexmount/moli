@@ -146,6 +146,7 @@ pub(crate) enum RendererPageDomManipulationOwner {
     HashChange(RendererPageHashChangeDeliveryOwner),
     ElementToggle(RendererPageElementToggleEventOwner),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackOwner),
+    AnimationPlaybackEvent(RendererPageAnimationPlaybackEventOwner),
     HtmlFragmentScript(RendererPageWindowDocumentTaskOwner),
     ScriptPreparationError(RendererPageScriptPreparationErrorOwner),
     ObjectResourceSelection(RendererPageObjectResourceSelectionOwner),
@@ -174,6 +175,7 @@ pub(crate) enum RendererPageDomManipulationTask {
     HashChange(RendererPageHashChangeDeliveryTask),
     ElementToggle(RendererPageElementToggleEventTask),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackTask),
+    AnimationPlaybackEvent(RendererPageAnimationPlaybackEventTask),
     HtmlFragmentScript(HtmlFragmentScriptTask),
     ScriptPreparationError(RendererPageScriptPreparationErrorTask),
     ObjectResourceSelection(RendererPageObjectResourceSelectionTask),
@@ -216,6 +218,9 @@ impl RendererPageDomManipulationTask {
             }
             Self::FileEntryFileCallback(task) => {
                 RendererPageDomManipulationOwner::FileEntryFileCallback(task.owner())
+            }
+            Self::AnimationPlaybackEvent(task) => {
+                RendererPageDomManipulationOwner::AnimationPlaybackEvent(task.owner())
             }
             Self::HtmlFragmentScript(task) => {
                 RendererPageDomManipulationOwner::HtmlFragmentScript(task.owner)
@@ -290,7 +295,17 @@ pub(crate) struct RendererPagePromiseRejectionOwner {
 
 slotmap::new_key_type! {
     pub(crate) struct RendererPagePromiseRejectionTaskId;
+    pub(crate) struct RendererPageAnimationPlaybackEventTaskId;
 }
+
+type RendererPageAnimationPlaybackEventOwner =
+    super::RendererPageWindowDocumentTaskOwner<WindowExecutionContextIdentity>;
+
+pub(crate) type RendererPageAnimationPlaybackEventTask = super::RendererPageWindowDocumentTask<
+    RendererPageAnimationPlaybackEventTaskId,
+    (),
+    WindowExecutionContextIdentity,
+>;
 
 /// Promise handles stay on the owning ScriptVm. Only the notification ID
 /// crosses the shared task route.
@@ -321,6 +336,7 @@ pub(crate) enum PageDomManipulationTurnAction {
     HashChange(super::PageHashChangeDeliveryTurnAction),
     ElementToggle(super::PageElementToggleEventTurnAction),
     FileEntryFileCallback(super::PageFileEntryFileCallbackTurnAction),
+    AnimationPlaybackEvent { dispatched: bool },
     HtmlFragmentScript { dispatched: bool },
     ScriptPreparationError(super::PageScriptPreparationErrorTurnAction),
     ObjectResourceSelection(super::PageObjectResourceSelectionTurnAction),
@@ -418,6 +434,21 @@ impl RendererPageDomManipulationSender {
                 root_document: self.root_document,
                 id,
             })
+    }
+
+    pub(crate) fn send_animation_playback_event(
+        &self,
+        target: WindowExecutionContextIdentity,
+        id: RendererPageAnimationPlaybackEventTaskId,
+    ) -> Result<(), RendererPageDomManipulationRouteClosed> {
+        self.route
+            .send(RendererPageDomManipulationTask::AnimationPlaybackEvent(
+                RendererPageAnimationPlaybackEventTask::new(
+                    RendererPageAnimationPlaybackEventOwner::new(self.root_document, target),
+                    id,
+                    (),
+                ),
+            ))
     }
 
     pub(crate) fn send_promise_rejection(

@@ -2,8 +2,8 @@ use anyhow::{Result, anyhow, ensure};
 
 use super::ScriptVm;
 use crate::page_task_queue::{
-    RendererPageRenderingUpdateOwner, RendererPageRenderingUpdateTaskId,
-    RendererPageRenderingUpdateTaskKind,
+    RendererPageAnimationPlaybackEventTask, RendererPageRenderingUpdateOwner,
+    RendererPageRenderingUpdateTaskId, RendererPageRenderingUpdateTaskKind,
 };
 use crate::runtime::AuthorizedCurrentPageRenderingUpdate;
 use crate::v8_execution_watchdog::V8ExecutionWatchdog;
@@ -13,6 +13,15 @@ mod pre_animation;
 mod realtime_resize;
 
 impl ScriptVm {
+    pub(crate) fn apply_animation_playback_event_task(
+        &mut self,
+        task: RendererPageAnimationPlaybackEventTask,
+    ) -> Result<bool> {
+        self.with_default_context_scope(|scope, host_ptr| {
+            Ok(unsafe { &mut *host_ptr }.dispatch_animation_playback_event_task(scope, task))
+        })
+    }
+
     // Callback scopes perform cleanup. A timed-out listener or microtask must
     // still stop the current batch before we enter any more author code.
     pub(crate) fn ensure_rendering_dispatch_active(scope: &v8::PinScope<'_, '_>) -> Result<()> {

@@ -64,6 +64,14 @@ impl PageVm {
                 .map(|outcome| {
                     outcome.map_action(PageDomManipulationTurnAction::FileEntryFileCallback)
                 }),
+            RendererPageDomManipulationTask::AnimationPlaybackEvent(task) => {
+                let dispatched = task.owner().root_document()
+                    == self.document_lifecycle.identity().document
+                    && self.vm_mut().apply_animation_playback_event_task(task)?;
+                Ok(PageDomManipulationTurnOutcome::new(
+                    PageDomManipulationTurnAction::AnimationPlaybackEvent { dispatched },
+                ))
+            }
             RendererPageDomManipulationTask::HtmlFragmentScript(task) => {
                 let dispatched =
                     if task.owner.root_document() == self.document_lifecycle.identity().document {

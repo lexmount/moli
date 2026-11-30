@@ -126,9 +126,48 @@ impl PageScriptHost {
             current_performance_time_origin(scope),
         );
         publish_document_timeline_sample(scope, document, timestamp);
-        self.sample_script_animations(scope, host_ptr, target, owner, document);
+        let invoked = self.sample_document_frame_animations(
+            scope,
+            host_ptr,
+            target,
+            owner,
+            document,
+            frame_epoch_ms,
+            false,
+        );
         dispatch_scope.restore(scope, previous);
-        false
+        invoked
+    }
+
+    fn sample_document_frame_animations(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+        owner: WindowExecutionContextOwner,
+        document: DomHandle,
+        frame_epoch_ms: f64,
+        sample_css: bool,
+    ) -> bool {
+        let sampled_playback =
+            self.sample_script_animations(scope, host_ptr, target, owner, document);
+        if sample_css
+            || sampled_playback
+            || self
+                .animation_playback_events
+                .rendering
+                .contains_key(&target)
+        {
+            self.dispatch_authorized_animation_events(
+                scope,
+                host_ptr,
+                target,
+                frame_epoch_ms,
+                sample_css,
+            )
+        } else {
+            false
+        }
     }
 
     fn sample_script_animations(
@@ -138,11 +177,12 @@ impl PageScriptHost {
         target: WindowDocumentTaskTarget,
         owner: WindowExecutionContextOwner,
         document: DomHandle,
-    ) {
+    ) -> bool {
         let Some(provider) = self.script_animation_frames.provider_mut(owner) else {
-            return;
+            return false;
         };
         let animations = std::mem::take(&mut provider.playback_animations);
+        let sampled = !animations.is_empty();
         for (order, animation) in animations {
             if self
                 .resolve_current_rendering_update_context(scope, target)
@@ -174,5 +214,6 @@ impl PageScriptHost {
         {
             self.request_document_frame();
         }
+        sampled
     }
 }
