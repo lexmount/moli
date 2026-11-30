@@ -108,7 +108,7 @@ pub(super) fn derive_paint_space(
     grid: PaintPixelGrid,
 ) -> PaintSpace {
     let mut state = match placement.anchor {
-        ProjectionAnchor::Parent(parent) => parent.paint,
+        ProjectionAnchor::Parent { paint, .. } => paint,
         ProjectionAnchor::Document => PaintSpace {
             property_transform: LayoutTransform2D::translation(
                 -viewport_scroll.x,
@@ -164,22 +164,11 @@ mod paint_space_tests {
         location: LayoutPoint,
         transform: ResolvedLayoutTransform,
     ) -> PaintSpace {
-        let parent = parent.map(|paint| super::super::ProjectedCoordinateSpace {
-            layout: super::super::coordinates::compose_layout_space(
-                0,
-                ResolvedPlacement {
-                    anchor: ProjectionAnchor::Document,
-                    layout_location_in_parent: LayoutPoint::ZERO,
-                    local_sticky_delta_in_parent: LayoutPoint::ZERO,
-                    parent_scroll: None,
-                    transform: ResolvedLayoutTransform::IDENTITY,
-                },
-                LayoutPoint::ZERO,
-            ),
-            paint,
-        });
-        let anchor = match &parent {
-            Some(parent) => ProjectionAnchor::Parent(parent),
+        let anchor = match parent {
+            Some(paint) => ProjectionAnchor::Parent {
+                layout: &crate::layout_tree::LayoutCoordinateSpace::IDENTITY,
+                paint,
+            },
             None if is_viewport_anchored => ProjectionAnchor::Viewport,
             None => ProjectionAnchor::Document,
         };

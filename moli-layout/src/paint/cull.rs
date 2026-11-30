@@ -384,7 +384,7 @@ where
         return PaintCullBounds::Empty;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let paint_space = projection.coordinate_spaces[geometry.coordinate_space.index()].paint;
+    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()];
     let areas = BoxAreas::for_box(projection, id);
     let mut bounds = PaintCullBounds::Empty;
     for shadow in layout_box
@@ -433,7 +433,7 @@ where
         return PaintCullBounds::Empty;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let paint_space = projection.coordinate_spaces[geometry.coordinate_space.index()].paint;
+    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()];
     let mut bounds = PaintCullBounds::Empty;
     let pixel_grid = PaintPixelGrid::new(projection.viewport.device_pixel_ratio);
     let radii = layout_box
@@ -494,9 +494,7 @@ where
     }
 
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let transform = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint
-        .local_transform();
+    let transform = projection.paint_spaces[geometry.coordinate_space.index()].local_transform();
     let Some(inverse) = transform.inverse() else {
         return (PaintCullBounds::Unbounded, true);
     };
@@ -529,9 +527,7 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let transform = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint
-        .local_transform();
+    let transform = projection.paint_spaces[geometry.coordinate_space.index()].local_transform();
     map_rect(transform, rect)
 }
 
@@ -544,7 +540,7 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let paint_space = projection.coordinate_spaces[geometry.coordinate_space.index()].paint;
+    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()];
     map_snapped_rect(
         paint_space.property_transform(),
         paint_space.pre_transform_rect(rect),

@@ -338,9 +338,9 @@ where
                 let layout_box = &projection.world.boxes[id];
                 let style = &layout_box.style;
                 let geometry = projection.geometry(projection.world.boxes.index_of(id));
-                let space = &projection.coordinate_spaces[geometry.coordinate_space.index()];
-                let viewport_transform = space.paint.local_transform();
-                let paint_space = space.paint_space(capture.viewport_to_surface);
+                let space = &projection.paint_spaces[geometry.coordinate_space.index()];
+                let viewport_transform = space.local_transform();
+                let paint_space = space.with_outer_transform(capture.viewport_to_surface);
                 let transform = paint_space.local_transform();
                 let areas = BoxAreas::for_box(projection, id);
                 let filters = project_filters(style);
@@ -578,7 +578,7 @@ where
                     projection.metadata.boxes[projection.world.boxes.index_of(id)].content_clip,
                     &mut snapshot,
                 );
-                let space = &projection.coordinate_spaces[projection.world.boxes.index_of(id) + 1];
+                let space = &projection.paint_spaces[projection.world.boxes.index_of(id) + 1];
                 let range = match event {
                     PaintOrderEvent::InlineSelection { start, end, .. } => Some(start..end),
                     _ => None,
@@ -586,9 +586,9 @@ where
                 project_selection(
                     &projection.world.boxes[id],
                     space
-                        .paint_space(snapshot.viewport_to_surface)
+                        .with_outer_transform(snapshot.viewport_to_surface)
                         .local_transform(),
-                    current_cull.local_rect(space.paint.local_transform()),
+                    current_cull.local_rect(space.local_transform()),
                     &mut snapshot,
                     range.as_ref(),
                 );
@@ -629,12 +629,10 @@ where
                     projection.metadata.boxes[projection.world.boxes.index_of(owner)].content_clip,
                     &mut snapshot,
                 );
-                let space = projection.coordinate_spaces
+                let space = projection.paint_spaces[projection.world.boxes.index_of(owner) + 1]
+                    .with_outer_transform(snapshot.viewport_to_surface);
+                let viewport_transform = projection.paint_spaces
                     [projection.world.boxes.index_of(owner) + 1]
-                    .paint_space(snapshot.viewport_to_surface);
-                let viewport_transform = projection.coordinate_spaces
-                    [projection.world.boxes.index_of(owner) + 1]
-                    .paint
                     .local_transform();
                 let text = inline_text.entry(owner).or_insert_with(|| {
                     InlineTextPaint::new(
@@ -694,9 +692,8 @@ where
                 if state.mask_layer {
                     let layout_box = &projection.world.boxes[id];
                     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-                    let paint_space = projection.coordinate_spaces
-                        [geometry.coordinate_space.index()]
-                    .paint_space(capture.viewport_to_surface);
+                    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()]
+                        .with_outer_transform(capture.viewport_to_surface);
                     let areas = BoxAreas::for_box(projection, id);
                     snapshot.push_fragment(PaintFragment::PushLayer {
                         opacity: 1.0,
@@ -764,7 +761,7 @@ fn clipped_replaced_cull_region<N: Copy + Debug + Eq + Hash>(
             LayoutClipKind::Viewport => {}
             LayoutClipKind::CssRect(owner) if filter_output_clips.contains(&owner) => {}
             _ => {
-                let space = projection.coordinate_spaces[node.coordinate_space.index()].paint;
+                let space = projection.paint_spaces[node.coordinate_space.index()];
                 // Match the coordinates used by push_clip_node, including
                 // snapping the overflow edge before the CSS transform.
                 let (rect, transform) = if matches!(node.kind, LayoutClipKind::Overflow(_)) {
@@ -818,8 +815,8 @@ fn push_clip_node<N>(
     N: Copy + Debug + Eq + Hash,
 {
     let node = &projection.clip_chain[id.index()];
-    let paint_space = projection.coordinate_spaces[node.coordinate_space.index()]
-        .paint_space(snapshot.viewport_to_surface);
+    let paint_space = projection.paint_spaces[node.coordinate_space.index()]
+        .with_outer_transform(snapshot.viewport_to_surface);
     let overflow_owner = match node.kind {
         LayoutClipKind::Overflow(owner) => Some(owner),
         _ => None,
@@ -971,8 +968,8 @@ fn project_box_background<N>(
         return;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let paint_space = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint_space(snapshot.viewport_to_surface);
+    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()]
+        .with_outer_transform(snapshot.viewport_to_surface);
     let areas = BoxAreas::for_box(projection, id);
     let rect = areas.border_rect;
     let radii = areas.border_radii;
@@ -1060,9 +1057,7 @@ fn project_box_background<N>(
             projection.css_images,
             || {
                 cull.local_rect(
-                    projection.coordinate_spaces[geometry.coordinate_space.index()]
-                        .paint
-                        .local_transform(),
+                    projection.paint_spaces[geometry.coordinate_space.index()].local_transform(),
                 )
             },
             snapshot,
@@ -1144,9 +1139,8 @@ fn project_box_text_clip_mask<N>(
         return;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let viewport_transform = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint
-        .local_transform();
+    let viewport_transform =
+        projection.paint_spaces[geometry.coordinate_space.index()].local_transform();
     let local_cull = cull.local_rect(viewport_transform);
     let transform = snapshot.viewport_to_surface.concatenate(viewport_transform);
     let clip_count = push_clip_chain(
@@ -1171,8 +1165,8 @@ fn project_outset_box_shadows<N>(
         return;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let paint_space = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint_space(snapshot.viewport_to_surface);
+    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()]
+        .with_outer_transform(snapshot.viewport_to_surface);
     let areas = BoxAreas::for_box(projection, id);
     for shadow in layout_box
         .style
@@ -1212,8 +1206,8 @@ fn project_box_outline<N>(
         return;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let paint_space = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint_space(snapshot.viewport_to_surface);
+    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()]
+        .with_outer_transform(snapshot.viewport_to_surface);
     let radii = layout_box
         .style
         .border_radii(geometry.border_box.width, geometry.border_box.height);
@@ -1245,7 +1239,7 @@ where
         return Ok(());
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let viewport_space = projection.coordinate_spaces[geometry.coordinate_space.index()].paint;
+    let viewport_space = projection.paint_spaces[geometry.coordinate_space.index()];
     let paint_space = viewport_space.with_outer_transform(snapshot.viewport_to_surface);
     let transform = paint_space.local_transform();
     if layout_box
@@ -1328,9 +1322,9 @@ fn project_inline_contents<N>(
     if !layout_box.style.is_visible() {
         return;
     }
-    let space = &projection.coordinate_spaces[projection.world.boxes.index_of(id) + 1];
-    let local_cull = cull.local_rect(space.paint.local_transform());
-    let paint_space = space.paint_space(snapshot.viewport_to_surface);
+    let space = &projection.paint_spaces[projection.world.boxes.index_of(id) + 1];
+    let local_cull = cull.local_rect(space.local_transform());
+    let paint_space = space.with_outer_transform(snapshot.viewport_to_surface);
     let mut text_clip_mask = |scope: TextClipMaskScope, snapshot: &mut PaintSnapshot| {
         project_background_text_clip_mask(
             projection,
@@ -1369,11 +1363,10 @@ fn project_box_text<N>(
         return;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let viewport_transform = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint
-        .local_transform();
-    let transform = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint_space(snapshot.viewport_to_surface)
+    let viewport_transform =
+        projection.paint_spaces[geometry.coordinate_space.index()].local_transform();
+    let transform = projection.paint_spaces[geometry.coordinate_space.index()]
+        .with_outer_transform(snapshot.viewport_to_surface)
         .local_transform();
     project_text(
         layout_box,

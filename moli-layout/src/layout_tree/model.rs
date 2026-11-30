@@ -324,24 +324,33 @@ dense_output_id!(LayoutFragmentId);
 dense_output_id!(LayoutCoordinateSpaceId);
 dense_output_id!(LayoutClipChainId);
 
-/// One explicit local coordinate system in a frozen layout tree.
-#[derive(Clone, Debug, PartialEq)]
+/// Document-space transforms used while resolving descendant placement.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LayoutCoordinateSpace {
-    pub(crate) id: LayoutCoordinateSpaceId,
-    pub(crate) owner: Option<LayoutOutputBoxId>,
-    pub(crate) parent: Option<LayoutCoordinateSpaceId>,
-    pub(crate) local_to_parent: LayoutTransform2D,
-    /// Maps local coordinates to the visual document coordinate system. This
-    /// includes element scrolling but excludes the viewport scroll offset.
     pub(crate) local_to_document: LayoutTransform2D,
-    /// Maps local coordinates directly to viewport CSS pixels.
-    pub(crate) local_to_viewport: LayoutTransform2D,
-    /// Maps local coordinates to the visual document coordinate system while
-    /// omitting authored CSS transforms. Layout placement, scrolling, CSS
-    /// zoom, and fixed-position anchoring are retained.
     pub(crate) local_to_document_ignoring_css_transforms: LayoutTransform2D,
-    /// The corresponding transform-free mapping to viewport CSS pixels.
-    pub(crate) local_to_viewport_ignoring_css_transforms: LayoutTransform2D,
+}
+
+impl LayoutCoordinateSpace {
+    pub(crate) const IDENTITY: Self = Self {
+        local_to_document: LayoutTransform2D::IDENTITY,
+        local_to_document_ignoring_css_transforms: LayoutTransform2D::IDENTITY,
+    };
+
+    pub(crate) fn in_viewport(
+        self,
+        owner: LayoutOutputBoxId,
+        viewport_scroll: LayoutPoint,
+    ) -> FrozenCoordinateSpace {
+        let document_to_viewport =
+            LayoutTransform2D::translation(-viewport_scroll.x, -viewport_scroll.y);
+        FrozenCoordinateSpace {
+            owner: Some(owner),
+            local_to_viewport: document_to_viewport.concatenate(self.local_to_document),
+            local_to_viewport_ignoring_css_transforms: document_to_viewport
+                .concatenate(self.local_to_document_ignoring_css_transforms),
+        }
+    }
 }
 
 /// Query-facing coordinate data retained for one frozen box-tree node.
@@ -352,15 +361,12 @@ pub struct FrozenCoordinateSpace {
     pub(crate) local_to_viewport_ignoring_css_transforms: LayoutTransform2D,
 }
 
-impl From<LayoutCoordinateSpace> for FrozenCoordinateSpace {
-    fn from(space: LayoutCoordinateSpace) -> Self {
-        Self {
-            owner: space.owner,
-            local_to_viewport: space.local_to_viewport,
-            local_to_viewport_ignoring_css_transforms: space
-                .local_to_viewport_ignoring_css_transforms,
-        }
-    }
+impl FrozenCoordinateSpace {
+    pub(crate) const VIEWPORT: Self = Self {
+        owner: None,
+        local_to_viewport: LayoutTransform2D::IDENTITY,
+        local_to_viewport_ignoring_css_transforms: LayoutTransform2D::IDENTITY,
+    };
 }
 
 /// Source of a clip in the layout and paint trees.

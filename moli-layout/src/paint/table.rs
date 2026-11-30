@@ -24,8 +24,8 @@ pub(super) fn project_collapsed_table_borders<N>(
         return;
     };
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let paint_space = projection.coordinate_spaces[geometry.coordinate_space.index()]
-        .paint_space(snapshot.viewport_to_surface);
+    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()]
+        .with_outer_transform(snapshot.viewport_to_surface);
 
     for segment in borders.segments() {
         let mut widths = PaintEdgeSizes::default();

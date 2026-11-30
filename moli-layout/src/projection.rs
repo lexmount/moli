@@ -569,7 +569,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             paint,
             tree,
             scroll,
-            &coordinates.spaces,
+            &coordinates.paint_spaces,
             &document_images,
             live_replaced_images,
             InlineSvgPaint {
@@ -662,27 +662,6 @@ fn projection_preserves_scrollbar_layout<N: Copy + Debug + Eq + Hash>(
     true
 }
 
-/// One coordinate space while output and paint projection are both live.
-///
-/// The public layout space retains exact CSS geometry for queries. `paint`
-/// may deliberately diverge at transform boundaries because Blink rounds the
-/// property translation and carries only the transform-safe subpixel residue.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProjectedCoordinateSpace {
-    pub(crate) layout: LayoutCoordinateSpace,
-    pub(crate) paint: PaintSpace,
-}
-
-impl ProjectedCoordinateSpace {
-    fn into_layout_space(self) -> LayoutCoordinateSpace {
-        self.layout
-    }
-
-    pub(crate) fn paint_space(&self, outer: LayoutTransform2D) -> PaintSpace {
-        self.paint.with_outer_transform(outer)
-    }
-}
-
 struct OutputProjection<'a, N>
 where
     N: Copy + Debug + Eq + Hash,
@@ -698,7 +677,10 @@ where
     inline_box_models: Vec<LayoutFragmentBoxModel>,
     scroll_proxy_links: Vec<(N, LayoutOutputBoxId)>,
     pub(crate) scroll_extents: Vec<LayoutScrollExtent>,
-    pub(crate) coordinate_spaces: Vec<ProjectedCoordinateSpace>,
+    coordinate_spaces: Vec<LayoutCoordinateSpace>,
+    // Paint rounds property translation at transform boundaries. Keep these
+    // mappings only when producing a paint snapshot.
+    paint_spaces: Vec<PaintSpace>,
     pub(crate) clip_chain: Vec<LayoutClipNode>,
     paint_order_count: usize,
     control_paint_orders: Vec<Option<u32>>,
@@ -743,6 +725,7 @@ where
             scroll_proxy_links,
             scroll_extents: Vec::with_capacity(count),
             coordinate_spaces: Vec::new(),
+            paint_spaces: Vec::new(),
             clip_chain: Vec::new(),
             paint_order_count: 0,
             control_paint_orders: vec![None; count],
@@ -1108,6 +1091,7 @@ where
             geometry.layout_origin_in_document.y += offset.y;
         }
         self.coordinate_spaces = resolved.spaces;
+        self.paint_spaces = resolved.paint_spaces;
         Ok(retained.map(Box::new))
     }
 
@@ -1542,15 +1526,15 @@ where
         scroll_projection: Option<Box<ScrollProjection<N>>>,
     ) -> FrozenLayoutTree<N> {
         let root_box = LayoutOutputBoxId::from_index(self.world.boxes.index_of(self.world.root));
-        let mut coordinate_spaces = self
-            .coordinate_spaces
-            .into_iter()
-            .map(ProjectedCoordinateSpace::into_layout_space);
-        let viewport_coordinate_space = FrozenCoordinateSpace::from(
-            coordinate_spaces
-                .next()
-                .expect("a frozen layout tree always owns the viewport coordinate space"),
-        );
+        let viewport_coordinate_space = FrozenCoordinateSpace::VIEWPORT;
+        let viewport_scroll = self.viewport_scroll;
+        let coordinate_spaces =
+            self.coordinate_spaces
+                .into_iter()
+                .enumerate()
+                .map(|(index, space)| {
+                    space.in_viewport(LayoutOutputBoxId::from_index(index), viewport_scroll)
+                });
         let world = self.world;
         let mut split_inline_boxes = HashMap::<N, Vec<LayoutOutputBoxId>>::new();
         let boxes = self
@@ -1561,7 +1545,7 @@ where
             .zip(self.hit_sources)
             .zip(self.scroll_extents)
             .zip(self.control_paint_orders)
-            .zip(coordinate_spaces.map(FrozenCoordinateSpace::from))
+            .zip(coordinate_spaces)
             .map(
                 |(
                     (
@@ -1839,7 +1823,8 @@ mod dependency_tests {
             })
             .collect();
         projection.build_coordinate_spaces(false, false).unwrap();
-        let sticky = &projection.coordinate_spaces[2].layout;
+        let sticky = projection.coordinate_spaces[1]
+            .in_viewport(LayoutOutputBoxId::from_index(1), projection.viewport_scroll);
         assert_eq!(
             sticky.local_to_viewport.map_point(LayoutPoint::ZERO).y,
             50.0
