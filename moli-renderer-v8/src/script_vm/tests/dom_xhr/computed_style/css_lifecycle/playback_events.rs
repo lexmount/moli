@@ -348,8 +348,10 @@ async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
     )
     .await;
 
-    vm.eval("motion.effect.target = destination.contentDocument.body;")
-        .unwrap();
+    vm.eval(
+        "motion.effect.target = destination.contentDocument.body; motion.timeline = destination.contentDocument.timeline;",
+    )
+    .unwrap();
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
         let runtime = unsafe { &*host };
         let global = scope.get_current_context().global(scope);
@@ -360,7 +362,7 @@ async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
         let instance = crate::animation_bindings::instance(scope, motion).unwrap();
         let service = instance.borrow().service_owner.unwrap();
         let OwnerDispatchScope::Child(frame) = service.dispatch_scope() else {
-            panic!("the live target iframe should service the animation");
+            panic!("the iframe timeline should service the animation");
         };
         let parent = runtime.current_window_document_task_target(scope).unwrap();
         let _sample = runtime
@@ -384,9 +386,6 @@ async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
             dispatch_animation_timeline_tick(scope, host, document, service.owner());
             dispatch.restore(scope, previous);
         }
-        // The destination advances playback. Its finish event is delivered
-        // by the still-live Document associated with the timeline.
-        dispatch_animation_timeline_tick(scope, host, runtime.document_handle(), parent.owner());
         Ok(())
     })
     .unwrap();
