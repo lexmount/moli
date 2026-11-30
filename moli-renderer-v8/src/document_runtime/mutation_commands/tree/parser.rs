@@ -64,7 +64,8 @@ impl DocumentRuntime {
                 TreeInsertionSelectednessPolicy::Skip,
             ),
         );
-        let focus_within_before_insert = self.focus_within_path_before_tree_change(insertion_roots);
+        let focus_within_before_insert =
+            self.focus_within_path_before_tree_change(parent, insertion_roots);
         let effects = self.parser_append_child_effects_in_structural_scope(parent, child);
         if effects.did_change() {
             for &root in insertion_roots {
@@ -105,7 +106,8 @@ impl DocumentRuntime {
                 TreeInsertionSelectednessPolicy::Skip,
             ),
         );
-        let focus_within_before_insert = self.focus_within_path_before_tree_change(insertion_roots);
+        let focus_within_before_insert =
+            self.focus_within_path_before_tree_change(parent, insertion_roots);
         let effects =
             self.parser_insert_before_effects_in_structural_scope(parent, child, reference_child);
         if effects.did_change() {

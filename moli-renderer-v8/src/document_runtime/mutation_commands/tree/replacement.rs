@@ -100,7 +100,7 @@ impl DocumentRuntime {
             inserted_was_connected,
         );
         let focus_within_before_insert =
-            self.focus_within_path_before_tree_change(insertion_plan.insertion_roots);
+            self.focus_within_path_before_tree_change(parent, insertion_plan.insertion_roots);
         let removal_plan = self.tree_removal_plan(host_ptr, parent, old_child);
         let (inserted, removed, prepublished_removals) = if unsafe { &*host_ptr }
             .has_dom_debugger_dom_breakpoints()
