@@ -40,7 +40,7 @@ impl ServiceWorkerRuntimeService {
                                 registration.pending_register_jobs.remove(&version_id)
                             })
                             .and_then(|mut pending_job| {
-                                let callbacks = pending_job.complete_install_failure();
+                                let callbacks = pending_job.complete();
                                 if callbacks.is_empty() {
                                     None
                                 } else {
@@ -114,7 +114,7 @@ impl ServiceWorkerRuntimeService {
                                 }
                                 let register_failed = pending_register_job
                                     .and_then(|mut pending_job| {
-                                        let callbacks = pending_job.complete_install_failure();
+                                        let callbacks = pending_job.complete();
                                         if callbacks.is_empty() {
                                             None
                                         } else {
@@ -170,7 +170,7 @@ impl ServiceWorkerRuntimeService {
                                             &state,
                                             registration,
                                         );
-                                        let callbacks = pending_job.complete_install_success();
+                                        let callbacks = pending_job.complete();
                                         if callbacks.is_empty() {
                                             None
                                         } else {

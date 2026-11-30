@@ -142,11 +142,8 @@ impl ServiceWorkerRegisterJob {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ServiceWorkerRegisterJobPhase {
     Initial,
-    Start,
-    Register,
     Update,
     Install,
-    Store,
     Complete,
     Abort,
 }
@@ -183,26 +180,8 @@ impl ServiceWorkerPendingRegisterJob {
         self.phase
     }
 
-    pub(super) fn start_current_moli_job(&mut self) {
-        self.phase = ServiceWorkerRegisterJobPhase::Start;
-        self.phase = ServiceWorkerRegisterJobPhase::Register;
+    pub(super) fn start_update(&mut self) {
         self.phase = ServiceWorkerRegisterJobPhase::Update;
-    }
-
-    fn mark_install(&mut self) {
-        self.phase = ServiceWorkerRegisterJobPhase::Install;
-    }
-
-    fn mark_store(&mut self) {
-        self.phase = ServiceWorkerRegisterJobPhase::Store;
-    }
-
-    fn mark_complete(&mut self) {
-        self.phase = ServiceWorkerRegisterJobPhase::Complete;
-    }
-
-    fn mark_abort(&mut self) {
-        self.phase = ServiceWorkerRegisterJobPhase::Abort;
     }
 
     pub(super) fn skip_waiting_after_install(&self) -> bool {
@@ -224,28 +203,17 @@ impl ServiceWorkerPendingRegisterJob {
     }
 
     pub(super) fn complete_install_started(&mut self) -> Vec<ServiceWorkerRegisterJob> {
-        self.mark_install();
+        self.phase = ServiceWorkerRegisterJobPhase::Install;
         std::mem::take(&mut self.callbacks)
     }
 
-    pub(super) fn complete_without_install(&mut self) -> Vec<ServiceWorkerRegisterJob> {
-        self.mark_complete();
+    pub(super) fn complete(&mut self) -> Vec<ServiceWorkerRegisterJob> {
+        self.phase = ServiceWorkerRegisterJobPhase::Complete;
         std::mem::take(&mut self.callbacks)
     }
 
     pub(super) fn abort_before_install(&mut self) -> Vec<ServiceWorkerRegisterJob> {
-        self.mark_abort();
-        std::mem::take(&mut self.callbacks)
-    }
-
-    pub(super) fn complete_install_failure(&mut self) -> Vec<ServiceWorkerRegisterJob> {
-        self.mark_complete();
-        std::mem::take(&mut self.callbacks)
-    }
-
-    pub(super) fn complete_install_success(&mut self) -> Vec<ServiceWorkerRegisterJob> {
-        self.mark_store();
-        self.mark_complete();
+        self.phase = ServiceWorkerRegisterJobPhase::Abort;
         std::mem::take(&mut self.callbacks)
     }
 }
@@ -753,7 +721,7 @@ mod tests {
             queue.sender(),
         )]);
 
-        job.start_current_moli_job();
+        job.start_update();
         assert_eq!(job.phase(), ServiceWorkerRegisterJobPhase::Update);
         assert!(job.accepts_equivalent_job(ServiceWorkerRegistrationJobKind::Register));
         let callbacks = job.complete_install_started();
@@ -761,7 +729,7 @@ mod tests {
         assert_eq!(job.phase(), ServiceWorkerRegisterJobPhase::Install);
         assert!(!job.accepts_equivalent_job(ServiceWorkerRegistrationJobKind::Register));
 
-        let callbacks = job.complete_install_success();
+        let callbacks = job.complete();
         assert!(callbacks.is_empty());
         assert_eq!(job.phase(), ServiceWorkerRegisterJobPhase::Complete);
     }
@@ -770,7 +738,7 @@ mod tests {
     fn pending_register_job_abort_before_install_sets_abort_phase() {
         let mut job = ServiceWorkerPendingRegisterJob::new(Vec::new());
 
-        job.start_current_moli_job();
+        job.start_update();
         assert!(job.abort_before_install().is_empty());
 
         assert_eq!(job.phase(), ServiceWorkerRegisterJobPhase::Abort);

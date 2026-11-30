@@ -1,19 +1,16 @@
 use super::registration_jobs::newest_worker_for_update_locked;
 use super::*;
 
-fn running_or_ready_starting_host(
+fn worker_is_ready_for_registration_update(
     running_state: &ServiceWorkerVersionRunningState,
-) -> Option<&SharedRendererServiceWorkerHost> {
+) -> bool {
     match running_state {
-        ServiceWorkerVersionRunningState::Running { host } => Some(host),
+        ServiceWorkerVersionRunningState::Running { .. } => true,
         // On restart of an already-installed worker, top-level
         // self.registration.update() can arrive before start completion
         // transitions running_state from Starting to Running.
-        ServiceWorkerVersionRunningState::Starting { host } if host.has_running_worker() => {
-            Some(host)
-        }
-        ServiceWorkerVersionRunningState::Starting { .. }
-        | ServiceWorkerVersionRunningState::Stopped => None,
+        ServiceWorkerVersionRunningState::Starting { host } => host.has_running_worker(),
+        ServiceWorkerVersionRunningState::Stopped => false,
     }
 }
 
@@ -24,118 +21,78 @@ impl ServiceWorkerRuntimeService {
         run: RendererServiceWorkerRunIdentity,
         source_host: SharedRendererServiceWorkerHost,
     ) {
+        let callback = || ServiceWorkerRegisterJob::worker(request.request_id, source_host.clone());
+        let reject = |error| vec![LifecycleProgress::RegisterFailed((vec![callback()], error))];
         let progress = {
             let mut state = self.inner.state.lock();
-            let reject = |host: SharedRendererServiceWorkerHost,
-                          error: ServiceWorkerRegistrationError| {
-                vec![LifecycleProgress::RegisterFailed((
-                    vec![ServiceWorkerRegisterJob::worker(request.request_id, host)],
-                    error,
-                ))]
-            };
             match state.versions.get(&request.version_id) {
-                None => reject(
-                    source_host,
-                    ServiceWorkerRegistrationError::type_error(
-                        "Failed to execute 'update' on 'ServiceWorkerRegistration': service worker version is unavailable.",
-                    ),
-                ),
+                None => reject(ServiceWorkerRegistrationError::type_error(
+                    "Failed to execute 'update' on 'ServiceWorkerRegistration': service worker version is unavailable.",
+                )),
                 Some(version)
                     if version.run != run || version.registration_id != request.registration_id =>
                 {
-                    reject(
-                        source_host,
-                        ServiceWorkerRegistrationError::type_error(
-                            "Failed to execute 'update' on 'ServiceWorkerRegistration': service worker request is stale.",
-                        ),
-                    )
+                    reject(ServiceWorkerRegistrationError::type_error(
+                        "Failed to execute 'update' on 'ServiceWorkerRegistration': service worker request is stale.",
+                    ))
                 }
                 // A service worker cannot update its registration while installing.
                 Some(version)
                     if version.lifecycle_state
                         == ServiceWorkerVersionLifecycleState::Installing =>
                 {
-                    let host = match &version.running_state {
-                        ServiceWorkerVersionRunningState::Running { host }
-                        | ServiceWorkerVersionRunningState::Starting { host } => host.clone(),
-                        ServiceWorkerVersionRunningState::Stopped => source_host,
-                    };
-                    reject(
-                        host,
-                        ServiceWorkerRegistrationError::invalid_state(
-                            "Failed to execute 'update' on 'ServiceWorkerRegistration': A service worker cannot update itself while installing.",
-                        ),
-                    )
+                    reject(ServiceWorkerRegistrationError::invalid_state(
+                        "Failed to execute 'update' on 'ServiceWorkerRegistration': A service worker cannot update itself while installing.",
+                    ))
                 }
-                Some(version) => match running_or_ready_starting_host(&version.running_state) {
-                    Some(host) => {
-                        let host = host.clone();
-                        let queued_job = state
-                            .registrations
-                            .get(&request.registration_id)
-                            .and_then(|registration| {
-                                let newest_version =
-                                    newest_worker_for_update_locked(&state, registration)?;
-                                Some(ServiceWorkerQueuedRegisterJob {
-                                    job_kind: ServiceWorkerRegistrationJobKind::Update(
-                                        registration.id,
-                                    ),
-                                    script_url: newest_version.script_url.clone(),
-                                    scope_url: registration.scope_url.clone(),
-                                    document_url: newest_version.launch_config.document_url.clone(),
-                                    storage_key: registration.storage_key.clone(),
-                                    script_kind: newest_version.script_kind,
-                                    update_via_cache: registration.update_via_cache,
-                                    force_bypass_cache: false,
-                                    skip_script_comparison: false,
-                                    skip_waiting_after_install: false,
-                                    force_update_page_load_waiter_ids: Vec::new(),
-                                    request_client: newest_version.launch_config.request_client(),
-                                    network_policy: newest_version
-                                        .launch_config
-                                        .network_policy
-                                        .clone(),
-                                    worker_context_runtime: newest_version
-                                        .launch_config
-                                        .worker_context_runtime
-                                        .clone(),
-                                    broadcast_channel_top_level_site: newest_version
-                                        .launch_config
-                                        .broadcast_channel_top_level_site
-                                        .clone(),
-                                    indexed_db_manager: newest_version
-                                        .launch_config
-                                        .indexed_db_manager
-                                        .clone(),
-                                    storage_bucket_store: newest_version
-                                        .launch_config
-                                        .storage_bucket_store
-                                        .clone(),
-                                    callbacks: vec![ServiceWorkerRegisterJob::worker(
-                                        request.request_id,
-                                        host.clone(),
-                                    )],
-                                })
-                            });
-                        match queued_job {
-                            Some(queued_job) => {
-                                self.start_queued_register_job_locked(&mut state, queued_job)
-                            }
-                            None => reject(
-                                host,
-                                ServiceWorkerRegistrationError::invalid_state(
-                                    "Failed to execute 'update' on 'ServiceWorkerRegistration': No service worker is available.",
-                                ),
-                            ),
+                Some(version)
+                    if !worker_is_ready_for_registration_update(&version.running_state) =>
+                {
+                    reject(ServiceWorkerRegistrationError::type_error(
+                        "Failed to execute 'update' on 'ServiceWorkerRegistration': service worker is not running.",
+                    ))
+                }
+                Some(_) => {
+                    let queued_job = state.registrations.get(&request.registration_id).and_then(
+                        |registration| {
+                            let newest_version =
+                                newest_worker_for_update_locked(&state, registration)?;
+                            let launch_config = &newest_version.launch_config;
+                            Some(ServiceWorkerQueuedRegisterJob {
+                                job_kind: ServiceWorkerRegistrationJobKind::Update(registration.id),
+                                script_url: newest_version.script_url.clone(),
+                                scope_url: registration.scope_url.clone(),
+                                document_url: launch_config.document_url.clone(),
+                                storage_key: registration.storage_key.clone(),
+                                script_kind: newest_version.script_kind,
+                                update_via_cache: registration.update_via_cache,
+                                force_bypass_cache: false,
+                                skip_script_comparison: false,
+                                skip_waiting_after_install: false,
+                                force_update_page_load_waiter_ids: Vec::new(),
+                                request_client: launch_config.request_client(),
+                                network_policy: launch_config.network_policy.clone(),
+                                worker_context_runtime: launch_config
+                                    .worker_context_runtime
+                                    .clone(),
+                                broadcast_channel_top_level_site: launch_config
+                                    .broadcast_channel_top_level_site
+                                    .clone(),
+                                indexed_db_manager: launch_config.indexed_db_manager.clone(),
+                                storage_bucket_store: launch_config.storage_bucket_store.clone(),
+                                callbacks: vec![callback()],
+                            })
+                        },
+                    );
+                    match queued_job {
+                        Some(queued_job) => {
+                            self.start_queued_register_job_locked(&mut state, queued_job)
                         }
+                        None => reject(ServiceWorkerRegistrationError::invalid_state(
+                            "Failed to execute 'update' on 'ServiceWorkerRegistration': No service worker is available.",
+                        )),
                     }
-                    None => reject(
-                        source_host,
-                        ServiceWorkerRegistrationError::type_error(
-                            "Failed to execute 'update' on 'ServiceWorkerRegistration': service worker is not running.",
-                        ),
-                    ),
-                },
+                }
             }
         };
         for progress in progress {
