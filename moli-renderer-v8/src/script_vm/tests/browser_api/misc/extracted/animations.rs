@@ -71,6 +71,68 @@ fn element_animate_uses_the_inert_owner_documents_timeline() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn animation_tasks_wait_for_their_effect_target_document() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-pending-document.test/",
+        "<!doctype html><body></body>",
+        &loader,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const inert = new DOMParser().parseFromString('<div></div><div></div><div></div>', 'text/html');
+            const [played, paused, retargeted] = inert.querySelectorAll('div');
+            const play = played.animate(null);
+            play.timeline = document.timeline;
+            const pause = new Animation(new KeyframeEffect(paused, null));
+            pause.pause();
+            const retarget = retargeted.animate(null, {timeline: document.timeline});
+            const ready = [];
+            play.ready.then(() => ready.push('play'));
+            pause.ready.then(() => ready.push('pause'));
+            retarget.ready.then(() => ready.push('retarget'));
+            let frames = 0;
+            requestAnimationFrame(() => {
+                frames++;
+                requestAnimationFrame(() => frames++);
+            });
+            JSON.stringify([play.pending, pause.pending, retarget.pending]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true]",
+    );
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([frames, play.playState, play.pending, pause.pending, retarget.pending, ready])")
+            .unwrap(),
+        r#"[2,"finished",true,true,true,[]]"#,
+    );
+
+    vm.eval(
+        r#"
+        document.body.appendChild(played);
+        document.adoptNode(paused);
+        const replacement = inert.createElement('span');
+        retarget.effect.target = replacement;
+        document.body.appendChild(replacement);
+        "#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([play.pending, pause.pending, retarget.pending, ready.sort()])")
+            .unwrap(),
+        r#"[false,false,false,["pause","play","retarget"]]"#,
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn element_animation_dispatches_finish_to_event_target_listeners() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_parsed_page_task_executor_test_vm(
