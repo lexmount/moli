@@ -89,12 +89,15 @@ pub(crate) fn animation_owner_for_node(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> Option<WindowDocumentOwner> {
+    animation_task_target(runtime, handle).map(WindowDocumentTaskTarget::owner)
+}
+
+fn animation_task_target(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<WindowDocumentTaskTarget> {
     let dispatch = runtime.owner_dispatch_scope_for_node(handle)?;
-    Some(
-        runtime
-            .current_window_document_task_target_for_dispatch_scope(dispatch)?
-            .owner(),
-    )
+    runtime.current_window_document_task_target_for_dispatch_scope(dispatch)
 }
 
 /// Ordinary style updates reconcile declarations into the same instances that
@@ -165,26 +168,22 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         (document.begin_style_sample(now), deadline)
     };
     let mut updates = reconcile_css_element(runtime, style, owner, now, changed_at);
-    let mut document = runtime.animation_transition_state().document_mut(owner);
-    document.reconciling_style = false;
-    let effects = document
-        .elements
-        .get(&handle)
-        .map(|element| element.effects().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
+    let effects = {
+        let mut document = state.document_mut(owner);
+        document.reconciling_style = false;
+        document
+            .elements
+            .get(&handle)
+            .map(|element| element.effects().cloned().collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
     for effect in effects {
         updates.append(observe_animation_phase(&effect, handle, now));
-        let needs_service = {
-            let state = effect.borrow();
-            state
-                .service_owner
-                .is_some_and(|target| target.owner() == owner)
-                && state.playback.needs_timeline_service(now)
-        };
-        if needs_service {
-            document.activate(&effect);
+        if effect.borrow().playback.needs_timeline_service(now) {
+            activate_css_effect(runtime, owner, &effect, now);
         }
     }
+    let mut document = state.document_mut(owner);
     let deadline = document
         .elements
         .get(&handle)
@@ -551,9 +550,8 @@ pub(crate) fn dispatch_animation_transition_scan(
         ));
     }
     {
-        let mut document = unsafe { &*runtime_ptr }
-            .animation_transition_state()
-            .document_mut(owner);
+        let runtime = unsafe { &*runtime_ptr };
+        let mut document = runtime.animation_transition_state().document_mut(owner);
         document.reconciling_style = false;
         document.engine.prune();
         let effects = handles
@@ -562,14 +560,9 @@ pub(crate) fn dispatch_animation_transition_scan(
             .flat_map(|element| element.effects())
             .cloned()
             .collect::<Vec<_>>();
+        drop(document);
         for effect in effects {
-            if effect
-                .borrow()
-                .service_owner
-                .is_some_and(|target| target.owner() == owner)
-            {
-                document.activate(&effect);
-            }
+            activate_css_effect(runtime, owner, &effect, now);
         }
     }
     updates.append(advance_active_animations(
@@ -829,19 +822,14 @@ pub(crate) fn commit_animation_update(
     runtime.invalidate_animation_layout();
 }
 
-fn playback_event_document(
+fn active_animation_timing_target(
     runtime: &PageScriptHost,
-    event: &QueuedAnimationEvent,
+    document: DomHandle,
 ) -> Option<WindowDocumentTaskTarget> {
-    let CssLifecycleEvent::Playback(playback) = &event.payload else {
-        return None;
-    };
-    let document = playback.timing_document?;
     if !runtime.document_is_fully_active(document) {
         return None;
     }
-    let dispatch = runtime.owner_dispatch_scope_for_node(document)?;
-    runtime.current_window_document_task_target_for_dispatch_scope(dispatch)
+    animation_task_target(runtime, document)
 }
 
 fn queue_animation_updates(
@@ -850,16 +838,35 @@ fn queue_animation_updates(
     updates: AnimationUpdates,
 ) {
     let state = runtime.animation_transition_state();
-    if !updates.notifications.is_empty() {
+    let mut local_notifications = updates.notifications;
+    local_notifications.retain(|(animation, notification)| {
+        let service = animation.borrow().service_owner;
+        let Some(service) = service.filter(|target| target.owner() != owner) else {
+            return true;
+        };
+        state
+            .document_mut(service.owner())
+            .pending_updates
+            .notifications
+            .push((animation.clone(), *notification));
+        runtime.queue_animation_timeline_tick_for_owner(service);
+        false
+    });
+    if !local_notifications.is_empty() {
         state
             .document_mut(owner)
             .pending_updates
             .notifications
-            .extend(updates.notifications);
+            .extend(local_notifications);
     }
     for event in updates.events {
-        let redirected = playback_event_document(runtime, &event)
-            .filter(|destination| destination.owner() != owner);
+        let target = match &event.payload {
+            CssLifecycleEvent::Playback(playback) => playback
+                .timing_document
+                .and_then(|document| active_animation_timing_target(runtime, document)),
+            _ => animation_task_target(runtime, event.target),
+        };
+        let redirected = target.filter(|destination| destination.owner() != owner);
         let destination = redirected.map_or(owner, WindowDocumentTaskTarget::owner);
         state
             .document_mut(destination)
@@ -883,7 +890,9 @@ pub(crate) fn queue_animation_finish_event(
         PlaybackEventKind::Finish,
         now,
     );
-    let Some(owner) = playback_event_document(runtime, &event)
+    let timing_document = animation.borrow().timeline_document;
+    let Some(owner) = timing_document
+        .and_then(|document| active_animation_timing_target(runtime, document))
         .or_else(|| animation_event_target(runtime, animation).map(|(owner, _)| owner))
     else {
         return;
@@ -1026,47 +1035,51 @@ pub(crate) fn next_animation_transition_deadline(
 fn animation_service_owner(
     runtime: &PageScriptHost,
     animation: &Animation,
-) -> Option<crate::native_bridge::WindowDocumentTaskTarget> {
+) -> Option<WindowDocumentTaskTarget> {
     let state = animation.borrow();
-    // Keep an existing live execution lane. Merely using another Document's
-    // clock does not transfer rendering tasks to that Document. If this lane
-    // retires, a live target/timeline can continue servicing the native state.
-    if let Some(owner) = state.execution_owner {
-        use crate::native_bridge::OwnerDispatchScope;
-        let document = match owner.dispatch_scope() {
-            OwnerDispatchScope::Top => Some(runtime.document_handle()),
-            OwnerDispatchScope::Child(frame) => {
-                runtime.child_browsing_context_document_handle(frame)
-            }
-            OwnerDispatchScope::LightweightPopup(id) => {
-                runtime.lightweight_popup_document_handle(id)
-            }
-        };
-        if document.is_some_and(|document| runtime.document_is_fully_active(document))
-            && runtime
-                .current_window_document_task_target_for_dispatch_scope(owner.dispatch_scope())
-                == Some(owner)
-        {
-            return Some(owner);
-        }
-    }
-    for node in [state.target(), state.timeline_document]
-        .into_iter()
-        .flatten()
+    // Advance the animation in the same Document that dispatches its playback
+    // events. The wrapper's realm still owns and settles its promises.
+    if let Some(target) = state
+        .timeline_document
+        .and_then(|document| active_animation_timing_target(runtime, document))
     {
-        let document = runtime
-            .dom_host()
-            .owner_document_handle(node)
-            .unwrap_or(node);
-        if runtime.document_is_fully_active(document)
-            && let Some(dispatch) = runtime.owner_dispatch_scope_for_node(node)
-            && let Some(owner) =
-                runtime.current_window_document_task_target_for_dispatch_scope(dispatch)
-        {
-            return Some(owner);
-        }
+        return Some(target);
     }
-    None
+    if let Some(owner) = state.execution_owner
+        && runtime.current_window_document_task_target_for_dispatch_scope(owner.dispatch_scope())
+            == Some(owner)
+        && runtime
+            .window_document_handle_for_dispatch_scope(owner.dispatch_scope())
+            .is_some_and(|document| runtime.document_is_fully_active(document))
+    {
+        return Some(owner);
+    }
+    let document = runtime.dom_host().owner_document_handle(state.target()?)?;
+    active_animation_timing_target(runtime, document)
+}
+
+fn activate_css_effect(
+    runtime: &PageScriptHost,
+    css_owner: WindowDocumentOwner,
+    animation: &Animation,
+    now: Instant,
+) {
+    let state = animation.borrow();
+    let Some(service) = state.service_owner else {
+        return;
+    };
+    let remote = service.owner() != css_owner;
+    if remote && !state.playback.needs_timeline_service(now) {
+        return;
+    }
+    drop(state);
+    runtime
+        .animation_transition_state()
+        .document_mut(service.owner())
+        .activate(animation);
+    if remote {
+        runtime.queue_animation_timeline_tick_for_owner(service);
+    }
 }
 
 // Service routing changes at admission/target changes and Document retirement.
@@ -1167,9 +1180,10 @@ fn advance_active_animations(
             )
         };
         if let Some((Some(target), id)) = completed_transition
+            && let Some(css_owner) = animation_owner_for_node(runtime, target)
             && let Some(element) = runtime
                 .animation_transition_state()
-                .document_mut(owner)
+                .document_mut(css_owner)
                 .elements
                 .get_mut(&target)
         {
