@@ -7,12 +7,16 @@
 //! dispatcher.
 
 use super::ScriptVm;
+use crate::service_worker_request_ids::ServiceWorkerReadyRequestId;
 
 impl ScriptVm {
     pub(crate) fn service_worker_ready_request_for_test(
         &self,
         dispatch_scope: crate::native_bridge::OwnerDispatchScope,
-    ) -> Option<(u64, crate::native_bridge::WindowDocumentOwner)> {
+    ) -> Option<(
+        ServiceWorkerReadyRequestId,
+        crate::native_bridge::WindowDocumentOwner,
+    )> {
         self._context_host
             .borrow()
             .pending_service_worker_ready_owners_for_test()

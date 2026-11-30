@@ -1,3 +1,7 @@
+use crate::service_worker_request_ids::{
+    ServiceWorkerReadyRequestId, ServiceWorkerUnregisterRequestId,
+};
+
 use anyhow::{Result, anyhow};
 use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, Request};
 
@@ -507,7 +511,7 @@ impl RendererBrowserContextRuntime {
         &self,
         scope_url: &Url,
         storage_key: String,
-        request_id: u64,
+        request_id: ServiceWorkerUnregisterRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) -> ServiceWorkerUnregisterStart {
@@ -569,7 +573,7 @@ impl RendererBrowserContextRuntime {
         &self,
         document_url: Url,
         storage_key: String,
-        request_id: u64,
+        request_id: ServiceWorkerReadyRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) -> bool {

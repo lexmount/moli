@@ -1,3 +1,5 @@
+use crate::service_worker_request_ids::ServiceWorkerReadyRequestId;
+
 use super::*;
 
 fn navigation_preload_version_id(
@@ -21,7 +23,7 @@ impl ServiceWorkerRuntimeService {
     pub(crate) fn watch_ready_registration(
         &self,
         document_url: Url,
-        request_id: u64,
+        request_id: ServiceWorkerReadyRequestId,
         document_owner_identity: u64,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> bool {
@@ -40,7 +42,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         document_url: Url,
         storage_key: String,
-        request_id: u64,
+        request_id: ServiceWorkerReadyRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> bool {

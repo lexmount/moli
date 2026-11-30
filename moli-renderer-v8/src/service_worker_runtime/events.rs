@@ -1,3 +1,13 @@
+use crate::service_worker_request_ids::{
+    ServiceWorkerClientFocusRequestId, ServiceWorkerClientNavigateRequestId,
+    ServiceWorkerClientsOpenWindowRequestId, ServiceWorkerGetNotificationsRequestId,
+    ServiceWorkerPeriodicSyncGetTagsRequestId, ServiceWorkerPeriodicSyncRegistrationRequestId,
+    ServiceWorkerPeriodicSyncUnregistrationRequestId, ServiceWorkerPushGetSubscriptionRequestId,
+    ServiceWorkerPushSubscribeRequestId, ServiceWorkerPushUnsubscribeRequestId,
+    ServiceWorkerRegistrationUpdateRequestId, ServiceWorkerShowNotificationRequestId,
+    ServiceWorkerSyncGetTagsRequestId, ServiceWorkerSyncRegistrationRequestId,
+};
+
 use moli_fetch::{Request, RequestCacheMode, RequestMode};
 pub(crate) use moli_webapi::notification::NotificationMetadata as ServiceWorkerNotificationMetadata;
 use url::Url;
@@ -153,7 +163,7 @@ pub(crate) struct ServiceWorkerPeriodicSyncCompletion {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerShowNotification {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerShowNotificationRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
     pub(crate) title: String,
@@ -165,7 +175,7 @@ pub(crate) struct ServiceWorkerShowNotification {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerShowNotificationResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerShowNotificationRequestId,
     pub(crate) result: Result<(), String>,
 }
 
@@ -190,7 +200,7 @@ pub(crate) struct ServiceWorkerNotificationSnapshot {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerGetNotifications {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerGetNotificationsRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
     pub(crate) tag: Option<String>,
@@ -198,13 +208,13 @@ pub(crate) struct ServiceWorkerGetNotifications {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerGetNotificationsResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerGetNotificationsRequestId,
     pub(crate) result: Result<Vec<ServiceWorkerNotificationSnapshot>, String>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerSyncRegistration {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerSyncRegistrationRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
     pub(crate) tag: String,
@@ -212,39 +222,39 @@ pub(crate) struct ServiceWorkerSyncRegistration {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerSyncRegistrationResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerSyncRegistrationRequestId,
     pub(crate) result: Result<(), String>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerRegistrationUpdate {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerRegistrationUpdateRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerRegistrationUpdateResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerRegistrationUpdateRequestId,
     pub(crate) result: Result<(), super::errors::ServiceWorkerRegistrationError>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerSyncGetTags {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerSyncGetTagsRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerSyncGetTagsResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerSyncGetTagsRequestId,
     pub(crate) result: Result<Vec<String>, String>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPeriodicSyncRegistration {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPeriodicSyncRegistrationRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
     pub(crate) tag: String,
@@ -253,26 +263,26 @@ pub(crate) struct ServiceWorkerPeriodicSyncRegistration {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPeriodicSyncRegistrationResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPeriodicSyncRegistrationRequestId,
     pub(crate) result: Result<(), String>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPeriodicSyncGetTags {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPeriodicSyncGetTagsRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPeriodicSyncGetTagsResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPeriodicSyncGetTagsRequestId,
     pub(crate) result: Result<Vec<String>, String>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPeriodicSyncUnregistration {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPeriodicSyncUnregistrationRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
     pub(crate) tag: String,
@@ -280,7 +290,7 @@ pub(crate) struct ServiceWorkerPeriodicSyncUnregistration {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPeriodicSyncUnregistrationResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPeriodicSyncUnregistrationRequestId,
     pub(crate) result: Result<(), String>,
 }
 
@@ -292,7 +302,7 @@ pub(crate) struct ServiceWorkerPushSubscriptionSnapshot {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPushSubscribe {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPushSubscribeRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
     pub(crate) user_visible_only: bool,
@@ -300,33 +310,33 @@ pub(crate) struct ServiceWorkerPushSubscribe {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPushSubscribeResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPushSubscribeRequestId,
     pub(crate) result: Result<ServiceWorkerPushSubscriptionSnapshot, String>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPushGetSubscription {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPushGetSubscriptionRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPushGetSubscriptionResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPushGetSubscriptionRequestId,
     pub(crate) result: Result<Option<ServiceWorkerPushSubscriptionSnapshot>, String>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPushUnsubscribe {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPushUnsubscribeRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerPushUnsubscribeResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerPushUnsubscribeRequestId,
     pub(crate) result: Result<bool, String>,
 }
 
@@ -353,7 +363,7 @@ pub(crate) struct ServiceWorkerWorkerMessage {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerClientNavigate {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerClientNavigateRequestId,
     pub(crate) source_version_id: ServiceWorkerVersionId,
     pub(crate) target_client_id: ServiceWorkerClientId,
     pub(crate) url: Url,
@@ -372,14 +382,14 @@ impl ServiceWorkerClientNavigateError {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerClientNavigateResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerClientNavigateRequestId,
     pub(crate) result:
         Result<Option<ServiceWorkerClientSnapshot>, ServiceWorkerClientNavigateError>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerClientFocus {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerClientFocusRequestId,
     pub(crate) source_version_id: ServiceWorkerVersionId,
     pub(crate) target_client_id: ServiceWorkerClientId,
 }
@@ -409,13 +419,13 @@ impl ServiceWorkerClientFocusError {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerClientFocusResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerClientFocusRequestId,
     pub(crate) result: Result<ServiceWorkerClientSnapshot, ServiceWorkerClientFocusError>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerClientsOpenWindow {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerClientsOpenWindowRequestId,
     pub(crate) source_version_id: ServiceWorkerVersionId,
     pub(crate) url: Url,
 }
@@ -433,7 +443,7 @@ impl ServiceWorkerClientsOpenWindowError {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerClientsOpenWindowResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerClientsOpenWindowRequestId,
     pub(crate) result:
         Result<Option<ServiceWorkerClientSnapshot>, ServiceWorkerClientsOpenWindowError>,
 }

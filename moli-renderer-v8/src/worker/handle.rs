@@ -1,5 +1,7 @@
 //! Worker-side message types and parent-facing handle.
 
+use crate::service_worker_request_ids::ServiceWorkerClientQueryRequestId;
+
 use crate::diagnostics::{ErrorReportOutcome, WorkerExceptionDiagnostic};
 use crate::protocol_types::SubresourceNetworkRecord;
 use crate::runtime::WorkerInspectorError;
@@ -292,7 +294,7 @@ pub(crate) enum WorkerToParentMessage {
     ServiceWorkerClientsClaim {
         registration_id: crate::runtime::ServiceWorkerRegistrationId,
         version_id: crate::runtime::ServiceWorkerVersionId,
-        request_id: u64,
+        request_id: ServiceWorkerClientQueryRequestId,
     },
     /// A Service Worker install-time import fetch produced a script resource record.
     ServiceWorkerImportedScriptLoaded {

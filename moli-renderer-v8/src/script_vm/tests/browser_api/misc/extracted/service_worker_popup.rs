@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 #[tokio::test]
 async fn navigator_service_worker_intercepts_popup_csp_report_destination() {
@@ -320,7 +321,7 @@ async fn service_worker_clients_open_window_request_records_popup_activation() {
         "current Page openWindow request",
         crate::types::ServiceWorkerClientsOpenWindowRequestCompletion {
             host: current_target,
-            request_id: 88,
+            request_id: request_id_for_test(88),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
             url: url::Url::parse(&format!("{base_url}/app/opened.html")).unwrap(),
@@ -355,7 +356,7 @@ async fn service_worker_clients_open_window_request_records_popup_activation() {
     let clients = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 89,
+            request_id: request_id_for_test(89),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::MatchAll {
@@ -388,7 +389,7 @@ async fn service_worker_clients_open_window_request_records_popup_activation() {
                 opened_client_id,
                 crate::native_bridge::WindowDocumentOwner::LightweightPopup(popup_document_owner),
             ),
-            request_id: 90,
+            request_id: request_id_for_test(90),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
         },
@@ -398,7 +399,7 @@ async fn service_worker_clients_open_window_request_records_popup_activation() {
     let focused_clients = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 91,
+            request_id: request_id_for_test(91),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::Get {
@@ -504,7 +505,7 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
     let clients_before = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 96,
+            request_id: request_id_for_test(96),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::MatchAll {
@@ -569,7 +570,7 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
     let clients_after = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 97,
+            request_id: request_id_for_test(97),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::MatchAll {
@@ -644,7 +645,7 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
                 popup_client_id,
                 crate::native_bridge::WindowDocumentOwner::LightweightPopup(initial_document_owner),
             ),
-            request_id: 98,
+            request_id: request_id_for_test(98),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
         },
@@ -654,7 +655,7 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
     let stale_focus = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 99,
+            request_id: request_id_for_test(99),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::Get {
@@ -677,7 +678,7 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
                     replacement_document_owner,
                 ),
             ),
-            request_id: 100,
+            request_id: request_id_for_test(100),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
         },
@@ -687,7 +688,7 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
     let current_focus = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 101,
+            request_id: request_id_for_test(101),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::Get {
@@ -761,7 +762,7 @@ async fn service_worker_clients_open_window_about_blank_request_creates_no_popup
         "about:blank openWindow request",
         crate::types::ServiceWorkerClientsOpenWindowRequestCompletion {
             host: current_target,
-            request_id: 92,
+            request_id: request_id_for_test(92),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
             url: url::Url::parse("about:blank").unwrap(),
@@ -845,7 +846,7 @@ async fn service_worker_clients_open_window_cross_origin_result_stays_null() {
         "cross-origin openWindow request",
         crate::types::ServiceWorkerClientsOpenWindowRequestCompletion {
             host: current_target,
-            request_id: 94,
+            request_id: request_id_for_test(94),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
             url: url::Url::parse(&popup_url).unwrap(),
@@ -871,7 +872,7 @@ async fn service_worker_clients_open_window_cross_origin_result_stays_null() {
     let clients = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 95,
+            request_id: request_id_for_test(95),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::MatchAll {

@@ -199,6 +199,7 @@ impl RendererPageServiceWorkerTestHarness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service_worker_request_ids::request_id_for_test;
     use crate::{
         service_worker_runtime::{ServiceWorkerClientId, ServiceWorkerVersionId},
         structured_clone::V8StructuredClonePayload,
@@ -219,7 +220,7 @@ mod tests {
 
         sender
             .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
-                request_id: 31,
+                request_id: request_id_for_test(31),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(37),
                 result: true,
             })

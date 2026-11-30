@@ -1,3 +1,5 @@
+use crate::service_worker_request_ids::ServiceWorkerClientQueryRequestId;
+
 use super::*;
 
 impl ServiceWorkerRuntimeService {
@@ -473,7 +475,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         registration_id: ServiceWorkerRegistrationId,
         owner: ServiceWorkerRunOwner,
-        request_id: u64,
+        request_id: ServiceWorkerClientQueryRequestId,
     ) {
         self.enqueue_service_lane_completion(
             ServiceWorkerRuntimeCompletion::clients_claim_requested(
@@ -902,7 +904,7 @@ impl WeakServiceWorkerRuntimeService {
         &self,
         registration_id: ServiceWorkerRegistrationId,
         owner: ServiceWorkerRunOwner,
-        request_id: u64,
+        request_id: ServiceWorkerClientQueryRequestId,
     ) {
         let Some(service) = self.upgrade() else {
             return;

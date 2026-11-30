@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 use crate::{
     page_task_queue::{
@@ -129,8 +130,31 @@ navigator.serviceWorker.ready.then(registration => {
             Url::parse("https://service-worker-internal.test/worker.js").expect("worker URL"),
         );
         let current_root = page_vm.document_lifecycle.identity().document;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
+        let sender = page_vm.service_worker_task_sender_for_root_for_test(current_root);
+        sender
+            .send_service_worker_ready(ServiceWorkerReadyCompletion {
+                request_id,
+                document_owner: crate::native_bridge::WindowDocumentOwner::for_test(u64::MAX),
+                registration: registration.clone(),
+            })
+            .expect("wrong-owner completion should enter the stable internal source");
+        let task = page_vm
+            .take_service_worker_internal_body_task_for_test()
+            .expect("wrong-owner ready task should be available");
+        let outcome = page_vm.apply_selected_page_service_worker_internal_turn(task)?;
+        assert_eq!(
+            outcome.action.target_effect,
+            PageServiceWorkerInternalTargetEffect::CurrentRootTaskHadNoExactTarget
+        );
+        assert_eq!(
+            page_vm.vm().service_worker_ready_request_for_test(
+                crate::native_bridge::OwnerDispatchScope::Top
+            ),
+            Some((request_id, document_owner)),
+            "a completion for a different Document must leave the request pending"
+        );
+
+        sender
             .send_service_worker_ready(ServiceWorkerReadyCompletion {
                 request_id,
                 document_owner,
@@ -332,7 +356,7 @@ async fn service_worker_internal_action_is_checkpoint_only() {
             .service_worker_task_sender_for_root_for_test(root_document)
             .send_service_worker_client_focus_request(ServiceWorkerClientFocusRequestCompletion {
                 target,
-                request_id: 41,
+                request_id: request_id_for_test(41),
                 source_version_id: ServiceWorkerVersionId::from_u64_for_test(43),
                 source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
             })
@@ -461,7 +485,7 @@ fn service_worker_internal_task_rejects_a_real_root_document_replacement() {
                     page_vm
                         .service_worker_task_sender_for_root_for_test(retired_root)
                         .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
-                            request_id: u64::MAX - 11,
+                            request_id: request_id_for_test(u32::MAX - 11),
                             document_owner: crate::native_bridge::WindowDocumentOwner::for_test(
                                 u64::MAX - 7,
                             ),

@@ -3,6 +3,17 @@
 use crate::content_security_policy::ContentSecurityPolicy;
 use crate::document_runtime::DocumentConnectPolicySnapshot;
 use crate::network_host::controlled_resource::ControlledXhrContext;
+use crate::pending_ledger::PendingRequests;
+use crate::service_worker_request_ids::{
+    ServiceWorkerClientFocusRequestId, ServiceWorkerClientNavigateRequestId,
+    ServiceWorkerClientQueryRequestId, ServiceWorkerClientsOpenWindowRequestId,
+    ServiceWorkerGetNotificationsRequestId, ServiceWorkerPeriodicSyncGetTagsRequestId,
+    ServiceWorkerPeriodicSyncRegistrationRequestId,
+    ServiceWorkerPeriodicSyncUnregistrationRequestId, ServiceWorkerPushGetSubscriptionRequestId,
+    ServiceWorkerPushSubscribeRequestId, ServiceWorkerPushUnsubscribeRequestId,
+    ServiceWorkerRegistrationUpdateRequestId, ServiceWorkerShowNotificationRequestId,
+    ServiceWorkerSyncGetTagsRequestId, ServiceWorkerSyncRegistrationRequestId,
+};
 
 use super::*;
 
@@ -186,79 +197,55 @@ pub(crate) struct WorkerGlobalState {
         HashMap<ServiceWorkerEventId, PendingServiceWorkerPeriodicSyncEvent>,
     /// In-flight Service Worker `clients.get()` / `clients.matchAll()` queries keyed by request id.
     pub(in crate::worker) pending_service_worker_client_queries:
-        HashMap<u64, PendingServiceWorkerClientQuery>,
+        PendingRequests<ServiceWorkerClientQueryRequestId, PendingServiceWorkerClientQuery>,
     /// In-flight Service Worker `WindowClient.navigate()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_client_navigates:
-        HashMap<u64, PendingServiceWorkerClientNavigate>,
+        PendingRequests<ServiceWorkerClientNavigateRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `WindowClient.focus()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_client_focuses:
-        HashMap<u64, PendingServiceWorkerClientFocus>,
+        PendingRequests<ServiceWorkerClientFocusRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `clients.openWindow()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_clients_open_windows:
-        HashMap<u64, PendingServiceWorkerClientsOpenWindow>,
+        PendingRequests<ServiceWorkerClientsOpenWindowRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `registration.update()` requests keyed by request id.
-    pub(in crate::worker) pending_service_worker_registration_updates:
-        HashMap<u64, PendingServiceWorkerRegistrationUpdate>,
+    pub(in crate::worker) pending_service_worker_registration_updates: PendingRequests<
+        ServiceWorkerRegistrationUpdateRequestId,
+        PendingServiceWorkerRegistrationUpdate,
+    >,
     /// In-flight Service Worker `registration.showNotification()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_show_notifications:
-        HashMap<u64, PendingServiceWorkerShowNotification>,
+        PendingRequests<ServiceWorkerShowNotificationRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `registration.getNotifications()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_get_notifications:
-        HashMap<u64, PendingServiceWorkerGetNotifications>,
+        PendingRequests<ServiceWorkerGetNotificationsRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `registration.sync.register()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_sync_registrations:
-        HashMap<u64, PendingServiceWorkerSyncRegistration>,
+        PendingRequests<ServiceWorkerSyncRegistrationRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `registration.sync.getTags()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_sync_get_tags:
-        HashMap<u64, PendingServiceWorkerSyncGetTags>,
+        PendingRequests<ServiceWorkerSyncGetTagsRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `registration.periodicSync.register()` requests keyed by request id.
-    pub(in crate::worker) pending_service_worker_periodic_sync_registrations:
-        HashMap<u64, PendingServiceWorkerPeriodicSyncRegistration>,
+    pub(in crate::worker) pending_service_worker_periodic_sync_registrations: PendingRequests<
+        ServiceWorkerPeriodicSyncRegistrationRequestId,
+        v8::Global<v8::PromiseResolver>,
+    >,
     /// In-flight Service Worker `registration.periodicSync.getTags()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_periodic_sync_get_tags:
-        HashMap<u64, PendingServiceWorkerPeriodicSyncGetTags>,
+        PendingRequests<ServiceWorkerPeriodicSyncGetTagsRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `registration.periodicSync.unregister()` requests keyed by request id.
-    pub(in crate::worker) pending_service_worker_periodic_sync_unregistrations:
-        HashMap<u64, PendingServiceWorkerPeriodicSyncUnregistration>,
+    pub(in crate::worker) pending_service_worker_periodic_sync_unregistrations: PendingRequests<
+        ServiceWorkerPeriodicSyncUnregistrationRequestId,
+        v8::Global<v8::PromiseResolver>,
+    >,
     /// In-flight Service Worker `registration.pushManager.subscribe()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_push_subscriptions:
-        HashMap<u64, PendingServiceWorkerPushSubscribe>,
+        PendingRequests<ServiceWorkerPushSubscribeRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `registration.pushManager.getSubscription()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_push_get_subscriptions:
-        HashMap<u64, PendingServiceWorkerPushGetSubscription>,
+        PendingRequests<ServiceWorkerPushGetSubscriptionRequestId, v8::Global<v8::PromiseResolver>>,
     /// In-flight Service Worker `PushSubscription.unsubscribe()` requests keyed by request id.
     pub(in crate::worker) pending_service_worker_push_unsubscriptions:
-        HashMap<u64, PendingServiceWorkerPushUnsubscribe>,
-    pub(in crate::worker) service_worker_client_query_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_client_navigate_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_client_focus_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_clients_open_window_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_registration_update_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_show_notification_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_get_notifications_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_sync_registration_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_sync_get_tags_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_periodic_sync_registration_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_periodic_sync_get_tags_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_periodic_sync_unregistration_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_push_subscription_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_push_get_subscription_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
-    pub(in crate::worker) service_worker_push_unsubscription_request_ids:
-        WorkerServiceWorkerRequestIdAllocator,
+        PendingRequests<ServiceWorkerPushUnsubscribeRequestId, v8::Global<v8::PromiseResolver>>,
     /// Count of active Service Worker events that allow window interaction.
     pub(in crate::worker) service_worker_window_interaction_allowed_count: usize,
     /// Service Worker lifecycle events currently waiting for dispatch and

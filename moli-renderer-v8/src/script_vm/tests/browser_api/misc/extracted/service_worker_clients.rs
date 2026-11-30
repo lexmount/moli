@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 #[tokio::test]
 async fn navigator_service_worker_child_frame_controller_uses_child_client() {
@@ -1958,7 +1959,7 @@ async fn navigator_service_worker_clients_query_live_window_clients() {
     let continuation = pending_navigation
         .service_worker_client_navigate
         .expect("WindowClient.navigate should wait for page-owner navigation completion");
-    assert_eq!(continuation.request_id, 1);
+    assert_eq!(continuation.request_id, request_id_for_test(1));
     server
         .await
         .expect("service worker clients query script server should finish");
@@ -2070,7 +2071,7 @@ async fn navigator_service_worker_clients_query_nested_frame_type() {
     let pending_clients = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 401,
+            request_id: request_id_for_test(401),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::MatchAll {
@@ -2405,7 +2406,7 @@ async fn service_worker_window_client_owner_requests_reject_on_stale_document_ow
                 crate::runtime::ServiceWorkerClientId::from_u64_for_test(1),
                 crate::native_bridge::WindowDocumentOwner::Frame(stale_owner),
             ),
-            request_id: 101,
+            request_id: request_id_for_test(101),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
             url: url::Url::parse(&format!("{base_url}/app/stale-navigate.html")).unwrap(),
@@ -2423,7 +2424,7 @@ async fn service_worker_window_client_owner_requests_reject_on_stale_document_ow
                 crate::runtime::ServiceWorkerClientId::from_u64_for_test(1),
                 crate::native_bridge::WindowDocumentOwner::Frame(stale_owner),
             ),
-            request_id: 102,
+            request_id: request_id_for_test(102),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
         },
@@ -2440,7 +2441,7 @@ async fn service_worker_window_client_owner_requests_reject_on_stale_document_ow
                 crate::runtime::ServiceWorkerClientId::from_u64_for_test(1),
                 crate::native_bridge::WindowDocumentOwner::Frame(stale_owner),
             ),
-            request_id: 103,
+            request_id: request_id_for_test(103),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
             url: url::Url::parse(&format!("{base_url}/app/opened.html")).unwrap(),
@@ -2521,7 +2522,7 @@ async fn service_worker_client_focus_request_marks_current_page_focused() {
         "current Page focus request",
         crate::types::ServiceWorkerClientFocusRequestCompletion {
             target: current_target,
-            request_id: 77,
+            request_id: request_id_for_test(77),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
         },
@@ -2532,7 +2533,7 @@ async fn service_worker_client_focus_request_marks_current_page_focused() {
     let clients = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: 78,
+            request_id: request_id_for_test(78),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::MatchAll {

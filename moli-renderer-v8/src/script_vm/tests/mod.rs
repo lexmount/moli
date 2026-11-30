@@ -165,8 +165,8 @@ async fn run_page_service_worker_internal_task_for_test(
 
 #[derive(Clone, Copy)]
 enum PendingServiceWorkerInternalRequestForTest {
-    Ready(u64),
-    Register(u64),
+    Ready(crate::service_worker_request_ids::ServiceWorkerReadyRequestId),
+    Register(crate::service_worker_request_ids::ServiceWorkerRegisterRequestId),
 }
 
 impl PendingServiceWorkerInternalRequestForTest {

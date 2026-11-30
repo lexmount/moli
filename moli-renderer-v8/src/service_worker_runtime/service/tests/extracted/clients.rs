@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 #[test]
 fn active_registration_does_not_control_existing_live_client_until_claimed() {
@@ -267,7 +268,7 @@ fn local_worker_client_inherits_parent_controller_and_keeps_creation_url() {
     assert!(service.activate_reserved_worker_client(client_id, worker_tx));
 
     let query = ServiceWorkerClientQuery {
-        request_id: 7,
+        request_id: request_id_for_test(7),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -574,7 +575,7 @@ fn reserved_window_client_is_hidden_from_clients_api_until_document_commit() {
     );
 
     let hidden_match_all = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 18,
+        request_id: request_id_for_test(18),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -587,7 +588,7 @@ fn reserved_window_client_is_hidden_from_clients_api_until_document_commit() {
     assert!(hidden_match_all.clients.is_empty());
 
     let hidden_get = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 19,
+        request_id: request_id_for_test(19),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -606,7 +607,7 @@ fn reserved_window_client_is_hidden_from_clients_api_until_document_commit() {
     ));
 
     let visible = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 20,
+        request_id: request_id_for_test(20),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -662,7 +663,7 @@ fn clients_claim_skips_reserved_window_clients_until_document_commit() {
     }
 
     let hidden = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 21,
+        request_id: request_id_for_test(21),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -680,7 +681,7 @@ fn clients_claim_skips_reserved_window_clients_until_document_commit() {
     ));
 
     let visible = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 22,
+        request_id: request_id_for_test(22),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -944,7 +945,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     }
 
     let controlled_only = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 10,
+        request_id: request_id_for_test(10),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -954,7 +955,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
             },
         },
     });
-    assert_eq!(controlled_only.request_id, 10);
+    assert_eq!(controlled_only.request_id, request_id_for_test(10));
     assert_eq!(controlled_only.clients.len(), 1);
     assert_eq!(controlled_only.clients[0].id, controlled_client_id);
     assert_eq!(
@@ -981,7 +982,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     );
 
     let all_same_origin_windows = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 11,
+        request_id: request_id_for_test(11),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1009,7 +1010,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     assert!(!all_same_origin_windows.clients[2].controlled);
 
     let worker_clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 12,
+        request_id: request_id_for_test(12),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1022,7 +1023,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     assert!(worker_clients.clients.is_empty());
 
     let shared_worker_clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 13,
+        request_id: request_id_for_test(13),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1035,7 +1036,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     assert!(shared_worker_clients.clients.is_empty());
 
     let found_uncontrolled = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 14,
+        request_id: request_id_for_test(14),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1047,7 +1048,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     assert!(!found_uncontrolled.clients[0].controlled);
 
     let hidden_not_ready = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 19,
+        request_id: request_id_for_test(19),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1057,7 +1058,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     assert!(hidden_not_ready.clients.is_empty());
 
     let hidden_discarded = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 20,
+        request_id: request_id_for_test(20),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1067,7 +1068,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     assert!(hidden_discarded.clients.is_empty());
 
     let hidden_legacy_internal_id = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 18,
+        request_id: request_id_for_test(18),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1077,7 +1078,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     assert!(hidden_legacy_internal_id.clients.is_empty());
 
     let found_out_of_scope_same_origin = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 16,
+        request_id: request_id_for_test(16),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1096,7 +1097,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
     assert!(!found_out_of_scope_same_origin.clients[0].controlled);
 
     let hidden_cross_origin = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 17,
+        request_id: request_id_for_test(17),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1111,7 +1112,7 @@ fn client_query_matches_live_window_clients_for_active_version() {
             ServiceWorkerVersionLifecycleState::Installed;
     }
     let inactive_result = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 15,
+        request_id: request_id_for_test(15),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1231,7 +1232,7 @@ fn client_match_all_visibility_uses_storage_partition_and_security_instead_of_sc
         (ServiceWorkerClientQueryType::SharedWorker, vec![shared]),
     ] {
         let result = service.query_clients(&ServiceWorkerClientQuery {
-            request_id: 40,
+            request_id: request_id_for_test(40),
             registration_id,
             version_id,
             kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1254,7 +1255,7 @@ fn client_match_all_visibility_uses_storage_partition_and_security_instead_of_sc
         }
     }
     let result = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 41,
+        request_id: request_id_for_test(41),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1304,7 +1305,7 @@ fn client_query_filters_existing_live_clients_by_type() {
     }
 
     let worker_clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 21,
+        request_id: request_id_for_test(21),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1333,7 +1334,7 @@ fn client_query_filters_existing_live_clients_by_type() {
     assert!(worker_clients.clients[0].controlled);
 
     let shared_worker_controlled_only = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 22,
+        request_id: request_id_for_test(22),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1346,7 +1347,7 @@ fn client_query_filters_existing_live_clients_by_type() {
     assert!(shared_worker_controlled_only.clients.is_empty());
 
     let shared_worker_clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 23,
+        request_id: request_id_for_test(23),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1365,7 +1366,7 @@ fn client_query_filters_existing_live_clients_by_type() {
     assert!(!shared_worker_clients.clients[0].controlled);
 
     let all_clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 24,
+        request_id: request_id_for_test(24),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1389,7 +1390,7 @@ fn client_query_filters_existing_live_clients_by_type() {
     );
 
     let window_clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 25,
+        request_id: request_id_for_test(25),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1441,7 +1442,7 @@ fn client_query_preserves_window_client_frame_type() {
     }
 
     let clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 26,
+        request_id: request_id_for_test(26),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1464,7 +1465,7 @@ fn client_query_preserves_window_client_frame_type() {
     );
 
     let nested = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 27,
+        request_id: request_id_for_test(27),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1531,7 +1532,7 @@ fn client_query_requires_exact_active_controller_version() {
     }
 
     let waiting_worker_clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 26,
+        request_id: request_id_for_test(26),
         registration_id,
         version_id: waiting_version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1544,7 +1545,7 @@ fn client_query_requires_exact_active_controller_version() {
     assert!(waiting_worker_clients.clients.is_empty());
 
     let active_worker_clients = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 27,
+        request_id: request_id_for_test(27),
         registration_id,
         version_id: active_version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1581,7 +1582,7 @@ fn client_document_update_tracks_creation_url_and_regenerates_cross_origin_expos
     );
 
     let initial = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 30,
+        request_id: request_id_for_test(30),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1612,7 +1613,7 @@ fn client_document_update_tracks_creation_url_and_regenerates_cross_origin_expos
         Some(crate::native_bridge::WindowDocumentOwner::for_test(2)),
     ));
     let same_origin_result = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 31,
+        request_id: request_id_for_test(31),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1641,7 +1642,7 @@ fn client_document_update_tracks_creation_url_and_regenerates_cross_origin_expos
         Some(crate::native_bridge::WindowDocumentOwner::for_test(3)),
     ));
     let hidden_old_exposed_id = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 32,
+        request_id: request_id_for_test(32),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::Get {
@@ -1748,7 +1749,7 @@ fn client_focus_result_marks_current_window_client_focused() {
     assert!(focused.focused);
 
     let all_scope_windows = service.query_clients(&ServiceWorkerClientQuery {
-        request_id: 20,
+        request_id: request_id_for_test(20),
         registration_id,
         version_id,
         kind: ServiceWorkerClientQueryKind::MatchAll {
@@ -1894,7 +1895,7 @@ fn client_focus_request_rejects_discarded_window_before_page_owner() {
     let run = exact_version_run(&service, version_id);
     service.finish_client_focus_requested(
         ServiceWorkerClientFocus {
-            request_id: 40,
+            request_id: request_id_for_test(40),
             source_version_id: version_id,
             target_client_id: client_id,
         },
@@ -1982,7 +1983,7 @@ fn client_focus_request_uses_storage_key_without_scope_or_controller_restriction
         let run = exact_version_run(&service, version_id);
         service.finish_client_focus_requested(
             ServiceWorkerClientFocus {
-                request_id: 91,
+                request_id: request_id_for_test(91),
                 source_version_id: version_id,
                 target_client_id: client_id,
             },
@@ -2100,7 +2101,7 @@ fn client_focus_request_requires_original_run_without_requiring_active_version()
     }
     service.finish_client_focus_requested(
         ServiceWorkerClientFocus {
-            request_id: 92,
+            request_id: request_id_for_test(92),
             source_version_id: version_id,
             target_client_id: client_id,
         },
@@ -2109,7 +2110,7 @@ fn client_focus_request_requires_original_run_without_requiring_active_version()
     assert!(!queue.has_ready_task());
     service.finish_client_focus_requested(
         ServiceWorkerClientFocus {
-            request_id: 93,
+            request_id: request_id_for_test(93),
             source_version_id: version_id,
             target_client_id: client_id,
         },
@@ -2121,7 +2122,7 @@ fn client_focus_request_requires_original_run_without_requiring_active_version()
     else {
         panic!("current live run should retain focus access while not active");
     };
-    assert_eq!(request.request_id, 93);
+    assert_eq!(request.request_id, request_id_for_test(93));
     assert_eq!(request.target.client_id, client_id);
     assert!(!queue.has_ready_task());
 }
@@ -2195,7 +2196,7 @@ fn clients_open_window_uses_ready_active_window_host() {
     let run = exact_version_run(&service, version_id);
     service.finish_clients_open_window_requested(
         ServiceWorkerClientsOpenWindow {
-            request_id: 51,
+            request_id: request_id_for_test(51),
             source_version_id: version_id,
             url: url("https://example.test/app/opened.html"),
         },
@@ -2210,7 +2211,7 @@ fn clients_open_window_uses_ready_active_window_host() {
     else {
         panic!("ready active window should receive openWindow request");
     };
-    assert_eq!(completion.request_id, 51);
+    assert_eq!(completion.request_id, request_id_for_test(51));
     assert_eq!(completion.host.client_id, ready_client_id);
     assert_eq!(
         completion.host.document_owner,
@@ -2547,7 +2548,7 @@ fn resource_store_restores_registration_at_service_startup_for_client_observatio
     let mut ready_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
     assert!(second_service.watch_ready_registration(
         document_url.clone(),
-        5,
+        request_id_for_test(5),
         1,
         ready_queue.sender(),
     ));

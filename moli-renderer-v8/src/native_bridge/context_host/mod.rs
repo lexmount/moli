@@ -997,11 +997,18 @@ pub(crate) struct PageScriptHost {
     blocked_url_patterns: Vec<String>,
     service_worker_client_id: ServiceWorkerClientId,
     service_worker_control: Option<ServiceWorkerControlState>,
-    next_service_worker_request_id: u64,
-    pending_service_worker_registers: HashMap<u64, service_workers::PendingServiceWorkerRegister>,
-    pending_service_worker_unregisters:
-        HashMap<u64, service_workers::PendingServiceWorkerUnregister>,
-    pending_service_worker_ready: HashMap<u64, service_workers::PendingServiceWorkerReady>,
+    pending_service_worker_registers: service_workers::ServiceWorkerWindowPending<
+        crate::service_worker_request_ids::ServiceWorkerRegisterRequestId,
+        service_workers::PendingServiceWorkerRegister,
+    >,
+    pending_service_worker_unregisters: service_workers::ServiceWorkerWindowPending<
+        crate::service_worker_request_ids::ServiceWorkerUnregisterRequestId,
+        service_workers::PendingServiceWorkerUnregister,
+    >,
+    pending_service_worker_ready: service_workers::ServiceWorkerWindowPending<
+        crate::service_worker_request_ids::ServiceWorkerReadyRequestId,
+        service_workers::PendingServiceWorkerReady,
+    >,
     service_worker_registration_watchers: Vec<service_workers::ServiceWorkerRegistrationWatcher>,
     service_worker_popup_clients: HashMap<u64, ServiceWorkerClientId>,
     pending_service_worker_clients_open_window_popups:

@@ -1,3 +1,8 @@
+use crate::service_worker_request_ids::{
+    ServiceWorkerRegisterRequestId, ServiceWorkerRegistrationUpdateRequestId,
+    ServiceWorkerUnregisterRequestId,
+};
+
 use std::collections::{HashMap, VecDeque};
 
 use moli_storage_key::MoliStorageKey;
@@ -49,12 +54,12 @@ pub(crate) struct ServiceWorkerLaunchParams {
 #[derive(Clone)]
 pub(super) enum ServiceWorkerRegisterJob {
     Window {
-        request_id: u64,
+        request_id: ServiceWorkerRegisterRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
     },
     Worker {
-        request_id: u64,
+        request_id: ServiceWorkerRegistrationUpdateRequestId,
         host: SharedRendererServiceWorkerHost,
     },
 }
@@ -82,7 +87,7 @@ impl std::fmt::Debug for ServiceWorkerRegisterJob {
 
 impl ServiceWorkerRegisterJob {
     pub(super) fn window(
-        request_id: u64,
+        request_id: ServiceWorkerRegisterRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> Self {
@@ -93,7 +98,10 @@ impl ServiceWorkerRegisterJob {
         }
     }
 
-    pub(super) fn worker(request_id: u64, host: SharedRendererServiceWorkerHost) -> Self {
+    pub(super) fn worker(
+        request_id: ServiceWorkerRegistrationUpdateRequestId,
+        host: SharedRendererServiceWorkerHost,
+    ) -> Self {
         Self::Worker { request_id, host }
     }
 
@@ -220,7 +228,7 @@ impl ServiceWorkerPendingRegisterJob {
 
 #[derive(Clone, Debug)]
 pub(super) struct ServiceWorkerUnregisterJob {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerUnregisterRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) completion_tx: RendererPageServiceWorkerTaskSender,
 }
@@ -711,12 +719,13 @@ impl ServiceWorkerVersionLaunchConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service_worker_request_ids::request_id_for_test;
 
     #[test]
     fn pending_register_job_resolves_when_install_starts() {
         let queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
         let mut job = ServiceWorkerPendingRegisterJob::new(vec![ServiceWorkerRegisterJob::window(
-            1,
+            request_id_for_test(1),
             crate::window_document_identity::WindowDocumentOwner::for_test(1),
             queue.sender(),
         )]);

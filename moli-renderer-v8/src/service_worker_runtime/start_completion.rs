@@ -1,3 +1,5 @@
+use crate::service_worker_request_ids::ServiceWorkerClientQueryRequestId;
+
 use std::fmt;
 
 use super::{
@@ -166,7 +168,7 @@ enum ServiceWorkerRuntimeCompletionKind {
     ClientsClaimRequested {
         registration_id: ServiceWorkerRegistrationId,
         owner: ServiceWorkerRunOwner,
-        request_id: u64,
+        request_id: ServiceWorkerClientQueryRequestId,
     },
 }
 
@@ -607,7 +609,7 @@ impl ServiceWorkerRuntimeCompletion {
         runtime_service: WeakServiceWorkerRuntimeService,
         registration_id: ServiceWorkerRegistrationId,
         owner: ServiceWorkerRunOwner,
-        request_id: u64,
+        request_id: ServiceWorkerClientQueryRequestId,
     ) -> Self {
         Self {
             runtime_service,
