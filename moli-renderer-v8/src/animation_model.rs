@@ -31,6 +31,52 @@ pub(crate) enum AnimationKind {
     Script,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct AnimationCompositeOrder {
+    kind: AnimationKind,
+    owner: Option<DomHandle>,
+    order: u64,
+    id: moli_animation::AnimationId,
+}
+
+impl AnimationCompositeOrder {
+    pub(crate) fn compare(
+        self,
+        other: Self,
+        dom: &crate::dom::native::DomHost,
+    ) -> std::cmp::Ordering {
+        let rank = |kind| match kind {
+            AnimationKind::CssTransition => 0,
+            AnimationKind::CssAnimation => 1,
+            AnimationKind::Script => 2,
+        };
+        rank(self.kind)
+            .cmp(&rank(other.kind))
+            .then_with(|| match (self.owner, other.owner) {
+                (Some(left), Some(right)) if left != right => {
+                    // Disconnected roots need a consistent relative order
+                    // even when node allocation order differs within a root.
+                    let root = |mut node| {
+                        while let Some(root) = dom.root_node_handle(node) {
+                            if let Some(host) = dom.shadow_root_host(root) {
+                                node = host;
+                            } else {
+                                return root;
+                            }
+                        }
+                        node
+                    };
+                    root(left).index().cmp(&root(right).index()).then_with(|| {
+                        dom.compare_handles_in_shadow_including_tree_order(left, right)
+                    })
+                }
+                _ => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| self.order.cmp(&other.order))
+            .then_with(|| self.id.0.cmp(&other.id.0))
+    }
+}
+
 /// Browser cascade origin accompanies each engine value without coupling the
 /// renderer-independent timing/effect model to CSS cascade levels.
 pub(crate) struct EffectSample {
@@ -305,12 +351,16 @@ impl AnimationInstance {
             AnimationKind::Script
         }
     }
-    pub(crate) fn composite_order(&self) -> u64 {
-        if let Some(css) = &self.css {
-            css.order
-        } else {
-            // Idle orphaned CSS animations have no defined composite order.
-            self.global_order.unwrap_or(self.playback.id().0)
+    pub(crate) fn composite_order(&self) -> AnimationCompositeOrder {
+        let id = self.playback.id();
+        AnimationCompositeOrder {
+            kind: self.composite_kind(),
+            owner: self.css_owner(),
+            order: self
+                .css
+                .as_ref()
+                .map_or_else(|| self.global_order.unwrap_or(id.0), |css| css.order),
+            id,
         }
     }
     pub(crate) fn disassociate_css(&mut self) {
