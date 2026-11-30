@@ -30,7 +30,7 @@ const CSS_ANIMATION_DELAY_SLOT: &str = "__moliCssAnimationDelay";
 const CSS_ANIMATION_ITERATION_DURATION_SLOT: &str = "__moliCssAnimationIterationDuration";
 const CSS_ANIMATION_ACTIVE_DURATION_SLOT: &str = "__moliCssAnimationActiveDuration";
 const CSS_ANIMATION_PAUSED_SLOT: &str = "__moliCssAnimationPaused";
-const CSS_ANIMATION_CANCEL_TIME_SLOT: &str = "__moliCssAnimationCancelTime";
+const CSS_ANIMATION_CANCEL_ELAPSED_SLOT: &str = "__moliCssAnimationCancelElapsed";
 const CSS_ANIMATION_SEEK_TIME_SLOT: &str = "__moliCssAnimationSeekTime";
 const CSS_ANIMATION_SAMPLED_TIMELINE_SLOT: &str = "__moliCssAnimationSampledTimeline";
 const CSS_ANIMATION_TIMELINE_TIME_SLOT: &str = "__moliCssAnimationTimelineTime";
@@ -250,7 +250,9 @@ pub(super) fn animation_cancel_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    clear_animation_effect_style(scope, args.this());
+    if get_private_object(scope, args.this(), CSS_ANIMATION_TARGET_SLOT).is_none() {
+        clear_animation_effect_style(scope, args.this());
+    }
     element_registry::unregister(scope, args.this());
     cancel_animation_clock(scope, args.this());
     set_animation_play_state(scope, args.this(), "idle");
@@ -594,40 +596,50 @@ fn cancel_animation_clock<'s>(
     animation: v8::Local<'s, v8::Object>,
 ) {
     if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some()
+        && animation_time_slot(scope, animation, CSS_ANIMATION_CANCEL_ELAPSED_SLOT).is_none()
         && let Some(time) = read_animation_current_time(scope, animation)
+        && let Some(timing) = css_animation_event_timing(scope, animation)
     {
-        let time = v8::Number::new(scope, time);
+        // Preserve the first cancellation until rendering observes the idle
+        // phase, even if script restarts or retimes this animation immediately.
+        let elapsed = v8::Number::new(scope, timing.active_time(time / 1000.0));
         set_private_value(
             scope,
             animation,
-            CSS_ANIMATION_CANCEL_TIME_SLOT,
-            time.into(),
+            CSS_ANIMATION_CANCEL_ELAPSED_SLOT,
+            elapsed.into(),
         );
     }
     set_animation_clock(scope, animation, None, None);
-    clear_css_animation_seek_time(scope, animation);
+    take_css_animation_seek_time(scope, animation);
 }
 
-pub(crate) fn css_animation_cancel_time<'s>(
+pub(crate) fn take_css_animation_cancellation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {
-    animation_time_slot(scope, animation, CSS_ANIMATION_CANCEL_TIME_SLOT)
-        .or_else(|| animation_time_slot(scope, animation, CSS_ANIMATION_SEEK_TIME_SLOT))
+    let elapsed = animation_time_slot(scope, animation, CSS_ANIMATION_CANCEL_ELAPSED_SLOT)?;
+    set_private_value(
+        scope,
+        animation,
+        CSS_ANIMATION_CANCEL_ELAPSED_SLOT,
+        v8::null(scope).into(),
+    );
+    Some(elapsed)
 }
 
-pub(crate) fn clear_css_animation_seek_time<'s>(
+pub(crate) fn take_css_animation_seek_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
-) {
-    if animation_time_slot(scope, animation, CSS_ANIMATION_SEEK_TIME_SLOT).is_some() {
-        set_private_value(
-            scope,
-            animation,
-            CSS_ANIMATION_SEEK_TIME_SLOT,
-            v8::null(scope).into(),
-        );
-    }
+) -> Option<f64> {
+    let time = animation_time_slot(scope, animation, CSS_ANIMATION_SEEK_TIME_SLOT)?;
+    set_private_value(
+        scope,
+        animation,
+        CSS_ANIMATION_SEEK_TIME_SLOT,
+        v8::null(scope).into(),
+    );
+    Some(time)
 }
 
 fn animation_current_time_getter<'s>(
@@ -683,12 +695,6 @@ fn animation_current_time_setter<'s>(
         // clock resumes from its timeline-relative start on later frames.
         let value = v8::Number::new(scope, time).into();
         set_private_value(scope, animation, CSS_ANIMATION_SEEK_TIME_SLOT, value);
-        set_private_value(
-            scope,
-            animation,
-            CSS_ANIMATION_CANCEL_TIME_SLOT,
-            v8::null(scope).into(),
-        );
     }
     request_css_animation_sample(scope, animation);
 }
@@ -702,19 +708,25 @@ pub(crate) fn request_css_animation_sample<'s>(
     {
         let samples = css_registry::registered_animations(scope, target)
             .into_iter()
-            .filter_map(|animation| css_animation_sample(scope, animation))
+            .filter_map(|animation| {
+                let current_time = read_animation_current_time(scope, animation);
+                css_animation_style_sample(scope, animation, current_time)
+            })
             .collect();
         unsafe { &mut *host_ptr }.record_css_animation_samples_for_node(scope, handle, samples);
     }
 }
 
-fn css_animation_sample<'s>(
+fn css_animation_style_sample<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
+    current_time: Option<f64>,
 ) -> Option<CssAnimationSample> {
     let name =
         get_private_value(scope, animation, CSS_ANIMATION_NAME_SLOT)?.to_rust_string_lossy(scope);
-    let current_time = read_animation_current_time(scope, animation).map(|time| time / 1000.0);
+    let current_time = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
+        .and(current_time)
+        .map(|time| time / 1000.0);
     let animation_order = animation_creation_order(scope, animation);
     Some(CssAnimationSample {
         animation_order,
@@ -726,11 +738,13 @@ fn css_animation_sample<'s>(
 pub(crate) fn css_animation_sample_at_frame<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
-) -> Option<CssAnimationSample> {
+) -> Option<(CssAnimationSample, Option<f64>)> {
     if let Some(now) = timeline_time(scope, animation) {
         set_css_animation_timeline_sample(scope, animation, now);
     }
-    css_animation_sample(scope, animation)
+    let current_time = read_animation_current_time(scope, animation);
+    let sample = css_animation_style_sample(scope, animation, current_time)?;
+    Some((sample, current_time.map(|time| time / 1000.0)))
 }
 
 fn update_css_animation_timing<'s>(
@@ -775,7 +789,7 @@ fn update_css_animation_timing<'s>(
     }
 }
 
-pub(crate) fn css_animation_timing<'s>(
+fn css_animation_timing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<CssAnimationTiming> {
@@ -789,6 +803,24 @@ pub(crate) fn css_animation_timing<'s>(
         active_duration: private_number(scope, animation, CSS_ANIMATION_ACTIVE_DURATION_SLOT)?,
         paused: get_private_value(scope, animation, CSS_ANIMATION_PAUSED_SLOT)?.is_true(),
     })
+}
+
+pub(crate) fn css_animation_event_timing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<CssAnimationTiming> {
+    let timing = css_animation_timing(scope, animation)?;
+    if get_private_object(scope, animation, ANIMATION_EFFECT_SLOT).is_some() {
+        Some(timing)
+    } else {
+        // With no effect, zero separates the before and after phases.
+        Some(CssAnimationTiming {
+            delay: 0.0,
+            iteration_duration: 0.0,
+            active_duration: 0.0,
+            paused: timing.paused,
+        })
+    }
 }
 
 pub(crate) fn css_animation_clock_is_running<'s>(
@@ -1025,7 +1057,7 @@ fn animation_finish<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'
     element_registry::unregister(scope, animation);
     let start = animation_start_time(scope, animation);
     set_animation_clock(scope, animation, start, Some(current_time));
-    clear_css_animation_seek_time(scope, animation);
+    take_css_animation_seek_time(scope, animation);
     set_animation_play_state(scope, animation, "finished");
     bump_animation_finish_token(scope, animation);
     request_css_animation_sample(scope, animation);
@@ -1102,6 +1134,7 @@ fn set_animation_effect_value<'s>(
     if is_current {
         element_registry::register(scope, animation);
     }
+    request_css_animation_sample(scope, animation);
 }
 
 fn set_animation_start_time_value<'s>(
