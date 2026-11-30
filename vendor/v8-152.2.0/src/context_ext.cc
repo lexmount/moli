@@ -41,6 +41,13 @@ void v8__Context__DetachGlobal(const v8::Context& self) {
   ptr_to_local(&self)->DetachGlobal();
 }
 
+void v8__Isolate__ContextDisposedNotification(v8::Isolate* isolate,
+                                            bool has_dependants) {
+  isolate->ContextDisposedNotification(
+      has_dependants ? v8::ContextDependants::kSomeDependants
+                     : v8::ContextDependants::kNoDependants);
+}
+
 const v8::Context* v8__Isolate__GetIncumbentContext(v8::Isolate* isolate) {
   return local_to_ptr(isolate->GetIncumbentContext());
 }

@@ -701,6 +701,11 @@ unsafe extern "C" {
   fn v8__Global__Reset(data: *const Data);
   fn v8__Isolate__GetCurrent() -> *mut RealIsolate;
   fn v8__Isolate__MemoryPressureNotification(this: *mut RealIsolate, level: u8);
+
+  fn v8__Isolate__ContextDisposedNotification(
+    isolate: *mut RealIsolate,
+    has_dependants: bool,
+  );
   fn v8__Isolate__ClearKeptObjects(isolate: *mut RealIsolate);
   fn v8__Isolate__LowMemoryNotification(isolate: *mut RealIsolate);
   fn v8__Isolate__SetIdle(isolate: *mut RealIsolate, is_idle: bool);
@@ -1460,6 +1465,15 @@ impl Isolate {
   pub fn memory_pressure_notification(&mut self, level: MemoryPressureLevel) {
     unsafe {
       v8__Isolate__MemoryPressureNotification(self.as_real_ptr(), level as u8)
+    }
+  }
+
+  /// Notifies V8 that the entered context is retiring. V8 may clear
+  /// work for that context and schedule garbage collection. Top-level
+  /// contexts normally pass false, and dependent contexts pass true.
+  pub fn context_disposed_notification(&mut self, has_dependants: bool) {
+    unsafe {
+      v8__Isolate__ContextDisposedNotification(self.as_real_ptr(), has_dependants)
     }
   }
 
