@@ -231,12 +231,7 @@ fn selected_file_from_file_path(
         modified,
         runtime: runtime.clone(),
     };
-    let name = file_path
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(path)
-        .into_owned();
+    let name = selected_file_name(file_path)?;
     let last_modified = modified
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok())
@@ -249,6 +244,17 @@ fn selected_file_from_file_path(
         relative_path: String::new(),
         last_modified,
     })
+}
+
+fn selected_file_name(path: &Path) -> io::Result<String> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Selected path has no file name",
+            )
+        })
 }
 
 fn upload_directory_root(root: &Path) -> io::Result<PathBuf> {

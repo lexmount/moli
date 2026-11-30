@@ -24,7 +24,9 @@ window.setAtomicRange = (text, start, end, styles = '', overlap = '') => {
   if (overlap === 'later') {
     const cover = document.createElement('span');
     cover.contentEditable = 'false';
-    cover.style.cssText = 'display:inline-block;vertical-align:top;width:40px;height:32px;margin-top:-32px;background:red';
+    // A baseline-aligned atomic can grow the first line beyond its specified
+    // line-height. Extend the cover above the whole line across font metrics.
+    cover.style.cssText = 'display:inline-block;vertical-align:top;width:40px;height:48px;margin-top:-48px;background:red';
     editor.append(cover);
   }
 };

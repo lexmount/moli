@@ -217,12 +217,10 @@ fn bucket_creation_is_queued_before_identity_publication_and_leaves_sql_availabl
 #[test]
 fn long_sql_paths_survive_restart_and_expired_bucket_cleanup() {
     let mut fixture = Fixture::new();
-    let component = "nested-profile-".repeat(5);
-    let root = fixture
-        .root
-        .join(&component)
-        .join(&component)
-        .join(&component);
+    // Cross Windows MAX_PATH while leaving room for the catalog and journal
+    // suffixes under SQLite's Unix VFS limit, even with macOS's longer TMPDIR.
+    let padding = 260_usize.saturating_sub(fixture.root.as_os_str().len());
+    let root = fixture.root.join("p".repeat(padding.max(1)));
     fs::create_dir_all(&root).unwrap();
     assert!(root.as_os_str().len() > 260);
     fixture.manager.lock().shutdown_sqlite().unwrap();

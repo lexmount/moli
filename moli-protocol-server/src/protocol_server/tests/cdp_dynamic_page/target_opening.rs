@@ -82,32 +82,20 @@ async fn websocket_auto_attach_wait_allows_peer_and_policy_disable_before_render
             }),
         )
         .await;
-        let peer = timeout(
+        send_cdp_command_without_wait(&mut browser, 11, "Browser.getVersion", None, json!({}))
+            .await;
+        let mut saw_enable = false;
+        let mut saw_peer = false;
+        let enabled = timeout(
             Duration::from_secs(5),
-            send_cdp_command(&mut browser, 11, "Browser.getVersion", None, json!({})),
+            recv_until_match(&mut browser, |message| {
+                saw_enable |= message["id"] == 10;
+                saw_peer |= message["id"] == 11;
+                saw_enable && saw_peer
+            }),
         )
-        .await;
-        let disabled = if disable_while_held && peer.is_ok() {
-            Some(
-                timeout(
-                    Duration::from_secs(5),
-                    send_cdp_command(
-                        &mut browser,
-                        12,
-                        "Target.setAutoAttach",
-                        Some(&owner),
-                        json!({
-                            "autoAttach":false,"waitForDebuggerOnStart":false,"flatten":true,
-                        }),
-                    ),
-                )
-                .await,
-            )
-        } else {
-            None
-        };
-        drop(release);
-        let enabled = peer.expect("Browser auto-attach completes while Renderer Main is held");
+        .await
+        .expect("Browser auto-attach and metadata complete while Renderer Main is held");
         assert!(
             response_by_id(&enabled, 11)["result"].is_object(),
             "{enabled:?}"
@@ -127,8 +115,21 @@ async fn websocket_auto_attach_wait_allows_peer_and_policy_disable_before_render
                     .position(|message| message["id"] == 10)
                     .unwrap()
         );
-        if let Some(disabled) = disabled {
-            let disabled = disabled.expect("Browser withdrawal does not wait for Renderer Main");
+        if disable_while_held {
+            let disabled = timeout(
+                Duration::from_secs(5),
+                send_cdp_command(
+                    &mut browser,
+                    12,
+                    "Target.setAutoAttach",
+                    Some(&owner),
+                    json!({
+                        "autoAttach":false,"waitForDebuggerOnStart":false,"flatten":true,
+                    }),
+                ),
+            )
+            .await
+            .expect("Browser withdrawal does not wait for Renderer Main");
             assert_eq!(response_by_id(&disabled, 12)["result"], json!({}));
             let session = &enabled[attached]["params"]["sessionId"];
             assert!(
@@ -139,6 +140,7 @@ async fn websocket_auto_attach_wait_allows_peer_and_policy_disable_before_render
                 "{disabled:?}"
             );
         }
+        drop(release);
         let evaluated = recv_until_id(&mut page, 3).await;
         assert_eq!(
             response_by_id(&evaluated, 3)["result"]["result"]["value"],
