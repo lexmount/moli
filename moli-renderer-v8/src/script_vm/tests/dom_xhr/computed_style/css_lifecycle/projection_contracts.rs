@@ -392,6 +392,38 @@ fn animated_variables_feed_font_size_before_substituted_relative_lengths() {
 }
 
 #[test]
+fn a_complete_priority_replacement_excludes_overridden_dependencies() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --length { syntax: "<length>"; inherits: false; initial-value: 5px; }
+              body { font-size: 12px; }
+              #box { font-size: 10px; }
+            </style><div id=box></div>"#,
+            r#"
+            const options = {duration: 1000, fill: 'both', composite: 'replace'};
+            const lower = box.animate({fontSize: ['var(--length)', 'var(--length)']}, options);
+            const length = box.animate({'--length': ['1em', '1em']}, options);
+            const upper = box.animate({fontSize: ['30px', '30px']}, options);
+            for (const animation of [lower, length, upper]) {
+                animation.pause();
+                animation.currentTime = 500;
+            }
+            const read = () => {
+                const style = getComputedStyle(box);
+                return [style.fontSize, style.getPropertyValue('--length')];
+            };
+            const covered = read();
+            lower.effect.setKeyframes({fontSize: ['14px', '18px']});
+            upper.effect.setKeyframes([{offset: 1, fontSize: '30px'}]);
+            JSON.stringify([covered, read()]);
+            "#,
+        ),
+        r#"[["30px","30px"],["23px","23px"]]"#,
+    );
+}
+
+#[test]
 fn animated_length_and_font_size_cycles_use_their_unset_values() {
     assert_eq!(
         sample(

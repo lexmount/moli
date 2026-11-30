@@ -260,15 +260,14 @@ fn invalidate_dependency(
 }
 
 fn independent_endpoint(declaration: &PropertyDeclaration) -> bool {
-    let PropertyDeclaration::Custom(custom) = declaration else {
-        return false;
+    let keyword = match declaration {
+        PropertyDeclaration::Custom(custom) => match &custom.value {
+            CustomDeclarationValue::Parsed(_) => return true,
+            CustomDeclarationValue::Unparsed(value) => return !value.has_references(),
+            CustomDeclarationValue::CSSWideKeyword(keyword) => Some(*keyword),
+        },
+        PropertyDeclaration::WithVariables(_) => return false,
+        _ => declaration.get_css_wide_keyword(),
     };
-    match &custom.value {
-        CustomDeclarationValue::Parsed(_) => true,
-        CustomDeclarationValue::Unparsed(value) => !value.has_references(),
-        CustomDeclarationValue::CSSWideKeyword(keyword) => !matches!(
-            keyword,
-            CSSWideKeyword::Revert | CSSWideKeyword::RevertRule | CSSWideKeyword::RevertLayer
-        ),
-    }
+    declaration.is_animatable() && keyword.is_none_or(|keyword| keyword.revert_kind().is_none())
 }
