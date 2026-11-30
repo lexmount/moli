@@ -31,6 +31,7 @@ pub(crate) use element_registry::resume_pending_animations_after_adoption;
 mod playback;
 mod timeline;
 pub(crate) use playback::{animation_playback_document, sample_script_animation_frame};
+pub(super) use timeline::document_timeline_constructor_callback;
 pub(crate) use timeline::publish_document_timeline_sample;
 
 const ANIMATION_MICROTASK_ANIMATION_SLOT: &str = "__moliAnimationMicrotaskAnimation";
@@ -1497,6 +1498,11 @@ fn queue_animation_playback_event<'s>(
     let Some(context) = animation.get_creation_context(scope) else {
         return;
     };
+    let scheduled_time = scheduled_time.map(|time| {
+        let origin_time = get_private_object(scope, animation, ANIMATION_TIMELINE_SLOT)
+            .map_or(0.0, |timeline| timeline::origin_time(scope, timeline));
+        time + origin_time
+    });
     let (host_ptr, document) = match animation_playback_document(scope, animation) {
         Some((host, document)) => (host, Some(document)),
         None => {
