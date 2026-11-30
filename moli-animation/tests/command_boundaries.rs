@@ -9,7 +9,7 @@ fn effect(now: Instant) -> AnimationState {
     AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             ..EffectTiming::default()
         },
     )
@@ -73,7 +73,7 @@ fn idle_reverse_pause_starts_at_the_end_and_rejects_an_infinite_end() {
         let mut state = AnimationState::new(now);
         state.replace_effect(
             Some(Rc::new(RefCell::new(EffectTiming {
-                duration: Duration::from_secs(1),
+                duration: Duration::from_secs(1).into(),
                 iterations: if infinite { f64::INFINITY } else { 1.0 },
                 ..EffectTiming::default()
             }))),
@@ -140,7 +140,7 @@ fn zero_duration_before_phase_uses_iteration_start_not_final_iteration() {
     let now = Instant::now();
     for (iterations, direction) in [(0.5, "normal"), (1.0, "alternate")] {
         let state = effect(now);
-        state.effect().unwrap().borrow_mut().duration = Duration::ZERO;
+        state.effect().unwrap().borrow_mut().duration = Duration::ZERO.into();
         state.effect().unwrap().borrow_mut().delay = CssTime::from_seconds(1.0).unwrap();
         state.effect().unwrap().borrow_mut().iterations = iterations;
         state.effect().unwrap().borrow_mut().direction = direction.into();
@@ -229,7 +229,7 @@ fn shrinking_timing_preserves_the_observable_position() {
     let mut state = effect(now);
     let _ = state.command(Command::Seek(0.8), now).unwrap();
     state.preserve_current_time_on_timing_change(now);
-    state.effect().unwrap().borrow_mut().duration = Duration::from_millis(500);
+    state.effect().unwrap().borrow_mut().duration = Duration::from_millis(500).into();
     state.advance(now, AdvanceMode::Observe);
     assert_eq!(state.current_seconds(now), Some(0.8));
     assert_eq!(state.play_state(now), "finished");

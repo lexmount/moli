@@ -28,14 +28,50 @@ pub struct EffectProgress {
     pub before: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EffectDuration {
+    #[default]
+    Auto,
+    Finite(Duration),
+    Infinite,
+}
+
+impl EffectDuration {
+    pub fn from_seconds(seconds: f64) -> Self {
+        if seconds == f64::INFINITY {
+            Self::Infinite
+        } else {
+            Self::Finite(duration(seconds))
+        }
+    }
+
+    pub fn finite(self) -> Option<Duration> {
+        match self {
+            Self::Auto => Some(Duration::ZERO),
+            Self::Finite(value) => Some(value),
+            Self::Infinite => None,
+        }
+    }
+
+    pub fn seconds(self) -> f64 {
+        self.finite()
+            .map_or(f64::INFINITY, |value| value.as_secs_f64())
+    }
+}
+
+impl From<Duration> for EffectDuration {
+    fn from(value: Duration) -> Self {
+        Self::Finite(value)
+    }
+}
+
 /// Timing specified by an effect. Playback uses these values through the
 /// current association, so moving an effect does not copy its timing.
 #[derive(Debug)]
 pub struct EffectTiming {
     pub delay: CssTime,
     pub end_delay: CssTime,
-    pub duration: Duration,
-    pub duration_infinite: bool,
+    pub duration: EffectDuration,
     pub iterations: f64,
     pub iteration_start: f64,
     pub fill: FillMode,
@@ -47,8 +83,7 @@ impl Default for EffectTiming {
         Self {
             delay: CssTime::default(),
             end_delay: CssTime::default(),
-            duration: Duration::ZERO,
-            duration_infinite: false,
+            duration: EffectDuration::Auto,
             iterations: 1.0,
             iteration_start: 0.0,
             fill: FillMode::None,
@@ -65,11 +100,10 @@ impl AsRef<EffectTiming> for EffectTiming {
 
 impl EffectTiming {
     pub fn active_duration(&self) -> Option<Duration> {
-        if self.duration_infinite && self.iterations != 0.0 {
-            None
-        } else {
-            active_duration(self.duration, self.iterations)
+        if self.iterations == 0.0 {
+            return Some(Duration::ZERO);
         }
+        active_duration(self.duration.finite()?, self.iterations)
     }
 
     pub fn end_time(&self) -> f64 {
@@ -145,15 +179,16 @@ impl EffectTiming {
         elapsed: Duration,
     ) -> (f64, f64) {
         let elapsed = elapsed.as_secs_f64();
+        let duration = self.duration.seconds();
         let iterations = self.iteration_start
-            + if self.duration.is_zero() {
+            + if duration == 0.0 {
                 if phase == AnimationPhase::Before {
                     0.0
                 } else {
                     self.iterations
                 }
             } else {
-                elapsed / self.duration.as_secs_f64()
+                elapsed / duration
             };
         let iterations = if iterations.is_finite() {
             iterations

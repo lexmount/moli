@@ -7,7 +7,7 @@ use std::{
     cell::RefCell,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 mod keyframes;
@@ -142,7 +142,7 @@ impl AsRef<EffectTiming> for KeyframeEffect {
 #[derive(Debug)]
 pub(crate) struct CssTiming {
     pub(crate) delay: CssTime,
-    pub(crate) duration: Duration,
+    pub(crate) duration: moli_animation::EffectDuration,
     pub(crate) iterations: f64,
     pub(crate) paused: bool,
     pub(crate) fill: FillMode,
