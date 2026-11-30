@@ -48,7 +48,7 @@ fn viewport_flags_size_the_window_before_page_scripts_run() -> Result<()> {
     assert_eq!(
         window_metrics(
             &url,
-            &["--viewport", "800x600", "--device-scale-factor", "2"]
+            &["--window-size=800,600", "--force-device-scale-factor=2"]
         )?,
         json!([[800, 600, 2], 800, 600, 800, 600, 2, true])
     );
@@ -77,7 +77,7 @@ fn viewport_flags_survive_a_followed_navigation() -> Result<()> {
     });
     let metrics = window_metrics(
         &url,
-        &["--viewport", "800x600", "--device-scale-factor", "2"],
+        &["--viewport", "800x600", "--force-device-scale-factor", "2"],
     );
     server.abort();
     assert_eq!(
@@ -94,7 +94,7 @@ fn screenshots_use_the_viewport_size_in_device_pixels() -> Result<()> {
         "--layout",
         "--viewport",
         "300x200",
-        "--device-scale-factor",
+        "--force-device-scale-factor",
         "2",
     ];
     assert_eq!(
