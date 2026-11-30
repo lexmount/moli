@@ -50,6 +50,44 @@ fn assert_successful_response(messages: &[Value], call_id: u64) {
 }
 
 #[test]
+fn native_isolated_context_identity_matches_later_runtime_event() {
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let mut backend = RendererInspectorIsolateBackend::new(&mut isolate);
+    let context_group_id = DocumentInspectorContextGroupId::next();
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let registered = backend.create_context(
+        context,
+        context_group_id,
+        b"isolated-test",
+        b"",
+        br#"{"isDefault":false,"type":"isolated"}"#,
+    );
+
+    let session = connect(
+        &mut backend,
+        context_group_id,
+        InspectorOutbound::for_agent(RendererDevToolsAgentToken::allocate()),
+        None,
+    );
+    let messages = dispatch(&session, r#"{"id":1,"method":"Runtime.enable"}"#);
+    assert_successful_response(&messages, 1);
+    let advertised = messages
+        .iter()
+        .find(|message| message["method"] == "Runtime.executionContextCreated")
+        .map(|message| &message["params"]["context"])
+        .expect("Runtime.enable should publish the registered isolated context");
+    assert_eq!(advertised["id"].as_i64(), Some(registered.id));
+    assert_eq!(
+        advertised["uniqueId"].as_str(),
+        Some(registered.unique_id.as_deref().expect("native unique id")),
+    );
+    backend.context_destroyed(context);
+}
+
+#[test]
 fn debugger_pause_defaults_preserve_explicit_and_restored_settings() {
     crate::ensure_v8_for_test();
     let mut isolate = v8::Isolate::new(Default::default());
@@ -60,7 +98,7 @@ fn debugger_pause_defaults_preserve_explicit_and_restored_settings() {
         let scope = pin!(v8::HandleScope::new(&mut isolate));
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
-        backend.context_created_with_unique_id(
+        backend.create_context(
             context,
             context_group_id,
             b"https://example.test/",
@@ -291,7 +329,7 @@ fn inspector_session_state_round_trips_runtime_and_profiler_domains() {
         let scope = pin!(v8::HandleScope::new(&mut isolate));
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
-        backend.context_created_with_unique_id(
+        backend.create_context(
             context,
             context_group_id,
             b"https://example.test/",
@@ -439,7 +477,7 @@ fn runtime_reattach_before_replacement_context_reports_clear_then_created() {
             let scope = pin!(v8::HandleScope::new(&mut isolate));
             let scope = &mut scope.init();
             let context = v8::Context::new(scope, Default::default());
-            backend.context_created_with_unique_id(
+            backend.create_context(
                 context,
                 context_group_id,
                 b"https://example.test/old",
@@ -482,7 +520,7 @@ fn runtime_reattach_before_replacement_context_reports_clear_then_created() {
         let scope = pin!(v8::HandleScope::new(&mut replacement_isolate));
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
-        replacement_backend.context_created_with_unique_id(
+        replacement_backend.create_context(
             context,
             replacement_context_group_id,
             b"https://example.test/new",

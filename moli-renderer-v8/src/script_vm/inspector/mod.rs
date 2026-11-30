@@ -46,7 +46,7 @@ use crate::devtools::target::RendererDevToolsTargetHandle;
 #[cfg(all(test, feature = "devtools"))]
 use crate::runtime::RendererRuntimeCommandOutputRecorder;
 use crate::{
-    frame_owner_model::FrameRealmId,
+    frame_owner_model::{ChildFrameOwnerSnapshot, FrameRealmId},
     protocol_types::RuntimeBindingRegistration,
     script_vm::document_isolate::RendererIsolateHandle,
     {document_runtime::DomHandle, runtime::RendererCommandTurnOutputRecorder},
@@ -61,8 +61,6 @@ use moli_page_types::{
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
-#[cfg(feature = "devtools")]
-use std::collections::HashMap;
 use url::Url;
 
 pub(crate) struct DocumentInspectorBinding {
@@ -137,9 +135,7 @@ impl ChildDefaultInspectorContextMetadata<'_> {
 }
 
 impl<'a> ChildDefaultInspectorContextMetadata<'a> {
-    pub(crate) fn from_committed(
-        committed: &'a crate::frame_owner_model::ChildFrameOwnerSnapshot,
-    ) -> Self {
+    pub(crate) fn from_committed(committed: &'a ChildFrameOwnerSnapshot) -> Self {
         let security_origin = if committed
             .settings
             .document_policy_container
@@ -179,7 +175,7 @@ impl ChildInspectorContextRegistrar {
         metadata: ChildDefaultInspectorContextMetadata<'_>,
     ) -> Option<PrebootstrappedChildInspectorContext> {
         let aux_data = metadata.aux_data();
-        let unique_id = self.backend.create_context_on_entered_isolate(
+        let reported = self.backend.create_context_on_entered_isolate(
             scope,
             context,
             self.context_group_id,
@@ -189,10 +185,7 @@ impl ChildInspectorContextRegistrar {
         )?;
         Some(PrebootstrappedChildInspectorContext {
             registrar: self.clone(),
-            reported: ReportedExecutionContext {
-                id: i64::from(v8::inspector::V8Inspector::execution_context_id(context)),
-                unique_id,
-            },
+            reported,
         })
     }
 }
@@ -483,14 +476,13 @@ impl DocumentInspectorBinding {
         let aux_data = serde_json::to_string(&Value::Object(aux_data))
             .expect("default execution context aux data should serialize");
         let origin = moli_url::origin_ascii_serialization(final_url);
-        let context_unique_id = backend.context_created_with_unique_id(
+        let reported_context = backend.create_context(
             context,
             context_group_id,
             final_url.as_str().as_bytes(),
             inspector_execution_context_origin(&origin).as_bytes(),
             aux_data.as_bytes(),
         );
-        let execution_context_id = v8::inspector::V8Inspector::execution_context_id(context);
         let registration_id = self.context_registrations.register_default(
             renderer_document_isolate,
             self.agent.isolate_backend_handle(),
@@ -505,7 +497,7 @@ impl DocumentInspectorBinding {
         self.backend
             .borrow_mut()
             .runtime_realms
-            .record_attached_default_context(i64::from(execution_context_id), context_unique_id);
+            .record_attached_default_context(reported_context.id, reported_context.unique_id);
     }
 
     pub(super) fn default_execution_context_id(&self) -> Option<i64> {
@@ -546,15 +538,11 @@ impl DocumentInspectorBinding {
         name: &str,
         grant_universal_access: bool,
         frame_id: Option<&str>,
-    ) -> Result<
-        Option<(
-            ReportedExecutionContext,
-            DocumentInspectorContextRegistrationId,
-        )>,
-    > {
+    ) -> Result<(
+        ReportedExecutionContext,
+        DocumentInspectorContextRegistrationId,
+    )> {
         self.agent.assert_isolate_backend(backend);
-        #[cfg(feature = "devtools")]
-        let snap = self.outbound_snapshots();
         let mut aux_data = serde_json::Map::new();
         aux_data.insert("isDefault".to_owned(), json!(false));
         aux_data.insert("type".to_owned(), json!("isolated"));
@@ -567,39 +555,20 @@ impl DocumentInspectorBinding {
         }
         let aux_data = serde_json::to_string(&Value::Object(aux_data))?;
         let context_group_id = self.agent.context_group_id();
-        let context_unique_id = backend.context_created_with_unique_id(
+        let reported_context = backend.create_context(
             context,
             context_group_id,
             name.as_bytes(),
             b"",
             aux_data.as_bytes(),
         );
-        let v8_context_id = v8::inspector::V8Inspector::execution_context_id(context);
-        #[cfg(feature = "devtools")]
-        let messages = self.outbound_after_snapshots(&snap);
-        #[cfg(feature = "devtools")]
-        let mut reported_context =
-            reported_execution_context_created(&messages).unwrap_or_else(|| {
-                ReportedExecutionContext {
-                    id: i64::from(v8_context_id),
-                    unique_id: None,
-                }
-            });
-        #[cfg(not(feature = "devtools"))]
-        let mut reported_context = ReportedExecutionContext {
-            id: i64::from(v8_context_id),
-            unique_id: None,
-        };
-        if reported_context.unique_id.is_none() {
-            reported_context.unique_id = context_unique_id;
-        }
         let registration_id = self.context_registrations.register_non_default(
             renderer_document_isolate,
             self.agent.isolate_backend_handle(),
             registered_context,
             replaced_registration_id,
         );
-        Ok(Some((reported_context, registration_id)))
+        Ok((reported_context, registration_id))
     }
 
     pub(super) fn attach_child_default_context<'s>(
@@ -608,12 +577,12 @@ impl DocumentInspectorBinding {
         backend: &mut RendererInspectorIsolateBackend,
         context: v8::Local<'s, v8::Context>,
         registered_context: v8::Global<v8::Context>,
-        metadata: ChildDefaultInspectorContextMetadata<'_>,
         prebootstrapped: Option<PrebootstrappedChildInspectorContext>,
-    ) -> (
+        committed_snapshot: impl FnOnce() -> Result<ChildFrameOwnerSnapshot>,
+    ) -> Result<(
         ReportedExecutionContext,
         DocumentInspectorContextRegistrationId,
-    ) {
+    )> {
         self.agent.assert_isolate_backend(backend);
         let context_group_id = self.agent.context_group_id();
         let reported_context = if let Some(prebootstrapped) = prebootstrapped {
@@ -621,18 +590,16 @@ impl DocumentInspectorBinding {
             prebootstrapped.registrar.backend.assert_matches(backend);
             prebootstrapped.reported
         } else {
+            let committed = committed_snapshot()?;
+            let metadata = ChildDefaultInspectorContextMetadata::from_committed(&committed);
             let aux_data = metadata.aux_data();
-            let unique_id = backend.context_created_with_unique_id(
+            backend.create_context(
                 context,
                 context_group_id,
                 metadata.document_url.as_str().as_bytes(),
                 metadata.inspector_origin().as_bytes(),
                 aux_data.as_bytes(),
-            );
-            ReportedExecutionContext {
-                id: i64::from(v8::inspector::V8Inspector::execution_context_id(context)),
-                unique_id,
-            }
+            )
         };
         let registration_id = self.context_registrations.register_non_default(
             renderer_document_isolate,
@@ -640,7 +607,7 @@ impl DocumentInspectorBinding {
             registered_context,
             None,
         );
-        (reported_context, registration_id)
+        Ok((reported_context, registration_id))
     }
 
     pub(super) fn record_execution_context_state(
@@ -652,27 +619,6 @@ impl DocumentInspectorBinding {
             .borrow_mut()
             .runtime_realms
             .record_execution_context_state(event, root_frame_id);
-    }
-
-    #[cfg(feature = "devtools")]
-    fn outbound_snapshots(&self) -> HashMap<DevToolsSessionKey, usize> {
-        self.observable_outbound_routes()
-            .into_iter()
-            .map(|(key, outbound)| (key, outbound.len()))
-            .collect()
-    }
-
-    #[cfg(feature = "devtools")]
-    fn outbound_after_snapshots(
-        &self,
-        snapshots: &HashMap<DevToolsSessionKey, usize>,
-    ) -> Vec<InspectorJson> {
-        let mut messages = Vec::new();
-        for (key, outbound) in self.observable_outbound_routes() {
-            let snapshot_len = snapshots.get(&key).copied().unwrap_or_default();
-            messages.extend(outbound.values_after(snapshot_len));
-        }
-        messages
     }
 
     /// Returns the session routes owned by this renderer agent.
@@ -691,20 +637,6 @@ fn inspector_execution_context_origin(serialized_origin: &str) -> &str {
     } else {
         serialized_origin
     }
-}
-
-#[cfg(feature = "devtools")]
-fn reported_execution_context_created(
-    messages: &[InspectorJson],
-) -> Option<ReportedExecutionContext> {
-    let context = messages
-        .iter()
-        .find(|message| message.method() == Some("Runtime.executionContextCreated"))
-        .map(|message| &message.value()["params"]["context"])?;
-    Some(ReportedExecutionContext {
-        id: context["id"].as_i64()?,
-        unique_id: context["uniqueId"].as_str().map(str::to_owned),
-    })
 }
 
 #[cfg(test)]

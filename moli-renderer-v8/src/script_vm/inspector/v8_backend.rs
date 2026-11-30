@@ -1,5 +1,6 @@
 #[cfg(feature = "devtools")]
 use super::InspectorOutbound;
+use super::ReportedExecutionContext;
 use super::context_registry::{
     DocumentInspectorContextGroupId, DocumentInspectorContextRegistrationId,
     DocumentInspectorContextRegistry,
@@ -749,6 +750,38 @@ impl RendererInspectorClientUniqueIdState {
     }
 }
 
+fn create_inspector_context<'s>(
+    inspector: &v8::inspector::V8Inspector,
+    unique_id_state: &RendererInspectorClientUniqueIdState,
+    route_id: Option<RendererInspectorSessionExecutorRouteId>,
+    context: v8::Local<'s, v8::Context>,
+    context_group_id: DocumentInspectorContextGroupId,
+    name: &[u8],
+    origin: &[u8],
+    aux_data: &[u8],
+) -> ReportedExecutionContext {
+    if let Some(route_id) = route_id {
+        let previous = context.set_slot(Rc::new(route_id));
+        assert!(
+            previous.is_none_or(|previous| *previous == route_id),
+            "an Inspector context must retain its Page executor"
+        );
+    }
+    let unique_id = unique_id_state.capture_context_unique_id(|| {
+        inspector.context_created(
+            context,
+            context_group_id.get(),
+            v8::inspector::StringView::from(name),
+            v8::inspector::StringView::from(origin),
+            v8::inspector::StringView::from(aux_data),
+        );
+    });
+    ReportedExecutionContext {
+        id: i64::from(v8::inspector::V8Inspector::execution_context_id(context)),
+        unique_id,
+    }
+}
+
 impl RendererInspectorClient {
     fn new(
         isolate: v8::UnsafeRawIsolatePtr,
@@ -986,30 +1019,28 @@ impl RendererInspectorIsolateBackend {
         )
     }
 
-    pub(super) fn context_created_with_unique_id<'s>(
+    pub(super) fn create_context<'s>(
         &self,
         context: v8::Local<'s, v8::Context>,
         context_group_id: DocumentInspectorContextGroupId,
         name: &[u8],
         origin: &[u8],
         aux_data: &[u8],
-    ) -> Option<String> {
-        if let Some(executor) = self.page_targets.executor_for_group(context_group_id.get()) {
-            let previous = context.set_slot(Rc::new(executor.route_id));
-            assert!(
-                previous.is_none_or(|previous| *previous == executor.route_id),
-                "an Inspector context must retain its Page executor"
-            );
-        }
-        self.unique_id_state.capture_context_unique_id(|| {
-            self.inspector().context_created(
-                context,
-                context_group_id.get(),
-                v8::inspector::StringView::from(name),
-                v8::inspector::StringView::from(origin),
-                v8::inspector::StringView::from(aux_data),
-            );
-        })
+    ) -> ReportedExecutionContext {
+        let route_id = self
+            .page_targets
+            .executor_for_group(context_group_id.get())
+            .map(|executor| executor.route_id);
+        create_inspector_context(
+            self.inspector(),
+            &self.unique_id_state,
+            route_id,
+            context,
+            context_group_id,
+            name,
+            origin,
+            aux_data,
+        )
     }
 
     pub(in crate::script_vm) fn context_destroyed<'s>(&self, context: v8::Local<'s, v8::Context>) {
@@ -1081,26 +1112,22 @@ impl RendererInspectorIsolateBackendHandle {
         name: &[u8],
         origin: &[u8],
         aux_data: &[u8],
-    ) -> Option<Option<String>> {
+    ) -> Option<ReportedExecutionContext> {
         let inspector = self.endpoint.native_inspector.upgrade()?;
         let inspector = inspector.get()?;
         let unique_id = self.endpoint.unique_id_state.upgrade()?;
         let executor = self.endpoint.session_executor.as_ref()?;
         self.assert_entered_isolate(scope);
-        let previous = context.set_slot(Rc::new(executor.route_id));
-        assert!(
-            previous.is_none_or(|previous| *previous == executor.route_id),
-            "an Inspector context must retain its Page executor"
-        );
-        Some(unique_id.capture_context_unique_id(|| {
-            inspector.context_created(
-                context,
-                context_group_id.get(),
-                v8::inspector::StringView::from(name),
-                v8::inspector::StringView::from(origin),
-                v8::inspector::StringView::from(aux_data),
-            );
-        }))
+        Some(create_inspector_context(
+            inspector,
+            &unique_id,
+            Some(executor.route_id),
+            context,
+            context_group_id,
+            name,
+            origin,
+            aux_data,
+        ))
     }
 
     pub(super) fn destroy_context_on_entered_isolate<'s>(

@@ -407,11 +407,13 @@ impl ScriptVm {
                 )?
                 .into_runtime()
         };
-        let committed = self
-            ._context_host
-            .borrow()
-            .frame_owner_current_child_snapshot(child_handle)
-            .ok_or_else(|| anyhow!("child frame `{frame_id}` lost its committed Document"))?;
+        let context_host = &self._context_host;
+        let committed_snapshot = || {
+            context_host
+                .borrow()
+                .frame_owner_current_child_snapshot(child_handle)
+                .ok_or_else(|| anyhow!("child frame `{frame_id}` lost its committed Document"))
+        };
         let renderer_document_isolate = self.renderer_document_isolate.clone();
         let inspector_document_isolate = renderer_document_isolate.clone();
         let page_inspector = &mut self.page_inspector;
@@ -421,14 +423,14 @@ impl ScriptVm {
                 let scope = &mut scope.init();
                 let local_context = v8::Local::new(scope, &runtime.context);
                 let registered_context = v8::Global::new(scope.as_ref(), local_context);
-                Ok(page_inspector.attach_child_default_context(
+                page_inspector.attach_child_default_context(
                     inspector_document_isolate,
                     inspector,
                     local_context,
                     registered_context,
-                    ChildDefaultInspectorContextMetadata::from_committed(&committed),
                     runtime.take_prebootstrapped_child_inspector(),
-                ))
+                    committed_snapshot,
+                )
             })?;
         let owner_realm_id = self
             ._context_host
@@ -846,7 +848,7 @@ impl ScriptVm {
         let inspector_document_isolate = renderer_document_isolate.clone();
         let page_inspector = &mut self.page_inspector;
         let inspector_frame_id = frame_id.as_deref().or(self.root_frame_id.as_deref());
-        let inspector_context = renderer_document_isolate
+        let (inspector_context, inspector_context_registration_id) = renderer_document_isolate
             .with_entered_renderer_document_isolate_and_inspector_mut(|isolate, inspector| {
                 let scope = pin!(v8::HandleScope::new(isolate));
                 let scope = &mut scope.init();
@@ -863,8 +865,6 @@ impl ScriptVm {
                     inspector_frame_id,
                 )
             })?;
-        let (inspector_context, inspector_context_registration_id) = inspector_context
-            .ok_or_else(|| anyhow!("V8 inspector did not report isolated execution context id"))?;
         let execution_context_id = inspector_context.id;
         assert!(
             !self
@@ -985,7 +985,7 @@ impl ScriptVm {
                 .as_deref()
                 .or(self.root_frame_id.as_deref());
             let inspector = &mut self.page_inspector;
-            let attached = renderer_isolate
+            let (context, registration) = renderer_isolate
                 .with_entered_renderer_document_isolate_and_inspector_mut(|isolate, backend| {
                     let scope = pin!(v8::HandleScope::new(isolate));
                     let scope = &mut scope.init();
@@ -1002,9 +1002,6 @@ impl ScriptVm {
                         inspector_frame_id,
                     )
                 })?;
-            let (context, registration) = attached.ok_or_else(|| {
-                anyhow!("V8 Inspector did not publish a target-Window isolated Context")
-            })?;
             assert!(
                 !self
                     .page_isolated_world_contexts
@@ -1063,7 +1060,7 @@ impl ScriptVm {
             let renderer_document_isolate = self.renderer_document_isolate.clone();
             let inspector_document_isolate = renderer_document_isolate.clone();
             let page_inspector = &mut self.page_inspector;
-            let inspector_context = renderer_document_isolate
+            let (inspector_context, registration_id) = renderer_document_isolate
                 .with_entered_renderer_document_isolate_and_inspector_mut(
                     |isolate, inspector| {
                         let scope = pin!(v8::HandleScope::new(isolate));
@@ -1082,20 +1079,18 @@ impl ScriptVm {
                         )
                     },
                 )?;
-            if let Some((inspector_context, registration_id)) = inspector_context {
-                if let Some(world) = self
-                    .page_isolated_world_contexts
-                    .context_mut(execution_context_id)
-                {
-                    world.inspector_context_registration_id = registration_id;
-                }
-                self.page_isolated_world_contexts
-                    .set_inspector_execution_context_id(
-                        execution_context_id,
-                        inspector_context.id,
-                        inspector_context.unique_id,
-                    );
+            if let Some(world) = self
+                .page_isolated_world_contexts
+                .context_mut(execution_context_id)
+            {
+                world.inspector_context_registration_id = registration_id;
             }
+            self.page_isolated_world_contexts
+                .set_inspector_execution_context_id(
+                    execution_context_id,
+                    inspector_context.id,
+                    inspector_context.unique_id,
+                );
         }
         Ok(())
     }
