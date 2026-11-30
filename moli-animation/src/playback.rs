@@ -46,7 +46,6 @@ enum FinishState {
 enum PlayMode {
     Play,
     CssUnpause,
-    Reverse,
 }
 
 /// Explicit positioning preserves an author's time outside the playback range.
@@ -85,6 +84,7 @@ pub struct AnimationState<E = EffectTiming> {
     hold_time: Option<f64>,
     previous_current_time: Option<f64>,
     rate: f64,
+    pending_rate: Option<f64>,
     effect: Option<Rc<RefCell<E>>>,
     pending_cancel: Option<ReadyPromiseUpdate>,
     pending: PendingOperation,
@@ -113,6 +113,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             hold_time: None,
             previous_current_time: None,
             rate: 1.0,
+            pending_rate: None,
             effect: None,
             pending_cancel: None,
             pending: PendingOperation::None,
@@ -178,6 +179,14 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     }
     pub fn playback_rate(&self) -> f64 {
         self.rate
+    }
+    fn effective_rate(&self) -> f64 {
+        self.pending_rate.unwrap_or(self.rate)
+    }
+    fn apply_pending_rate(&mut self) {
+        if let Some(rate) = self.pending_rate.take() {
+            self.rate = rate;
+        }
     }
     pub fn has_start_time(&self) -> bool {
         self.start_time.is_some()
@@ -290,18 +299,19 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             AnimationCommand::Finish => return self.finish(now),
             AnimationCommand::Seek(local) => {
                 self.update_finished_state(now, FinishedStateUpdate::Continuous);
-                self.seek_current_time(now, local, true);
+                self.seek_current_time(now, local);
             }
-            AnimationCommand::SetRate(rate) => self.set_rate(now, rate, true),
+            AnimationCommand::SetRate(rate) => self.set_rate(now, rate),
             AnimationCommand::Reverse => {
                 if !self.timeline.is_active() {
                     return false;
                 }
-                let rate = self.rate;
-                // Reverse reuses the pending ready operation as a play task.
-                self.set_rate(now, -rate, false);
-                if !self.play_internal(now, PlayMode::Reverse) {
-                    self.set_rate(now, rate, false);
+                let rate = self.effective_rate();
+                let original = self
+                    .pending_rate
+                    .replace(if rate == 0.0 { 0.0 } else { -rate });
+                if !self.play(now) {
+                    self.pending_rate = original;
                     return false;
                 }
             }
@@ -321,6 +331,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
                 } else {
                     self.current_seconds(now)
                 };
+                self.apply_pending_rate();
                 self.pending = PendingOperation::None;
                 self.anchor = now;
                 self.start_time = seconds.map(|start| signed_seconds(origin, now) + start);
@@ -330,9 +341,10 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         true
     }
 
-    fn seek_current_time(&mut self, now: Instant, local: f64, resolve_pending_pause: bool) {
-        if resolve_pending_pause && self.pending == PendingOperation::Pause {
+    fn seek_current_time(&mut self, now: Instant, local: f64) {
+        if self.pending == PendingOperation::Pause {
             self.hold_position(Some(local));
+            self.apply_pending_rate();
             self.pending = PendingOperation::None;
         } else {
             self.seek_position(now, local);
@@ -373,16 +385,17 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
     }
 
-    fn set_rate(&mut self, now: Instant, rate: f64, resolve_pending_pause: bool) {
+    fn set_rate(&mut self, now: Instant, rate: f64) {
         // Resolve a natural finish against the old rate before replaying its
         // current time. An existing hold retains its start mapping.
         self.update_finished_state(now, FinishedStateUpdate::Continuous);
         let local = self.current_seconds(now);
+        self.pending_rate = None;
         self.rate = rate;
         if self.timeline != TimelineState::None
             && let Some(local) = local
         {
-            self.seek_current_time(now, local, resolve_pending_pause);
+            self.seek_current_time(now, local);
         } else {
             self.update_finished_state(now, FinishedStateUpdate::Seek);
         }
@@ -590,7 +603,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
         let current = self.current_seconds(now);
         let local = current.unwrap_or_else(|| {
-            if self.rate < 0.0 {
+            if self.effective_rate() < 0.0 {
                 self.end_time()
             } else {
                 0.0
@@ -612,20 +625,17 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     }
     fn play_internal(&mut self, now: Instant, mode: PlayMode) -> bool {
         let local = self.current_seconds(now);
+        let rate = self.effective_rate();
         let rewind = mode != PlayMode::CssUnpause
             && local.is_none_or(|time| {
-                if self.rate < 0.0 {
+                if rate < 0.0 {
                     time <= 0.0 || time > self.end_time()
                 } else {
-                    time < 0.0 || time >= self.end_time()
+                    rate > 0.0 && (time < 0.0 || time >= self.end_time())
                 }
             });
         if rewind {
-            let local = if self.rate < 0.0 {
-                self.end_time()
-            } else {
-                0.0
-            };
+            let local = if rate < 0.0 { self.end_time() } else { 0.0 };
             if !local.is_finite() {
                 return false;
             }
@@ -640,7 +650,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
         if self.hold_time.is_none()
             && self.pending != PendingOperation::Pause
-            && mode != PlayMode::Reverse
+            && self.pending_rate.is_none()
         {
             self.pending = PendingOperation::None;
             return true;
@@ -659,7 +669,12 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             return false;
         }
         let pause = self.pending == PendingOperation::Pause;
-        let local = self.current_seconds(now);
+        let local = if self.pending_rate.is_some() {
+            self.hold_time.or_else(|| self.timeline_position(now))
+        } else {
+            self.current_seconds(now)
+        };
+        self.apply_pending_rate();
         if pause {
             self.hold_position(local);
         } else if let Some(local) = local {
@@ -675,6 +690,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
         self.snapshot_css_elapsed(now);
         let ready = if self.is_pending() {
+            self.apply_pending_rate();
             self.rejected_ready_generation = Some(self.ready_generation);
             self.ready_generation = self.ready_generation.wrapping_add(1);
             ReadyPromiseUpdate::Reject
@@ -690,14 +706,16 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     }
     pub fn finish(&mut self, now: Instant) -> bool {
         let end = self.end_time();
-        if (self.rate > 0.0 && !end.is_finite()) || self.rate == 0.0 {
+        let rate = self.effective_rate();
+        if (rate > 0.0 && !end.is_finite()) || rate == 0.0 {
             return false;
         }
+        self.update_finished_state(now, FinishedStateUpdate::Continuous);
+        self.apply_pending_rate();
         let local = if self.rate < 0.0 { 0.0 } else { end };
         if !self.timeline.is_active() {
             self.hold_position(Some(local));
         } else {
-            self.update_finished_state(now, FinishedStateUpdate::Continuous);
             self.seek_position(now, local);
             if self.start_time.is_none() || self.pending == PendingOperation::Pause {
                 self.set_running_position(now, local);

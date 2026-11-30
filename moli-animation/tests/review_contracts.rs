@@ -37,6 +37,45 @@ fn reversing_running_playback_has_one_ready_completion() {
 }
 
 #[test]
+fn pending_reverse_keeps_the_old_rate_and_ready_operation_until_commit() {
+    use moli_animation::ReadyPromiseUpdate::{Pending, Unchanged};
+
+    for (next, rate, play_state) in [
+        (AnimationCommand::Play, -1.0, "running"),
+        (AnimationCommand::Pause, -1.0, "paused"),
+        (AnimationCommand::Reverse, 1.0, "running"),
+    ] {
+        let now = Instant::now();
+        let mut state = effect(now);
+        state.advance(now, AdvanceMode::Tick);
+        let quarter = now + Duration::from_millis(250);
+        assert_eq!(
+            state
+                .command(AnimationCommand::Reverse, quarter)
+                .unwrap()
+                .ready,
+            Pending
+        );
+        let ready = state.ready_generation();
+        assert_eq!(state.playback_rate(), 1.0);
+        assert_eq!(state.command(next, quarter).unwrap().ready, Unchanged);
+        assert!(state.is_pending());
+        assert_eq!(state.ready_generation(), ready);
+        assert_eq!(state.playback_rate(), 1.0);
+
+        let half = now + Duration::from_millis(500);
+        let events = state.advance(half, AdvanceMode::Tick);
+        assert!(events.iter().any(|event| matches!(event,
+            AnimationEvent::Playback(notification) if notification.kind == PlaybackNotificationKind::Ready
+        )));
+        assert_eq!(state.current_seconds(half), Some(0.5));
+        assert_eq!(state.playback_rate(), rate);
+        assert_eq!(state.play_state(half), play_state);
+        assert!(!state.is_pending());
+    }
+}
+
+#[test]
 fn reverse_before_first_ready_rewinds_without_replacing_the_pending_operation() {
     use moli_animation::ReadyPromiseUpdate::{Pending, Unchanged};
     let now = Instant::now();
