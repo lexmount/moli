@@ -593,7 +593,6 @@ impl MainDocumentLoadPublication {
                 conn,
                 workflow,
                 Some(target),
-                None,
             );
         }
     }

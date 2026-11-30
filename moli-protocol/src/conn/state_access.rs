@@ -136,6 +136,19 @@ impl ProtocolWorkflowState<'_> {
         completed.finish(self.connection, context)
     }
 
+    pub(crate) fn publish_independent_bidi_channel_output(
+        self,
+        output: super::BidiChannelOutput,
+        after_delivery: Option<moli_core::RendererOutputCursor>,
+    ) {
+        self.connection.publish_independent_output(
+            output.events,
+            output.predecessor.into_iter().collect(),
+            output.target_id,
+            after_delivery,
+        );
+    }
+
     pub(crate) fn publish_bidi_channel_output(
         self,
         output: super::BidiChannelOutput,

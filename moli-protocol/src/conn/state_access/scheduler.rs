@@ -91,6 +91,16 @@ impl ProtocolWorkflowState<'_> {
     }
 
     #[cfg(feature = "test-support")]
+    pub fn publish_independent_result_for_test(
+        self,
+        source: moli_core::RendererOutputCursor,
+        event: BackgroundProtocolEvent,
+    ) {
+        self.connection
+            .publish_independent_output(vec![event], Vec::new(), None, Some(source));
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn hold_renderer_for_test(
         self,
         context: &crate::automation::AutomationContext,
@@ -171,11 +181,7 @@ impl ProtocolWorkflowState<'_> {
                 .with_runtime_command_output_barriers(move |conn, barriers| {
                     barriers.prepare_completion(conn, permit, cancelled)
                 });
-        if !ready.is_empty() {
-            let access = self.connection.protocol_state_access();
-            self.connection
-                .schedule_runtime_output_projections(ready, access);
-        }
+        self.connection.project_released_runtime_outputs(ready);
         RuntimeCommandOutputBarrierCompletion::new(
             terminal,
             CdpTurnOutcome::new_with_protocol_events(

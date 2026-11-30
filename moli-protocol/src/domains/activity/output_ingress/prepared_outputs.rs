@@ -1,3 +1,4 @@
+#[cfg(test)]
 use anyhow::Result;
 
 use moli_core::{RendererOwnerAction, RendererProtocolObservation};
@@ -58,6 +59,7 @@ impl PreparedProtocolOutputs {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn project_using(
         self,
         driver: &mut crate::conn::ProtocolWorkflowDriver,
@@ -70,23 +72,7 @@ impl PreparedProtocolOutputs {
         error.map_or(Ok(()), Err)
     }
 
-    pub(crate) async fn project_owner_actions_using(
-        self,
-        driver: &mut crate::conn::ProtocolWorkflowDriver,
-        owner: CommandOwnerScope,
-        context: &mut crate::conn::CommandWorkflowContext,
-    ) -> Result<()> {
-        let (_, error) = self
-            .project_selected_using(
-                driver,
-                owner,
-                context,
-                ProtocolOutputProjectionMode::OwnerActions,
-            )
-            .await?;
-        error.map_or(Ok(()), Err)
-    }
-
+    #[cfg(test)]
     async fn project_selected_using(
         mut self,
         driver: &mut crate::conn::ProtocolWorkflowDriver,
@@ -111,7 +97,7 @@ impl PreparedProtocolOutputs {
             })?;
             self = remaining;
             if let Some(pending) = pending
-                && let Err(error) = pending.run(driver, context).await
+                && let Err(error) = pending.run(context).await
             {
                 first_error.get_or_insert(error);
             }
@@ -151,7 +137,7 @@ impl PreparedProtocolOutputs {
             {
                 None
             } else {
-                slot.prepare_wait(conn, &owner, &mut self.payloads, context, source)
+                slot.prepare_wait(conn, &owner, &mut self.payloads)
             };
             context.materialize_projection_output();
             if pending.is_some() {

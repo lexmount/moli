@@ -1,7 +1,7 @@
 use anyhow::Result;
 use futures_util::{FutureExt as _, future::LocalBoxFuture};
 
-use crate::conn::{CdpConnection, CommandWorkflowContext, ProtocolWorkflowDriver};
+use crate::conn::{CdpConnection, CommandWorkflowContext};
 
 use super::contextual_projection::ProtocolOutputProjectionContext;
 use super::output_payloads::{ProtocolOutputPayload, ProtocolOutputPayloads};
@@ -190,6 +190,11 @@ impl ProtocolOutputSlot {
                     conn, context, payloads,
                 )
             }
+            Self::RuntimeInspectorMessages | Self::RuntimeInspectorPostResponseMessages => {
+                crate::domains::runtime::project_runtime_inspector_messages(
+                    conn, context, self, payloads,
+                );
+            }
             Self::RuntimeBindingCalls => {
                 crate::domains::runtime::project_runtime_binding_calls(conn, context, payloads)
             }
@@ -236,21 +241,8 @@ impl ProtocolOutputSlot {
         conn: &mut CdpConnection,
         owner: &crate::conn::CommandOwnerScope,
         payloads: &mut ProtocolOutputPayloads,
-        context: &mut CommandWorkflowContext,
-        source: Option<moli_core::RendererOutputCursor>,
     ) -> Option<PreparedProtocolOutputWait> {
         match self {
-            Self::RuntimeInspectorMessages | Self::RuntimeInspectorPostResponseMessages => {
-                let projection = crate::domains::runtime::PreparedRuntimeInspectorProjection::take(
-                    conn, context, self, payloads,
-                )?;
-                if let Some(source) = source {
-                    projection.publish_preload_listeners(conn, owner, source);
-                    None
-                } else {
-                    Some(PreparedProtocolOutputWait::Runtime(projection))
-                }
-            }
             Self::Download => {
                 crate::domains::input::PreparedInputOutputProjection::take(conn, owner, payloads)
                     .map(PreparedProtocolOutputWait::Input)
@@ -261,18 +253,15 @@ impl ProtocolOutputSlot {
 }
 
 pub(crate) enum PreparedProtocolOutputWait {
-    Runtime(crate::domains::runtime::PreparedRuntimeInspectorProjection),
     Input(crate::domains::input::PreparedInputOutputProjection),
 }
 
 impl PreparedProtocolOutputWait {
     pub(in crate::domains::activity) fn run<'a>(
         self,
-        driver: &'a mut ProtocolWorkflowDriver,
         context: &'a mut CommandWorkflowContext,
     ) -> LocalBoxFuture<'a, Result<()>> {
         match self {
-            Self::Runtime(projection) => projection.run(driver, context).boxed_local(),
             Self::Input(projection) => async move {
                 projection.run(context).await;
                 Ok(())

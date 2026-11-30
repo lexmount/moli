@@ -156,6 +156,7 @@ impl SchedulerQueues {
         true
     }
 
+    #[cfg(test)]
     pub(super) fn append_renderer_output_projection(
         &mut self,
         cursor: RendererOutputCursor,

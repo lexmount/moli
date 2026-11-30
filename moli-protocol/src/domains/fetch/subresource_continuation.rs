@@ -107,7 +107,7 @@ impl PreparedSubresourceAutoContinue {
                 ),
             }
         });
-        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
     }
 
     async fn run(self, driver: &mut ProtocolWorkflowDriver) -> Result<()> {

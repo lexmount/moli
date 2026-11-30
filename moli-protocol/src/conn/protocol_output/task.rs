@@ -151,16 +151,6 @@ impl CompletedProtocolSchedulerWork {
         }
     }
 
-    pub fn renderer_output_source(&self) -> Option<moli_core::RendererOutputCursor> {
-        match &self.work {
-            CompletedProtocolWork::RendererOutputProjection(projection, _) => {
-                Some(projection.cursor())
-            }
-            CompletedProtocolWork::Workflow(workflow, _) => workflow.renderer_source(),
-            _ => None,
-        }
-    }
-
     pub(crate) fn for_termination(completed: CompletedTargetTermination) -> Self {
         Self {
             work: CompletedProtocolWork::Termination(Box::new(completed)),
@@ -175,13 +165,11 @@ impl PendingProtocolSchedulerWork {
         conn: &mut CdpConnection,
         workflow: PreparedCommandWorkflow,
         target_id: Option<String>,
-        source: Option<moli_core::RendererOutputCursor>,
     ) {
         let pending = Self {
-            work: PendingProtocolWork::Workflow(
-                super::workflow::PendingProtocolWorkflow::prepare(workflow, target_id)
-                    .with_renderer_source(source),
-            ),
+            work: PendingProtocolWork::Workflow(super::workflow::PendingProtocolWorkflow::prepare(
+                workflow, target_id,
+            )),
             access: conn.protocol_state_access(),
         };
         conn.scheduler_state
@@ -247,35 +235,6 @@ impl PendingProtocolSchedulerWork {
     ) -> Self {
         Self {
             work: PendingProtocolWork::RendererOutputProjection(pending),
-            access,
-        }
-    }
-
-    pub(super) fn for_output_projection(
-        ready: crate::domains::activity::ReadyRuntimeCommandOutputProjection,
-        access: ProtocolStateHandle,
-        target_id: Option<String>,
-    ) -> Self {
-        let workflow_access = access.clone();
-        let source = ready.renderer_source();
-        let workflow = crate::conn::PreparedCommandWorkflow::new(move |mut context| async move {
-            if let Err(error) =
-                crate::domains::activity::ReadyRuntimeCommandOutputProjection::run_ready(
-                    vec![ready],
-                    &mut ProtocolWorkflowDriver::new(workflow_access),
-                    &mut context,
-                )
-                .await
-            {
-                tracing::warn!(error = ?error, "released Runtime output projection failed");
-            }
-            context.complete(crate::domains::command_output::CommandOutputPlan::default())
-        });
-        Self {
-            work: PendingProtocolWork::Workflow(
-                super::workflow::PendingProtocolWorkflow::prepare(workflow, target_id)
-                    .with_renderer_source(source),
-            ),
             access,
         }
     }

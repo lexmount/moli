@@ -5,15 +5,15 @@ impl ProtocolWorkflowState<'_> {
     pub(crate) fn prepare_renderer_projection_batch(
         self,
         projection: crate::domains::activity::RendererOutputProjection,
-        access: crate::conn::ProtocolStateHandle,
         context: &mut CommandWorkflowContext,
     ) -> (
         crate::domains::activity::RendererOutputProjection,
         Option<crate::domains::activity::PreparedProtocolOutputWait>,
     ) {
-        projection.prepare_batch(self.connection, access, context)
+        projection.prepare_batch(self.connection, context)
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_protocol_output_projection_step(
         self,
         outputs: crate::domains::activity::PreparedProtocolOutputs,
@@ -28,6 +28,7 @@ impl ProtocolWorkflowState<'_> {
         outputs.prepare_next_projection_step(self.connection, owner, context, mode, source)
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_protocol_output_projection(
         self,
         outputs: crate::domains::activity::PreparedProtocolOutputs,
@@ -42,13 +43,12 @@ impl ProtocolWorkflowState<'_> {
     pub(crate) fn prepare_publication_projection_wait(
         self,
         mut projection: crate::domains::activity::PreparedPublicationOutputProjection,
-        access: crate::conn::ProtocolStateHandle,
         context: &mut CommandWorkflowContext,
     ) -> (
         crate::domains::activity::PreparedPublicationOutputProjection,
         Option<crate::domains::activity::PreparedProtocolOutputWait>,
     ) {
-        let pending = projection.prepare_until_wait(self.connection, access, context, None);
+        let pending = projection.prepare_until_wait(self.connection, context, None);
         (projection, pending)
     }
 }

@@ -15,6 +15,7 @@ pub(crate) use main_document::{
     MainDocumentFailedNavigationActivity, MainDocumentLoadPublication,
     MainDocumentNavigationActivity,
 };
+#[cfg(test)]
 pub(crate) use output_ingress::PreparedProtocolOutputs;
 pub(crate) use output_ingress::{
     AdmittedRendererOutputPublication, OrderedRendererOutputIngress, ProtocolOutputProjectionMode,

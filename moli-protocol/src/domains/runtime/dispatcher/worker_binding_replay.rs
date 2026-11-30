@@ -37,7 +37,7 @@ impl PreparedWorkerBindingReplay {
             self.run(&mut ProtocolWorkflowDriver::new(access)).await;
             context.complete(crate::domains::command_output::CommandOutputPlan::default())
         });
-        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
     }
 
     pub(crate) async fn run(self, driver: &mut ProtocolWorkflowDriver) {

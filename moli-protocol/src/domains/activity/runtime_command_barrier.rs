@@ -1,3 +1,4 @@
+#[cfg(test)]
 use anyhow::Result;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -468,7 +469,6 @@ impl PreparedPublicationOutputProjection {
     pub(crate) fn prepare_until_wait(
         &mut self,
         conn: &mut CdpConnection,
-        access: crate::conn::ProtocolStateHandle,
         context: &mut crate::conn::CommandWorkflowContext,
         source: Option<RendererOutputCursor>,
     ) -> Option<super::PreparedProtocolOutputWait> {
@@ -491,7 +491,7 @@ impl PreparedPublicationOutputProjection {
             let ready = conn.with_runtime_command_output_barriers(move |_, barriers| {
                 barriers.complete_before_response_projection(hold, outputs)
             });
-            conn.schedule_runtime_output_projections(ready, access);
+            conn.project_released_runtime_outputs(ready);
         }
         None
     }
@@ -504,15 +504,14 @@ impl PreparedPublicationOutputProjection {
     ) -> Result<()> {
         let mut first_error = None;
         loop {
-            let access = driver.state_access();
             let (next, pending) = context.with_state(driver, move |state, context| {
-                state.prepare_publication_projection_wait(self, access, context)
+                state.prepare_publication_projection_wait(self, context)
             })?;
             self = next;
             let Some(pending) = pending else {
                 break;
             };
-            if let Err(error) = pending.run(driver, context).await {
+            if let Err(error) = pending.run(context).await {
                 first_error.get_or_insert(error);
             }
             context.materialize_projection_output();
@@ -530,35 +529,36 @@ impl ReadyRuntimeCommandOutputProjection {
         conn.target_owner_identity_for_owner(&self.owner)?.1
     }
 
-    pub(crate) async fn run_ready(
-        ready: Vec<Self>,
-        driver: &mut crate::conn::ProtocolWorkflowDriver,
-        context: &mut crate::conn::CommandWorkflowContext,
-    ) -> Result<()> {
-        let mut first_error = None;
-        for projection in ready {
-            context
-                .context_mut()
-                .retain_runtime_output_projection_permit(projection.permit);
-            let previous_source =
-                driver.replace_renderer_output_source(projection.renderer_output_cursor);
-            let result = if projection.owner_actions_only {
-                projection
-                    .outputs
-                    .project_owner_actions_using(driver, projection.owner, context)
-                    .await
-            } else {
-                projection
-                    .outputs
-                    .project_using(driver, projection.owner, context)
-                    .await
-            };
-            if let Err(error) = result {
-                first_error.get_or_insert(error);
-            }
-            driver.replace_renderer_output_source(previous_source);
-        }
-        first_error.map_or(Ok(()), Err)
+    pub(crate) fn project(
+        self,
+        conn: &mut CdpConnection,
+    ) -> (
+        RuntimeCommandOutputProjectionPermit,
+        crate::conn::CommandDispatchContext,
+    ) {
+        use super::ProtocolOutputProjectionMode;
+        let mut command = crate::conn::CommandDispatchContext::default();
+        let (mut context, _) =
+            crate::conn::CommandWorkflowContext::take_from(&mut command, None, None);
+        let mode = if self.owner_actions_only {
+            ProtocolOutputProjectionMode::OwnerActions
+        } else {
+            ProtocolOutputProjectionMode::All
+        };
+        let (outputs, pending) = self.outputs.prepare_next_projection_step(
+            conn,
+            self.owner.clone(),
+            &mut context,
+            mode,
+            self.renderer_output_cursor,
+        );
+        assert!(
+            pending.is_none(),
+            "a Runtime response releases only frozen Inspector facts"
+        );
+        let _ = outputs.finish_projection(conn, self.owner, &mut context, mode);
+        context.finish_projection(conn, &mut command);
+        (self.permit, command)
     }
 }
 
@@ -612,6 +612,21 @@ mod tests {
                     command.protocol_events_mut().extend(events);
                     queue.extend(scheduler_events);
                 }
+                crate::conn::CdpSchedulerEvent::ProtocolWorkReady => {
+                    let ready = ctx
+                        .with_fixture(|conn| conn.take_unfenced_protocol_observations_for_test());
+                    for batch in ready {
+                        let (events, scheduler_events) = ctx.with_fixture(|conn| {
+                            conn.try_complete_protocol_scheduler_work_turn(batch)
+                                .expect("a released Runtime notification is finite output")
+                                .into_protocol_event_parts()
+                        });
+                        command.protocol_events_mut().extend(events);
+                        queue.extend(scheduler_events.into_iter().filter(|event| {
+                            !matches!(event, crate::conn::CdpSchedulerEvent::ProtocolWorkReady)
+                        }));
+                    }
+                }
                 event => retained.push(event),
             }
         }
@@ -647,7 +662,7 @@ mod tests {
         ready: Vec<super::ReadyRuntimeCommandOutputProjection>,
     ) {
         let events = ctx.with_fixture(|conn| {
-            conn.schedule_runtime_output_projections(ready, conn.protocol_state_access());
+            conn.project_released_runtime_outputs(ready);
             conn.take_scheduler_events()
         });
         collect_projection_work(ctx, command, events).await;

@@ -64,14 +64,30 @@ impl CdpConnection {
         predecessors: Vec<moli_core::RendererOutputFence>,
         target_id: Option<String>,
     ) {
-        self.publish_protocol_work(move |sequence| {
-            crate::domains::activity::ProtocolSchedulerWork::renderer_fenced_output(
+        self.publish_independent_output(events, predecessors, target_id, None);
+    }
+
+    /// An independent batch may require a concrete Native projection and
+    /// delivery of the publication that gives its output meaning.
+    pub(crate) fn publish_independent_output(
+        &mut self,
+        events: Vec<super::BackgroundProtocolEvent>,
+        predecessors: Vec<moli_core::RendererOutputFence>,
+        target_id: Option<String>,
+        after_delivery: Option<moli_core::RendererOutputCursor>,
+    ) -> crate::ProtocolWorkPublishSequence {
+        self.scheduler_state.publish_protocol_work(move |sequence| {
+            let mut work = crate::domains::activity::ProtocolSchedulerWork::renderer_fenced_output(
                 sequence,
                 events,
                 predecessors,
                 target_id,
-            )
-        });
+            );
+            if let Some(predecessor) = after_delivery {
+                work.bind_renderer_delivery_predecessor(predecessor);
+            }
+            work
+        })
     }
 
     /// A retirement can revoke the routes in this batch. Give it an exact
@@ -286,6 +302,14 @@ impl CdpConnection {
             .is_projection_complete(cursor)
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_unfenced_protocol_observations_for_test(
+        &mut self,
+    ) -> Vec<crate::ProtocolSchedulerWork> {
+        self.scheduler_state
+            .take_unfenced_protocol_observations_for_test()
+    }
+
     /// Materializes one already-frozen protocol output work item.
     ///
     /// This path never scans a source for payload or reconstructs a route from
@@ -355,26 +379,37 @@ impl CdpConnection {
                 .flat_map(|permit| barriers.complete_output_projection(permit))
                 .collect::<Vec<_>>()
         });
-        if !ready.is_empty() {
-            let access = self.protocol_state_access();
-            self.schedule_runtime_output_projections(ready, access);
-        }
+        self.project_released_runtime_outputs(ready);
     }
 
-    pub(crate) fn schedule_runtime_output_projections(
+    pub(crate) fn project_released_runtime_outputs(
         &mut self,
         ready: Vec<crate::domains::activity::ReadyRuntimeCommandOutputProjection>,
-        access: super::ProtocolStateHandle,
     ) {
-        for projection in ready {
-            let target_id = projection.target_id(self);
-            let pending = PendingProtocolSchedulerWork::for_output_projection(
-                projection,
-                access.clone(),
-                target_id,
+        let mut ready = std::collections::VecDeque::from(ready);
+        while let Some(projection) = ready.pop_front() {
+            let source = projection.renderer_source();
+            let target = projection.target_id(self);
+            let (permit, mut command) = projection.project(self);
+            let (mut output, boundary, after) = command.take_renderer_fenced_protocol_events();
+            assert!(
+                boundary.is_none(),
+                "Runtime notification release cannot commit navigation"
             );
-            self.scheduler_state
-                .push_scheduler_event(super::CdpSchedulerEvent::ProtocolTaskPrepared { pending });
+            output.extend(after);
+            output.extend(command.take_post_response_events());
+            let predecessors = command.take_renderer_output_dependencies();
+            if !output.is_empty() || !predecessors.is_empty() {
+                self.publish_independent_output(
+                    output,
+                    predecessors.into_iter().collect(),
+                    target,
+                    source,
+                );
+            }
+            ready.extend(self.with_runtime_command_output_barriers(|_, barriers| {
+                barriers.complete_output_projection(permit)
+            }));
         }
     }
 }

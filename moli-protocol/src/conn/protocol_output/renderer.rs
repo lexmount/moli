@@ -43,7 +43,7 @@ impl PendingRendererOutputProjection {
         let mut dispatch = CommandDispatchContext::default();
         let (mut context, scope) = CommandWorkflowContext::take_from(&mut dispatch, None, None);
         let start = conn.scheduler_state.protocol_work_publication_mark();
-        let (remaining, wait) = projection.prepare_batch(conn, access.clone(), &mut context);
+        let (remaining, wait) = projection.prepare_batch(conn, &mut context);
         let Some(wait) = wait else {
             context.finish_projection(conn, &mut dispatch);
             let output = conn.finish_protocol_output_projection(dispatch, target_id);

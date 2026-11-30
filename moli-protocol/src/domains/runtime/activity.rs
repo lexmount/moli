@@ -1,6 +1,5 @@
-use crate::conn::{CommandWorkflowContext, ProtocolWorkflowDriver};
+use crate::conn::ProtocolWorkflowDriver;
 use crate::domains::command_output::CommandOutputPlan;
-use anyhow::Result;
 
 use crate::domains::activity::{
     ProtocolOutputPayloads, ProtocolOutputProjectionContext, ProtocolOutputSink, ProtocolOutputSlot,
@@ -170,99 +169,62 @@ pub(in crate::domains) fn project_runtime_binding_calls(
     }
 }
 
-pub(crate) struct PreparedRuntimeInspectorProjection {
-    preloads: Vec<super::PreparedBidiPreloadChannelListeners>,
-}
-
-impl PreparedRuntimeInspectorProjection {
-    pub(in crate::domains) fn take(
-        conn: &mut CdpConnection,
-        context: &mut CommandWorkflowContext,
-        slot: ProtocolOutputSlot,
-        payloads: &mut ProtocolOutputPayloads,
-    ) -> Option<Self> {
-        let runtime = payloads.runtime_mut()?;
-        let batches = match slot {
-            ProtocolOutputSlot::RuntimeInspectorMessages => runtime.take_inspector_messages(),
-            ProtocolOutputSlot::RuntimeInspectorPostResponseMessages => {
-                runtime.take_post_response_inspector_messages()
-            }
-            _ => unreachable!("only Runtime Inspector slots prepare these messages"),
-        }?;
-        let preloads = batches
-            .into_iter()
-            .flat_map(|batch| Self::begin_batch(conn, batch, context))
-            .collect::<Vec<_>>();
-        (!preloads.is_empty()).then_some(Self { preloads })
-    }
-
-    pub(crate) fn publish_preload_listeners(
-        self,
-        conn: &mut CdpConnection,
-        owner: &CommandOwnerScope,
-        source: moli_core::RendererOutputCursor,
-    ) {
-        let access = conn.protocol_state_access();
-        let target = conn
-            .target_owner_identity_for_owner(owner)
-            .and_then(|(_, target)| target);
-        let workflow = crate::conn::PreparedCommandWorkflow::new(move |mut context| async move {
-            let mut driver = ProtocolWorkflowDriver::new(access);
-            driver.replace_renderer_output_source(Some(source));
-            match self.run(&mut driver, &mut context).await {
-                Ok(()) => context.complete(CommandOutputPlan::default()),
-                Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
-            }
-        });
-        crate::conn::PendingProtocolSchedulerWork::publish_workflow(
-            conn,
-            workflow,
-            target,
-            Some(source),
-        );
-    }
-
-    pub(crate) async fn run(
-        self,
-        driver: &mut ProtocolWorkflowDriver,
-        context: &mut CommandWorkflowContext,
-    ) -> Result<()> {
-        for preload in self.preloads {
-            let mut events = Vec::new();
-            preload.run(driver, &mut events).await;
-            let mut output = CommandOutputPlan::default();
-            output.extend_background_events(events);
-            context.retain_output(output);
+pub(in crate::domains) fn project_runtime_inspector_messages(
+    conn: &mut CdpConnection,
+    context: &mut ProtocolOutputProjectionContext<'_>,
+    slot: ProtocolOutputSlot,
+    payloads: &mut ProtocolOutputPayloads,
+) {
+    let Some(runtime) = payloads.runtime_mut() else {
+        return;
+    };
+    let batches = match slot {
+        ProtocolOutputSlot::RuntimeInspectorMessages => runtime.take_inspector_messages(),
+        ProtocolOutputSlot::RuntimeInspectorPostResponseMessages => {
+            runtime.take_post_response_inspector_messages()
         }
-        Ok(())
-    }
-
-    pub(crate) fn begin_batch(
-        conn: &mut CdpConnection,
-        batch: RuntimeInspectorMessageBatch,
-        context: &mut CommandWorkflowContext,
-    ) -> Vec<super::PreparedBidiPreloadChannelListeners> {
+        _ => unreachable!("only Runtime Inspector slots prepare these messages"),
+    };
+    let Some(batches) = batches else {
+        return;
+    };
+    let mut preloads = Vec::new();
+    for batch in batches {
         if !batch.authority.permits_projection(conn) {
-            return Vec::new();
+            continue;
         }
         let owner = batch.authority.command_owner();
         let session = batch.authority.session_id().map(str::to_owned);
-        let mut events = Vec::new();
         push_runtime_inspector_messages_for_session(
             conn,
-            &mut events,
+            context.command.protocol_events_mut(),
             batch.messages,
             session.as_deref(),
         );
-        let mut output = CommandOutputPlan::default();
-        output.extend_background_events(events);
-        context.retain_output(output);
-        batch
-            .created_execution_context_ids
-            .into_iter()
-            .filter_map(|id| super::PreparedBidiPreloadChannelListeners::prepare(conn, &owner, id))
-            .collect()
+        preloads.extend(
+            batch
+                .created_execution_context_ids
+                .into_iter()
+                .filter_map(|id| {
+                    super::PreparedBidiPreloadChannelListeners::prepare(conn, &owner, id)
+                }),
+        );
     }
+    if preloads.is_empty() {
+        return;
+    }
+    let access = conn.protocol_state_access();
+    let after_delivery = context.renderer_source;
+    let workflow = crate::conn::PreparedCommandWorkflow::new(move |context| async move {
+        let mut driver = ProtocolWorkflowDriver::new(access);
+        for preload in preloads {
+            preload
+                .publish_separately(&mut driver, after_delivery)
+                .await;
+        }
+        context.complete(CommandOutputPlan::default())
+    });
+    crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
 }
 
 impl RuntimePreparedOutputs {

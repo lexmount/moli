@@ -179,7 +179,7 @@ pub(super) fn stop_loading(
             Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
         }
     });
-    crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, target_id, None);
+    crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, target_id);
     events
 }
 
@@ -487,7 +487,7 @@ impl PreparedPageTargetTermination {
                 Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
             }
         });
-        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
     }
 
     async fn run_cleanup(
