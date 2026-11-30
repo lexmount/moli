@@ -2577,3 +2577,30 @@ fn quota_exceeded_error_is_dom_exception_subclass_with_readonly_slots() {
         "QuotaExceededError|full|22|7|11|true|true|true|true|false|function|get requested|0|true|true|true|function|get quota|0|true|true|true|true|true|true|true|true|false|QuotaExceededError|22"
     );
 }
+
+#[test]
+fn legacy_storage_constants_are_on_window_and_each_realm_window_prototype() {
+    let mut vm = new_storage_html_test_vm("https://window-storage-constants.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const child = frame.contentWindow;
+  return [['TEMPORARY', 0], ['PERSISTENT', 1]].every(([name, value]) =>
+    [window, child].every(realm => {
+      const isConstant = target => {
+        const descriptor = Object.getOwnPropertyDescriptor(target, name);
+        return descriptor?.value === value && !descriptor.writable
+          && descriptor.enumerable && !descriptor.configurable;
+      };
+      return realm[name] === value && !Object.hasOwn(realm, name)
+        && isConstant(realm.Window) && isConstant(realm.Window.prototype);
+    })
+  );
+})()
+"#,
+        )
+        .expect("legacy Window storage constant probe should evaluate");
+    assert_eq!(result, "true");
+}

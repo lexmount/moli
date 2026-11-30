@@ -33,11 +33,10 @@ use crate::native_bridge::element::{
 };
 pub(crate) use moli_webapi::css_declarations::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_page_descriptors,
-    build_lightweight_css_style_declaration,
 };
 use moli_webapi::css_declarations::{
-    is_lightweight_style_object, set_style_interface, store_style_names, style_interface,
-    style_names,
+    initialize_lightweight_css_style_declaration, is_lightweight_style_object, set_style_interface,
+    store_style_names, style_interface, style_names,
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -541,6 +540,24 @@ pub(crate) fn css_style_declaration_exposes_property_name(property: &str) -> boo
     CSS_STYLE_DECLARATION_EXPOSED_PROPERTY_NAMES.contains(property)
 }
 
+static CSS_STYLE_DECLARATION_ENUMERATED_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut names = CSS_STYLE_DECLARATION_EXPOSED_PROPERTY_NAMES
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && !name.contains('-')
+                && *name != "cssFloat"
+        })
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names
+});
+
+pub(crate) fn css_style_declaration_named_properties() -> &'static [&'static str] {
+    &CSS_STYLE_DECLARATION_ENUMERATED_NAMES
+}
+
 pub(crate) fn css_style_declaration_standard_property_names() -> &'static [&'static str] {
     &CSS_STYLE_DECLARATION_STANDARD_PROPERTY_NAMES
 }
@@ -554,11 +571,6 @@ fn for_each_css_style_declaration_exposed_property_name(visit: &mut impl FnMut(&
             }
         });
     }
-    for_each_css_style_declaration_compat_alias_name_with_seen(&mut seen, visit);
-}
-
-fn for_each_css_style_declaration_compat_alias_name(visit: &mut impl FnMut(&str)) {
-    let mut seen = HashSet::new();
     for_each_css_style_declaration_compat_alias_name_with_seen(&mut seen, visit);
 }
 
@@ -645,6 +657,18 @@ fn all_shorthand_applies_to(property: &str) -> bool {
 
 use crate::css_style::css_wide_keyword;
 
+pub(crate) fn build_lightweight_css_style_declaration<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Object> {
+    let template = v8::ObjectTemplate::new(scope);
+    crate::native_bridge::element::install_style_named_property_handlers(template);
+    let style = template
+        .new_instance(scope)
+        .expect("CSSStyleProperties wrapper should instantiate");
+    initialize_lightweight_css_style_declaration(scope, style);
+    style
+}
+
 pub(crate) fn build_lightweight_css_rule_style_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
@@ -677,12 +701,12 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
                 None,
                 style_parent_rule_getter_callback,
             );
-            for_each_css_style_declaration_compat_alias_name(&mut |name| {
-                install_lightweight_style_named_property_template_accessor(scope, prototype, name);
-            });
+            install_lightweight_style_named_property_template_accessor(
+                scope, prototype, "cssFloat",
+            );
         }
         "CSSStyleProperties" => {
-            install_lightweight_css_style_prototype_template(scope, prototype, true);
+            install_lightweight_css_style_prototype_template(scope, prototype, false);
         }
         "CSSFontFaceDescriptors" => {
             install_lightweight_css_style_prototype_template(scope, prototype, true);
@@ -2542,6 +2566,43 @@ fn style_css_text_setter_callback<'s>(
     let _ = set_lightweight_css_style_css_text(scope, style, &parsed.value);
 }
 
+pub(crate) fn lightweight_style_named_property_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    name: &str,
+) -> Option<String> {
+    if !is_lightweight_style_object(scope, style) {
+        return None;
+    }
+    Some(style_property_value(
+        scope,
+        style,
+        &canonical_style_property_identifier(name),
+    ))
+}
+
+pub(crate) fn set_lightweight_style_named_property_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    name: &str,
+    value: v8::Local<'s, v8::Value>,
+) -> bool {
+    if !is_lightweight_style_object(scope, style) {
+        return false;
+    }
+    if let Some(value) = crate::css_style::css_style_declaration_property_value(scope, value) {
+        set_style_entry(
+            scope,
+            style,
+            &canonical_style_property_identifier(name),
+            &value,
+            false,
+        );
+        notify_style_changed(scope, style);
+    }
+    true
+}
+
 fn style_named_property_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -2570,10 +2631,8 @@ fn style_named_property_getter_callback<'s>(
         }
         return;
     }
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
-        return;
-    };
-    let value = style_property_value(scope, style, &name);
+    let value = lightweight_style_named_property_value(scope, args.this(), &name)
+        .expect("already checked for a lightweight declaration");
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -2605,14 +2664,7 @@ fn style_named_property_setter_callback<'s>(
         );
         return;
     }
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
-        return;
-    };
-    let Some(value) = crate::css_style::css_style_declaration_property_value(scope, value) else {
-        return;
-    };
-    set_style_entry(scope, style, &name, &value, false);
-    notify_style_changed(scope, style);
+    let _ = set_lightweight_style_named_property_value(scope, args.this(), &name, value);
 }
 
 fn style_set_property_callback<'s>(

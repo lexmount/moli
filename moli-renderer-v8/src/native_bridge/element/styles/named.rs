@@ -8,6 +8,10 @@ use super::public_layout::{live_style_read_context, read_live_style_property};
 use super::style_object_forces_empty_computed;
 use crate::{
     css_style::css_style_declaration_property_value,
+    detached_css_style::{
+        css_style_declaration_exposes_property_name, css_style_declaration_named_properties,
+        lightweight_style_named_property_value, set_lightweight_style_named_property_value,
+    },
     util::{throw_type_error, v8_string},
 };
 
@@ -17,15 +21,23 @@ pub(super) fn style_named_getter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, handle, mode)) =
-        style_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
     let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
         return v8::Intercepted::kNo;
     };
     let raw_key = key.to_rust_string_lossy(scope);
+    let Ok((runtime_ptr, handle, mode)) =
+        style_runtime_and_handle_from_object(scope, args.holder())
+    else {
+        if css_style_has_named_property(&raw_key)
+            && let Some(value) =
+                lightweight_style_named_property_value(scope, args.holder(), &raw_key)
+                    .and_then(|value| v8_string(scope, &value))
+        {
+            rv.set(value.into());
+            return v8::Intercepted::kYes;
+        }
+        return v8::Intercepted::kNo;
+    };
     let runtime = unsafe { &*runtime_ptr };
     let forces_empty = style_object_forces_empty_computed(scope, args.holder(), mode);
     if let Some(index) = css_style_index_property(&raw_key) {
@@ -111,17 +123,18 @@ pub(super) fn style_named_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, handle, mode)) =
-        style_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
     let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
         return v8::Intercepted::kNo;
     };
     let raw_key = key.to_rust_string_lossy(scope);
-    // Non-index attributes are defined on CSSStyleDeclaration.prototype.
-    let Some(index) = css_style_index_property(&raw_key) else {
+    if css_style_has_named_property(&raw_key) {
+        rv.set_int32(v8::PropertyAttribute::NONE.as_u32() as i32);
+        return v8::Intercepted::kYes;
+    }
+    let (Some(index), Ok((runtime_ptr, handle, mode))) = (
+        css_style_index_property(&raw_key),
+        style_runtime_and_handle_from_object(scope, args.holder()),
+    ) else {
         return v8::Intercepted::kNo;
     };
     if style_object_forces_empty_computed(scope, args.holder(), mode) {
@@ -133,7 +146,7 @@ pub(super) fn style_named_query<'s>(
         return v8::Intercepted::kYes;
     };
     if style_property_index_exists_with_context(runtime, handle, mode, context, index) {
-        rv.set_int32(v8::PropertyAttribute::NONE.as_u32() as i32);
+        rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
         return v8::Intercepted::kYes;
     }
     v8::Intercepted::kNo
@@ -150,7 +163,10 @@ pub(super) fn style_named_setter<'s>(
         return v8::Intercepted::kNo;
     };
     let raw_key = key.to_rust_string_lossy(scope);
-    if set_live_style_named_property_value(scope, args.holder(), &raw_key, value) {
+    if set_live_style_named_property_value(scope, args.holder(), &raw_key, value)
+        || (css_style_has_named_property(&raw_key)
+            && set_lightweight_style_named_property_value(scope, args.holder(), &raw_key, value))
+    {
         return v8::Intercepted::kYes;
     }
     v8::Intercepted::kNo
@@ -202,6 +218,10 @@ pub(crate) fn set_live_style_named_property_value<'s>(
         false,
     );
     true
+}
+
+fn css_style_has_named_property(raw_key: &str) -> bool {
+    !is_style_intrinsic_name(raw_key) && css_style_declaration_exposes_property_name(raw_key)
 }
 
 fn css_style_index_property(raw_key: &str) -> Option<usize> {
@@ -264,7 +284,7 @@ pub(super) fn style_indexed_query<'s>(
     if !style_property_index_exists_with_context(runtime, handle, mode, context, index as usize) {
         return v8::Intercepted::kNo;
     }
-    rv.set_int32(v8::PropertyAttribute::NONE.as_u32() as i32);
+    rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
     v8::Intercepted::kYes
 }
 
@@ -299,5 +319,9 @@ pub(super) fn style_named_enumerator<'s>(
     _args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
-    rv.set(v8::Array::new(scope, 0));
+    let keys = css_style_declaration_named_properties()
+        .iter()
+        .filter_map(|name| v8_string(scope, name).map(Into::into))
+        .collect::<Vec<_>>();
+    rv.set(v8::Array::new_with_elements(scope, &keys));
 }

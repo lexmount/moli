@@ -1199,9 +1199,9 @@ fn detached_css_style_standard_idl_batch_uses_pdb_projection() {
     detached[idl] = invalid;
     ruleStyle[idl] = invalid;
     eq(`${property}-invalid-detached-length`, detached.length, 0);
-    eq(`${property}-invalid-detached-own`, Object.prototype.hasOwnProperty.call(detached, idl), false);
+    eq(`${property}-invalid-detached-named-value`, Object.getOwnPropertyDescriptor(detached, idl)?.value, '');
     eq(`${property}-invalid-rule-length`, ruleStyle.length, 0);
-    eq(`${property}-invalid-rule-own`, Object.prototype.hasOwnProperty.call(ruleStyle, idl), false);
+    eq(`${property}-invalid-rule-named-value`, Object.getOwnPropertyDescriptor(ruleStyle, idl)?.value, '');
 
     detached[idl] = valid;
     ruleStyle[idl] = valid;

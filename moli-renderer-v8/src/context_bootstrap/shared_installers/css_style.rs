@@ -1,4 +1,3 @@
-use super::*;
 use crate::native_bridge::element;
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
@@ -36,13 +35,4 @@ pub(in crate::context_bootstrap) fn install_css_style_declaration_template_acces
         scope,
         template.prototype_template(scope),
     );
-    let prototype = template.prototype_template(scope);
-    // The WebKit-cased compatibility aliases are installed as real
-    // accessors by `install_css_style_declaration_template_bindings`.
-    // Installing placeholder values for those names as well creates
-    // duplicate ObjectTemplate descriptors, which V8 rejects when the
-    // prototype is instantiated.
-    for name in ["color", "cssFloat", "transform"] {
-        prototype.set(v8str(scope, name).into(), v8::undefined(scope).into());
-    }
 }

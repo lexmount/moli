@@ -393,9 +393,9 @@ pub(crate) fn install_window_own_template_bindings<'s>(
             .descriptor(window_indexed_property_descriptor),
     );
     // Window is a [Global] WebIDL interface. Blink installs its members on the
-    // concrete global template; Window.prototype only carries constructor
-    // metadata. Installing on this aggregate template also gives accessor
-    // functions the actual WindowProxy as `this`.
+    // concrete global template; legacy constants and constructor metadata
+    // belong to Window.prototype. The aggregate global template also gives
+    // accessor functions the actual WindowProxy as `this`.
     WindowIdentityAccessorsDeclaration::initialize_prototype_template(scope, window_template);
     // Synthetic Window wrappers need the same protected getter as globals.
     // Their Document is resolved by the callback rather than a global cache.

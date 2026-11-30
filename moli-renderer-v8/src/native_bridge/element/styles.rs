@@ -955,6 +955,11 @@ pub(in crate::native_bridge) fn build_style_wrapper_template<'s, 'i>(
             .query(style_indexed_query)
             .enumerator(style_indexed_enumerator),
     );
+    install_style_named_property_handlers(template);
+    template
+}
+
+pub(crate) fn install_style_named_property_handlers(template: v8::Local<'_, v8::ObjectTemplate>) {
     template.set_named_property_handler(
         v8::NamedPropertyHandlerConfiguration::new()
             .getter(style_named_getter)
@@ -962,7 +967,6 @@ pub(in crate::native_bridge) fn build_style_wrapper_template<'s, 'i>(
             .setter(style_named_setter)
             .enumerator(style_named_enumerator),
     );
-    template
 }
 
 pub(in crate::native_bridge) fn node_style_getter_function<'s>(

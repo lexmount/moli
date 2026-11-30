@@ -173,7 +173,7 @@ fn css_style_declaration_webkit_transform_origin_compat_writes_use_pdb_gate() {
     style.webkitTransformOrigin = 'banana';
     eq(`${label}-invalid-empty`, style.getPropertyValue('-webkit-transform-origin'), '');
     eq(`${label}-invalid-length`, style.length, 0);
-    eq(`${label}-invalid-own`, Object.prototype.hasOwnProperty.call(style, 'webkitTransformOrigin'), false);
+    eq(`${label}-invalid-named-value`, Object.getOwnPropertyDescriptor(style, 'webkitTransformOrigin')?.value, '');
 
     style.webkitTransformOrigin = '20px 30px';
     eq(`${label}-value`, style.getPropertyValue('-webkit-transform-origin'), '20px 30px');
@@ -237,7 +237,7 @@ fn css_style_declaration_webkit_text_fill_color_writes_use_stylo_pdb() {
     style[property] = 'not-a-color';
     eq(`${label}-invalid-empty`, style.getPropertyValue(property), '');
     eq(`${label}-invalid-length`, style.length, 0);
-    eq(`${label}-invalid-own`, Object.prototype.hasOwnProperty.call(style, property), false);
+    eq(`${label}-invalid-named-value`, Object.getOwnPropertyDescriptor(style, property)?.value, '');
 
     style.setProperty(property, 'red');
     eq(`${label}-value`, style.getPropertyValue(property), 'red');
@@ -315,7 +315,7 @@ fn css_style_declaration_webkit_mask_compat_writes_use_narrow_gate() {
       style[idl] = 'banana';
       eq(`${label}-${property}-invalid-empty`, style.getPropertyValue(property), '');
       eq(`${label}-${property}-invalid-length`, style.length, 0);
-      eq(`${label}-${property}-invalid-own`, Object.prototype.hasOwnProperty.call(style, idl), false);
+      eq(`${label}-${property}-invalid-named-value`, Object.getOwnPropertyDescriptor(style, idl)?.value, '');
 
       style[idl] = valid;
       eq(`${label}-${property}-value`, style.getPropertyValue(property), valid);
