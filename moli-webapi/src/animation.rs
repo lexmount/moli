@@ -243,14 +243,30 @@ pub fn keyframe_effect_constructor_callback<'s>(
         );
         return;
     }
-    let end_time = match keyframe_effect_end_time(scope, args.get(2)) {
-        Ok(time) => time,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
+    let source = args.get(0).try_cast::<v8::Object>().ok().filter(|&source| {
+        args.length() == 1 && web_api_interfaces::KeyframeEffect::is_instance(scope, source)
+    });
+    let (target, keyframes, end_time) = if let Some(source) = source {
+        let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
             return;
-        }
+        };
+        let target = animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT);
+        let keyframes = animation_slot_value(scope, source, KEYFRAME_EFFECT_KEYFRAMES_SLOT);
+        let end_time = get_private_value(scope, source, KEYFRAME_EFFECT_END_TIME_SLOT)
+            .and_then(|value| value.number_value(scope))
+            .unwrap_or(0.0);
+        (target, keyframes, end_time)
+    } else {
+        let end_time = match keyframe_effect_end_time(scope, args.get(2)) {
+            Ok(time) => time,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        };
+        (args.get(0), args.get(1), end_time)
     };
-    KeyframeEffectObjectDeclaration::new(args.get(0), args.get(1), end_time)
+    KeyframeEffectObjectDeclaration::new(target, keyframes, end_time)
         .initialize(scope, args.this())
         .expect("KeyframeEffect declaration should initialize object");
     rv.set(args.this().into());

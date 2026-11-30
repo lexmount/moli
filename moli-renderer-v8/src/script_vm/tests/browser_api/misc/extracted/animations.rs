@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn keyframe_effect_copy_constructor_keeps_the_native_target_and_timing() {
+    let mut vm = new_parsed_test_vm("https://effect-copy.test/", "<!doctype html><body></body>");
+    let result = vm.eval(r#"
+(() => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const original = new KeyframeEffect(target, [{opacity: 0.1}], {iterations: Infinity, duration: 1000});
+    const copy = new KeyframeEffect(original);
+    const animation = new Animation(copy);
+    animation.play();
+    let infinite = false;
+    try { animation.finish(); } catch (error) { infinite = error.name === 'InvalidStateError'; }
+    return copy !== original && animation.effect === copy && target.getAnimations().includes(animation) && infinite;
+})()
+"#).expect("KeyframeEffect copy should register with the original target");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn animation_accessors_reject_incompatible_receivers() {
     let mut vm = new_parsed_test_vm(
         "https://animation-receiver.test/",
