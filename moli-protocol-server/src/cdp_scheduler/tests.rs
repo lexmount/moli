@@ -669,6 +669,90 @@ async fn bidi_context_listener_replay_leaves_peer_output_ready() {
 }
 
 #[tokio::test]
+async fn bidi_subscription_forwards_peer_output_during_runtime_enable() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (mut scheduler, mut receivers) =
+                CdpScheduler::new_with_initial_state_runtime_config(
+                    moli_protocol::CdpInitialStoragePartition::memory(),
+                    moli_core::runtime::NavigationRuntimeConfig::new(
+                        moli_fetch::FetchConfig::default(),
+                        moli_core::OptionalResourceFetchMask::NONE,
+                        true,
+                        moli_core::LayoutPolicy::Lazy,
+                    ),
+                );
+            let target = moli_protocol::DEFAULT_CDP_PAGE_TARGET_ID;
+            let context = AutomationContext {
+                protocol: FrontendProtocol::WebDriverBidi,
+                session_id: None,
+                target_id: Some(target.into()),
+                browser_context_id: None,
+            };
+            let execution = scheduler
+                .execute_automation_command_with_protocol_messages(
+                    &mut receivers,
+                    AutomationCommand::Navigate(
+                        moli_protocol::automation::DevToolsNavigateCommand {
+                            context: context.clone(),
+                            url: "about:blank".into(),
+                            referrer: None,
+                            wait: DevToolsNavigationWait::Load,
+                        },
+                    ),
+                )
+                .await;
+            execution.result.expect("loaded context");
+            let mut held = scheduler
+                .state
+                .with_state(|state| state.hold_renderer_for_test(&context))
+                .unwrap();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                held.wait_until_entered(),
+            )
+            .await
+            .unwrap();
+
+            let (peer_tx, peer_rx) = tokio::sync::mpsc::unbounded_channel();
+            receivers.background_event_rx = peer_rx;
+            let message = json!({"method":"Runtime.consoleAPICalled", "params":{"text":"peer"}});
+            peer_tx
+                .send(BackgroundProtocolEvent::inspector_message(
+                    message.clone(),
+                    None,
+                ))
+                .unwrap();
+            let mut held = Some(held);
+            let mut peer_deliveries = 0;
+            let output = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                scheduler.enable_runtime_listener_for_target_with_output(
+                    &mut receivers,
+                    target,
+                    async |_, output| {
+                        for event in std::mem::take(output).into_messages() {
+                            if event == message {
+                                peer_deliveries += 1;
+                                drop(held.take());
+                            }
+                        }
+                        true
+                    },
+                ),
+            )
+            .await
+            .expect("peer output releases the held Native listener")
+            .unwrap_or_else(|failure| {
+                panic!("listener enable failed: {:?}", failure.into_parts().1)
+            });
+            assert_eq!(peer_deliveries, 1);
+            assert!(!output.into_messages().contains(&message));
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn classic_alert_timeout_does_not_wait_for_a_blocked_native_stop() {
     use std::time::Duration;
 
