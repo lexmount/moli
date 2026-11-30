@@ -24,7 +24,7 @@ use style::{
     shared_lock::StylesheetGuards,
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
-    stylist::RuleInclusion,
+    stylist::{RuleInclusion, Stylist},
     traversal::{resolve_style, restyle_element},
     values::specified::{Margin, NoCalcLength},
 };
@@ -54,6 +54,11 @@ impl<'dom> ResolutionContext<'_, 'dom> {
             install_shadow_cascade_data_for_resolution(self.world, self.adapter);
             self.shadow_cascade_installed = true;
         }
+    }
+
+    pub(super) fn stylist(&mut self) -> &Stylist {
+        self.install_shadow_cascade();
+        self.shared.stylist
     }
 
     pub(in crate::style_engine) fn with_stylo<R>(
