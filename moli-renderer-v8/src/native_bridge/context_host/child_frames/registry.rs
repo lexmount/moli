@@ -575,6 +575,14 @@ impl PageScriptHost {
                         || initial_navigation_uses_initial_empty_load
                     {
                         self.publish_child_frame_navigation_commit(handle, None);
+                        // Document-start scripts and bindings also observe a
+                        // committed initial about:blank. Run their setup via
+                        // the ordinary Page-owned realm task.
+                        if !self.stored_document_start_scripts.is_empty()
+                            || !self.stored_runtime_bindings.is_empty()
+                        {
+                            self.request_child_frame_realm_materialization(handle);
+                        }
                     }
                     if initial_about_blank_document_is_complete {
                         let _ = self.dispatch_ready_child_initial_empty_load_synchronously(

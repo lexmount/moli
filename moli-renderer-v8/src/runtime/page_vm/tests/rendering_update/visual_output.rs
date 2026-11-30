@@ -475,6 +475,34 @@ globalThis.readScreen = () => JSON.stringify([
             "[320,260,100,60,true,true]"
         );
         assert_eq!(page.vm().layout_pass_observability_for_test().1, builds + 1);
+
+        let read_frame =
+            "JSON.stringify([frame.offsetWidth, document.elementFromPoint(20,20) === frame])";
+        for (mutation, published, captured) in [
+            (
+                "frame.style.visibility='hidden'",
+                "[320,true]",
+                "[320,false]",
+            ),
+            (
+                "frame.style.removeProperty('visibility')",
+                "[320,false]",
+                "[320,true]",
+            ),
+            ("frame.style.display='none'", "[320,true]", "[0,false]"),
+            ("frame.style.display='block'", "[0,false]", "[320,true]"),
+        ] {
+            let builds = page.vm().layout_pass_observability_for_test().1;
+            page.vm_mut().eval(mutation)?;
+            assert_eq!(page.vm_mut().eval(read_frame)?, published, "{mutation}");
+            assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
+            assert!(matches!(
+                page.capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())?,
+                RendererCaptureScreenshotReply::Captured(_)
+            ));
+            assert_eq!(page.vm_mut().eval(read_frame)?, captured, "{mutation}");
+            assert_eq!(page.vm().layout_pass_observability_for_test().1, builds + 1);
+        }
         Ok::<_, anyhow::Error>(())
     })
     .await

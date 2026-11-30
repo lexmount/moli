@@ -1383,6 +1383,87 @@ async fn navigate_emits_each_child_default_context_identity_once_per_runtime_ses
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn navigate_with_empty_iframe_exposes_default_and_preload_contexts_without_parent_access() {
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ctx.enable_page_events_for_test(Some("SID-1"));
+    ensure_initial_document_for_session(&mut ctx, Some("SID-1")).await;
+
+    ctx.process_async(json!({ "id": 1, "method": "Runtime.enable", "sessionId": "SID-1" }))
+        .await;
+    ctx.expect_result(1, json!({}), Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 2,
+        "method": "Page.addScriptToEvaluateOnNewDocument",
+        "sessionId": "SID-1",
+        "params": { "source": "", "worldName": "utility-child" }
+    }))
+    .await;
+    ctx.expect_result(2, json!({ "identifier": "1" }), Some("SID-1"));
+    ctx.sent.clear();
+
+    ctx.process_async(json!({
+        "id": 3,
+        "method": "Page.navigate",
+        "sessionId": "SID-1",
+        "params": { "url": "data:text/html,<!doctype html><iframe></iframe>" }
+    }))
+    .await;
+    let _ = take_response_by_id(&mut ctx, 3);
+    let is_blank_child_commit = |message: &serde_json::Value| {
+        message["method"] == json!("Page.frameNavigated")
+            && message["params"]["frame"]["parentId"] == json!("TID-1")
+            && message["params"]["frame"]["url"] == json!("about:blank")
+    };
+    wait_until_message(
+        &mut ctx,
+        "SID-1",
+        "initial empty child commit",
+        is_blank_child_commit,
+    )
+    .await;
+    let frame_id = ctx
+        .sent
+        .iter()
+        .find(|message| is_blank_child_commit(message))
+        .expect("initial empty child commit")["params"]["frame"]["id"]
+        .clone();
+
+    for (id, is_default, name) in [(4, true, "about:blank"), (5, false, "utility-child")] {
+        let matches_context = |message: &serde_json::Value| {
+            let context = &message["params"]["context"];
+            message["method"] == json!("Runtime.executionContextCreated")
+                && context["auxData"]["frameId"] == frame_id
+                && context["auxData"]["isDefault"] == json!(is_default)
+                && context["name"] == json!(name)
+                && context["uniqueId"].as_str().is_some()
+        };
+        wait_until_message(&mut ctx, "SID-1", name, matches_context).await;
+        let context_id = ctx
+            .sent
+            .iter()
+            .find(|message| matches_context(message))
+            .expect("native child execution context")["params"]["context"]["id"]
+            .as_i64()
+            .expect("native child execution context id");
+        ctx.process_async(json!({
+            "id": id,
+            "method": "Runtime.evaluate",
+            "sessionId": "SID-1",
+            "params": {
+                "contextId": context_id,
+                "expression": "[document.URL, document.readyState, document.body.localName].join('|')"
+            }
+        }))
+        .await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, id)["result"]["result"]["value"],
+            json!("about:blank|complete|body")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn navigate_after_real_runtime_enable_auto_creates_native_named_child_world_before_frame_load()
  {
     let mut ctx = TestContext::new();
