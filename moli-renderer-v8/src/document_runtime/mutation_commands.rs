@@ -306,7 +306,20 @@ impl DocumentRuntime {
                     )
             })
             .collect::<Vec<_>>();
+        let previous_focus_within = if self.dom_host.node(handle).is_some_and(|node| {
+            matches!(
+                node.node_type(),
+                NodeType::Element | NodeType::DocumentFragment
+            )
+        }) {
+            self.focus_within_path_before_tree_change(handle, &[])
+        } else {
+            Vec::new()
+        };
         let effects = self.dom_host.set_text_content_effects(handle, value);
+        if !effects.slots().assignment_changes().is_empty() {
+            unsafe { &mut *host_ptr }.update_focus_within_after_tree_change(&previous_focus_within);
+        }
         if break_after_character_data_change && effects.did_change() {
             unsafe { &mut *host_ptr }.break_on_dom_debugger_character_data_modified(handle);
         }

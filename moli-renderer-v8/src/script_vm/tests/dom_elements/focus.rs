@@ -221,6 +221,67 @@ fn slot_reassignment_updates_focus_within_matches_and_computed_style() {
 }
 
 #[test]
+fn inserting_an_earlier_slot_updates_focus_within_styles() {
+    let probe = r#"((mutation) => {
+  const host = document.getElementById('host');
+  const input = host.firstElementChild;
+  const shadow = host.attachShadow({mode: 'open'});
+  shadow.innerHTML = `
+    <style>
+      div { background-color: rgb(0, 0, 0) }
+      div:focus-within { background-color: rgb(255, 0, 0) }
+    </style>
+    <div id="next"><span></span></div>
+    <div id="old"><slot name="x"></slot></div>`;
+  const old = shadow.getElementById('old');
+  const next = shadow.getElementById('next');
+  const oldSlot = old.firstElementChild;
+  const slot = document.createElement('slot');
+  slot.name = 'x';
+  if (mutation === 'move-before') shadow.appendChild(slot);
+
+  input.focus({preventScroll: true});
+  const read = element => [element.matches(':focus-within'), getComputedStyle(element).backgroundColor];
+  const states = [read(old), read(next), input.assignedSlot === oldSlot];
+  if (mutation === 'append-child') next.appendChild(slot);
+  if (mutation === 'insert-before') next.insertBefore(slot, next.firstChild);
+  if (mutation === 'replace-child') next.replaceChild(slot, next.firstChild);
+  if (mutation === 'inner-html') next.innerHTML = '<section><slot name="x"></slot></section>';
+  if (mutation === 'move-before') next.moveBefore(slot, null);
+  const insertedSlot = next.querySelector('slot');
+  states.push(read(old), read(next), input.assignedSlot === insertedSlot);
+  next.textContent = '';
+  states.push(read(old), read(next), input.assignedSlot === oldSlot, document.activeElement === input);
+  return states.join('|');
+})"#;
+    let expected = concat!(
+        "true,rgb(255, 0, 0)|false,rgb(0, 0, 0)|true|",
+        "false,rgb(0, 0, 0)|true,rgb(255, 0, 0)|true|",
+        "true,rgb(255, 0, 0)|false,rgb(0, 0, 0)|true|true"
+    );
+    for policy in [
+        moli_page_types::LayoutPolicy::Lazy,
+        moli_page_types::LayoutPolicy::Realtime,
+    ] {
+        for mutation in [
+            "append-child",
+            "insert-before",
+            "replace-child",
+            "inner-html",
+            "move-before",
+        ] {
+            let mut vm = new_parsed_test_vm(
+                "https://inserted-slot-focus-within.test/",
+                r#"<!doctype html><div id="host"><input slot="x"></div>"#,
+            );
+            vm.set_layout_policy(policy);
+            let result = vm.eval(&format!("{probe}({mutation:?})")).unwrap();
+            assert_eq!(result, expected, "{policy:?}, {mutation}");
+        }
+    }
+}
+
+#[test]
 fn mutating_the_retained_focus_within_subtree_invalidates_its_old_ancestors() {
     let probe = r#"((mutation) => {
   document.body.innerHTML = `

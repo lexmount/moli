@@ -112,7 +112,7 @@ impl DocumentRuntime {
             was_connected,
         );
         let focus_within_before_insert =
-            self.focus_within_path_before_tree_change(insertion_plan.insertion_roots);
+            self.focus_within_path_before_tree_change(parent, insertion_plan.insertion_roots);
         let focus_us = focus_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
@@ -373,7 +373,7 @@ impl DocumentRuntime {
             );
         }
         let focus_within_before_insert =
-            self.focus_within_path_before_tree_change(insertion_plan.insertion_roots);
+            self.focus_within_path_before_tree_change(parent, insertion_plan.insertion_roots);
         let (effects, prepublished_removals) = match self.tree_insertion_effects_with_dom_debugger(
             host_ptr,
             parent,
