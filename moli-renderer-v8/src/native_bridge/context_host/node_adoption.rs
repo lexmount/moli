@@ -72,6 +72,11 @@ impl PageScriptHost {
                 .bridge
                 .identity
                 .synchronize_node_creation_references(scope, target);
+            crate::context_bootstrap::resume_pending_animations_after_adoption(
+                scope,
+                target,
+                handles.values().copied(),
+            );
             Some(transfer.root())
         })
     }

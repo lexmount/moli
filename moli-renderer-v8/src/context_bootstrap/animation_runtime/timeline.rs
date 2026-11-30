@@ -1,11 +1,19 @@
 use super::*;
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::WindowEnvironmentSettings;
 use crate::native_bridge::document::document_associated_window_for_handle;
+use crate::native_bridge::{PageScriptHost, WindowEnvironmentSettings};
 use std::rc::Rc;
 
 const DOCUMENT_TIMELINE_SLOT: &str = "__moliDocumentTimeline";
 const TIMELINE_DOCUMENT_SLOT: &str = "__moliDocumentTimelineDocument";
+
+pub(super) fn timeline_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    timeline: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    let document = get_private_object(scope, timeline, TIMELINE_DOCUMENT_SLOT)?;
+    node_runtime_and_handle_from_object(scope, document).ok()
+}
 
 struct DocumentTimelineSample {
     document: DomHandle,

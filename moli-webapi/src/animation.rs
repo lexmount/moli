@@ -6,10 +6,7 @@ use crate::{
     event_target::{SIMPLE_EVENT_TARGET_LISTENERS_SLOT, simple_object_event_set_handler},
     interfaces as web_api_interfaces,
 };
-use moli_v8_util::{
-    get_private_value, global_constructor_object, set_private_value, throw_type_error, v8_string,
-    v8str,
-};
+use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_string, v8str};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
@@ -24,9 +21,7 @@ const ANIMATION_READY_SLOT: &str = "__moliAnimationReady";
 
 const ANIMATION_FINISHED_SLOT: &str = "__moliAnimationFinished";
 
-pub const ANIMATION_FINISHED_RESOLVE_SLOT: &str = "__moliAnimationFinishedResolve";
-
-const ANIMATION_PROMISE_RESOLVE_SLOT: &str = "__moliAnimationPromiseResolve";
+pub const ANIMATION_PENDING_TASK_SLOT: &str = "__moliAnimationPendingTask";
 
 pub const ANIMATION_EFFECT_SLOT: &str = "__moliAnimationEffect";
 
@@ -42,13 +37,6 @@ pub const KEYFRAME_EFFECT_TARGET_SLOT: &str = "__moliKeyframeEffectTarget";
 
 pub const KEYFRAME_EFFECT_KEYFRAMES_SLOT: &str = "__moliKeyframeEffectKeyframes";
 pub const KEYFRAME_EFFECT_END_TIME_SLOT: &str = "__moliKeyframeEffectEndTime";
-
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct AnimationPromiseEntryDeclaration {
-    #[webapi(slot = ANIMATION_PROMISE_RESOLVE_SLOT, init = "undefined")]
-    resolve: (),
-}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Animation)]
@@ -72,11 +60,9 @@ struct AnimationObjectDeclaration<'s> {
     #[webapi(slot = ANIMATION_FINISH_TOKEN_SLOT, constructor_default)]
     finish_token: f64,
     #[webapi(slot = ANIMATION_READY_SLOT)]
-    ready: Option<v8::Local<'s, v8::Promise>>,
+    ready: Option<v8::Local<'s, v8::PromiseResolver>>,
     #[webapi(slot = ANIMATION_FINISHED_SLOT)]
-    finished: Option<v8::Local<'s, v8::Value>>,
-    #[webapi(slot = ANIMATION_FINISHED_RESOLVE_SLOT)]
-    finished_resolve: Option<v8::Local<'s, v8::Function>>,
+    finished: Option<v8::Local<'s, v8::PromiseResolver>>,
 }
 
 #[derive(WebApiObject)]
@@ -108,13 +94,6 @@ struct KeyframeEffectTiming {
 struct KeyframeEffectPrototypeDeclaration {
     #[webapi(method, length = 1, callback = keyframe_effect_set_keyframes_callback, receiver = false)]
     set_keyframes: (),
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct AnimationPromiseResolverDeclaration<'s> {
-    #[webapi(slot = ANIMATION_PROMISE_RESOLVE_SLOT)]
-    resolve: v8::Local<'s, v8::Value>,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -370,26 +349,14 @@ pub fn initialize_animation_object<'s>(
     timeline: v8::Local<'s, v8::Value>,
 ) {
     let creation_order = NEXT_ANIMATION_CREATION_ORDER.fetch_add(1, Ordering::Relaxed);
-    let ready = if let Some(ready_resolver) = v8::PromiseResolver::new(scope) {
-        let ready = ready_resolver.get_promise(scope);
-        let _ = ready_resolver.resolve(scope, animation.into());
-        Some(ready)
-    } else {
-        None
-    };
-    let (finished, finished_resolve) = new_animation_pending_promise(scope)
-        .map(|(finished, resolve)| (Some(finished), Some(resolve)))
-        .unwrap_or((None, None));
-    AnimationObjectDeclaration::new(
-        creation_order as f64,
-        effect,
-        timeline,
-        ready,
-        finished,
-        finished_resolve,
-    )
-    .initialize(scope, animation)
-    .expect("Animation declaration should initialize object");
+    let ready = v8::PromiseResolver::new(scope);
+    let finished = v8::PromiseResolver::new(scope);
+    AnimationObjectDeclaration::new(creation_order as f64, effect, timeline, ready, finished)
+        .initialize(scope, animation)
+        .expect("Animation declaration should initialize object");
+    if let Some(ready) = ready {
+        let _ = ready.resolve(scope, animation.into());
+    }
 }
 
 pub fn animation_creation_order<'s>(
@@ -426,10 +393,14 @@ fn animation_play_state_getter<'s>(
 
 fn animation_pending_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(animation_pending_value(scope));
+    let animation = args.this();
+    rv.set_bool(
+        get_private_value(scope, animation, ANIMATION_PENDING_TASK_SLOT)
+            .is_some_and(|value| !value.is_null_or_undefined()),
+    );
 }
 
 fn animation_ready_getter<'s>(
@@ -437,7 +408,10 @@ fn animation_ready_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(animation_ready_value(scope, args.this()));
+    let animation = args.this();
+    if let Some(resolver) = AnimationPromise::Ready.resolver(scope, animation) {
+        rv.set(resolver.get_promise(scope).into());
+    }
 }
 
 fn animation_finished_getter<'s>(
@@ -445,7 +419,10 @@ fn animation_finished_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(animation_finished_value(scope, args.this()));
+    let animation = args.this();
+    if let Some(resolver) = AnimationPromise::Finished.resolver(scope, animation) {
+        rv.set(resolver.get_promise(scope).into());
+    }
 }
 
 pub fn animation_effect_getter<'s>(
@@ -518,76 +495,88 @@ fn animation_play_state_value<'s>(
         .unwrap_or_else(|| v8str(scope, "idle").into())
 }
 
-fn animation_pending_value<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
-    v8::Boolean::new(scope, false).into()
+#[derive(Clone, Copy)]
+pub enum AnimationPromise {
+    Ready,
+    Finished,
 }
 
-fn animation_ready_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Value> {
-    get_private_value(scope, animation, ANIMATION_READY_SLOT)
-        .unwrap_or_else(|| v8::undefined(scope).into())
-}
-
-fn animation_finished_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Value> {
-    get_private_value(scope, animation, ANIMATION_FINISHED_SLOT)
-        .unwrap_or_else(|| v8::undefined(scope).into())
-}
-
-fn new_animation_pending_promise<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<(v8::Local<'s, v8::Value>, v8::Local<'s, v8::Function>)> {
-    let entry = AnimationPromiseEntryDeclaration::default()
-        .bind(scope)
-        .expect("Animation promise entry declaration should bind");
-    let executor = v8::Function::builder(animation_promise_executor_callback)
-        .data(entry.into())
-        .length(2)
-        .build(scope)?;
-    let promise_constructor = global_constructor_object(scope, "Promise")
-        .and_then(|constructor| v8::Local::<v8::Function>::try_from(constructor).ok())?;
-    let promise = promise_constructor.new_instance(scope, &[executor.into()])?;
-    let resolve = get_private_value(scope, entry, ANIMATION_PROMISE_RESOLVE_SLOT)
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    Some((promise.into(), resolve))
-}
-
-pub fn reset_animation_finished_promise<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) {
-    let Some(context) = animation.get_creation_context(scope) else {
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    if let Some((promise, resolve)) = new_animation_pending_promise(scope) {
-        set_private_value(scope, animation, ANIMATION_FINISHED_SLOT, promise);
-        set_private_value(
-            scope,
-            animation,
-            ANIMATION_FINISHED_RESOLVE_SLOT,
-            resolve.into(),
-        );
+impl AnimationPromise {
+    fn slot(self) -> &'static str {
+        match self {
+            Self::Ready => ANIMATION_READY_SLOT,
+            Self::Finished => ANIMATION_FINISHED_SLOT,
+        }
     }
-}
 
-fn animation_promise_executor_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(entry) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        rv.set_undefined();
-        return;
-    };
-    AnimationPromiseResolverDeclaration::new(args.get(0))
-        .initialize(scope, entry)
-        .expect("Animation promise resolver declaration should initialize object");
-    rv.set_undefined();
+    fn resolver<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        animation: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::PromiseResolver>> {
+        let value = get_private_value(scope, animation, self.slot())?;
+        let resolver = v8::Local::<v8::Object>::try_from(value).ok()?;
+        // Both private slots are written only with native PromiseResolvers.
+        Some(unsafe { v8::Local::cast_unchecked(resolver) })
+    }
+
+    pub fn replace<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        animation: v8::Local<'s, v8::Object>,
+    ) {
+        if let Some(context) = animation.get_creation_context(scope) {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            if let Some(resolver) = v8::PromiseResolver::new(scope) {
+                set_private_value(scope, animation, self.slot(), resolver.into());
+            }
+        }
+    }
+
+    pub fn resolve<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        animation: v8::Local<'s, v8::Object>,
+    ) {
+        if let Some(context) = animation.get_creation_context(scope) {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            if let Some(resolver) = self.resolver(scope, animation) {
+                let _ = resolver.resolve(scope, animation.into());
+            }
+        }
+    }
+
+    pub fn is_pending<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        animation: v8::Local<'s, v8::Object>,
+    ) -> bool {
+        self.resolver(scope, animation).is_some_and(|resolver| {
+            resolver.get_promise(scope).state() == v8::PromiseState::Pending
+        })
+    }
+
+    pub fn reject_for_cancel<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        animation: v8::Local<'s, v8::Object>,
+    ) {
+        if let Some(context) = animation.get_creation_context(scope) {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            if let Some(resolver) = self.resolver(scope, animation) {
+                let promise = resolver.get_promise(scope);
+                if promise.state() == v8::PromiseState::Pending {
+                    promise.mark_as_handled();
+                    let reason = crate::dom_exception::new_dom_exception_value(
+                        scope,
+                        "The animation was canceled.",
+                        "AbortError",
+                    );
+                    let _ = resolver.reject(scope, reason);
+                }
+            }
+        }
+    }
 }
 
 pub fn install_value_template_bindings<'s>(

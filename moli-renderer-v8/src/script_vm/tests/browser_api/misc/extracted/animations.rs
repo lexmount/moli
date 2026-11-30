@@ -44,11 +44,13 @@ fn animation_accessors_reject_incompatible_receivers() {
     );
 }
 
-#[test]
-fn element_animation_dispatches_finish_to_event_target_listeners() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test(flavor = "current_thread")]
+async fn element_animation_dispatches_finish_to_event_target_listeners() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://animation-finish-event.test/",
         "<!doctype html><body><div></div>",
+        &loader,
     );
     vm.eval(
         r#"
@@ -68,6 +70,14 @@ fn element_animation_dispatches_finish_to_event_target_listeners() {
         "#,
     )
     .expect("Element.animate() should expose the EventTarget methods");
+    assert_eq!(
+        vm.eval("JSON.stringify([animation.pending, animation.playState, animation.currentTime, events])")
+            .unwrap(),
+        r#"[true,"running",0,[]]"#,
+    );
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("rendering frames should advance the animation to its end");
     assert_eq!(
         vm.eval("JSON.stringify([animation instanceof EventTarget, animation.timeline === document.timeline, events])")
             .unwrap(),
@@ -164,6 +174,7 @@ fn element_get_animations_tracks_script_created_animations() {
         r#"{"initial":[1,true],"secondInitial":0,"paused":[1,true],"cancelled":0,"replayed":[1,true],"finished":0,"manuallyPlayed":[1,true]}"#
     );
 }
+
 #[test]
 fn animation_effect_setter_validates_before_changing_the_active_animation() {
     let mut vm = new_parsed_test_vm(
@@ -195,11 +206,13 @@ fn animation_effect_setter_validates_before_changing_the_active_animation() {
     );
 }
 
-#[test]
-fn animation_internal_callback_state_ignores_public_spoofing() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test(flavor = "current_thread")]
+async fn animation_internal_callback_state_ignores_public_spoofing() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://animations-callback-slots.test/page.html",
         "<!doctype html><body></body>",
+        &loader,
     );
 
     let initial = vm
@@ -260,6 +273,9 @@ fn animation_internal_callback_state_ignores_public_spoofing() {
         .expect("Animation internal callback spoofing setup should evaluate");
     assert_eq!(initial, r#"{"ownNames":[],"events":[]}"#);
 
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("rendering frames should settle the animation promise");
     let settled = vm
         .eval("JSON.stringify(globalThis.__animationCallbackEvents)")
         .expect("Animation internal callback promise should settle");
