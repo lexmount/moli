@@ -107,6 +107,65 @@ fn realtime_child_publication_preserves_the_main_retained_scroll_update() {
     });
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn realtime_screencast_uses_the_published_animation_sample() {
+    use crate::runtime::{RendererCaptureScreencastFrameReply, RendererScreencastPaintSession};
+    use std::{sync::Arc, time::Instant};
+
+    run_page_vm_large_stack_async_test("realtime-screencast-animation-sample", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/screencast-animation").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        let session = RendererScreencastPaintSession::default();
+        let frames = session.frame_updates(|| Arc::new(tokio::sync::Notify::new()));
+        let request = |known| crate::runtime::RendererCaptureScreencastFrameRequest {
+            paint_session: Some(session.clone()),
+            ..viewport_screencast_request(known)
+        };
+        let RendererCaptureScreencastFrameReply::Captured(initial) =
+            page.capture_screencast_frame(request(None)).unwrap()
+        else {
+            panic!("initial screencast frame");
+        };
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut().eval("document.body.animate([{backgroundColor:'red'},{backgroundColor:'blue'}], 1000); void 0").unwrap();
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(*frames.borrow(), Some(start));
+
+        let middle = start + Duration::from_millis(500);
+        host.borrow()
+            .set_realtime_opportunity_clock_for_test(middle);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(*frames.borrow(), Some(middle));
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        let RendererCaptureScreencastFrameReply::Captured(sample) = page
+            .capture_screencast_frame(request(Some(initial.visual_state)))
+            .unwrap()
+        else {
+            panic!("animated screencast frame");
+        };
+        assert_ne!(sample.image.bytes, initial.image.bytes);
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
+
+        drop(frames);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert!(
+            page.next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+    });
+}
+
 #[cfg(feature = "molio")]
 #[test]
 fn realtime_viewport_requests_display_ticks_until_it_is_idle() {

@@ -141,6 +141,16 @@ impl Default for RealtimeLayoutState {
 }
 
 impl RealtimeLayoutState {
+    #[cfg(feature = "devtools")]
+    pub(super) fn notify_screencast_frame_ready(&self, sample: Instant) {
+        self.screen_paint_consumers.notify_frame_ready(sample);
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(super) fn has_screencast_frame_subscribers(&self) -> bool {
+        self.screen_paint_consumers.has_frame_subscribers()
+    }
+
     pub(super) fn invalidate(&self) {
         // Exhaustion fails closed. Saturation or wraparound must not make a
         // later source compare equal to an earlier publication.
@@ -337,11 +347,28 @@ impl PageScriptHost {
 
     #[cfg(feature = "devtools")]
     pub(crate) fn attach_screen_paint_consumer(&self, session: &RendererScreencastPaintSession) {
-        if let Some(state) = &self.realtime_layout_state {
-            state
+        if let Some(state) = &self.realtime_layout_state
+            && state
                 .screen_paint_consumers
-                .attach(session, &self.document_layout_state);
+                .attach(session, &self.document_layout_state)
+            && session.has_frame_subscribers()
+        {
+            self.refresh_realtime_rendering_opportunity();
         }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn screencast_sample_is_current(&self, sample: Instant) -> bool {
+        let Some(state) = &self.realtime_layout_state else {
+            return false;
+        };
+        let _time = self.common.animations.enter_script_time(sample);
+        state
+            .published
+            .borrow()
+            .as_ref()
+            .is_some_and(|inputs| inputs.animation_sample.is_none_or(|time| time == sample))
+            && self.realtime_screen_layout_is_current()
     }
 
     #[cfg(feature = "devtools")]
@@ -582,10 +609,14 @@ impl PageScriptHost {
     pub(super) fn note_selection_paint_change(&self) {
         self.dom_host().track_layout_changes(None);
         #[cfg(feature = "devtools")]
-        if self.realtime_layout_state.is_some() {
+        if let Some(state) = &self.realtime_layout_state {
             let mut layout = self.document_layout_state.borrow_mut();
             layout.discard_screen_paint();
             layout.mark_visual_state_dirty();
+            drop(layout);
+            if state.has_screen_paint_consumers() {
+                self.request_realtime_rendering_opportunity();
+            }
         }
     }
 

@@ -1383,6 +1383,45 @@ async fn viewport_frames_follow_web_animation_without_script_frames() -> Result<
 }
 
 #[tokio::test]
+async fn idle_viewport_repaints_after_script_selection_change() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            "<!doctype html><p id=probe>Paint this selection</p>",
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let initial = frame(&mut frames, |frame| frame.snapshot.is_some()).await?;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        setTimeout(() => {
+            const selected = document.createRange();
+            selected.selectNodeContents(document.getElementById('probe'));
+            document.getSelection().addRange(selected);
+        }, 50);
+    "#,
+    )
+    .await?;
+
+    let selected = frame(&mut frames, |frame| {
+        frame.sequence > initial.sequence && frame.snapshot != initial.snapshot
+    })
+    .await?;
+    assert_eq!(selected.document, initial.document);
+    assert_eq!(selected.viewport_revision, initial.viewport_revision);
+    assert_eq!(
+        page.evaluate_runtime_expression_async("String(getSelection())")
+            .await?["value"],
+        "Paint this selection"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_committed_document_uses_its_own_cookie_site() -> Result<()> {
     let server = moli_test_support::FixtureServer::spawn().await?;
     let browser =

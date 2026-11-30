@@ -402,9 +402,9 @@ impl PageScriptHost {
             || resize_pending
             || environment_pending
             || events_pending;
-        #[cfg(feature = "molio")]
+        #[cfg(feature = "devtools")]
         let sample_all_intersections =
-            sample_all_intersections || self.viewport_animation_pending(&frame);
+            sample_all_intersections || self.presentation_animation_pending(state, &frame);
         let pending = frame.scheduled().filter(|pending| pending.target == target);
         if sample_all_intersections
             && pending.is_some_and(|pending| pending.sample_all_intersections)
@@ -545,9 +545,16 @@ impl PageScriptHost {
         Ok(true)
     }
 
-    #[cfg(feature = "molio")]
-    fn viewport_animation_pending(&self, frame: &RealtimeFrameState) -> bool {
-        frame.display_clock.is_some()
+    #[cfg(feature = "devtools")]
+    fn presentation_animation_pending(
+        &self,
+        state: &super::realtime_layout::RealtimeLayoutState,
+        frame: &RealtimeFrameState,
+    ) -> bool {
+        let has_consumer = state.has_screencast_frame_subscribers();
+        #[cfg(feature = "molio")]
+        let has_consumer = has_consumer || frame.display_clock.is_some();
+        has_consumer
             && self.animation_transition_state().has_advancing_effects(
                 frame.sampled_now(),
                 |target| {
@@ -675,6 +682,8 @@ impl PageScriptHost {
         let Some(state) = &self.realtime_layout_state else {
             return;
         };
+        #[cfg(feature = "devtools")]
+        let presentation;
         {
             let mut frame = state.frame.borrow_mut();
             let Some(running) = frame
@@ -686,6 +695,11 @@ impl PageScriptHost {
                 return;
             };
             let current_root = running.documents[0];
+            #[cfg(feature = "devtools")]
+            {
+                presentation =
+                    (succeeded && running.sample_all_intersections).then(|| self.animation_time());
+            }
             frame.phase = FramePhase::Idle;
             if !succeeded
                 && self.window_document_owner_is_current_for_dispatch_scope(
@@ -705,6 +719,10 @@ impl PageScriptHost {
         self.prune_realtime_environment();
         self.prune_realtime_rendering_events();
         crate::observer_runtime::prune_realtime_resize_observers(self);
+        #[cfg(feature = "devtools")]
+        if let Some(sample) = presentation {
+            state.notify_screencast_frame_ready(sample);
+        }
         self.refresh_realtime_rendering_opportunity();
     }
 }

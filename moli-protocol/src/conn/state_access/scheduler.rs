@@ -486,6 +486,15 @@ impl ProtocolWorkflowState<'_> {
             .start_automation_command_dispatch_with_background_command_id(command, background_id)
     }
 
+    pub fn page_screencast_frame_updates(
+        self,
+        registration: &PageScreencastRegistration,
+        ready: impl FnOnce() -> std::sync::Arc<tokio::sync::Notify>,
+    ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Instant>>> {
+        self.connection
+            .page_screencast_frame_updates(registration, ready)
+    }
+
     pub fn start_page_screencast_frame_capture(
         self,
         registration: &PageScreencastRegistration,
