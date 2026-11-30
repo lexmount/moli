@@ -134,13 +134,13 @@ curl-sys = { git = "https://github.com/lexmount/curl-rust", rev = "0392e12475d8d
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
 v8 = { path = "vendor/v8-152.2.0" }
 deno_v8 = { path = "vendor/deno_v8-0.3.0" }
-selectors = { git = "https://github.com/lexmount/stylo", rev = "170e010d12b7e4a05779c5daefa0e5d77c5e1f9f" }
-servo_arc = { git = "https://github.com/lexmount/stylo", rev = "170e010d12b7e4a05779c5daefa0e5d77c5e1f9f" }
-stylo = { git = "https://github.com/lexmount/stylo", rev = "170e010d12b7e4a05779c5daefa0e5d77c5e1f9f" }
-stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "170e010d12b7e4a05779c5daefa0e5d77c5e1f9f" }
-stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "170e010d12b7e4a05779c5daefa0e5d77c5e1f9f" }
-stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "170e010d12b7e4a05779c5daefa0e5d77c5e1f9f" }
-stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "170e010d12b7e4a05779c5daefa0e5d77c5e1f9f" }
+selectors = { git = "https://github.com/lexmount/stylo", rev = "3b60ee2432b611a345157a06fa5d7c146b23a41b" }
+servo_arc = { git = "https://github.com/lexmount/stylo", rev = "3b60ee2432b611a345157a06fa5d7c146b23a41b" }
+stylo = { git = "https://github.com/lexmount/stylo", rev = "3b60ee2432b611a345157a06fa5d7c146b23a41b" }
+stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "3b60ee2432b611a345157a06fa5d7c146b23a41b" }
+stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "3b60ee2432b611a345157a06fa5d7c146b23a41b" }
+stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "3b60ee2432b611a345157a06fa5d7c146b23a41b" }
+stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "3b60ee2432b611a345157a06fa5d7c146b23a41b" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
 # Preserve original SVG selector inputs and collect unclipped source geometry.
 usvg = { git = "https://github.com/lexmount/resvg", rev = "a137793a5749c27862b724eef60c4734526b14a0" }
