@@ -122,20 +122,22 @@ pub(crate) fn animation_style_may_apply(runtime: &PageScriptHost, handle: DomHan
 
 pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &ComputedStyleRead<'_>) {
     let handle = style.handle_for_animation();
-    if !runtime.animation_transition_state().has_effects()
-        && !runtime
+    let state = runtime.animation_transition_state();
+    let may_have_declarations = || {
+        runtime
             .dom_host()
             .owner_document_handle(handle)
             .is_some_and(|document| runtime.document_has_css_lifecycle_style_sources(document))
-        && !element_has_inline_css_lifecycle(runtime, handle)
-    {
+            || element_has_inline_css_lifecycle(runtime, handle)
+    };
+    let possible = (!state.has_effects()).then(may_have_declarations);
+    if possible == Some(false) {
         return;
     }
     let Some(owner) = animation_owner_for_node(runtime, handle) else {
         return;
     };
-    {
-        let document = runtime.animation_transition_state().document_mut(owner);
+    let has_effect = if let Some(document) = state.document(owner) {
         if document.reconciling_style {
             return;
         }
@@ -145,17 +147,11 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         {
             return;
         }
-    }
-    let has_effect = runtime
-        .animation_transition_state()
-        .document(owner)
-        .is_some_and(|d| d.elements.contains_key(&handle));
-    let source = runtime
-        .dom_host()
-        .owner_document_handle(handle)
-        .is_some_and(|d| runtime.document_has_css_lifecycle_style_sources(d));
-    let inline = element_has_inline_css_lifecycle(runtime, handle);
-    if !has_effect && !source && !inline {
+        document.elements.contains_key(&handle)
+    } else {
+        false
+    };
+    if !has_effect && !possible.unwrap_or_else(may_have_declarations) {
         return;
     }
     let now = runtime.animation_time();
@@ -168,32 +164,14 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
             .and_then(|element| element.next_deadline(now));
         (document.begin_style_sample(now), deadline)
     };
-    let rendered = style.css_lifecycle_is_rendered();
-    let before_samples = capture_transition_animation_snapshot(runtime, handle, now);
-    let mut updates =
-        scan_element_animations(runtime, style, rendered, handle, now, changed_at, owner);
-    updates.append(scan_element_transitions(
-        runtime,
-        style,
-        rendered,
-        handle,
-        now,
-        owner,
-        &before_samples,
-    ));
+    let updates = reconcile_css_element(runtime, style, owner, now, changed_at);
     let mut document = runtime.animation_transition_state().document_mut(owner);
     document.pending_updates.append(updates);
     document.reconciling_style = false;
     let effects = document
         .elements
         .get(&handle)
-        .map(|s| {
-            s.animations
-                .iter()
-                .chain(s.running_transitions.iter().map(|t| &t.animation))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
+        .map(|element| element.effects().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
     for effect in effects {
         document
@@ -540,19 +518,8 @@ pub(crate) fn dispatch_animation_transition_scan(
             continue;
         }
         let style = ComputedStyleRead::new(runtime, handle);
-        let rendered = style.css_lifecycle_is_rendered();
-        let before_samples = capture_transition_animation_snapshot(runtime, handle, now);
-        updates.append(scan_element_animations(
-            runtime, &style, rendered, handle, now, changed_at, owner,
-        ));
-        updates.append(scan_element_transitions(
-            runtime,
-            &style,
-            rendered,
-            handle,
-            now,
-            owner,
-            &before_samples,
+        updates.append(reconcile_css_element(
+            runtime, &style, owner, now, changed_at,
         ));
     }
     {
@@ -565,11 +532,7 @@ pub(crate) fn dispatch_animation_transition_scan(
         let effects = handles
             .iter()
             .filter_map(|handle| document.elements.get(handle))
-            .flat_map(|s| {
-                s.animations
-                    .iter()
-                    .chain(s.running_transitions.iter().map(|t| &t.animation))
-            })
+            .flat_map(|element| element.effects())
             .cloned()
             .collect::<Vec<_>>();
         for effect in effects {
@@ -646,6 +609,25 @@ fn create_css_animation(
     instance.timeline_document = Some(document);
     instance.timeline_origin = Some(origin);
     Some(instance)
+}
+
+/// Reconcile both CSS animation families at the same style-change time.
+fn reconcile_css_element(
+    runtime: &PageScriptHost,
+    style: &ComputedStyleRead<'_>,
+    owner: WindowDocumentOwner,
+    now: Instant,
+    changed_at: Instant,
+) -> AnimationUpdates {
+    let handle = style.handle_for_animation();
+    let rendered = style.css_lifecycle_is_rendered();
+    let before = capture_transition_animation_snapshot(runtime, handle, now);
+    let mut updates =
+        scan_element_animations(runtime, style, rendered, handle, now, changed_at, owner);
+    updates.append(scan_element_transitions(
+        runtime, style, rendered, handle, now, owner, &before,
+    ));
+    updates
 }
 
 /// State changes are committed before any event callback runs. A callback may
