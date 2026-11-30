@@ -791,7 +791,10 @@ fn shared_array_buffer_constructor_follows_window_realm_isolation() {
         "false|undefined|true",
     );
 
-    enable_cross_origin_isolation_for_test(&mut vm);
+    let mut vm = new_cross_origin_isolated_storage_test_vm("https://shared-buffer-exposure.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
     assert_eq!(
         vm.eval(
             r#"
@@ -906,8 +909,7 @@ async fn descendants_of_isolated_noopener_popup_use_the_popup_agent_cluster() {
     .await;
     let page_url = server.base_url();
     let loader = static_http_loader([]);
-    let mut vm = new_broadcast_channel_page_test_vm_with_loader(page_url.as_str(), &loader);
-    vm.set_main_navigation_policy_container(
+    let document_policy =
         crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
             &[
                 ("cross-origin-opener-policy".into(), b"same-origin".to_vec()),
@@ -917,6 +919,12 @@ async fn descendants_of_isolated_noopener_popup_use_the_popup_agent_cluster() {
                 ),
             ],
             &page_url,
+        );
+    let mut vm = configure_page_task_executor_test_vm(
+        crate::runtime::PageVmTaskExecutorTestHarness::new_with_document_policy(
+            page_url,
+            &loader,
+            document_policy,
         ),
     );
 

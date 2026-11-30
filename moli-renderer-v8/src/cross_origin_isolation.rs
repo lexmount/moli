@@ -12,28 +12,12 @@ pub(crate) unsafe extern "C" fn shared_array_buffer_constructor_enabled(
         .is_some()
 }
 
-pub(crate) fn update_shared_array_buffer_constructor(
-    scope: &mut v8::PinScope<'_, '_>,
-    cross_origin_isolated: bool,
-) {
+pub(crate) fn install_shared_array_buffer_constructor(scope: &mut v8::PinScope<'_, '_>) {
     let context = scope.get_current_context();
-    if cross_origin_isolated {
-        if context
-            .set_slot(Rc::new(SharedArrayBufferConstructorEnabled))
-            .is_none()
-        {
-            // V8 creates the Context before its embedder policy is available.
-            scope.install_conditional_features(context);
-        }
-    } else if context
-        .remove_slot::<SharedArrayBufferConstructorEnabled>()
-        .is_some()
-    {
-        // A navigation can reuse the initial empty Document's Context.
-        let global = context.global(scope);
-        let name = crate::util::v8str(scope, "SharedArrayBuffer");
-        let _ = global.delete(scope, name.into());
-    }
+    let previous = context.set_slot(Rc::new(SharedArrayBufferConstructorEnabled));
+    debug_assert!(previous.is_none());
+    // V8 creates the Context before the embedder can set its policy slot.
+    scope.install_conditional_features(context);
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -136,6 +120,31 @@ fn response_header_policy_value(headers: &[(String, Vec<u8>)], name: &str) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document_runtime::DocumentPolicyContainer;
+    use crate::frame_owner_model::FrameDocumentLocalWindowTransition;
+
+    #[test]
+    fn initial_windows_only_reuse_realms_with_matching_isolation() {
+        for old_isolated in [false, true] {
+            let old = DocumentPolicyContainer {
+                cross_origin_isolated: old_isolated,
+                ..Default::default()
+            };
+            for new_isolated in [false, true] {
+                let new = DocumentPolicyContainer {
+                    cross_origin_isolated: new_isolated,
+                    ..Default::default()
+                };
+                let transition =
+                    FrameDocumentLocalWindowTransition::for_document_commit(true, true, &old, &new);
+                assert_eq!(
+                    transition == FrameDocumentLocalWindowTransition::ReuseInitialEmptyLocalWindow,
+                    old_isolated == new_isolated,
+                    "{old_isolated} -> {new_isolated}",
+                );
+            }
+        }
+    }
 
     #[test]
     fn coop_coep_headers_enable_cross_origin_isolation_for_trustworthy_urls() {

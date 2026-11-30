@@ -151,10 +151,6 @@ impl ScriptVm {
                     &origin,
                 )?;
             }
-            crate::cross_origin_isolation::update_shared_array_buffer_constructor(
-                scope,
-                host.cross_origin_isolated(),
-            );
             Ok(())
         });
     }

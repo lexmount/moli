@@ -471,10 +471,9 @@ impl ScriptVmContextBootstrap {
                 child_handle: None, ..
             } => host.cross_origin_isolated(),
         };
-        crate::cross_origin_isolation::update_shared_array_buffer_constructor(
-            scope,
-            cross_origin_isolated,
-        );
+        if cross_origin_isolated {
+            crate::cross_origin_isolation::install_shared_array_buffer_constructor(scope);
+        }
         // Child Window exposure can reach bootstrap while the caller holds
         // the host's RefCell borrow. Follow the bootstrap's raw host access
         // discipline and end each native read before touching V8 again.

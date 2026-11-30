@@ -167,6 +167,13 @@ impl DocumentConnectPolicySnapshot {
 }
 
 impl DocumentPolicyContainer {
+    pub(crate) fn with_response_sandbox(mut self) -> Self {
+        self.sandbox = DocumentSandboxPolicy::from_response_content_security_policies(
+            &self.response_content_security_policies,
+        );
+        self
+    }
+
     pub(crate) fn from_navigation_response_headers(
         headers: &[(String, Vec<u8>)],
         final_url: &Url,
@@ -587,14 +594,8 @@ impl DocumentRuntime {
         self.policy_container = policy;
     }
 
-    pub(crate) fn set_main_navigation_policy_container(
-        &mut self,
-        mut policy: DocumentPolicyContainer,
-    ) {
-        policy.sandbox = DocumentSandboxPolicy::from_response_content_security_policies(
-            &policy.response_content_security_policies,
-        );
-        self.policy_container = policy;
+    pub(crate) fn set_main_navigation_policy_container(&mut self, policy: DocumentPolicyContainer) {
+        self.policy_container = policy.with_response_sandbox();
     }
 
     pub(crate) fn set_bypass_content_security_policy(&mut self, bypass: bool) {
