@@ -794,6 +794,11 @@ impl DocumentRuntime {
         let host = unsafe { &mut *host_ptr };
         host.migrate_inline_style_metadata_in_subtree(handle);
         host.note_style_subtree_context_change(handle);
+        crate::context_bootstrap::resume_pending_animations_after_adoption(
+            scope,
+            host_ptr,
+            plan.adopted_elements().iter().copied(),
+        );
     }
 
     fn queue_resource_loads_after_owner_document_change(

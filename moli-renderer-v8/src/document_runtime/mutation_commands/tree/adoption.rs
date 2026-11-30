@@ -11,6 +11,7 @@ pub(in crate::document_runtime) struct TreeAdoptionPlan {
     transition: Option<TreeDocumentTransition>,
     custom_elements: custom_elements::CustomElementAdoptionPlan,
     shadow_roots: Vec<DomHandle>,
+    adopted_elements: Vec<DomHandle>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,10 +88,21 @@ impl TreeAdoptionPlan {
             .map(|target| target.handle)
             .collect();
         let custom_elements = custom_elements::adoption_plan_before_adoption(host_ptr, &targets);
+        let adopted_elements = targets
+            .into_iter()
+            .filter(|target| {
+                target.old_document != target.new_document
+                    && dom_host
+                        .node(target.handle)
+                        .is_some_and(|node| node.is_element())
+            })
+            .map(|target| target.handle)
+            .collect();
         Self {
             transition,
             custom_elements,
             shadow_roots,
+            adopted_elements,
         }
     }
 
@@ -107,6 +119,10 @@ impl TreeAdoptionPlan {
         &self,
     ) -> &custom_elements::CustomElementAdoptionPlan {
         &self.custom_elements
+    }
+
+    pub(in crate::document_runtime) fn adopted_elements(&self) -> &[DomHandle] {
+        &self.adopted_elements
     }
 
     pub(in crate::document_runtime) fn clear_shadow_root_adopted_style_sheets(
@@ -138,7 +154,7 @@ impl DocumentRuntime {
         TreeAdoptionPlan::before_adoption(&mut self.dom_host, host_ptr, roots, new_document)
     }
 
-    pub(super) fn sync_shadow_root_adopted_style_sheets_after_insertion_adoption(
+    pub(super) fn sync_insertion_adoption_context(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
@@ -154,6 +170,11 @@ impl DocumentRuntime {
         for &root in insertion_plan.insertion_roots {
             runtime.note_style_subtree_context_change(root);
         }
+        crate::context_bootstrap::resume_pending_animations_after_adoption(
+            scope,
+            host_ptr,
+            insertion_plan.adoption.adopted_elements().iter().copied(),
+        );
     }
 }
 

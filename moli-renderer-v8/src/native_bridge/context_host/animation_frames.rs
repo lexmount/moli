@@ -8,7 +8,11 @@ use super::{
     WindowExecutionContextOwner, WindowOperationReceiver,
 };
 use crate::{
-    context_bootstrap::{current_performance_time_origin, publish_document_timeline_sample},
+    context_bootstrap::{
+        animation_playback_document, current_performance_time_origin,
+        publish_document_timeline_sample, sample_script_animation_frame,
+    },
+    document_runtime::DomHandle,
     page_task_queue::RendererPageRenderingUpdateTaskKind,
     v8_execution_watchdog::{
         V8ExecutionWatchdog, V8ExecutionWatchdogKind, V8ExecutionWatchdogOutcome,
@@ -17,7 +21,8 @@ use crate::{
 };
 
 use super::rendering_updates::PendingRenderingUpdatePayload;
-use std::collections::HashMap;
+use moli_webapi::animation::animation_creation_order;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -36,6 +41,7 @@ struct AnimationFrameProvider {
     css_target: Option<WindowDocumentTaskTarget>,
     svg_target: Option<WindowDocumentTaskTarget>,
     video_target: Option<WindowDocumentTaskTarget>,
+    playback_animations: BTreeMap<u64, v8::Global<v8::Object>>,
     handles: Vec<u32>,
     callbacks: HashMap<u32, WindowWebIdlCallbackFunction>,
 }
@@ -51,6 +57,7 @@ impl AnimationFrameState {
                     || provider.css_target.is_some()
                     || provider.svg_target.is_some()
                     || provider.video_target.is_some()
+                    || !provider.playback_animations.is_empty()
             })
             .filter_map(|provider| {
                 // Keep the elapsed wake deadline until its rendering task is
@@ -114,6 +121,7 @@ impl AnimationFrameState {
                 css_target: None,
                 svg_target: None,
                 video_target: None,
+                playback_animations: BTreeMap::new(),
                 handles: Vec::new(),
                 callbacks: HashMap::new(),
             });
@@ -127,6 +135,34 @@ impl AnimationFrameState {
 }
 
 impl PageScriptHost {
+    pub(crate) fn queue_script_animation_frame<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        document: DomHandle,
+        animation: v8::Local<'s, v8::Object>,
+    ) {
+        let Some(target) = self.window_document_task_target_for_node(scope, document) else {
+            return;
+        };
+        let dispatch_scope = target.dispatch_scope();
+        let Some(owner) = self.current_window_execution_context_owner(dispatch_scope) else {
+            return;
+        };
+        let order = animation_creation_order(scope, animation);
+        self.animation_frames
+            .ensure_provider(owner, dispatch_scope)
+            .playback_animations
+            .entry(order)
+            .or_insert_with(|| v8::Global::new(scope, animation));
+        self.ensure_document_rendering_wake(scope, owner, dispatch_scope);
+    }
+
+    pub(crate) fn remove_script_animation_frame(&mut self, order: u64) {
+        for provider in &mut self.animation_frames.providers {
+            provider.playback_animations.remove(&order);
+        }
+    }
+
     pub(crate) fn next_idle_period_work_deadline(&self) -> Option<Instant> {
         self.next_html_timer_deadline()
             .into_iter()
@@ -414,6 +450,7 @@ impl PageScriptHost {
             && provider.css_target.is_none()
             && provider.svg_target.is_none()
             && provider.video_target.is_none()
+            && provider.playback_animations.is_empty()
         {
             provider.wake_deadline = None;
             provider.handles.clear();
@@ -502,6 +539,7 @@ impl PageScriptHost {
         if queue_video {
             self.ensure_document_rendering_wake(scope, owner, dispatch_scope);
         }
+        self.sample_script_animations(scope, host_ptr, target, owner, resolved.document_handle);
         if sample_css {
             invoked |= self.dispatch_authorized_css_animation_events(
                 scope,
@@ -624,5 +662,50 @@ impl PageScriptHost {
         let invoked = super::super::element::apply_document_focus_fixup(scope, host_ptr, document);
         dispatch_scope.restore(scope, previous_scope);
         invoked
+    }
+
+    fn sample_script_animations(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+        owner: WindowExecutionContextOwner,
+        document: DomHandle,
+    ) {
+        let Some(provider) = self.animation_frames.provider_mut(owner) else {
+            return;
+        };
+        let animations = std::mem::take(&mut provider.playback_animations);
+        for (order, animation) in animations {
+            if self
+                .resolve_current_rendering_update_context(scope, target)
+                .is_none()
+            {
+                break;
+            }
+            let object = v8::Local::new(scope, &animation);
+            if animation_playback_document(scope, object) != Some((host_ptr, document))
+                || !sample_script_animation_frame(scope, object)
+            {
+                continue;
+            }
+            // A ready promise can consult an author-defined then property and
+            // move the animation to another timeline while this frame runs.
+            if animation_playback_document(scope, object) == Some((host_ptr, document))
+                && let Some(provider) = self.animation_frames.provider_mut(owner)
+            {
+                provider
+                    .playback_animations
+                    .entry(order)
+                    .or_insert(animation);
+            }
+        }
+        if self
+            .animation_frames
+            .provider_mut(owner)
+            .is_some_and(|provider| !provider.playback_animations.is_empty())
+        {
+            self.ensure_document_rendering_wake(scope, owner, target.dispatch_scope());
+        }
     }
 }

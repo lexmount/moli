@@ -231,11 +231,7 @@ impl DocumentRuntime {
                 scope, host_ptr, root,
             );
         }
-        self.sync_shadow_root_adopted_style_sheets_after_insertion_adoption(
-            scope,
-            host_ptr,
-            insertion_plan,
-        );
+        self.sync_insertion_adoption_context(scope, host_ptr, insertion_plan);
         if profile.queue_resource_followups {
             self.queue_tree_insertion_resource_followups(
                 scope,
