@@ -6,8 +6,8 @@ use style::{
     context::{CascadeInputs, TreeCountingCaches},
     dom::{AttributeTracker, DummyElementContext, TElement, TNode},
     properties::{
-        CASCADE_PROPERTY, ComputedValues, Importance, PrioritaryPropertyId, PropertyDeclaration,
-        PropertyDeclarationBlock, PropertyDeclarationId, StyleBuilder,
+        CASCADE_PROPERTY, ComputedValues, Importance, LonghandIdSet, PrioritaryPropertyId,
+        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, StyleBuilder,
         animated_properties::AnimationValue, cascade::FirstLineReparenting,
     },
     rule_cache::RuleCacheConditions,
@@ -250,6 +250,10 @@ impl MoliStyleEngine {
                 let overriding = base
                     .rules()
                     .get_properties_overriding_animations(&StylesheetGuards::same(&guard));
+                let mut important_longhands = LonghandIdSet::new();
+                for id in overriding.0.iter() {
+                    important_longhands.insert(id.to_physical(context.builder.writing_mode));
+                }
                 let important_custom = overriding.1.then(|| {
                     let mut names = std::collections::HashSet::new();
                     for node in base
@@ -311,10 +315,20 @@ impl MoliStyleEngine {
                             declaration
                         };
                     {
-                        let id = declaration.id();
+                        // Stylo's explicit endpoints already resolve logical
+                        // declarations to physical animation values. Neutral
+                        // endpoints and effect-stack lookups need the same ID.
+                        let id = match declaration.id() {
+                            PropertyDeclarationId::Longhand(id) => PropertyDeclarationId::Longhand(
+                                id.to_physical(context.builder.writing_mode),
+                            ),
+                            id => id,
+                        };
                         if sample.kind != crate::animation_model::AnimationKind::CssTransition
                             && match id {
-                                PropertyDeclarationId::Longhand(id) => overriding.0.contains(id),
+                                PropertyDeclarationId::Longhand(id) => {
+                                    important_longhands.contains(id)
+                                }
                                 PropertyDeclarationId::Custom(name) => important_custom
                                     .as_ref()
                                     .is_some_and(|names| names.contains(name)),
