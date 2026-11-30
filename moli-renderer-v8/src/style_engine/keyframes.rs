@@ -13,6 +13,7 @@ use style::{
         PropertyDeclarationId,
     },
     stylesheets::keyframes_rule::KeyframesStepValue,
+    values::computed::TimingFunction,
 };
 use style_traits::ToCss;
 
@@ -64,7 +65,7 @@ pub(crate) fn css_animation_declarations(
                         AnimationFillMode::Forwards => FillMode::Forwards,
                         AnimationFillMode::Both => FillMode::Both,
                     },
-                    easing: ui.animation_timing_function_mod(index).to_css_string(),
+                    easing: ui.animation_timing_function_mod(index),
                     direction: ui.animation_direction_mod(index).to_css_string(),
                 },
             })
@@ -75,7 +76,7 @@ pub(crate) fn css_animation_declarations(
 pub(crate) struct ResolvedKeyframe {
     pub(crate) offset: f64,
     pub(crate) declarations: Vec<PropertyDeclaration>,
-    pub(crate) easing: String,
+    pub(crate) easing: TimingFunction,
 }
 
 impl MoliStyleEngine {
@@ -86,7 +87,7 @@ impl MoliStyleEngine {
         host: &DomHost,
         handle: DomHandle,
         name: &str,
-        default_easing: &str,
+        default_easing: &TimingFunction,
     ) -> Option<Vec<ResolvedKeyframe>> {
         let document = host.owner_document_handle(handle)?;
         let world = self.document_worlds.active_world(document)?;
@@ -99,7 +100,7 @@ impl MoliStyleEngine {
                 let animation = retained
                     .stylist
                     .lookup_keyframes(&Atom::from(name), element)?;
-                let mut merged: Vec<(f64, String, PropertyDeclarationBlock)> = Vec::new();
+                let mut merged: Vec<(f64, TimingFunction, PropertyDeclarationBlock)> = Vec::new();
                 for step in &animation.steps {
                     let KeyframesStepValue::Declarations { block } = &step.value else {
                         continue;
@@ -109,9 +110,10 @@ impl MoliStyleEngine {
                     let easing = block
                         .normal_declaration_iter()
                         .find_map(|declaration| match declaration {
-                            PropertyDeclaration::AnimationTimingFunction(value) => {
-                                value.0.first().map(ToCss::to_css_string)
-                            }
+                            PropertyDeclaration::AnimationTimingFunction(value) => value
+                                .0
+                                .first()
+                                .and_then(|value| value.to_computed_value_without_context()),
                             PropertyDeclaration::CSSWideKeyword(value)
                                 if declaration.id()
                                     == PropertyDeclarationId::Longhand(
@@ -127,7 +129,6 @@ impl MoliStyleEngine {
                                                 .primary()
                                                 .get_ui()
                                                 .animation_timing_function_mod(0)
-                                                .to_css_string()
                                         })
                                     });
                                 Some(inherited.unwrap_or_else(|| {
@@ -137,12 +138,11 @@ impl MoliStyleEngine {
                                         .default_computed_values()
                                         .get_ui()
                                         .animation_timing_function_mod(0)
-                                        .to_css_string()
                                 }))
                             }
                             _ => None,
                         })
-                        .unwrap_or_else(|| default_easing.to_owned());
+                        .unwrap_or_else(|| default_easing.clone());
                     // CSS blocks cascade only within the same effective easing
                     // group. Preserve the group's earliest position, including
                     // when another easing group appears between its blocks.

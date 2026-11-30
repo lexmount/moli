@@ -32,6 +32,89 @@ pub fn resolve_keyframe_offsets(offsets: &[Option<f64>]) -> Option<Vec<f64>> {
     result.into_iter().collect()
 }
 
+/// Complete a sorted track with neutral endpoints that are resolved by the
+/// caller when interpolating.
+pub fn ensure_neutral_endpoints<V, E>(values: &mut Vec<KeyframeValue<V, E>>) {
+    if values.is_empty() {
+        return;
+    }
+    if values.first().is_none_or(|v| v.offset != 0.0) {
+        values.insert(0, KeyframeValue::underlying(0.0));
+    }
+    if values.last().is_none_or(|v| v.offset != 1.0) {
+        values.push(KeyframeValue::underlying(1.0));
+    }
+}
+
+/// Per-property keyframe information survives interval selection and sorting.
+#[derive(Clone, Debug)]
+pub struct KeyframeValue<V, E> {
+    pub offset: f64,
+    /// None is a neutral endpoint, resolved against the current underlying
+    /// value during effect-stack composition, never against creation-time style.
+    pub value: Option<V>,
+    pub easing: Option<E>,
+}
+impl<V, E> KeyframeValue<V, E> {
+    pub fn new(offset: f64, value: V) -> Self {
+        Self {
+            offset,
+            value: Some(value),
+            easing: None,
+        }
+    }
+    pub fn underlying(offset: f64) -> Self {
+        Self {
+            offset,
+            value: None,
+            easing: None,
+        }
+    }
+}
+
+/// Borrow the selected interval. The caller supplies property identity,
+/// endpoint resolution and interval easing.
+pub struct KeyframeInterval<'a, V, E> {
+    pub from: &'a KeyframeValue<V, E>,
+    pub to: &'a KeyframeValue<V, E>,
+    pub progress: f64,
+}
+
+pub fn sample_keyframe_interval<V, E>(
+    values: &[KeyframeValue<V, E>],
+    progress: f64,
+) -> Option<KeyframeInterval<'_, V, E>> {
+    let first = values.first()?;
+    let last = values.last()?;
+    let (from, to) = if progress < 0.0 && values.get(1).is_some_and(|v| v.offset == 0.0) {
+        (first, first)
+    } else if progress >= 1.0
+        && values
+            .get(values.len().saturating_sub(2))
+            .is_some_and(|v| v.offset == 1.0)
+    {
+        (last, last)
+    } else {
+        let pair = values
+            .windows(2)
+            .rev()
+            .find(|v| v[0].offset <= progress && v[0].offset < 1.0)
+            .or_else(|| values.windows(2).next())?;
+        (&pair[0], &pair[1])
+    };
+    let range = to.offset - from.offset;
+    let local = if range == 0.0 {
+        1.0
+    } else {
+        (progress - from.offset) / range
+    };
+    Some(KeyframeInterval {
+        from,
+        to,
+        progress: local,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

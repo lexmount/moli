@@ -1,6 +1,6 @@
 use moli_animation::{
     AdvanceMode, AnimationCommand, AnimationEvent, AnimationState, EffectTiming, FillMode,
-    KeyframeValue, PropertyKeyframes,
+    KeyframeValue, sample_keyframe_interval,
 };
 use std::time::{Duration, Instant};
 use std::{cell::RefCell, rc::Rc};
@@ -140,22 +140,19 @@ fn transferring_effect_preserves_identity_and_playback() {
 
 #[test]
 fn interval_selection_accepts_host_easing_and_preserves_overshoot() {
-    let frames: PropertyKeyframes = PropertyKeyframes {
-        property: "value".into(),
-        values: vec![
-            KeyframeValue::new(0.0, "start".into()),
-            KeyframeValue::new(0.4, "middle".into()),
-            KeyframeValue::new(1.0, "end".into()),
-        ],
-    };
-    let sample = frames.sample_interval(0.25).unwrap();
+    let frames: [KeyframeValue<String, ()>; 3] = [
+        KeyframeValue::new(0.0, "start".into()),
+        KeyframeValue::new(0.4, "middle".into()),
+        KeyframeValue::new(1.0, "end".into()),
+    ];
+    let sample = sample_keyframe_interval(&frames, 0.25).unwrap();
     assert_eq!(
-        (sample.from.as_deref(), sample.to.as_deref()),
+        (sample.from.value.as_deref(), sample.to.value.as_deref()),
         (Some("start"), Some("middle"))
     );
     assert_eq!(sample.progress, 0.625);
-    assert!(frames.sample_interval(-0.1).unwrap().progress < 0.0);
-    assert!(frames.sample_interval(1.1).unwrap().progress > 1.0);
+    assert!(sample_keyframe_interval(&frames, -0.1).unwrap().progress < 0.0);
+    assert!(sample_keyframe_interval(&frames, 1.1).unwrap().progress > 1.0);
 }
 
 #[test]

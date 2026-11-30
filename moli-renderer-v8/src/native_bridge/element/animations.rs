@@ -322,9 +322,10 @@ pub(crate) fn sample_animation_properties_through(
         .frames
         .iter()
         .filter_map(|frame| {
+            let property = frame.property.as_borrowed().name();
             projected
-                .property_value(&frame.property)
-                .map(|value| (frame.property.clone(), value))
+                .property_value(&property)
+                .map(|value| (property.into_owned(), value))
         })
         .collect()
 }
@@ -348,8 +349,17 @@ fn sample_property_from_effects(
     property: &str,
     effects: &[Animation],
 ) -> Option<String> {
+    use style::properties::{PropertyDeclarationId, PropertyId};
+    let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
+    let declaration = match &id {
+        PropertyId::NonCustom(id) => PropertyDeclarationId::Longhand(id.as_longhand()?),
+        PropertyId::Custom(name) => PropertyDeclarationId::Custom(name),
+    };
     let samples = sample_effect_values(runtime, effects, runtime.animation_time());
-    if !samples.iter().any(|sample| sample.property == property) {
+    if !samples
+        .iter()
+        .any(|sample| sample.property.as_borrowed() == declaration)
+    {
         return None;
     }
     let style = ComputedStyleRead::new(runtime, handle);
@@ -1235,7 +1245,7 @@ fn scan_element_transitions(
             from = old
                 .animation
                 .borrow()
-                .sample_interval(&id.name(), now)
+                .sample_interval(id, now)
                 .and_then(|sample| sample_transition_value(style, id, sample))
                 .unwrap_or_else(|| old.to.clone());
             if old.reversing_adjusted_start == value {

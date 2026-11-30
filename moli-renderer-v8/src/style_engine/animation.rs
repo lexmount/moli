@@ -156,8 +156,7 @@ pub(crate) fn transition_endpoint(
 // Different properties follow Stylo's dependency graph; effects on the same
 // property keep their composite order. Cache ranks rather than parsing and
 // serializing another set of declarations on every sample.
-fn animation_property_order(property: &str) -> usize {
-    use style::properties::{PrioritaryPropertyId, PropertyId};
+fn animation_property_order(property: PropertyDeclarationId<'_>) -> usize {
     static RANKS: std::sync::LazyLock<Vec<usize>> = std::sync::LazyLock::new(|| {
         fn rank(id: PrioritaryPropertyId, ranks: &mut [usize]) -> usize {
             if ranks[id as usize] != 0 {
@@ -179,15 +178,12 @@ fn animation_property_order(property: &str) -> usize {
         }
         ranks
     });
-    if property.starts_with("--") {
-        return 0;
+    match property {
+        PropertyDeclarationId::Custom(_) => 0,
+        PropertyDeclarationId::Longhand(id) => {
+            PrioritaryPropertyId::from_longhand(id).map_or(usize::MAX, |id| RANKS[id as usize])
+        }
     }
-    let Ok(PropertyId::NonCustom(id)) = PropertyId::parse_enabled_for_all_content(property) else {
-        return usize::MAX;
-    };
-    id.as_longhand()
-        .and_then(PrioritaryPropertyId::from_longhand)
-        .map_or(usize::MAX, |id| RANKS[id as usize])
 }
 
 impl MoliStyleEngine {
@@ -320,37 +316,25 @@ impl MoliStyleEngine {
                 let order = values
                     .windows(2)
                     .any(|pair| {
-                        animation_property_order(&pair[0].property)
-                            > animation_property_order(&pair[1].property)
+                        animation_property_order(pair[0].property.as_borrowed())
+                            > animation_property_order(pair[1].property.as_borrowed())
                     })
                     .then(|| {
                         let mut ordered = values.iter().collect::<Vec<_>>();
-                        ordered.sort_by_key(|sample| animation_property_order(&sample.property));
+                        ordered.sort_by_key(|sample| {
+                            animation_property_order(sample.property.as_borrowed())
+                        });
                         ordered
                     });
                 for index in 0..values.len() {
                     let sample = order
                         .as_ref()
                         .map_or(&values[index], |ordered| ordered[index]);
-                    let seed;
-                    let declaration =
-                        if let Some(value) = sample.from.as_ref().or(sample.to.as_ref()) {
-                            value
-                        } else {
-                            let mut block = moli_css_parse::CssDeclarationBlock::default();
-                            block.set_property(&sample.property, "initial", false);
-                            seed = block.into_inner();
-                            let Some((declaration, _)) = seed.declaration_importance_iter().next()
-                            else {
-                                continue;
-                            };
-                            declaration
-                        };
                     {
                         // Stylo's explicit endpoints already resolve logical
                         // declarations to physical animation values. Neutral
                         // endpoints and effect-stack lookups need the same ID.
-                        let id = match declaration.id() {
+                        let id = match sample.property.as_borrowed() {
                             PropertyDeclarationId::Longhand(id) => PropertyDeclarationId::Longhand(
                                 id.to_physical(context.builder.writing_mode),
                             ),
