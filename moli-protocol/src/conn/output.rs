@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::automation::DevToolsNetworkResourceType;
 use anyhow::Result;
 use moli_inspector_json::{InspectorJson, PRIVATE_PROTOCOL_PARAM_FIELDS};
 use moli_protocol_cdp_defs::LocalCdpEvent;
@@ -5,12 +7,12 @@ use std::sync::Arc;
 
 use crate::automation::{
     AutomationEvent, BrowserDownloadProgressEvent, BrowserDownloadWillBeginEvent, DevToolsFrameId,
-    DevToolsNetworkResourceType, DevToolsRealmId, DevToolsRemoteHandleId, DevToolsTargetInfo,
-    DomSetChildNodesEvent, LogEntryEvent, NavigationFrameEvent, NavigationFrameEventKind,
-    NavigationLifecycleEvent, PageFileChooserOpenedEvent, PageJavaScriptDialogOpeningEvent,
-    PageLifecycleEvent, RuntimeConsoleEvent, RuntimeExecutionContextEvent,
-    RuntimeExecutionContextsClearedEvent, SameDocumentNavigationEvent, ScriptExceptionEvent,
-    TargetAttachmentEvent, TargetDetachmentEvent, TargetLifecycleEvent, UserPromptClosedEvent,
+    DevToolsRealmId, DevToolsRemoteHandleId, DevToolsTargetInfo, DomSetChildNodesEvent,
+    LogEntryEvent, NavigationFrameEvent, NavigationFrameEventKind, NavigationLifecycleEvent,
+    PageFileChooserOpenedEvent, PageJavaScriptDialogOpeningEvent, PageLifecycleEvent,
+    RuntimeConsoleEvent, RuntimeExecutionContextEvent, RuntimeExecutionContextsClearedEvent,
+    SameDocumentNavigationEvent, ScriptExceptionEvent, TargetAttachmentEvent,
+    TargetDetachmentEvent, TargetLifecycleEvent, UserPromptClosedEvent,
 };
 use moli_core::{
     RendererRuntimeInspectorAsyncCompletion,
@@ -972,6 +974,7 @@ impl ProtocolDeliveryEnvelope {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn navigation_gate_target_id(&self) -> Option<&str> {
         if let Some(target_id) = self.route.navigation_gate_target_id() {
             return Some(target_id);
@@ -2237,23 +2240,6 @@ impl ProtocolDeliveryEnvelope {
         self.route.ensure_wire_session_id(session_id);
     }
 
-    pub(crate) fn require_delivery_before_target_retirement(&mut self) {
-        self.route.require_delivery_before_target_retirement();
-    }
-
-    pub fn should_wait_for_background_navigation_completion(&self) -> bool {
-        !self.route.requires_delivery_before_target_retirement()
-            && self.is_non_document_network_event()
-            && !self.is_fetch_interception_control_path_event()
-    }
-
-    pub fn is_non_document_network_event(&self) -> bool {
-        let Some(resource_type) = self.network_resource_type() else {
-            return false;
-        };
-        resource_type != DevToolsNetworkResourceType::Document
-    }
-
     /// Returns whether this event is an already-produced CDP Network-domain
     /// observation.
     ///
@@ -2267,14 +2253,16 @@ impl ProtocolDeliveryEnvelope {
             .is_some_and(|method| method.starts_with("Network."))
     }
 
-    pub fn is_document_network_response_started(&self) -> bool {
+    #[cfg(test)]
+    fn is_document_network_response_started(&self) -> bool {
         if self.protocol_method() != Some("Network.responseReceived") {
             return false;
         }
         self.network_resource_type() == Some(DevToolsNetworkResourceType::Document)
     }
 
-    pub fn trace_network_summary(
+    #[cfg(test)]
+    pub(crate) fn trace_network_summary(
         &self,
     ) -> Option<(&str, Option<&str>, Option<&str>, Option<&str>)> {
         match &self.payload {
@@ -2352,44 +2340,7 @@ impl ProtocolDeliveryEnvelope {
         ))
     }
 
-    fn is_fetch_interception_control_path_event(&self) -> bool {
-        match self.protocol_method() {
-            Some("Fetch.requestPaused" | "Fetch.authRequired") => true,
-            Some(method) if method.starts_with("Network.") => self.has_blocked_intercepts(),
-            _ => false,
-        }
-    }
-
-    fn has_blocked_intercepts(&self) -> bool {
-        self.automation_event_has_blocked_intercepts()
-            || self.protocol_message_has_blocked_intercepts()
-    }
-
-    fn automation_event_has_blocked_intercepts(&self) -> bool {
-        let BackgroundProtocolEventPayload::Protocol(event) = &self.payload else {
-            return false;
-        };
-        match event.automation_event.as_deref() {
-            Some(
-                AutomationEvent::NetworkBeforeRequestSent(event)
-                | AutomationEvent::NetworkResponseStarted(event)
-                | AutomationEvent::NetworkResponseCompleted(event)
-                | AutomationEvent::NetworkFetchError(event)
-                | AutomationEvent::NetworkAuthRequired(event)
-                | AutomationEvent::RequestPaused(event),
-            ) => !event.blocked_intercepts.is_empty(),
-            _ => false,
-        }
-    }
-
-    fn protocol_message_has_blocked_intercepts(&self) -> bool {
-        self.protocol_message()
-            .and_then(|message| message.get("params"))
-            .and_then(|params| params.get("__moliBlockedInterceptors"))
-            .and_then(Value::as_array)
-            .is_some_and(|blocked_intercepts| !blocked_intercepts.is_empty())
-    }
-
+    #[cfg(test)]
     fn network_resource_type(&self) -> Option<DevToolsNetworkResourceType> {
         if let Some(resource_type) = self.automation_event_network_resource_type() {
             return Some(resource_type);
@@ -2397,6 +2348,7 @@ impl ProtocolDeliveryEnvelope {
         self.protocol_message_network_resource_type()
     }
 
+    #[cfg(test)]
     fn automation_event_network_resource_type(&self) -> Option<DevToolsNetworkResourceType> {
         let BackgroundProtocolEventPayload::Protocol(event) = &self.payload else {
             return None;
@@ -2412,6 +2364,7 @@ impl ProtocolDeliveryEnvelope {
         }
     }
 
+    #[cfg(test)]
     fn protocol_message_network_resource_type(&self) -> Option<DevToolsNetworkResourceType> {
         let method = self.protocol_method()?;
         if !matches!(
@@ -4547,11 +4500,10 @@ pub(crate) fn build_event(event: LocalCdpEvent, params: Value, session_id: Optio
 mod tests {
     use crate::automation::{
         AutomationEvent, DevToolsBrowserContextId, DevToolsFrameId, DevToolsLoaderId,
-        DevToolsNetworkResourceType, DevToolsSessionId, DevToolsTargetId, DevToolsTargetInfo,
-        DevToolsTargetKind, NavigationFrameEvent, NavigationFrameEventKind,
-        NavigationLifecycleEvent, RuntimeExecutionContextEvent,
-        RuntimeExecutionContextsClearedEvent, TargetAttachmentEvent, TargetDetachmentEvent,
-        TargetLifecycleEvent, UserPromptClosedEvent,
+        DevToolsSessionId, DevToolsTargetId, DevToolsTargetInfo, DevToolsTargetKind,
+        NavigationFrameEvent, NavigationFrameEventKind, NavigationLifecycleEvent,
+        RuntimeExecutionContextEvent, RuntimeExecutionContextsClearedEvent, TargetAttachmentEvent,
+        TargetDetachmentEvent, TargetLifecycleEvent, UserPromptClosedEvent,
     };
     use moli_protocol_cdp_defs::LocalCdpEvent;
     use serde_json::{Value, json};
@@ -5834,140 +5786,6 @@ mod tests {
         );
         assert_eq!(parts[2].0["params"]["filePath"], json!("/tmp/download.txt"));
         assert_eq!(parts[3].0["params"]["frameId"], json!("FRAME-dialog"));
-    }
-
-    #[test]
-    fn background_event_waits_for_navigation_completion_only_for_non_document_network() {
-        use crate::automation::{DevToolsRequestId, NetworkRequestEvent};
-
-        let network_event = |resource_type: Option<DevToolsNetworkResourceType>| {
-            AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
-                target_id: DevToolsTargetId::from("TID-nav"),
-                frame_id: Some(DevToolsFrameId::from("TID-nav")),
-                request_id: DevToolsRequestId::from("REQ-nav"),
-                loader_id: Some(DevToolsLoaderId::from("LOADER-nav")),
-                url: "https://example.test/resource".to_owned(),
-                document_url: None,
-                method: None,
-                request_headers: Vec::new(),
-                request_body: None,
-                request_initiator_type: None,
-                bidi_request_initiator_type: None,
-                redirect_response: None,
-                redirect_has_extra_info: false,
-                request_cookie_report: None,
-                resource_type,
-                timestamp: Some(1.0),
-                wall_time: None,
-                status: Some(200),
-                status_text: None,
-                response_headers: Vec::new(),
-                response_mime_type: None,
-                response_protocol: None,
-                has_extra_info: false,
-                encoded_data_length: Some(0),
-                from_cache: false,
-                fetch_request_id: None,
-                error_text: None,
-                loading_failed_canceled: false,
-                blocked_intercepts: Vec::new(),
-                network_id: None,
-                auth_challenge: None,
-            })
-        };
-
-        let document = BackgroundProtocolEvent::inspector_message(
-            json!({"method": "Network.responseReceived"}),
-            Some(network_event(Some(DevToolsNetworkResourceType::Document))),
-        );
-        let script = BackgroundProtocolEvent::inspector_message(
-            json!({"method": "Network.responseReceived"}),
-            Some(network_event(Some(DevToolsNetworkResourceType::Script))),
-        );
-        let lifecycle = BackgroundProtocolEvent::inspector_message(
-            json!({"method": "Page.frameStartedLoading"}),
-            Some(AutomationEvent::NavigationFrame(NavigationFrameEvent {
-                target_id: DevToolsTargetId::from("TID-nav"),
-                frame_id: DevToolsFrameId::from("TID-nav"),
-                parent_frame_id: None,
-                loader_id: Some(DevToolsLoaderId::from("LOADER-nav")),
-                url: "https://example.test/".to_owned(),
-                kind: NavigationFrameEventKind::StartedLoading,
-                frame_name: None,
-                security_origin: None,
-                secure_context_type: None,
-            })),
-        );
-        let protocol_document = BackgroundProtocolEvent::inspector_message(
-            json!({
-                "method": "Network.responseReceived",
-                "params": {
-                    "requestId": "REQ-protocol-document",
-                    "type": "Document"
-                }
-            }),
-            None,
-        );
-        let protocol_script = BackgroundProtocolEvent::inspector_message(
-            json!({
-                "method": "Network.responseReceived",
-                "params": {
-                    "requestId": "REQ-protocol-script",
-                    "type": "Script"
-                }
-            }),
-            None,
-        );
-        let blocked_protocol_script = BackgroundProtocolEvent::inspector_message(
-            json!({
-                "method": "Network.requestWillBeSent",
-                "params": {
-                    "requestId": "REQ-protocol-script-blocked",
-                    "type": "Script",
-                    "__moliBlockedInterceptors": ["intercept-script"]
-                }
-            }),
-            None,
-        );
-        let fetch_request_paused = BackgroundProtocolEvent::inspector_message(
-            json!({
-                "method": "Fetch.requestPaused",
-                "params": {
-                    "requestId": "INT-script",
-                    "resourceType": "Script"
-                }
-            }),
-            None,
-        );
-        let fetch_auth_required = BackgroundProtocolEvent::inspector_message(
-            json!({
-                "method": "Fetch.authRequired",
-                "params": {
-                    "requestId": "INT-auth",
-                    "resourceType": "Script"
-                }
-            }),
-            None,
-        );
-        let protocol_without_type = BackgroundProtocolEvent::inspector_message(
-            json!({
-                "method": "Network.responseReceived",
-                "params": {
-                    "requestId": "REQ-protocol-unknown"
-                }
-            }),
-            None,
-        );
-
-        assert!(!document.should_wait_for_background_navigation_completion());
-        assert!(script.should_wait_for_background_navigation_completion());
-        assert!(!lifecycle.should_wait_for_background_navigation_completion());
-        assert!(!protocol_document.should_wait_for_background_navigation_completion());
-        assert!(protocol_script.should_wait_for_background_navigation_completion());
-        assert!(!blocked_protocol_script.should_wait_for_background_navigation_completion());
-        assert!(!fetch_request_paused.should_wait_for_background_navigation_completion());
-        assert!(!fetch_auth_required.should_wait_for_background_navigation_completion());
-        assert!(!protocol_without_type.should_wait_for_background_navigation_completion());
     }
 
     #[test]

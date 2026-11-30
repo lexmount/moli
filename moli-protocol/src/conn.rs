@@ -1689,24 +1689,6 @@ impl CdpConnection {
             .is_some_and(|target_id| self.target_has_waiting_for_debugger_session(&target_id))
     }
 
-    pub fn background_navigation_target_id_for_event(
-        &self,
-        event: &BackgroundProtocolEvent,
-    ) -> Option<String> {
-        event
-            .navigation_gate_target_id()
-            .filter(|target_id| self.target_session_route_for_target_id(target_id).is_some())
-            .map(str::to_owned)
-            .or_else(|| match self.session_route(event.protocol_session_id()) {
-                Some(
-                    CdpSessionRoute::DedicatedWorkerTarget { target_id, .. }
-                    | CdpSessionRoute::SharedWorkerTarget { target_id, .. }
-                    | CdpSessionRoute::ServiceWorkerTarget { target_id, .. },
-                ) => Some(target_id),
-                _ => self.target_id_for_session_owner(event.protocol_session_id()),
-            })
-    }
-
     pub fn has_inflight_background_navigation_for_devtools_context(
         &self,
         context: &crate::automation::AutomationContext,

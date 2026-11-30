@@ -32,11 +32,26 @@ impl ProtocolWorkflowState<'_> {
         continuation.start(self.connection)
     }
 
-    pub(crate) fn finish_subresource_continue_action(
+    pub(crate) fn publish_subresource_continuation_result(
         self,
         completion: crate::domains::activity::SubresourceContinueCompletion,
         completed: Result<CompletedResourceCommand>,
-    ) -> Vec<crate::conn::BackgroundProtocolEvent> {
-        completion.finish(self.connection, completed)
+        after_delivery: Option<moli_core::RendererOutputCursor>,
+    ) {
+        let predecessor = completed
+            .as_ref()
+            .ok()
+            .and_then(CompletedResourceCommand::renderer_output_predecessor);
+        let events = completion.finish(self.connection, completed);
+        if !events.is_empty() {
+            // Native continuation may execute immediately. Its result follows
+            // the publication that exposed the request observation.
+            self.connection.publish_independent_output(
+                events,
+                predecessor.into_iter().collect(),
+                None,
+                after_delivery,
+            );
+        }
     }
 }

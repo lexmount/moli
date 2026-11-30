@@ -1291,7 +1291,7 @@ async fn classic_session_runtime_loop(
                         let Some(event) = event else {
                             break;
                         };
-                        let output = scheduler.route_background_event_around_inflight_navigation(event);
+                        let output = scheduler.route_background_event(event);
                         if !attached.actor.send_or_route_protocol_output(
                                 &mut scheduler,
                                 &mut receivers,
@@ -1440,7 +1440,7 @@ async fn classic_session_runtime_loop(
                     let Some(event) = event else {
                         break;
                     };
-                    let _ = scheduler.route_background_event_around_inflight_navigation(event);
+                    let _ = scheduler.route_background_event(event);
                 }
                 publication = receivers.renderer_publication_rx.recv() => {
                     let Some(publication) = publication else {

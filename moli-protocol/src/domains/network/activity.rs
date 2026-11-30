@@ -45,6 +45,7 @@ pub(in crate::domains) fn project_subresource_continuations(
             conn,
             &owner,
             context.command.protocol_events_mut(),
+            context.renderer_source,
         );
     }
 }
@@ -78,7 +79,7 @@ impl NetworkPreparedOutputs {
             &sessions,
             std::mem::take(&mut self.subresource_fetch_pauses),
         );
-        self.publish_subresource_continuations(conn, owner, &mut events);
+        self.publish_subresource_continuations(conn, owner, &mut events, None);
         events
     }
 
@@ -87,6 +88,7 @@ impl NetworkPreparedOutputs {
         conn: &mut CdpConnection,
         owner: &CommandOwnerScope,
         out: &mut Vec<crate::conn::BackgroundProtocolEvent>,
+        source: Option<moli_core::RendererOutputCursor>,
     ) {
         for continuation in std::mem::take(&mut self.automatic_subresource_continuations) {
             continuation.publish(conn);
@@ -97,7 +99,7 @@ impl NetworkPreparedOutputs {
                     conn, out, owner, action,
                 )
             {
-                continuation.publish(conn);
+                continuation.publish(conn, source);
             }
         }
     }

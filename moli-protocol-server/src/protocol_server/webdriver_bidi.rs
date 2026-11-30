@@ -213,7 +213,7 @@ async fn handle_bidi_session_socket_local(
                 let Some(event) = maybe_event else {
                     break;
                 };
-                let output = scheduler.route_background_event_around_inflight_navigation(event);
+                let output = scheduler.route_background_event(event);
                 if !actor
                     .send_or_route_protocol_output(&mut scheduler, &mut receivers, output, None)
                     .await
@@ -2762,8 +2762,7 @@ async fn drain_ready_bidi_background_navigation(
 ) -> Result<BidiDevToolsEventSources, BidiRendererOutputTransportFailure> {
     let mut event_sources = BidiDevToolsEventSources::default();
     event_sources.extend_protocol_output(
-        scheduler
-            .drain_background_events_around_inflight_navigation(&mut receivers.background_event_rx),
+        scheduler.drain_background_events(&mut receivers.background_event_rx),
     );
     while let Ok(completion) = receivers.background_navigation_completion_rx.try_recv() {
         match scheduler

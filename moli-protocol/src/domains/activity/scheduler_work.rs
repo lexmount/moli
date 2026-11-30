@@ -211,14 +211,9 @@ impl ProtocolSchedulerWork {
 
     pub(crate) fn retirement_cleanup_output(
         publish_sequence: ProtocolWorkPublishSequence,
-        mut events: Vec<BackgroundProtocolEvent>,
+        events: Vec<BackgroundProtocolEvent>,
         predecessors: Vec<RendererOutputFence>,
     ) -> Self {
-        // These settled facts must leave the scheduler while their routes
-        // still exist. A pending navigation may itself be canceled by close.
-        for event in &mut events {
-            event.require_delivery_before_target_retirement();
-        }
         Self::frozen_output(
             publish_sequence,
             RendererFencedProtocolOutput {

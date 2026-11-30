@@ -446,7 +446,7 @@ async fn run_cdp_scheduler_actor(
                         generation,
                         visual_state,
                     } = frame;
-                    let output = scheduler.route_background_event_around_inflight_navigation(event);
+                    let output = scheduler.route_background_event(event);
                     if !flush_protocol_output_with_runtime_deferred_reply_routing(
                         &frontend_router,
                         &mut scheduler,
@@ -686,7 +686,7 @@ async fn handle_scheduler_input(
             .await
         }
         SchedulerInput::BackgroundEvent(event) => {
-            let output = scheduler.route_background_event_around_inflight_navigation(event);
+            let output = scheduler.route_background_event(event);
             flush_protocol_output_with_runtime_deferred_reply_routing(
                 frontend_router,
                 scheduler,
@@ -908,7 +908,6 @@ async fn flush_background_completion_input(
     if let Some(predecessor) = renderer_output_predecessor {
         let mut renderer_prefix =
             scheduler.complete_renderer_output_predecessor_before_runtime_response(&predecessor);
-        scheduler.append_navigation_gate_release_before_renderer_boundary(&mut renderer_prefix);
         renderer_prefix.append(completion_output);
         completion_output = renderer_prefix;
     }

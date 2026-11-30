@@ -721,18 +721,16 @@ impl PreparedSubresourceContinuation {
         (self.completion, pending)
     }
 
-    pub(crate) fn publish(self, conn: &mut CdpConnection) {
+    pub(crate) fn publish(
+        self,
+        conn: &mut CdpConnection,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) {
         let access = conn.protocol_state_access();
-        let workflow = crate::conn::PreparedCommandWorkflow::new(move |mut context| async move {
+        let workflow = crate::conn::PreparedCommandWorkflow::new(move |context| async move {
             let mut driver = crate::conn::ProtocolWorkflowDriver::new(access);
-            match self.run(&mut driver).await {
-                Ok((events, predecessor)) => {
-                    let mut output = crate::domains::command_output::CommandOutputPlan::default();
-                    output.extend_background_events(events);
-                    if let Some(predecessor) = predecessor {
-                        output.set_renderer_output_predecessor(predecessor);
-                    }
-                    context.retain_output(output);
+            match self.run(&mut driver, source).await {
+                Ok(()) => {
                     context.complete(crate::domains::command_output::CommandOutputPlan::default())
                 }
                 Err(error) => context.fail(
@@ -746,24 +744,17 @@ impl PreparedSubresourceContinuation {
     async fn run(
         self,
         driver: &mut crate::conn::ProtocolWorkflowDriver,
-    ) -> Result<(
-        Vec<BackgroundProtocolEvent>,
-        Option<moli_core::RendererOutputFence>,
-    )> {
+        source: Option<moli_core::RendererOutputCursor>,
+    ) -> Result<()> {
         let (completion, pending) =
             driver.with_state(move |state| state.start_subresource_continuation(self))?;
         let completed = match pending {
             Ok(pending) => pending.wait().await,
             Err(error) => Err(error),
         };
-        let predecessor = completed
-            .as_ref()
-            .ok()
-            .and_then(moli_core::page::CompletedResourceCommand::renderer_output_predecessor);
-        let events = driver.with_state(move |state| {
-            state.finish_subresource_continue_action(completion, completed)
-        })?;
-        Ok((events, predecessor))
+        driver.with_state(move |state| {
+            state.publish_subresource_continuation_result(completion, completed, source);
+        })
     }
 }
 
