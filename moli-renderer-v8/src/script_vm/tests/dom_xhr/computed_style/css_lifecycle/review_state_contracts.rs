@@ -3,6 +3,28 @@ use super::*;
 
 const HTML: &str = "<!doctype html><style>@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes fixed{from,to{opacity:.8}}</style><div id=box></div><div id=other></div>";
 
+#[tokio::test]
+async fn finished_seeks_keep_start_time_when_the_effect_is_extended() {
+    assert_async_sample(
+        HTML,
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const animation = box.animate({opacity: [0, 1]}, {duration: 1000, fill: 'both'});
+            await animation.ready;
+            animation.currentTime = 1000;
+            const start = animation.startTime;
+            animation.currentTime = 2500;
+            const held = [animation.startTime === start, animation.currentTime];
+            animation.effect.updateTiming({duration: 10000});
+            return [held, Math.round(animation.currentTime), animation.playState];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[[true,2500],1000,"running"]"#,
+    )
+    .await;
+}
+
 fn assert_sample(script: &str, expected: &str) {
     let mut vm = new_parsed_test_vm("https://animation-contract.test/state", HTML);
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);

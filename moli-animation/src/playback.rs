@@ -319,9 +319,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         self.update_finished_state(
             now,
             match command {
-                AnimationCommand::Seek(_) | AnimationCommand::SetStartTime { .. } => {
-                    FinishedStateUpdate::Seek
-                }
+                AnimationCommand::SetStartTime { .. } => FinishedStateUpdate::Seek,
                 _ => FinishedStateUpdate::Continuous,
             },
         );
@@ -358,20 +356,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             AnimationCommand::Pause => return self.pause(now),
             AnimationCommand::Cancel => self.cancel(now),
             AnimationCommand::Finish => return self.finish(now),
-            AnimationCommand::Seek(local) => {
-                self.finished_hold = None;
-                self.clock.seek(now, local);
-                if self.idle
-                    || !self.timeline.is_active()
-                    || self.pending == PendingOperation::Pause
-                {
-                    self.clock.update_play_state(now, true);
-                    self.idle = false;
-                }
-                if self.pending == PendingOperation::Pause {
-                    self.pending = PendingOperation::None;
-                }
-            }
+            AnimationCommand::Seek(local) => self.seek_current_time(now, local),
             AnimationCommand::SetRate(rate) => {
                 self.set_rate(now, rate);
                 // The playbackRate setter sets the current time again; like
@@ -420,6 +405,29 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
         true
     }
+
+    fn seek_current_time(&mut self, now: Instant, local: f64) {
+        let completes_pause = self.pending == PendingOperation::Pause;
+        if self.idle || !self.timeline.is_active() || completes_pause {
+            self.clock.hold(now, Some(local));
+            self.finished_hold = None;
+            self.idle = false;
+            if completes_pause {
+                self.pending = PendingOperation::None;
+            }
+            return;
+        }
+
+        let limited = self.is_finished_at(local);
+        // A running animation's finished hold can come from an explicit seek
+        // or from reaching its playback boundary. A seek that stays limited
+        // edits that hold, preserving the start time used by timing changes.
+        if !limited || self.play_state(now) != "finished" {
+            self.clock.seek(now, local);
+        }
+        self.finished_hold = limited.then_some(local);
+    }
+
     /// Changing a timeline origin preserves its numeric start time. Paused
     /// holds and pending ready operations are independent of that mapping.
     pub fn rebase_timeline(&mut self, previous: Instant, next: Instant, now: Instant) {

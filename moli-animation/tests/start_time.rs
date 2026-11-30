@@ -74,6 +74,7 @@ fn equivalent_current_and_start_time_seeks_keep_the_same_position_and_notificati
             for state in [&mut seek, &mut start] {
                 state.advance(origin, AdvanceMode::Tick);
                 let _ = state.command(AnimationCommand::SetRate(rate), now).unwrap();
+                let _ = state.command(AnimationCommand::Seek(0.5), now).unwrap();
             }
             let _ = seek.command(AnimationCommand::Seek(local), now).unwrap();
             let _ = start
