@@ -1569,7 +1569,9 @@ mod tests {
         <style>html{background:red}body{margin:0}a{display:block;width:36px;height:24px}</style>
         <a id="open" href="/redirect" target="_blank" referrerpolicy="origin">Open</a>
         <script>
-        if (location.pathname === "/fragment-source") {
+        if (location.pathname === "/background-source") {
+            fetch("/background-cookies").then(() => document.title = "Cookies ready");
+        } else if (location.pathname === "/fragment-source") {
             document.getElementById("open").onclick = event => {
                 event.preventDefault();
                 const child = window.open("about:blank#first", "child");
@@ -1657,8 +1659,13 @@ mod tests {
         });
         </script>"##;
 
-    async fn popup_fixture() -> Result<(String, mpsc::UnboundedReceiver<(String, Option<String>)>)>
-    {
+    struct PopupFixtureRequest {
+        path: String,
+        referrer: Option<String>,
+        cookie: Option<String>,
+    }
+
+    async fn popup_fixture() -> Result<(String, mpsc::UnboundedReceiver<PopupFixtureRequest>)> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         let (requests_tx, requests_rx) = mpsc::unbounded_channel();
@@ -1675,21 +1682,33 @@ mod tests {
                         .unwrap_or_default()
                         .to_owned();
                     let mut referrer = None;
+                    let mut cookie = None;
                     loop {
                         line.clear();
                         if reader.read_line(&mut line).await? == 0 || line.trim().is_empty() {
                             break;
                         }
-                        if let Some((name, value)) = line.split_once(':')
-                            && name.eq_ignore_ascii_case("referer")
-                        {
-                            referrer = Some(value.trim().to_owned());
+                        if let Some((name, value)) = line.split_once(':') {
+                            if name.eq_ignore_ascii_case("referer") {
+                                referrer = Some(value.trim().to_owned());
+                            } else if name.eq_ignore_ascii_case("cookie") {
+                                cookie = Some(value.trim().to_owned());
+                            }
                         }
                     }
                     let (status, headers, body) = match path.as_str() {
                         "/source" | "/fragment-source" | "/event-source" | "/background-source" => {
                             ("200 OK", "", SOURCE_PAGE)
                         }
+                        "/background-cookies" => (
+                            "200 OK",
+                            concat!(
+                                "Set-Cookie: strict=fixture; Path=/; HttpOnly; SameSite=Strict\r\n",
+                                "Set-Cookie: lax=fixture; Path=/; HttpOnly; SameSite=Lax\r\n",
+                                "Set-Cookie: partitioned=fixture; Path=/; Secure; SameSite=None; Partitioned\r\n",
+                            ),
+                            "",
+                        ),
                         "/navigation-events" => ("200 OK", "", POPUP_NAVIGATION_EVENTS),
                         "/report" => (
                             "200 OK",
@@ -1713,7 +1732,11 @@ mod tests {
                         ),
                         _ => ("404 Not Found", "", ""),
                     };
-                    let _ = requests.send((path, referrer));
+                    let _ = requests.send(PopupFixtureRequest {
+                        path,
+                        referrer,
+                        cookie,
+                    });
                     let response = format!(
                         "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
                         body.len()
@@ -1765,7 +1788,7 @@ mod tests {
         assert_ne!(blank_document, reused_document);
         wait_for_navigation(&opener, &source, &format!("{base}/base/")).await?;
         let mut visited = Vec::new();
-        while let Ok((path, referrer)) = requests.try_recv() {
+        while let Ok(PopupFixtureRequest { path, referrer, .. }) = requests.try_recv() {
             assert_ne!(
                 path, "/obsolete",
                 "a newer Location assignment superseded this URL"
@@ -1836,7 +1859,7 @@ mod tests {
             wait_for_navigation(&report, &intercepted.url, "Popup navigation intercepted").await?,
             document,
         );
-        while let Ok((path, _)) = requests.try_recv() {
+        while let Ok(PopupFixtureRequest { path, .. }) = requests.try_recv() {
             assert!(!matches!(path.as_str(), "/cancel" | "/intercept"), "{path}");
         }
         Ok(())
@@ -1845,7 +1868,8 @@ mod tests {
     #[tokio::test]
     async fn background_popup_updates_metadata_through_redirect_and_script() -> Result<()> {
         let (base, mut requests) = popup_fixture().await?;
-        let (host, mut events) = BrowserHost::start(None, None)?;
+        let profile = tempfile::tempdir()?;
+        let (host, mut events) = BrowserHost::start(Some(profile.path().to_path_buf()), None)?;
         let mut opener = host.open_tab()?;
         opener
             .commands
@@ -1853,7 +1877,7 @@ mod tests {
                 "{base}/background-source"
             ))))
             .map_err(|_| anyhow::anyhow!("load background popup source"))?;
-        show_tab(&mut opener, "Source", 1, [0, 0, 255, 255]).await?;
+        show_tab(&mut opener, "Cookies ready", 1, [0, 0, 255, 255]).await?;
         let new_tab_modifier = if cfg!(target_os = "macos") {
             0b100
         } else {
@@ -1875,13 +1899,30 @@ mod tests {
         assert!(report.viewport.read(|_| ()).is_none());
         let mut visited = Vec::new();
         let expected_referrer = format!("{base}/");
-        while let Ok((path, referrer)) = requests.try_recv() {
+        while let Ok(PopupFixtureRequest {
+            path,
+            referrer,
+            cookie,
+        }) = requests.try_recv()
+        {
             let expected = match path.as_str() {
                 "/redirect" => Some(expected_referrer.as_str()),
                 "/background-report" => None,
                 _ => continue,
             };
             assert_eq!(referrer.as_deref(), expected, "{path}");
+            let mut cookies = cookie
+                .as_deref()
+                .unwrap_or_default()
+                .split(';')
+                .map(str::trim)
+                .collect::<Vec<_>>();
+            cookies.sort_unstable();
+            assert_eq!(
+                cookies,
+                ["lax=fixture", "partitioned=fixture", "strict=fixture"],
+                "{path}",
+            );
             visited.push(path);
         }
         assert_eq!(visited, ["/redirect", "/background-report"]);
