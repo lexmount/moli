@@ -39,7 +39,8 @@ impl ScriptVm {
         // One monotonic sample per opportunity, then each target Window's
         // internal time origin. Neither performance nor Date is read from JS.
         let epoch_ms = moli_time::monotonic_timestamp_seconds() * 1000.0;
-        let mut invoked = Self::run_realtime_pre_animation_phases(scope, host_ptr, id, root)?;
+        let mut invoked =
+            Self::run_realtime_pre_animation_phases(scope, host_ptr, id, root, epoch_ms)?;
         invoked |= Self::run_realtime_video_frame_callbacks(scope, host_ptr, id, root, epoch_ms);
         let mut next_document_index = 0;
         while let Some(target) =
@@ -74,7 +75,7 @@ impl ScriptVm {
                 })
                 .flatten()
                 .ok_or_else(|| anyhow!("animation frame target has no native time origin"))?;
-            let timestamp = moli_time::coarsened_dom_time_millis((epoch_ms - origin).max(0.0));
+            let timestamp = moli_time::relative_dom_time_millis(epoch_ms, origin);
 
             for handle in handles {
                 if !unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
@@ -184,7 +185,7 @@ impl ScriptVm {
             let Some(origin) = current_window_performance_time_origin_seed(scope) else {
                 continue;
             };
-            let timestamp = moli_time::coarsened_dom_time_millis((epoch_ms - origin).max(0.0));
+            let timestamp = moli_time::relative_dom_time_millis(epoch_ms, origin);
             let dispatch_scope = target.dispatch_scope();
             let previous = dispatch_scope.enter(scope);
             invoked |= PageScriptHost::dispatch_video_frame_callbacks(
