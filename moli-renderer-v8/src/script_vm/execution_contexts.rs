@@ -319,22 +319,22 @@ impl ScriptVm {
         &self,
     ) -> Vec<RendererRuntimeRealmInfo> {
         self.live_child_default_contexts()
-            .map(|(context_id, context)| {
-                let document_url = self
+            .filter_map(|(context_id, context)| {
+                let committed = self
                     ._context_host
                     .borrow()
-                    .child_browsing_context_current_url(context.child_handle)
-                    .unwrap_or_else(|| self.document_runtime.document_url().clone());
-                RendererRuntimeRealmInfo {
+                    .frame_owner_current_child_snapshot(context.child_handle)?;
+                let metadata = ChildDefaultInspectorContextMetadata::from_committed(&committed);
+                Some(RendererRuntimeRealmInfo {
                     context_id,
                     realm_id: context.inspector_execution_context_realm_id.clone(),
                     frame_id: Some(context.frame_id.clone()),
-                    origin: moli_url::origin_ascii_serialization(&document_url),
-                    name: document_url.as_str().to_owned(),
+                    origin: metadata.security_origin.to_owned(),
+                    name: metadata.document_url.as_str().to_owned(),
                     is_default: true,
                     context_type: "default".to_owned(),
                     grant_universal_access: None,
-                }
+                })
             })
             .collect()
     }
@@ -386,7 +386,7 @@ impl ScriptVm {
             None => None,
         };
         let context_host = self._context_host.clone();
-        let runtime = if let Some(prebootstrapped) = prebootstrapped {
+        let mut runtime = if let Some(prebootstrapped) = prebootstrapped {
             prebootstrapped.runtime
         } else {
             self.renderer_document_isolate
@@ -407,11 +407,11 @@ impl ScriptVm {
                 )?
                 .into_runtime()
         };
-        let document_url = self
+        let committed = self
             ._context_host
             .borrow()
-            .child_browsing_context_current_url(child_handle)
-            .unwrap_or_else(|| self.document_runtime.document_url().clone());
+            .frame_owner_current_child_snapshot(child_handle)
+            .ok_or_else(|| anyhow!("child frame `{frame_id}` lost its committed Document"))?;
         let renderer_document_isolate = self.renderer_document_isolate.clone();
         let inspector_document_isolate = renderer_document_isolate.clone();
         let page_inspector = &mut self.page_inspector;
@@ -421,14 +421,14 @@ impl ScriptVm {
                 let scope = &mut scope.init();
                 let local_context = v8::Local::new(scope, &runtime.context);
                 let registered_context = v8::Global::new(scope.as_ref(), local_context);
-                page_inspector.attach_child_default_context(
+                Ok(page_inspector.attach_child_default_context(
                     inspector_document_isolate,
                     inspector,
                     local_context,
                     registered_context,
-                    &document_url,
-                    frame_id,
-                )
+                    ChildDefaultInspectorContextMetadata::from_committed(&committed),
+                    runtime.take_prebootstrapped_child_inspector(),
+                ))
             })?;
         let owner_realm_id = self
             ._context_host
@@ -511,17 +511,21 @@ impl ScriptVm {
             );
             host.child_window_proxy_frame_is_current(child_handle, &context.frame_id)
         };
-        let result = if reuses_window_proxy {
-            self.renderer_document_isolate
-                .with_entered_renderer_document_isolate(|isolate| {
-                    let scope = pin!(v8::HandleScope::new(isolate));
-                    let scope = &mut scope.init();
-                    v8::Local::new(scope, &context.context).detach_global();
-                    Ok(())
-                })
-        } else {
-            Ok(())
-        };
+        let result = self
+            .renderer_document_isolate
+            .with_entered_renderer_document_isolate(|isolate| {
+                let scope = pin!(v8::HandleScope::new(isolate));
+                let scope = &mut scope.init();
+                let local_context = v8::Local::new(scope, &context.context);
+                let child_scope = &mut v8::ContextScope::new(scope, local_context);
+                context
+                    .runtime
+                    .destroy_prebootstrapped_child_inspector(child_scope, local_context);
+                if reuses_window_proxy {
+                    local_context.detach_global();
+                }
+                Ok(())
+            });
         context.runtime.mark_closed();
         result
     }

@@ -161,6 +161,8 @@ impl RendererInspectorIsolateBackendHandle {
         Ok(Self {
             endpoint: Rc::new(RendererInspectorPageEndpoint {
                 identity: self.endpoint.identity.clone(),
+                native_inspector: self.endpoint.native_inspector.clone(),
+                unique_id_state: self.endpoint.unique_id_state.clone(),
                 target,
                 isolate_environment_ingress: self.endpoint.isolate_environment_ingress.clone(),
                 session_executor: Some(executor),

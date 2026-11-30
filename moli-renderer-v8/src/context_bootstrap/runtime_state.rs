@@ -455,15 +455,15 @@ struct ConsoleObjectDeclaration {
     time_log: (),
     #[webapi(method, callback = console_noop_callback)]
     time_end: (),
-    #[webapi(method, callback = console_noop_callback)]
+    #[webapi(method, callback = console_count_callback)]
     count: (),
-    #[webapi(method, callback = console_noop_callback)]
+    #[webapi(method, callback = console_count_reset_callback)]
     count_reset: (),
     #[webapi(method, callback = console_group_callback)]
     group: (),
     #[webapi(method, callback = console_group_collapsed_callback)]
     group_collapsed: (),
-    #[webapi(method, callback = console_noop_callback)]
+    #[webapi(method, callback = console_group_end_callback)]
     group_end: (),
     #[webapi(method, callback = console_profile_callback)]
     profile: (),
