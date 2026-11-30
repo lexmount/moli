@@ -782,16 +782,51 @@ fn animation_event_target(
     })
 }
 
-pub(crate) fn queue_animation_instance_sample(runtime: &PageScriptHost, instance: &Animation) {
-    let Some((owner, target)) = animation_event_target(runtime, instance) else {
-        return;
+pub(crate) fn commit_animation_update(
+    runtime: &PageScriptHost,
+    instance: &Animation,
+    registry_target: DomHandle,
+    association_changed: bool,
+) {
+    let transition_state = runtime.animation_transition_state();
+    let (old, target, id, missing_service) = {
+        let mut state = instance.borrow_mut();
+        let target = state.target();
+        let old = std::mem::replace(&mut state.registered_target, target);
+        if state.execution_owner.is_none()
+            && let Some(dispatch) = runtime.owner_dispatch_scope_for_node(registry_target)
+        {
+            state.execution_owner =
+                runtime.current_window_document_task_target_for_dispatch_scope(dispatch);
+        }
+        (
+            old,
+            target,
+            state.playback.id(),
+            state.service_owner.is_none(),
+        )
     };
-    let updates = observe_animation_phase(instance, target, runtime.animation_time());
-    runtime
-        .animation_transition_state()
-        .document_mut(owner.owner())
-        .pending_updates
-        .append(updates);
+    if old != target {
+        if let Some(old) = old {
+            transition_state.remove_script_reference(old, id);
+        }
+        if let Some(target) = target {
+            transition_state.index_effect(target, instance);
+        }
+    }
+    if old != target || association_changed || missing_service {
+        let owner = animation_service_owner(runtime, instance);
+        instance.borrow_mut().service_owner = owner;
+    }
+    if let Some((owner, target)) = animation_event_target(runtime, instance) {
+        let updates = observe_animation_phase(instance, target, runtime.animation_time());
+        let mut document = transition_state.document_mut(owner.owner());
+        document.pending_updates.append(updates);
+        document.activate(instance);
+        drop(document);
+        runtime.queue_animation_timeline_tick_for_owner(owner);
+    }
+    runtime.invalidate_animation_layout();
 }
 
 pub(crate) fn queue_animation_finish_event(runtime: &PageScriptHost, event: PlaybackEvent) {

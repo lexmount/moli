@@ -322,7 +322,12 @@ fn keyframe_effect_set_keyframes_callback<'s>(
         effect.set_keyframes(frames);
         effect.keyframes_overridden = true;
     }
-    native::register_effect_owner(scope, args.this(), &effect);
+    native::commit_effect_change(
+        scope,
+        args.this(),
+        &effect,
+        native::AnimationChange::Playback,
+    );
     rv.set_undefined();
 }
 
@@ -938,7 +943,12 @@ fn keyframe_effect_update_timing_callback<'s>(
     if timing::update_timing(scope, args.get(0), &effect).is_none() {
         return;
     }
-    native::register_effect_owner(scope, args.this(), &effect);
+    native::commit_effect_change(
+        scope,
+        args.this(),
+        &effect,
+        native::AnimationChange::Playback,
+    );
     rv.set_undefined();
 }
 
@@ -1230,5 +1240,10 @@ fn keyframe_effect_target_setter<'s>(
         .map(|(_, handle)| handle);
     effect.borrow_mut().target = target;
     set_private_value(scope, args.this(), KEYFRAME_EFFECT_TARGET_SLOT, value);
-    native::register_effect_owner(scope, args.this(), &effect);
+    native::commit_effect_change(
+        scope,
+        args.this(),
+        &effect,
+        native::AnimationChange::Association,
+    );
 }

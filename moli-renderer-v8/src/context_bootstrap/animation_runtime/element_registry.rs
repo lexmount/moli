@@ -30,13 +30,13 @@ pub(super) fn register_for_target<'s>(
     animation: v8::Local<'s, v8::Object>,
     target: v8::Local<'s, v8::Object>,
 ) {
-    let mut animations = for_element(scope, target);
-    if animations
-        .iter()
-        .any(|candidate| candidate.strict_equals(animation.into()))
-    {
-        return;
+    if let Some(previous) = get_private_object(scope, animation, REGISTRY_TARGET_SLOT) {
+        if previous.strict_equals(target.into()) {
+            return;
+        }
+        unregister(scope, animation);
     }
+    let mut animations = for_element(scope, target);
     set_private_value(scope, animation, REGISTRY_TARGET_SLOT, target.into());
     animations.push(animation);
     store(scope, target, &animations);
@@ -49,6 +49,8 @@ pub(super) fn unregister<'s>(
     let Some(target) = get_private_object(scope, animation, REGISTRY_TARGET_SLOT) else {
         return;
     };
+    let unset = v8::undefined(scope);
+    set_private_value(scope, animation, REGISTRY_TARGET_SLOT, unset.into());
     let mut animations = for_element(scope, target);
     let original_len = animations.len();
     animations.retain(|candidate| !candidate.strict_equals(animation.into()));
