@@ -12,6 +12,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fmt::Debug,
     hash::Hash,
+    num::NonZeroUsize,
     ops::Range,
 };
 
@@ -534,11 +535,6 @@ impl InlineFormattingContext {
                 .all(|state| contains(state.box_id) && contains(state.parent))
             && self
                 .fragments
-                .text
-                .iter()
-                .all(|fragment| contains(fragment.box_id))
-            && self
-                .fragments
                 .boxes
                 .iter()
                 .all(|fragment| contains(fragment.box_id))
@@ -626,7 +622,7 @@ impl InlineFormattingContext {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InlineFragments {
     pub(crate) lines: Vec<InlineLineFragment>,
-    pub(crate) text: Vec<InlineSourceFragment>,
+    pub(crate) text: InlineTextFragments,
     pub(crate) boxes: Vec<InlineBoxFragment>,
 }
 
@@ -672,11 +668,122 @@ impl InlinePaintBounds {
     }
 }
 
+/// Retained cluster geometry shares source ranges with normalization and
+/// the block-axis box with adjacent clusters on the same source and line.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InlineTextFragments {
+    runs: Vec<InlineGeometryRun>,
+    clusters: Vec<InlineClusterGeometry>,
+    output_range_overrides: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug)]
+struct InlineGeometryRun {
+    source: LayoutBoxId,
+    line_index: usize,
+    first_cluster: usize,
+    y: f32,
+    height: f32,
+    rtl: bool,
+}
+
+#[derive(Clone, Debug)]
+struct InlineClusterGeometry {
+    source_index: usize,
+    output_override: Option<NonZeroUsize>,
+    x: f32,
+    width: f32,
+}
+
+impl InlineTextFragments {
+    pub(crate) fn len(&self) -> usize {
+        self.clusters.len()
+    }
+
+    fn push(
+        &mut self,
+        source_index: usize,
+        source: &InlineSourceMapEntry,
+        line_index: usize,
+        rtl: bool,
+        output_range: Range<usize>,
+        rect: PaintRect,
+    ) {
+        if self.runs.last().is_none_or(|run| {
+            run.source != source.box_id
+                || run.line_index != line_index
+                || run.rtl != rtl
+                || run.y.to_bits() != rect.y.to_bits()
+                || run.height.to_bits() != rect.height.to_bits()
+        }) {
+            self.runs.push(InlineGeometryRun {
+                source: source.box_id,
+                line_index,
+                first_cluster: self.clusters.len(),
+                y: rect.y,
+                height: rect.height,
+                rtl,
+            });
+        }
+        let output_override = if output_range == source.output_range {
+            None
+        } else {
+            self.output_range_overrides.push(output_range);
+            NonZeroUsize::new(self.output_range_overrides.len())
+        };
+        self.clusters.push(InlineClusterGeometry {
+            source_index,
+            output_override,
+            x: rect.x,
+            width: rect.width,
+        });
+    }
+
+    pub(crate) fn iter<'a>(
+        &'a self,
+        source_map: &'a [InlineSourceMapEntry],
+    ) -> impl Iterator<Item = InlineSourceFragment> + 'a {
+        self.runs.iter().enumerate().flat_map(move |(index, run)| {
+            let end = self
+                .runs
+                .get(index + 1)
+                .map_or(self.clusters.len(), |next| next.first_cluster);
+            self.clusters[run.first_cluster..end]
+                .iter()
+                .map(move |cluster| {
+                    let source = &source_map[cluster.source_index];
+                    let output_range = cluster
+                        .output_override
+                        .map_or(&source.output_range, |index| {
+                            &self.output_range_overrides[index.get() - 1]
+                        });
+                    InlineSourceFragment {
+                        line_index: run.line_index,
+                        box_id: run.source,
+                        output_range: output_range.clone(),
+                        #[cfg(test)]
+                        source_byte_range: source.source_byte_range.clone(),
+                        source_utf16_range: source.source_utf16_range.clone(),
+                        rtl: run.rtl,
+                        rect: PaintRect::new(cluster.x, run.y, cluster.width, run.height),
+                    }
+                })
+        })
+    }
+
+    pub(crate) fn translate_block_axis(&mut self, offset: f32) {
+        for run in &mut self.runs {
+            run.y += offset;
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InlineSourceFragment {
     pub(crate) line_index: usize,
     pub(crate) box_id: LayoutBoxId,
     pub(crate) output_range: Range<usize>,
+    #[cfg(test)]
     pub(crate) source_byte_range: Range<usize>,
     pub(crate) source_utf16_range: Range<usize>,
     pub(crate) rtl: bool,
@@ -926,21 +1033,30 @@ pub(crate) fn build_inline_fragments(
             key.rtl,
         )
     });
-    fragments.text = source_fragments
-        .into_iter()
-        .filter_map(|(key, accumulator)| {
-            let line_rect = fragments.lines.get(key.line_index)?.rect;
-            Some(InlineSourceFragment {
-                output_range: accumulator.output_range,
-                line_index: key.line_index,
-                box_id: key.box_id,
-                source_byte_range: key.source_byte_start..key.source_byte_end,
-                source_utf16_range: key.source_utf16_start..key.source_utf16_end,
-                rtl: key.rtl,
-                rect: accumulator.bounds.rect(line_rect)?,
-            })
-        })
-        .collect();
+    if !source_fragments.is_empty() {
+        fragments.text.runs.reserve_exact(1);
+        fragments
+            .text
+            .clusters
+            .reserve_exact(source_fragments.len());
+    }
+    for (key, accumulator) in source_fragments {
+        let Some(line) = fragments.lines.get(key.line_index) else {
+            continue;
+        };
+        let Some(rect) = accumulator.bounds.rect(line.rect) else {
+            continue;
+        };
+        let source_index = accumulator.first_source_index;
+        fragments.text.push(
+            source_index,
+            &context.source_map[source_index],
+            key.line_index,
+            key.rtl,
+            accumulator.output_range,
+            rect,
+        );
+    }
     fragments
 }
 
@@ -4034,8 +4150,8 @@ mod tests {
                     fragments: InlineFragments::default(),
                 };
                 let fragments = build_inline_fragments(&context, &layout, &[]);
-                assert!(!fragments.text.is_empty());
-                for fragment in fragments.text {
+                assert_ne!(fragments.text.len(), 0);
+                for fragment in fragments.text.iter(&context.source_map) {
                     let line = layout.lines().nth(fragment.line_index).unwrap();
                     // Parley's independent, slower position API is the
                     // reference for CSSOM text geometry, including ligatures
