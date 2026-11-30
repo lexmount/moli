@@ -209,79 +209,6 @@ impl DomHost {
             .unwrap_or(0)
     }
 
-    /// Start collecting changes for the newly published world, or retire it.
-    pub fn track_layout_changes(&self, document: Option<DomHandle>) {
-        let mut tracking = self.tracked_layout_changes.borrow_mut();
-        if let Some(tracked) = tracking.as_mut()
-            && document == Some(tracked.document)
-        {
-            tracked.targets.clear();
-            tracked.has_native_changes = false;
-            return;
-        }
-        *tracking = document.map(|document| {
-            Box::new(TrackedLayoutChanges {
-                document,
-                targets: IndexSet::new(),
-                has_native_changes: false,
-            })
-        });
-    }
-
-    pub fn tracked_layout_targets(&self, document: DomHandle) -> Option<Vec<DomHandle>> {
-        self.tracked_layout_changes
-            .borrow()
-            .as_ref()
-            .filter(|tracked| tracked.document == document)
-            .map(|tracked| tracked.targets.iter().copied().collect())
-    }
-
-    pub fn tracked_layout_changes_are_inline_style_only(&self, document: DomHandle) -> bool {
-        self.tracked_layout_changes
-            .borrow()
-            .as_ref()
-            .is_some_and(|tracked| {
-                tracked.document == document
-                    && !tracked.targets.is_empty()
-                    && !tracked.has_native_changes
-            })
-    }
-
-    /// A native source such as scrolling changed without a DOM mutation.
-    pub fn note_tracked_layout_target(&self, target: DomHandle) {
-        self.note_tracked_target(target, false);
-    }
-
-    pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
-        self.note_tracked_target(target, true);
-    }
-
-    fn note_tracked_target(&self, target: DomHandle, inline_style: bool) {
-        if let Some(document) = self.layout_document_for_mutation_target(target) {
-            self.record_tracked_layout_target(document, target, inline_style);
-        }
-    }
-
-    fn record_tracked_layout_target(
-        &self,
-        document: DomHandle,
-        target: DomHandle,
-        inline_style: bool,
-    ) {
-        const MAX_TRACKED_LAYOUT_TARGETS: usize = 1_024;
-
-        let mut tracking = self.tracked_layout_changes.borrow_mut();
-        if let Some(tracked) = tracking.as_mut()
-            && tracked.document == document
-        {
-            tracked.targets.insert(target);
-            tracked.has_native_changes |= !inline_style;
-            if tracked.targets.len() > MAX_TRACKED_LAYOUT_TARGETS {
-                *tracking = None;
-            }
-        }
-    }
-
     pub fn shadow_root_binding_version(&self) -> u64 {
         self.shadow_root_binding_version.get()
     }
@@ -329,7 +256,12 @@ impl DomHost {
                 self.document_layout_versions
                     .borrow_mut()
                     .insert(document, revision);
-                self.record_tracked_layout_target(document, handle, inline_style);
+                self.record_tracked_layout_target(
+                    document,
+                    handle,
+                    LayoutUpdateScope::Node,
+                    inline_style,
+                );
             }
         }
         if matches!(scope, MutationScope::QueryState) {
@@ -2908,6 +2840,12 @@ impl DomHost {
             .iter()
             .map(DomSlotAssignmentChange::slot)
             .collect::<Vec<_>>();
+        if !changed_slots.is_empty() {
+            self.record_mutation(MutationScope::LocalState, changed_slots.iter().copied());
+            for &slot in &changed_slots {
+                self.note_tracked_layout_subtree(slot);
+            }
+        }
         self.slots_in_tree_order(&changed_slots)
             .into_iter()
             .filter_map(|slot| changes.iter().find(|change| change.slot() == slot).cloned())
@@ -3115,6 +3053,21 @@ impl DomHost {
         snapshots
     }
 
+    fn record_slot_assignment_change(
+        &self,
+        effects: &mut DomMutationEffects,
+        slot: DomHandle,
+        previous: Vec<DomHandle>,
+        current: Vec<DomHandle>,
+    ) {
+        if previous != current {
+            // The changed slots cover both the old and new distributed
+            // streams, including fallback children that appear or disappear.
+            self.note_tracked_layout_subtree(slot);
+            effects.mark_slot_assignment_change(slot, previous, current);
+        }
+    }
+
     pub(super) fn record_slot_assignment_changes_from_snapshots(
         &self,
         effects: &mut DomMutationEffects,
@@ -3122,7 +3075,12 @@ impl DomHost {
     ) {
         for (slot, previous_assigned_nodes) in snapshots {
             let assigned_nodes = self.assigned_nodes_for_slot_with_options(slot, false);
-            effects.mark_slot_assignment_change(slot, previous_assigned_nodes, assigned_nodes);
+            self.record_slot_assignment_change(
+                effects,
+                slot,
+                previous_assigned_nodes,
+                assigned_nodes,
+            );
         }
     }
 
@@ -3136,7 +3094,8 @@ impl DomHost {
         // slot in the original name/tree-order snapshot.
         for (slot, previous_assigned_nodes) in &mut snapshots {
             let assigned_nodes = self.assigned_nodes_for_slot_with_options(*slot, false);
-            effects.mark_slot_assignment_change(
+            self.record_slot_assignment_change(
+                effects,
                 *slot,
                 std::mem::take(previous_assigned_nodes),
                 assigned_nodes,
@@ -3161,7 +3120,7 @@ impl DomHost {
         for (shadow_root, slot, slot_name, assigned_nodes) in
             self.shadow_tree_slots_in_subtrees(inserted_roots)
         {
-            effects.mark_slot_assignment_change(slot, Vec::new(), assigned_nodes);
+            self.record_slot_assignment_change(effects, slot, Vec::new(), assigned_nodes);
             self.record_non_empty_slot_changes_for_shadow_tree_slot_name(
                 effects,
                 shadow_root,
@@ -3176,7 +3135,12 @@ impl DomHost {
         removed_slots: &[ShadowTreeSlotSnapshot],
     ) {
         for &(shadow_root, slot, ref slot_name, ref previous_assigned_nodes) in removed_slots {
-            effects.mark_slot_assignment_change(slot, previous_assigned_nodes.clone(), Vec::new());
+            self.record_slot_assignment_change(
+                effects,
+                slot,
+                previous_assigned_nodes.clone(),
+                Vec::new(),
+            );
             self.record_non_empty_slot_changes_for_shadow_tree_slot_name(
                 effects,
                 shadow_root,
@@ -3215,7 +3179,8 @@ impl DomHost {
         if current_name == prior_name {
             return;
         }
-        effects.mark_slot_assignment_change(
+        self.record_slot_assignment_change(
+            effects,
             slot,
             prior_assigned_nodes.to_vec(),
             self.assigned_nodes_for_slot_with_options(slot, false),

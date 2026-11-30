@@ -74,8 +74,8 @@ pub use normalize_source::{
 };
 pub use pass::{
     AutoScrollbars, EmbeddedFramePaintRequest, EmbeddedFrameRenderer, EmbeddedFrameSnapshot,
-    LayoutFrameCoverage, LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass,
-    PreparedLayoutPass, RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
+    LayoutFrameCoverage, LayoutPassRequest, MeasuredLayoutPass, PreparedLayoutPass,
+    RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
     build_layout_pass_with_embedded_frames, build_screenshot_snapshot, finish_measured_layout_pass,
     finish_prepared_layout_pass, measure_prepared_layout_pass, prepare_layout_pass,
     prepare_layout_pass_reusing,
@@ -102,11 +102,12 @@ pub use snapshot::{
 pub use source::{
     ChildBoxPolicy, InlineSvgConsumers, InlineSvgImageLookup, InlineSvgInput, InlineSvgInputLookup,
     LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics,
-    LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink, LayoutImageResource,
-    LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutNamespace, LayoutPseudo,
-    LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutTableData,
-    LayoutTableRole, LayoutTextSelection, ReplacedMetrics, ResolvedLayoutElementStyles,
-    ResolvedLayoutPseudoStyle, html_display_contents_is_none,
+    LayoutElementStyleUpdate, LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink,
+    LayoutImageResource, LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutNamespace,
+    LayoutPseudo, LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutSourceUpdate,
+    LayoutSourceUpdates, LayoutStyleResolver, LayoutTableData, LayoutTableRole,
+    LayoutTextSelection, ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    html_display_contents_is_none,
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,

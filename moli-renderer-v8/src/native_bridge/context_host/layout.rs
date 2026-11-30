@@ -985,6 +985,7 @@ impl PageScriptHost {
         *self.document_layout_state.borrow_mut() = Default::default();
         if let Some(state) = &self.realtime_layout_state {
             state.reset();
+            self.dom_host().track_layout_changes(None);
         }
         self.prune_realtime_animation_frames();
         self.prune_media_queries();
