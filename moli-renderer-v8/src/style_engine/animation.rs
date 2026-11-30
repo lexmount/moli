@@ -3,16 +3,16 @@
 use super::MoliStyleEngine;
 use crate::{animation_model::Easing, document_runtime::DomHandle, dom::native::DomHost};
 use moli_animation::CssTime;
-use std::{borrow::Cow, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 use style::{
     context::{CascadeInputs, TreeCountingCaches},
     custom_properties::substitute,
     dom::{AttributeTracker, DummyElementContext, TElement, TNode},
     properties::{
         CASCADE_PROPERTY, CSSWideKeyword, ComputedValues, CustomDeclaration,
-        CustomDeclarationValue, Importance, LonghandIdSet, PrioritaryPropertyId,
-        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, StyleBuilder,
-        animated_properties::AnimationValue, cascade::FirstLineReparenting,
+        CustomDeclarationValue, Importance, LonghandIdSet, OwnedPropertyDeclarationId,
+        PrioritaryPropertyId, PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId,
+        StyleBuilder, animated_properties::AnimationValue, cascade::FirstLineReparenting,
     },
     properties_and_values::value::{AllowComputationallyDependent, SpecifiedValue},
     rule_cache::RuleCacheConditions,
@@ -27,7 +27,7 @@ use style::{
 };
 
 pub(crate) struct TransitionDeclaration {
-    pub(crate) property: Cow<'static, str>,
+    pub(crate) property: OwnedPropertyDeclarationId,
     pub(crate) allow_discrete: bool,
     pub(crate) delay: CssTime,
     pub(crate) duration: Duration,
@@ -125,12 +125,32 @@ fn animation_value_from_declaration(
     )
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct TransitionValuePair<'a> {
-    pub(crate) property: &'a str,
-    pub(crate) from: &'a str,
-    pub(crate) to: &'a str,
-    pub(crate) allow_discrete: bool,
+pub(crate) fn transition_endpoints(
+    property: PropertyDeclarationId<'_>,
+    before: &ComputedValues,
+    after: &ComputedValues,
+) -> Option<(AnimationValue, AnimationValue)> {
+    if !AnimationValue::is_different_for(property, before, after) {
+        return None;
+    }
+    Some((
+        transition_endpoint(property, before)?,
+        transition_endpoint(property, after)?,
+    ))
+}
+
+pub(crate) fn transition_endpoint(
+    property: PropertyDeclarationId<'_>,
+    style: &ComputedValues,
+) -> Option<AnimationValue> {
+    if let PropertyDeclarationId::Custom(name) = property {
+        let custom = style.custom_properties();
+        custom
+            .inherited
+            .get(name)
+            .or_else(|| custom.non_inherited.get(name))?;
+    }
+    AnimationValue::from_computed_values(property, style)
 }
 
 // Different properties follow Stylo's dependency graph; effects on the same
@@ -180,93 +200,6 @@ impl MoliStyleEngine {
             let parent = adapter.element(host, handle)?.traversal_parent()?;
             let values = parent.borrow_data()?.styles.primary().clone();
             Some((DomHandle::new(parent.as_node().debug_id()), values))
-        })
-    }
-
-    pub(crate) fn transition_values_are_eligible(
-        &self,
-        host: &DomHost,
-        document: DomHandle,
-        handle: DomHandle,
-        base: &Arc<ComputedValues>,
-        pair: TransitionValuePair<'_>,
-    ) -> bool {
-        let TransitionValuePair {
-            property,
-            from,
-            to,
-            allow_discrete,
-        } = pair;
-        let world = self.world_for_document(document);
-        self.dom_adapter.with_bound_host(host, |adapter| {
-            world.document_state.with_retained_style_system(|retained| {
-                let _thread = super::computed::StyloLayoutThreadStateGuard::enter();
-                let stylist = &retained.stylist;
-                let parent = adapter
-                    .element(host, handle)
-                    .and_then(|e| e.traversal_parent())
-                    .and_then(|e| e.borrow_data().map(|data| data.styles.primary().clone()));
-                let builder = StyleBuilder::for_derived_style(
-                    stylist.device(),
-                    Some(stylist),
-                    base,
-                    parent.as_deref(),
-                );
-                let mut conditions = RuleCacheConditions::default();
-                let mut trees = TreeCountingCaches::default();
-                let mut context = Context::new_for_animation(
-                    builder,
-                    stylist.quirks_mode(),
-                    &mut conditions,
-                    ContainerSizeQuery::none(),
-                    &DummyElementContext {},
-                    &mut trees,
-                );
-                let parse = |value: &str| {
-                    let mut block = moli_css_parse::CssDeclarationBlock::default();
-                    block.set_property(property, value, false);
-                    block.into_inner()
-                };
-                let from = parse(from);
-                let to = parse(to);
-                let mut attributes = AttributeTracker::new_dummy();
-                let mut found = false;
-                for (left, _) in from.declaration_importance_iter() {
-                    let id = left.id();
-                    // Stylo's generic Custom id is conservatively discrete;
-                    // registered typed properties instead use their descriptor.
-                    let discrete = match id {
-                        PropertyDeclarationId::Custom(name) => stylist
-                            .get_custom_property_registration(name)
-                            .is_universal(),
-                        _ => id.is_discrete_animatable(),
-                    };
-                    if !id.is_animatable() || (!allow_discrete && discrete) {
-                        return false;
-                    }
-                    let Some((right, _)) =
-                        to.declaration_importance_iter().find(|(v, _)| v.id() == id)
-                    else {
-                        return false;
-                    };
-                    let Some((left, right)) =
-                        animation_value_from_declaration(left, &mut context, base, &mut attributes)
-                            .zip(animation_value_from_declaration(
-                                right,
-                                &mut context,
-                                base,
-                                &mut attributes,
-                            ))
-                    else {
-                        return false;
-                    };
-                    if !allow_discrete && !left.interpolable_with(&right) {
-                        return false;
-                    }
-                    found = true;
-                }
-                found
-            })
         })
     }
 

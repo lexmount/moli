@@ -347,10 +347,10 @@ impl DocumentAnimationTransitionState {
 /// and script control live in the same instance used by CSS animations.
 #[derive(Debug)]
 pub(crate) struct RunningTransition {
-    pub(crate) property: String,
+    pub(crate) property: style::properties::OwnedPropertyDeclarationId,
     pub(crate) animation: Animation,
-    pub(crate) to: String,
-    pub(crate) reversing_adjusted_start: String,
+    pub(crate) to: style::properties::animated_properties::AnimationValue,
+    pub(crate) reversing_adjusted_start: style::properties::animated_properties::AnimationValue,
     pub(crate) shortening_factor: f64,
 }
 #[cfg(test)]
