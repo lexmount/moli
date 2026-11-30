@@ -12,6 +12,7 @@ from ..png_image import decode_png
 
 
 async def run_playwright_compat_group(state: SmokeState) -> None:
+    await _verify_playwright_initial_empty_iframe_context(state)
     await _verify_playwright_first_screenshot(state)
     await _verify_playwright_context_route_metadata_sample(state)
     await _verify_playwright_page_route_precedence_sample(state)
@@ -29,6 +30,33 @@ async def run_playwright_compat_group(state: SmokeState) -> None:
     await _verify_playwright_main_frame_cdp_session_sample(state)
     await _verify_playwright_cdp_session_detach_sample(state)
     await _verify_playwright_browser_cdp_session_sample(state)
+
+
+async def _verify_playwright_initial_empty_iframe_context(state: SmokeState) -> None:
+    page = await state.context.new_page()
+    try:
+        await page.goto(
+            "data:text/html,<!doctype html><iframe></iframe>",
+            wait_until="load",
+            timeout=10_000,
+        )
+        # Use the frame discovered by Playwright from CDP events. Reading
+        # iframe.contentDocument in the parent can create the missing realm.
+        frames = page.main_frame.child_frames
+        assert_equal(len(frames), 1, "Playwright initial empty iframe count")
+        frame = frames[0]
+        try:
+            document = await asyncio.wait_for(
+                frame.evaluate("() => [document.URL, document.readyState, document.body.localName]"),
+                timeout=10,
+            )
+        except TimeoutError as error:
+            raise SmokeError("Playwright frame.evaluate timed out for the initial empty iframe") from error
+        assert_equal(document, ["about:blank", "complete", "body"], "Playwright initial empty iframe document")
+        await frame.locator("body").wait_for(state="attached", timeout=10_000)
+    finally:
+        await page.close()
+    state.record("playwright_initial_empty_iframe_context", {"document": document})
 
 
 async def _verify_playwright_first_screenshot(state: SmokeState) -> None:
