@@ -3,11 +3,11 @@ use std::time::Instant;
 
 use crate::animation_model::{
     Animation, AnimationInstance, AnimationKind, AnimationUpdates, CssLifecycleEvent,
-    PlaybackEvent, PlaybackEventKind,
+    PlaybackEventKind, QueuedAnimationEvent,
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::native_bridge::context_host::RunningTransition;
-use crate::native_bridge::{PageScriptHost, WindowDocumentOwner};
+use crate::native_bridge::{PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 
 use super::ComputedStyleRead;
 use super::events::dispatch_public_event;
@@ -164,9 +164,8 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
             .and_then(|element| element.next_deadline(now));
         (document.begin_style_sample(now), deadline)
     };
-    let updates = reconcile_css_element(runtime, style, owner, now, changed_at);
+    let mut updates = reconcile_css_element(runtime, style, owner, now, changed_at);
     let mut document = runtime.animation_transition_state().document_mut(owner);
-    document.pending_updates.append(updates);
     document.reconciling_style = false;
     let effects = document
         .elements
@@ -174,9 +173,7 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         .map(|element| element.effects().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
     for effect in effects {
-        document
-            .pending_updates
-            .append(observe_animation_phase(&effect, handle, now));
+        updates.append(observe_animation_phase(&effect, handle, now));
         let needs_service = {
             let state = effect.borrow();
             state
@@ -192,9 +189,12 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         .elements
         .get(&handle)
         .and_then(|element| element.next_deadline(now));
-    let needs_work = !document.pending_updates.is_empty() || previous_deadline != deadline;
+    let needs_work = !updates.is_empty()
+        || !document.pending_updates.is_empty()
+        || previous_deadline != deadline;
     document.finish_observed_style_sample();
     drop(document);
+    queue_animation_updates(runtime, owner, updates);
     if needs_work {
         runtime.queue_animation_timeline_tick(handle);
     }
@@ -525,7 +525,6 @@ pub(crate) fn dispatch_animation_transition_scan(
             .document_mut(owner);
         document.reconciling_style = false;
         document.engine.prune();
-        updates.append(std::mem::take(&mut document.pending_updates));
         let effects = handles
             .iter()
             .filter_map(|handle| document.elements.get(handle))
@@ -619,8 +618,7 @@ fn reconcile_css_element(
     let handle = style.handle_for_animation();
     let rendered = style.css_lifecycle_is_rendered();
     let before = capture_transition_animation_snapshot(runtime, handle, now);
-    let mut updates =
-        scan_element_animations(runtime, style, rendered, handle, now, changed_at, owner);
+    let mut updates = scan_element_animations(runtime, style, rendered, handle, changed_at, owner);
     updates.append(scan_element_transitions(
         runtime, style, rendered, handle, now, owner, &before,
     ));
@@ -634,7 +632,6 @@ fn scan_element_animations(
     style: &ComputedStyleRead<'_>,
     rendered: bool,
     handle: DomHandle,
-    now: Instant,
     changed_at: Instant,
     owner: WindowDocumentOwner,
 ) -> AnimationUpdates {
@@ -732,7 +729,7 @@ fn scan_element_animations(
     document.element_mut(handle).animations = current;
     let mut updates = AnimationUpdates::default();
     for animation in previous {
-        updates.append(cancel_css_animation(&animation, handle, now));
+        updates.append(cancel_css_animation(&animation, handle, changed_at));
     }
     updates
 }
@@ -740,7 +737,7 @@ fn scan_element_animations(
 fn animation_event_target(
     runtime: &PageScriptHost,
     instance: &Animation,
-) -> Option<(crate::native_bridge::WindowDocumentTaskTarget, DomHandle)> {
+) -> Option<(WindowDocumentTaskTarget, DomHandle)> {
     let state = instance.borrow();
     let owner = state.service_owner?;
     (runtime.current_window_document_task_target_for_dispatch_scope(owner.dispatch_scope())
@@ -792,26 +789,85 @@ pub(crate) fn commit_animation_update(
     }
     if let Some((owner, target)) = animation_event_target(runtime, instance) {
         let updates = observe_animation_phase(instance, target, runtime.animation_time());
-        let mut document = transition_state.document_mut(owner.owner());
-        document.pending_updates.append(updates);
-        document.activate(instance);
-        drop(document);
+        transition_state
+            .document_mut(owner.owner())
+            .activate(instance);
+        queue_animation_updates(runtime, owner.owner(), updates);
         runtime.queue_animation_timeline_tick_for_owner(owner);
     }
     runtime.invalidate_animation_layout();
 }
 
-pub(crate) fn queue_animation_finish_event(runtime: &PageScriptHost, event: PlaybackEvent) {
-    let Some((owner, target)) = animation_event_target(runtime, &event.animation) else {
+fn playback_event_document(
+    runtime: &PageScriptHost,
+    event: &QueuedAnimationEvent,
+) -> Option<WindowDocumentTaskTarget> {
+    let CssLifecycleEvent::Playback(playback) = &event.payload else {
+        return None;
+    };
+    let document = playback.timing_document?;
+    if !runtime.document_is_fully_active(document) {
+        return None;
+    }
+    let dispatch = runtime.owner_dispatch_scope_for_node(document)?;
+    runtime.current_window_document_task_target_for_dispatch_scope(dispatch)
+}
+
+fn queue_animation_updates(
+    runtime: &PageScriptHost,
+    owner: WindowDocumentOwner,
+    updates: AnimationUpdates,
+) {
+    let state = runtime.animation_transition_state();
+    if !updates.notifications.is_empty() {
+        state
+            .document_mut(owner)
+            .pending_updates
+            .notifications
+            .extend(updates.notifications);
+    }
+    for event in updates.events {
+        let redirected = playback_event_document(runtime, &event)
+            .filter(|destination| destination.owner() != owner);
+        let destination = redirected.map_or(owner, WindowDocumentTaskTarget::owner);
+        state
+            .document_mut(destination)
+            .pending_updates
+            .events
+            .push(event);
+        if let Some(destination) = redirected {
+            runtime.queue_animation_timeline_tick_for_owner(destination);
+        }
+    }
+}
+
+pub(crate) fn queue_animation_finish_event(
+    runtime: &PageScriptHost,
+    animation: &Animation,
+    now: Instant,
+) {
+    let event = QueuedAnimationEvent::playback(
+        animation,
+        runtime.document_handle(),
+        PlaybackEventKind::Finish,
+        now,
+    );
+    let Some(owner) = playback_event_document(runtime, &event)
+        .or_else(|| animation_event_target(runtime, animation).map(|(owner, _)| owner))
+    else {
         return;
     };
-    runtime
-        .animation_transition_state()
-        .document_mut(owner.owner())
-        .pending_updates
-        .events
-        .push((target, CssLifecycleEvent::Playback(event)));
-    runtime.queue_animation_timeline_tick_for_owner(owner);
+    let collecting_events = {
+        let mut document = runtime
+            .animation_transition_state()
+            .document_mut(owner.owner());
+        document.pending_updates.events.push(event);
+        document.collecting_events
+    };
+    // A finish committed by this batch's checkpoint already has a consumer.
+    if !collecting_events {
+        runtime.queue_animation_timeline_tick_for_owner(owner);
+    }
 }
 
 /// Adapt core updates to Document events and promise notification work.
@@ -825,32 +881,43 @@ fn browser_animation_updates(
     let mut updates = AnimationUpdates::default();
     let instance = animation.borrow();
     for record in records {
-        let event = match record {
+        let (payload, scheduled_time) = match record {
             AnimationEvent::Run { elapsed }
                 if instance.css.is_some() && instance.kind == AnimationKind::CssTransition =>
             {
-                CssLifecycleEvent::Transition("transitionrun", instance.name.clone(), elapsed)
+                (
+                    CssLifecycleEvent::Transition("transitionrun", instance.name.clone(), elapsed),
+                    instance.playback.instant_at(0.0),
+                )
             }
             AnimationEvent::Iteration { elapsed }
                 if instance.css.is_some() && instance.kind == AnimationKind::CssAnimation =>
             {
-                CssLifecycleEvent::Animation("animationiteration", instance.name.clone(), elapsed)
+                (
+                    CssLifecycleEvent::Animation(
+                        "animationiteration",
+                        instance.name.clone(),
+                        elapsed,
+                    ),
+                    instance.playback.effect_event_instant(elapsed),
+                )
             }
             AnimationEvent::Playback(notification) => {
                 updates
                     .notifications
                     .push((animation.clone(), notification));
-                if notification.kind != PlaybackNotificationKind::Cancel {
-                    continue;
+                if notification.kind == PlaybackNotificationKind::Cancel {
+                    updates.events.push(QueuedAnimationEvent::playback(
+                        animation,
+                        target,
+                        PlaybackEventKind::Cancel,
+                        now,
+                    ));
                 }
-                CssLifecycleEvent::Playback(PlaybackEvent::capture(
-                    animation.clone(),
-                    PlaybackEventKind::Cancel,
-                    now,
-                ))
+                continue;
             }
             AnimationEvent::Phase { kind, elapsed } if instance.css.is_some() => {
-                match instance.kind {
+                let payload = match instance.kind {
                     AnimationKind::CssAnimation => CssLifecycleEvent::Animation(
                         match kind {
                             PhaseEvent::Start => "animationstart",
@@ -870,11 +937,21 @@ fn browser_animation_updates(
                         elapsed,
                     ),
                     AnimationKind::Script => continue,
-                }
+                };
+                let scheduled_time = match kind {
+                    PhaseEvent::Cancel => instance.playback.timeline_attached().then_some(now),
+                    _ => instance.playback.effect_event_instant(elapsed),
+                };
+                (payload, scheduled_time)
             }
             _ => continue,
         };
-        updates.events.push((target, event));
+        updates.events.push(QueuedAnimationEvent {
+            target,
+            scheduled_time,
+            order: instance.composite_order(),
+            payload,
+        });
     }
     updates
 }
@@ -1114,17 +1191,7 @@ pub(crate) fn dispatch_animation_timeline_tick(
         .common
         .animations
         .enter_script_time(now);
-    let mut updates = {
-        let mut state = unsafe { &*runtime_ptr }
-            .animation_transition_state()
-            .document_mut(owner);
-        std::mem::take(&mut state.pending_updates)
-    };
-    updates.append(advance_active_animations(
-        unsafe { &*runtime_ptr },
-        owner,
-        now,
-    ));
+    let updates = advance_active_animations(unsafe { &*runtime_ptr }, owner, now);
     dispatch_lifecycle_events(scope, runtime_ptr, document, owner, updates)
 }
 
@@ -1333,29 +1400,51 @@ fn dispatch_lifecycle_events(
     runtime_ptr: *mut PageScriptHost,
     document_handle: DomHandle,
     owner: WindowDocumentOwner,
-    mut updates: AnimationUpdates,
+    updates: AnimationUpdates,
 ) -> bool {
-    let published = !updates.notifications.is_empty();
-    for (animation, notification) in updates.notifications {
+    let runtime = unsafe { &*runtime_ptr };
+    queue_animation_updates(runtime, owner, updates);
+    let notifications = {
+        let mut document = runtime.animation_transition_state().document_mut(owner);
+        document.collecting_events = true;
+        std::mem::take(&mut document.pending_updates.notifications)
+    };
+    let published = !notifications.is_empty();
+    for (animation, notification) in notifications {
         if !lifecycle_owner_is_current(scope, runtime_ptr, owner) {
-            return false;
+            break;
         }
-        if let Some(event) = crate::context_bootstrap::publish_animation_playback(
+        crate::context_bootstrap::publish_animation_playback(
             scope,
             unsafe { &*runtime_ptr },
             &animation,
             notification,
-        ) {
-            updates
-                .events
-                .push((document_handle, CssLifecycleEvent::Playback(event)));
-        }
+        );
     }
-    if published {
+    if published && lifecycle_owner_is_current(scope, runtime_ptr, owner) {
         crate::script_execution::perform_animation_microtask_checkpoint(scope);
     }
+    // Promise reactions can enqueue playback events for this rendering
+    // opportunity. Dispatch owns only the batch after that checkpoint.
+    let runtime = unsafe { &*runtime_ptr };
+    let mut events = runtime
+        .animation_transition_state()
+        .finish_collecting_events(owner);
+    if !lifecycle_owner_is_current(scope, runtime_ptr, owner) {
+        return false;
+    }
+    events.sort_by(|a, b| {
+        a.scheduled_time
+            .cmp(&b.scheduled_time)
+            .then_with(|| a.order.compare(b.order, runtime.dom_host()))
+    });
     let mut dispatched = false;
-    for (handle, event) in updates.events {
+    for QueuedAnimationEvent {
+        target: handle,
+        payload: event,
+        ..
+    } in events
+    {
         if !lifecycle_owner_is_current(scope, runtime_ptr, owner) {
             break;
         }

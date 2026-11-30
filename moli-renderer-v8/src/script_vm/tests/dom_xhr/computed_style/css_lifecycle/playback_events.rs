@@ -284,6 +284,33 @@ async fn retiring_a_creator_stops_its_promises_but_keeps_live_parent_event_handl
 }
 
 #[tokio::test]
+async fn committed_finish_survives_retirement_of_the_creator_frame() {
+    assert_async_sample(
+        "<!doctype html><div id=box></div>",
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const frame = document.createElement('iframe');
+            await new Promise(resolve => {
+                frame.onload = resolve;
+                frame.srcdoc = '<p>creator</p>';
+                document.body.append(frame);
+            });
+            const w = frame.contentWindow;
+            const effect = new w.KeyframeEffect(document.getElementById('box'), {opacity:[0,1]}, 1000);
+            const a = new w.Animation(effect, document.timeline);
+            a.play();
+            await a.ready;
+            a.onfinish = event => result = JSON.stringify([event.target === a, event.currentTime]);
+            a.finish();
+            frame.remove();
+        })().catch(error => result = String(error));
+        "#,
+        "[true,1000]",
+    ).await;
+}
+
+#[tokio::test]
 async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
     use crate::native_bridge::{OwnerDispatchScope, element::dispatch_animation_timeline_tick};
     use std::time::{Duration, Instant};
@@ -347,14 +374,19 @@ async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
         let context = runtime
             .child_browsing_context_relevant_context(scope, frame)
             .unwrap();
-        let scope = &mut v8::ContextScope::new(scope, context);
-        let dispatch = service.dispatch_scope();
-        let previous = dispatch.enter(scope);
-        let document = runtime
-            .child_browsing_context_document_handle(frame)
-            .unwrap();
-        dispatch_animation_timeline_tick(scope, host, document, service.owner());
-        dispatch.restore(scope, previous);
+        {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            let dispatch = service.dispatch_scope();
+            let previous = dispatch.enter(scope);
+            let document = runtime
+                .child_browsing_context_document_handle(frame)
+                .unwrap();
+            dispatch_animation_timeline_tick(scope, host, document, service.owner());
+            dispatch.restore(scope, previous);
+        }
+        // The destination advances playback. Its finish event is delivered
+        // by the still-live Document associated with the timeline.
+        dispatch_animation_timeline_tick(scope, host, runtime.document_handle(), parent.owner());
         Ok(())
     })
     .unwrap();
