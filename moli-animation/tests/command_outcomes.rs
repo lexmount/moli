@@ -116,8 +116,6 @@ fn each_cancellation_has_one_shared_settlement_identity_and_its_own_event() {
     assert_eq!(second_event.1.finished, Finished::RejectAndRenew);
     assert!(!state.accepts(first_event.0));
     assert!(state.accepts(second_event.0));
-    assert!(first_event.0.event_is_queued());
-    assert!(second_event.0.event_is_queued());
 }
 
 #[test]

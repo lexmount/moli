@@ -169,7 +169,6 @@ pub(crate) struct AnimationInstance {
     pub(crate) registered_target: Option<DomHandle>,
     pub(crate) css_owner: Option<DomHandle>,
     pub(crate) name: String,
-    pub(crate) published_finished_generation: Option<u64>,
     pub(crate) ignore_css_play_state: bool,
     pub(crate) ignore_css_timeline: bool,
     pub(crate) css_paused: Option<bool>,
@@ -225,7 +224,6 @@ impl AnimationInstance {
             service_owner: None,
             registered_target: None,
             css_owner: None,
-            published_finished_generation: None,
             ignore_css_play_state: false,
             ignore_css_timeline: false,
             css_paused: None,
@@ -235,20 +233,6 @@ impl AnimationInstance {
     }
     pub(crate) fn target(&self) -> Option<DomHandle> {
         self.playback.effect()?.borrow().target
-    }
-
-    pub(crate) fn finish_notification_is_pending(&self, now: Instant) -> bool {
-        self.published_finished_generation != Some(self.playback.finished_generation())
-            && !self.playback.is_pending()
-            && self.playback.play_state(now) == "finished"
-    }
-
-    pub(crate) fn mark_finish_notified(&mut self, now: Instant) -> bool {
-        if !self.finish_notification_is_pending(now) {
-            return false;
-        }
-        self.published_finished_generation = Some(self.playback.finished_generation());
-        true
     }
 
     /// Both association changes are committed before publishing either
@@ -420,47 +404,48 @@ impl Easing {
     }
 }
 
-/// Notifications are values collected during commit and delivered afterwards.
+/// Document events contain only committed values. Playback notifications are
+/// processed first so their promise reactions can run before event dispatch.
+#[derive(Default)]
+pub(crate) struct AnimationUpdates {
+    pub(crate) notifications: Vec<(Animation, PlaybackNotification)>,
+    pub(crate) events: Vec<(DomHandle, CssLifecycleEvent)>,
+}
+
+impl AnimationUpdates {
+    pub(crate) fn append(&mut self, mut other: Self) {
+        self.notifications.append(&mut other.notifications);
+        self.events.append(&mut other.events);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.notifications.is_empty() && self.events.is_empty()
+    }
+}
+
 pub(crate) enum CssLifecycleEvent {
     Animation(&'static str, String, f64),
     Transition(&'static str, String, f64),
     Playback(PlaybackEvent),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PlaybackEventKind {
+    Finish,
+    Cancel,
+}
+
 pub(crate) struct PlaybackEvent {
     pub(crate) animation: Animation,
-    pub(crate) notification: PlaybackNotification,
-    state: PlaybackEventState,
-}
-
-enum PlaybackEventState {
-    PendingNotification,
-    Queued(PlaybackEventSnapshot),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct PlaybackEventSnapshot {
+    pub(crate) kind: PlaybackEventKind,
     pub(crate) current_time: Option<f64>,
     pub(crate) timeline_time: Option<f64>,
 }
 
 impl PlaybackEvent {
-    fn new(animation: Animation, notification: PlaybackNotification) -> Self {
-        Self {
-            animation,
-            notification,
-            state: PlaybackEventState::PendingNotification,
-        }
-    }
-
-    /// Capture the payload when the notification runs, before dispatch or
-    /// any promise reaction can change the animation's time.
-    pub(crate) fn queue(&mut self, now: Instant) {
-        if matches!(self.state, PlaybackEventState::Queued(_)) {
-            return;
-        }
+    pub(crate) fn capture(animation: Animation, kind: PlaybackEventKind, now: Instant) -> Self {
         let (current_time, timeline_time) = {
-            let state = self.animation.borrow();
+            let state = animation.borrow();
             (
                 state
                     .playback
@@ -478,40 +463,11 @@ impl PlaybackEvent {
                     }),
             )
         };
-        self.state = PlaybackEventState::Queued(PlaybackEventSnapshot {
+        Self {
+            animation,
+            kind,
             current_time,
             timeline_time,
-        });
-    }
-
-    pub(crate) fn snapshot(&self) -> Option<PlaybackEventSnapshot> {
-        match self.state {
-            PlaybackEventState::PendingNotification => None,
-            PlaybackEventState::Queued(snapshot) => Some(snapshot),
         }
-    }
-}
-
-impl CssLifecycleEvent {
-    pub(crate) fn queued_finish(animation: Animation, now: Instant) -> Self {
-        let notification = animation
-            .borrow()
-            .playback
-            .notification(moli_animation::PlaybackNotificationKind::Finish);
-        let mut playback = PlaybackEvent::new(animation, notification);
-        playback.queue(now);
-        Self::Playback(playback)
-    }
-
-    pub(crate) fn playback(
-        animation: Animation,
-        notification: PlaybackNotification,
-        now: Instant,
-    ) -> Self {
-        let mut playback = PlaybackEvent::new(animation, notification);
-        if notification.kind == moli_animation::PlaybackNotificationKind::Cancel {
-            playback.queue(now);
-        }
-        Self::Playback(playback)
     }
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use super::WindowDocumentOwner;
-use crate::animation_model::{Animation, CssLifecycleEvent};
+use crate::animation_model::{Animation, AnimationUpdates};
 use crate::document_runtime::DomHandle;
 
 /// CSS lifecycle state is isolated by exact Document owner, including iframe
@@ -237,7 +237,7 @@ pub(crate) struct DocumentAnimationTransitionState {
     pub(super) scheduled_scan: Option<ScheduledAnimationScan>,
     style_change_time: StyleChangeTime,
     pub(crate) reconciling_style: bool,
-    pub(crate) pending_events: Vec<(DomHandle, CssLifecycleEvent)>,
+    pub(crate) pending_updates: AnimationUpdates,
     pub(crate) elements: HashMap<DomHandle, ElementAnimationTransitionState>,
     pub(crate) engine: moli_animation::AnimationEngine<crate::animation_model::AnimationInstance>,
     // Baselines also cover idle elements. Keep them separate so those elements

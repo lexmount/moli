@@ -40,6 +40,13 @@ struct PendingCancel {
     elapsed: f64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FinishState {
+    Unfinished,
+    Pending,
+    Notified,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum PlayMode {
     Play,
@@ -90,8 +97,7 @@ pub struct AnimationState<E = EffectTiming> {
     pending_cancel: Option<PendingCancel>,
     pending: PendingOperation,
     timeline: TimelineState,
-    finish_notified: bool,
-    synchronous_finish: bool,
+    finish_state: FinishState,
     cycle: u64,
     ready_generation: u64,
     rejected_ready_generation: Option<u64>,
@@ -219,8 +225,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             pending_cancel: None,
             pending: PendingOperation::None,
             timeline: TimelineState::Active,
-            finish_notified: false,
-            synchronous_finish: false,
+            finish_state: FinishState::Unfinished,
             cycle: 0,
             ready_generation: 0,
             rejected_ready_generation: None,
@@ -233,7 +238,6 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             cycle: self.cycle,
             ready: self.ready_generation,
             finished: self.finished_generation,
-            synchronous_finish: false,
             ready_update: if kind == PlaybackNotificationKind::Ready {
                 ReadyPromiseUpdate::Resolve
             } else {
@@ -252,6 +256,21 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     }
     pub fn finished_generation(&self) -> u64 {
         self.finished_generation
+    }
+    pub fn finish_notification_committed(&self) -> bool {
+        self.finish_state == FinishState::Notified
+    }
+    pub fn finish_notification_is_pending(&self, now: Instant) -> bool {
+        !self.finish_notification_committed()
+            && !self.is_pending()
+            && self.play_state(now) == "finished"
+    }
+    pub fn commit_finish_notification(&mut self, now: Instant) -> bool {
+        if !self.finish_notification_is_pending(now) {
+            return false;
+        }
+        self.finish_state = FinishState::Notified;
+        true
     }
     pub fn ready_generation(&self) -> u64 {
         self.ready_generation
@@ -554,7 +573,6 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     /// Commit playback notifications; only a Document tick commits CSS phase history.
     pub fn advance(&mut self, now: Instant, mode: AdvanceMode) -> Vec<AnimationEvent> {
         let mut events = Vec::new();
-        let synchronous_finish = std::mem::take(&mut self.synchronous_finish);
         if mode == AdvanceMode::Tick && self.commit_pending(now) {
             events.push(AnimationEvent::Playback(
                 self.notification(PlaybackNotificationKind::Ready),
@@ -649,20 +667,25 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             return events;
         }
         let finished = !self.is_pending() && self.play_state(now) == "finished";
-        if finished != self.finish_notified {
-            if !finished {
-                self.finished_generation = self.finished_generation.wrapping_add(1);
-            }
-            let mut notification = self.notification(if finished {
-                PlaybackNotificationKind::Finish
-            } else {
-                PlaybackNotificationKind::Reset
-            });
-            notification.synchronous_finish = finished && synchronous_finish;
-            events.push(AnimationEvent::Playback(notification));
+        if finished && self.finish_state == FinishState::Unfinished {
+            self.finish_state = FinishState::Pending;
+            events.push(AnimationEvent::Playback(
+                self.notification(PlaybackNotificationKind::Finish),
+            ));
+        } else if !finished && self.reset_finish_notification() {
+            events.push(AnimationEvent::Playback(
+                self.notification(PlaybackNotificationKind::Reset),
+            ));
         }
-        self.finish_notified = finished;
         events
+    }
+    fn reset_finish_notification(&mut self) -> bool {
+        if self.finish_state == FinishState::Unfinished {
+            return false;
+        }
+        self.finish_state = FinishState::Unfinished;
+        self.finished_generation = self.finished_generation.wrapping_add(1);
+        true
     }
     /// Document retirement discards pending work without dispatching into a dead owner.
     pub fn retire(&mut self, now: Instant) {
@@ -823,9 +846,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         };
         self.pending_cancel = Some(PendingCancel { ready, elapsed });
         self.cycle = self.cycle.wrapping_add(1);
-        if std::mem::take(&mut self.finish_notified) {
-            self.finished_generation = self.finished_generation.wrapping_add(1);
-        }
+        self.reset_finish_notification();
         self.hold_position(None);
         self.previous_current_time = None;
         self.pending = PendingOperation::None;
@@ -846,7 +867,6 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             self.pending = PendingOperation::None;
         }
         self.update_finished_state(now, FinishedStateUpdate::Seek);
-        self.synchronous_finish = true;
         true
     }
     pub fn is_current(&self, now: Instant) -> bool {
@@ -907,7 +927,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         // An overdue wake is necessary until the phase/finish notification has
         // been committed. Afterwards neither playback direction may re-arm it.
         if self.play_state(now) == "finished"
-            && self.finish_notified
+            && self.finish_state != FinishState::Unfinished
             && self.phase == self.current_phase(now)
         {
             return None;
@@ -978,7 +998,6 @@ pub struct PlaybackNotification {
     cycle: u64,
     ready: u64,
     finished: u64,
-    synchronous_finish: bool,
     ready_update: ReadyPromiseUpdate,
 }
 impl PlaybackNotification {
@@ -1002,12 +1021,6 @@ impl PlaybackNotification {
     /// Native cancellation follows the same ready contract as a JS command.
     pub fn ready_update(self) -> ReadyPromiseUpdate {
         self.ready_update
-    }
-    /// A synchronous finish/cancel has queued its DOM event before a later
-    /// state change. An ordinary finish must first pass publication checks.
-    pub fn event_is_queued(self) -> bool {
-        self.kind == PlaybackNotificationKind::Cancel
-            || (self.kind == PlaybackNotificationKind::Finish && self.synchronous_finish)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
