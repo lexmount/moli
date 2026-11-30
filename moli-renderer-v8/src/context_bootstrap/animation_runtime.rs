@@ -29,8 +29,10 @@ mod effect_timing;
 mod element_registry;
 pub(crate) use element_registry::resume_pending_animations_after_adoption;
 mod playback;
+mod replacement;
 mod timeline;
 pub(crate) use playback::{animation_playback_document, sample_script_animation_frame};
+pub(crate) use replacement::remove_replaced_animations_on_element;
 pub(super) use timeline::document_timeline_constructor_callback;
 pub(crate) use timeline::publish_document_timeline_sample;
 
@@ -81,6 +83,10 @@ struct AnimationPrototypeMethodsDeclaration {
     finish: (),
     #[webapi(method, length = 0, callback = animation_reverse_callback)]
     reverse: (),
+    #[webapi(accessor_property, getter = replacement::replace_state_getter)]
+    replace_state: (),
+    #[webapi(method, length = 0, callback = replacement::persist_callback)]
+    persist: (),
     #[webapi(method, length = 0, callback = animation_commit_styles_callback)]
     commit_styles: (),
 }
@@ -986,7 +992,9 @@ fn script_animation_progress<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<(v8::Local<'s, v8::Object>, f64, f64)> {
-    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some() {
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some()
+        || replacement::is_removed(scope, animation)
+    {
         return None;
     }
     let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
@@ -1449,16 +1457,18 @@ fn mark_animation_finished<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<u32> {
+    let token = if animation_play_state(scope, animation) == "finished" {
+        None
+    } else {
+        set_animation_play_state(scope, animation, "finished");
+        Some(bump_animation_finish_token(scope, animation))
+    };
     if has_script_animation_effect(scope, animation) {
         element_registry::register(scope, animation);
     } else {
         element_registry::unregister(scope, animation);
     }
-    if animation_play_state(scope, animation) == "finished" {
-        return None;
-    }
-    set_animation_play_state(scope, animation, "finished");
-    Some(bump_animation_finish_token(scope, animation))
+    token
 }
 
 fn notify_animation_finished<'s>(
