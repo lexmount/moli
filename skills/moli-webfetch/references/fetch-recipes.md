@@ -182,22 +182,6 @@ document raster. A full-document capture does not tile or automatically
 downscale: its CSS width and height must each be less than 131,072 pixels, and
 device-pixel, encoder, memory, or backend limits can fail earlier.
 
-The window is 1920x1080 CSS pixels at a device pixel ratio of 1 by default.
-Use `--viewport` or its alias `--window-size` with `WIDTHxHEIGHT` or
-`WIDTH,HEIGHT` to change the size. Set the ratio with
-`--force-device-scale-factor`. Layout, including `pdf`, uses the new width. A
-`screenshot` is WIDTH and HEIGHT multiplied by the factor, rounded up to
-whole pixels:
-
-```bash
-moli fetch \
-  --layout \
-  --window-size=1280,720 \
-  --force-device-scale-factor=2 \
-  --dump screenshot \
-  "https://example.com" > page.png
-```
-
 Use `--image --font` when page appearance depends on external images or fonts.
 Use `--resource` only when every optional resource family is needed. Keep stderr
 separate from the output file, then validate the file signature and size.
