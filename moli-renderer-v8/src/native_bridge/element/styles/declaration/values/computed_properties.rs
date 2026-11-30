@@ -64,6 +64,17 @@ pub(super) fn computed_style_property_value_after_style_update(
     if property == "direction" {
         return computed_direction_with_resolution(runtime, handle, resolution);
     }
+    if matches!(property, "transform" | "-webkit-transform")
+        && let Some(style) = prepared_style
+        && let Some(matrix) =
+            crate::native_bridge::element::geometry::resolve_interpolated_transform(
+                runtime,
+                handle,
+                &style.computed_values(),
+            )
+    {
+        return matrix;
+    }
     if sample_animations
         && let Some(value) =
             crate::native_bridge::element::sample_animation_property(runtime, handle, property)
