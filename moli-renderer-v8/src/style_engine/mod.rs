@@ -23,7 +23,7 @@ pub(crate) use active_stylesheets::{
     exact_rule_change_notification_count_for_test, full_cascade_update_fallback_count_for_test,
     reset_live_stylesheet_update_counts_for_test,
 };
-pub(crate) use animation::TransitionValuePair;
+pub(crate) use animation::{TransitionDeclaration, TransitionValuePair, transition_declarations};
 mod cache;
 mod cause;
 mod cleanup;
@@ -91,7 +91,6 @@ pub(crate) use drain::StyleInvalidationTurnExitBoundary;
 pub(crate) use mutation_effect::{StyleMutationEffect, normalized_style_attribute_name};
 pub(crate) use property_metadata::{
     computed_longhand_count, computed_longhand_name_at, computed_property_is_queryable,
-    transition_property_longhands,
 };
 pub(crate) use registered_properties::{
     CssCustomPropertyRegistration, CssCustomPropertyRegistrationRecord,
