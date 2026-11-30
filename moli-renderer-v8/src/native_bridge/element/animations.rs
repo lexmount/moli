@@ -356,15 +356,17 @@ fn sample_property_from_effects(
     sample_property_from_intervals(&style, property, &samples)
 }
 
-fn sample_property_from_interval(
+fn sample_transition_value(
     style: &ComputedStyleRead<'_>,
+    property: style::properties::PropertyDeclarationId<'_>,
     sample: crate::animation_model::SpecifiedSample,
-) -> Option<String> {
+) -> Option<style::properties::animated_properties::AnimationValue> {
     let sample = crate::animation_model::EffectSample {
         value: sample,
         kind: AnimationKind::CssTransition,
     };
-    sample_property_from_intervals(style, &sample.property, std::slice::from_ref(&sample))
+    let projected = style.project_animation_samples(&[sample])?;
+    crate::style_engine::transition_endpoint(property, &projected.computed_values())
 }
 
 fn sample_property_from_intervals(
@@ -1187,10 +1189,10 @@ fn scan_element_transitions(
     running.retain(|transition| {
         if declarations
             .binary_search_by(|declaration| {
-                declaration
-                    .property
-                    .as_ref()
-                    .cmp(transition.property.as_str())
+                crate::style_engine::transition_property_order(
+                    &declaration.property,
+                    &transition.property,
+                )
             })
             .is_ok()
         {
@@ -1208,47 +1210,20 @@ fn scan_element_transitions(
         easing,
     } in declarations
     {
-        // Expanding `all` must not serialize every unchanged longhand. Compare
-        // the retained computed values through Stylo's transition metadata first.
-        if let Some(before) = &before_style {
-            use style::properties::{
-                PropertyDeclarationId, PropertyId, animated_properties::AnimationValue,
-            };
-            let before = before.computed_values();
-            let changed = match PropertyId::parse_enabled_for_all_content(&property) {
-                Ok(PropertyId::Custom(name)) => AnimationValue::is_different_for(
-                    PropertyDeclarationId::Custom(&name),
-                    &before,
-                    &current_values,
-                ),
-                Ok(PropertyId::NonCustom(id)) => id.as_longhand().is_some_and(|id| {
-                    AnimationValue::is_different_for(
-                        PropertyDeclarationId::Longhand(id),
-                        &before,
-                        &current_values,
-                    )
-                }),
-                Err(_) => false,
-            };
-            if !changed {
-                continue;
-            }
-        }
-        let Some(value) = current_style.property_value(&property) else {
+        let id = property.as_borrowed();
+        let Some((mut from, value)) = before_style.as_ref().and_then(|before| {
+            crate::style_engine::transition_endpoints(
+                id,
+                &before.computed_values(),
+                &current_values,
+            )
+        }) else {
             continue;
         };
-        let previous = before_style
-            .as_ref()
-            .and_then(|style| style.property_value(&property));
-        if previous.as_ref().is_none_or(|previous| *previous == value) {
-            continue;
-        }
-        let property = property.into_owned();
         let old = running
             .iter()
             .position(|transition| transition.property == property)
             .map(|index| running.remove(index));
-        let mut from = previous.unwrap_or_default();
         let mut factor = 1.0;
         let mut adjusted = from.clone();
         let mut delay = delay;
@@ -1260,8 +1235,8 @@ fn scan_element_transitions(
             from = old
                 .animation
                 .borrow()
-                .sample_interval(&property, now)
-                .and_then(|sample| sample_property_from_interval(style, sample))
+                .sample_interval(&id.name(), now)
+                .and_then(|sample| sample_transition_value(style, id, sample))
                 .unwrap_or_else(|| old.to.clone());
             if old.reversing_adjusted_start == value {
                 let progress = old.animation.borrow().progress(now).unwrap_or(1.0);
@@ -1283,24 +1258,15 @@ fn scan_element_transitions(
         if from == value || !delay.add_duration(duration).is_positive() {
             continue;
         }
-        if !runtime.transition_values_are_eligible(
-            runtime
-                .dom_host()
-                .owner_document_handle(handle)
-                .unwrap_or_else(|| runtime.document_handle()),
-            handle,
-            &current_values,
-            crate::style_engine::TransitionValuePair {
-                property: &property,
-                from: &from,
-                to: &value,
-                allow_discrete,
-            },
-        ) {
+        if !allow_discrete
+            && ((matches!(id, style::properties::PropertyDeclarationId::Longhand(_))
+                && id.is_discrete_animatable())
+                || !from.interpolable_with(&value))
+        {
             continue;
         }
         let mut instance =
-            AnimationInstance::new(AnimationKind::CssTransition, property.clone(), now);
+            AnimationInstance::new(AnimationKind::CssTransition, id.name().into_owned(), now);
         if !initialize_css_animation(runtime, &mut instance, handle, owner) {
             continue;
         }
@@ -1309,10 +1275,7 @@ fn scan_element_transitions(
             frames.push_frame(
                 offset,
                 None,
-                crate::animation_model::KeyframeDeclarations::from_css(vec![(
-                    property.clone(),
-                    value.clone(),
-                )]),
+                crate::animation_model::KeyframeDeclarations::from_native(vec![value.uncompute()]),
             );
         }
         {
@@ -1329,7 +1292,7 @@ fn scan_element_transitions(
         }
         let animation = instance.shared();
         running.push(RunningTransition {
-            property: property.clone(),
+            property,
             animation,
             to: value,
             reversing_adjusted_start: adjusted,
