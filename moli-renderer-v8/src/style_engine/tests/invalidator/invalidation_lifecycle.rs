@@ -633,3 +633,58 @@ fn detached_subtree_invalidation_clears_relative_selector_flags() {
         );
     });
 }
+
+#[test]
+fn exact_inline_style_damage_restyles_the_owner_and_matching_sibling() {
+    let mut host = test_host();
+    let document = host.document_handle();
+    let body = host.create_element("body");
+    let animated = host.create_element("section");
+    let child = host.create_element("span");
+    let sibling = host.create_element("aside");
+    assert!(host.append_child(document, body));
+    assert!(host.append_child(body, animated));
+    assert!(host.append_child(animated, child));
+    assert!(host.append_child(body, sibling));
+
+    let mut engine = MoliStyleEngine::new();
+    let url = url::Url::parse("https://example.test/").unwrap();
+    let mut input = FullStyleWorldSnapshot::default();
+    input
+        .document_stylesheet_sources
+        .push(StyloStylesheetSource::new(
+            r#"section[style*="111px"] + aside { color: rgb(23, 56, 89); }"#.into(),
+            url.clone(),
+        ));
+    let read = |engine: &MoliStyleEngine, host: &DomHost, element, property| {
+        engine.computed_style_property_value(host, &url, element, property, None, &input, None)
+    };
+    assert!(read(&engine, &host, child, "color").is_some());
+    assert_ne!(
+        read(&engine, &host, sibling, "color").as_deref(),
+        Some("rgb(23, 56, 89)")
+    );
+
+    let mutation = host.set_attribute_mutation_outcome(animated, "style", "width: 111px");
+    let (effects, _) = mutation.into_parts();
+    let effects = StyleMutationEffect::from_dom_mutation_effects(&effects);
+    engine.invalidate_dom_mutations(&host, &effects);
+    engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
+
+    let world = engine.world_for_document(document);
+    assert_eq!(
+        world
+            .document_state
+            .style_paths
+            .subtree_generation(animated),
+        0
+    );
+    assert_eq!(
+        read(&engine, &host, animated, "width").as_deref(),
+        Some("111px")
+    );
+    assert_eq!(
+        read(&engine, &host, sibling, "color").as_deref(),
+        Some("rgb(23, 56, 89)")
+    );
+}
