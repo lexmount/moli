@@ -7,11 +7,12 @@ use crate::{
     dom::native::DomHost,
 };
 use moli_animation::CssTime;
+use selectors::Element as _;
 use std::{collections::HashMap, rc::Rc, time::Duration};
 use style::{
     context::{CascadeInputs, TreeCountingCaches},
     custom_properties::{CustomPropertyLookup, substitute_with_custom_property_lookup},
-    dom::{AttributeTracker, DummyElementContext, TElement, TNode},
+    dom::{AttributeTracker, DummyElementContext, ElementContext, TElement, TNode},
     properties::{
         CASCADE_PROPERTY, CSSWideKeyword, ComputedValues, CustomDeclaration,
         CustomDeclarationValue, Importance, LonghandIdSet, OwnedPropertyDeclarationId,
@@ -362,25 +363,32 @@ impl MoliStyleEngine {
                     base.clone()
                 };
                 let base = &inherited_base;
-                let builder = StyleBuilder::for_derived_style(
+                let element = adapter.element(host, handle);
+                let element_context = element
+                    .as_ref()
+                    .map_or(&DummyElementContext {} as &dyn ElementContext, |element| {
+                        element
+                    });
+                let mut builder = StyleBuilder::for_derived_style(
                     stylist.device(),
                     Some(stylist),
                     base,
                     parent.map(|v| &**v),
                 );
+                builder.is_root_element =
+                    base.pseudo().is_none() && element.is_some_and(|e| e.is_root());
                 let mut context = Context::new_for_animation(
                     builder,
                     stylist.quirks_mode(),
                     &mut conditions,
                     ContainerSizeQuery::none(),
-                    &DummyElementContext {},
+                    element_context,
                     &mut trees,
                 );
-                let mut attributes = AttributeTracker::new_dummy();
+                let mut attributes = AttributeTracker::new(element_context);
                 let guard = adapter.shared_lock().read();
-                let overriding = base
-                    .rules()
-                    .get_properties_overriding_animations(&StylesheetGuards::same(&guard));
+                let guards = StylesheetGuards::same(&guard);
+                let overriding = base.rules().get_properties_overriding_animations(&guards);
                 let mut important_longhands = LonghandIdSet::new();
                 for id in overriding.0.iter() {
                     important_longhands.insert(id.to_physical(context.builder.writing_mode));
@@ -401,7 +409,7 @@ impl MoliStyleEngine {
                             continue;
                         };
                         for (declaration, importance) in source
-                            .read(node.cascade_level().guard(&StylesheetGuards::same(&guard)))
+                            .read(node.cascade_level().guard(&guards))
                             .declaration_importance_iter()
                         {
                             if importance.important()
@@ -420,6 +428,7 @@ impl MoliStyleEngine {
                     &mut projection,
                     &mut context,
                     base,
+                    &guards,
                     &mut attributes,
                 );
                 let uses_underlying = values.iter().any(|v| v.from.is_none() || v.to.is_none());
