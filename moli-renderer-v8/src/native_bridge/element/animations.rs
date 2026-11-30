@@ -177,7 +177,14 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         document
             .pending_updates
             .append(observe_animation_phase(&effect, handle, now));
-        if effect.borrow().playback.needs_timeline_service(now) {
+        let needs_service = {
+            let state = effect.borrow();
+            state
+                .service_owner
+                .is_some_and(|target| target.owner() == owner)
+                && state.playback.needs_timeline_service(now)
+        };
+        if needs_service {
             document.activate(&effect);
         }
     }
@@ -791,7 +798,7 @@ pub(crate) fn commit_animation_update(
     }
     if old != target || association_changed || missing_service {
         let owner = animation_service_owner(runtime, instance);
-        instance.borrow_mut().service_owner = owner;
+        transition_state.move_service_owner(instance, owner);
     }
     if let Some((owner, target)) = animation_event_target(runtime, instance) {
         let updates = observe_animation_phase(instance, target, runtime.animation_time());
@@ -969,12 +976,11 @@ fn animation_service_owner(
 // delivery still validate their exact owners at their execution boundaries.
 pub(crate) fn rehome_animation_service(runtime: &PageScriptHost, animation: &Animation) {
     let service_owner = animation_service_owner(runtime, animation);
-    let previous = animation.borrow().service_owner;
-    if previous == service_owner {
-        return;
-    }
-    animation.borrow_mut().service_owner = service_owner;
-    if let Some(owner) = service_owner {
+    if runtime
+        .animation_transition_state()
+        .move_service_owner(animation, service_owner)
+        && let Some(owner) = service_owner
+    {
         runtime
             .animation_transition_state()
             .document_mut(owner.owner())
@@ -1031,6 +1037,12 @@ fn advance_active_animations(
         })
         .unwrap_or_default();
     for animation in active {
+        debug_assert!(
+            animation
+                .borrow()
+                .service_owner
+                .is_some_and(|target| target.owner() == owner)
+        );
         refresh_animation_timeline(runtime, &animation);
     }
     let batch = runtime
@@ -1044,13 +1056,6 @@ fn advance_active_animations(
     let mut updates = AnimationUpdates::default();
     for update in batch.updates {
         let animation = update.animation;
-        if !animation
-            .borrow()
-            .service_owner
-            .is_some_and(|target| target.owner() == owner)
-        {
-            continue;
-        }
         let (target, completed_transition) = {
             let state = animation.borrow();
             (
