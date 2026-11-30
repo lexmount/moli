@@ -108,8 +108,8 @@ pub(crate) use context_host::{IsolatedWindowWorldId, install_isolated_window_wor
 pub(crate) const ACTIVE_CHILD_WINDOW_HANDLE_SLOT: &str = "__moliActiveChildWindowHandle";
 pub(crate) const ENTERED_CHILD_WINDOW_HANDLE_SLOT: &str = "__moliEnteredChildWindowHandle";
 
-pub(crate) use bridge::wrapped_handle_value;
 pub(super) use bridge::*;
+pub(crate) use bridge::{wrapped_handle_value, wrapped_handle_value_for_receiver};
 pub(super) use context_host::*;
 pub(crate) use document::install_document_template_bindings;
 pub(crate) use element::{
