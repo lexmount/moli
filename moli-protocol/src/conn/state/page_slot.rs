@@ -207,6 +207,7 @@ struct RendererDocumentLifecycleProtocolState {
     at_adoption: Option<RendererDocumentLifecycleSnapshot>,
     authoritative: RendererDocumentLifecycleProtocolCursor,
     visible: RendererDocumentLifecycleProtocolCursor,
+    load_output_cursor: Option<moli_core::RendererOutputCursor>,
     load_visibility: RendererDocumentLoadVisibility,
     load_publications: Vec<crate::domains::activity::MainDocumentLoadPublication>,
 }
@@ -291,7 +292,15 @@ fn apply_renderer_document_lifecycle_event_to_snapshot(
 #[derive(Debug, Default)]
 struct RendererDocumentLoadVisibility {
     barrier_loader_id: Option<String>,
-    deferred_tail: Vec<RendererDocumentLifecycleEvent>,
+    visible_after_prefix: Option<RendererDocumentLifecycleProtocolCursor>,
+    unbound_events: Vec<RendererDocumentLifecycleEvent>,
+    network_prefix: Option<RendererDocumentLoadPrefix>,
+}
+
+#[derive(Debug)]
+pub(crate) struct RendererDocumentLoadPrefix {
+    pub(crate) cursor: moli_core::RendererOutputCursor,
+    pub(crate) reservation: crate::conn::output::RendererOutputReservation,
 }
 
 #[derive(Debug)]
@@ -1588,8 +1597,8 @@ impl TargetPageSlot {
         debug_assert!(
             self.renderer_document_lifecycle
                 .load_visibility
-                .deferred_tail
-                .is_empty(),
+                .visible_after_prefix
+                .is_none(),
             "a new load visibility barrier must not inherit deferred events"
         );
         self.renderer_document_lifecycle
@@ -1598,10 +1607,22 @@ impl TargetPageSlot {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn release_renderer_document_load_visibility_barrier(
         &mut self,
         loader_id: &str,
     ) -> Option<Vec<RendererDocumentLifecycleEvent>> {
+        self.release_renderer_document_load_visibility(loader_id)
+            .map(|(events, _)| events)
+    }
+
+    pub(crate) fn release_renderer_document_load_visibility(
+        &mut self,
+        loader_id: &str,
+    ) -> Option<(
+        Vec<RendererDocumentLifecycleEvent>,
+        Option<RendererDocumentLoadPrefix>,
+    )> {
         if self
             .renderer_document_lifecycle
             .load_visibility
@@ -1611,19 +1632,11 @@ impl TargetPageSlot {
         {
             return None;
         }
-        self.renderer_document_lifecycle
-            .load_visibility
-            .barrier_loader_id = None;
-        let deferred_tail = std::mem::take(
-            &mut self
-                .renderer_document_lifecycle
-                .load_visibility
-                .deferred_tail,
-        );
-        for event in &deferred_tail {
-            self.renderer_document_lifecycle.visible.observe(*event);
+        let visibility = std::mem::take(&mut self.renderer_document_lifecycle.load_visibility);
+        if let Some(visible) = visibility.visible_after_prefix {
+            self.renderer_document_lifecycle.visible = visible;
         }
-        Some(deferred_tail)
+        Some((visibility.unbound_events, visibility.network_prefix))
     }
 
     pub(crate) fn cancel_renderer_document_load_visibility_barrier(
@@ -1639,13 +1652,7 @@ impl TargetPageSlot {
         {
             return false;
         }
-        self.renderer_document_lifecycle
-            .load_visibility
-            .barrier_loader_id = None;
-        self.renderer_document_lifecycle
-            .load_visibility
-            .deferred_tail
-            .clear();
+        self.renderer_document_lifecycle.load_visibility = Default::default();
         true
     }
 
@@ -1717,10 +1724,23 @@ impl TargetPageSlot {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn ingest_renderer_document_lifecycle_events(
         &mut self,
-        mut events: Vec<RendererDocumentLifecycleEvent>,
+        events: Vec<RendererDocumentLifecycleEvent>,
     ) -> Vec<RendererDocumentLifecycleEvent> {
+        self.ingest_renderer_document_lifecycle_at_source(events, None)
+            .0
+    }
+
+    pub(crate) fn ingest_renderer_document_lifecycle_at_source(
+        &mut self,
+        mut events: Vec<RendererDocumentLifecycleEvent>,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) -> (
+        Vec<RendererDocumentLifecycleEvent>,
+        Option<(usize, crate::conn::BackgroundProtocolEvent)>,
+    ) {
         self.bind_prepared_journal_lifecycle(&mut events);
         let binding_is_current = self.renderer_document_lifecycle_binding().is_some();
         let handoff_pending = self.prepared_document_navigation_handoff().is_some();
@@ -1754,20 +1774,21 @@ impl TargetPageSlot {
                     "dropping renderer lifecycle events for stale protocol binding"
                 );
             }
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let mut accepted = Vec::new();
+        let mut reserved_prefix = None;
         for event in events {
             let load_visibility_barrier_active = self
                 .renderer_document_lifecycle
                 .load_visibility
                 .barrier_loader_id
                 .is_some();
-            let load_visibility_tail_started = !self
+            let load_visibility_tail_started = self
                 .renderer_document_lifecycle
                 .load_visibility
-                .deferred_tail
-                .is_empty();
+                .visible_after_prefix
+                .is_some();
             let defer_load_visibility = load_visibility_barrier_active
                 && (load_visibility_tail_started
                     || matches!(
@@ -1835,6 +1856,7 @@ impl TargetPageSlot {
                 continue;
             }
             if first_start || restarts_same_document {
+                self.renderer_document_lifecycle.load_output_cursor = None;
                 self.renderer_document_lifecycle
                     .binding
                     .as_mut()
@@ -1860,16 +1882,33 @@ impl TargetPageSlot {
                 .authoritative
                 .observe(event);
             if defer_load_visibility {
-                self.renderer_document_lifecycle
-                    .load_visibility
-                    .deferred_tail
-                    .push(event);
+                let visible = self.renderer_document_lifecycle.visible;
+                let visibility = &mut self.renderer_document_lifecycle.load_visibility;
+                visibility
+                    .visible_after_prefix
+                    .get_or_insert(visible)
+                    .observe(event);
+                if let Some(cursor) = source {
+                    if visibility.network_prefix.is_none() {
+                        let (reservation, marker) =
+                            crate::conn::BackgroundProtocolEvent::reserve_renderer_output();
+                        visibility.network_prefix = Some(RendererDocumentLoadPrefix {
+                            cursor,
+                            reservation,
+                        });
+                        self.renderer_document_lifecycle.load_output_cursor = Some(cursor);
+                        reserved_prefix = Some((accepted.len(), marker));
+                    }
+                    accepted.push(event);
+                } else {
+                    visibility.unbound_events.push(event);
+                }
             } else {
                 self.renderer_document_lifecycle.visible.observe(event);
                 accepted.push(event);
             }
         }
-        accepted
+        (accepted, reserved_prefix)
     }
 
     pub(crate) fn adopted_renderer_document_lifecycle_binding(
@@ -1911,6 +1950,12 @@ impl TargetPageSlot {
         &self,
     ) -> Option<RendererDocumentLifecycleSnapshot> {
         self.renderer_document_lifecycle.visible.snapshot
+    }
+
+    pub(crate) fn renderer_document_load_output_cursor(
+        &self,
+    ) -> Option<moli_core::RendererOutputCursor> {
+        self.renderer_document_lifecycle.load_output_cursor
     }
 
     pub(crate) fn register_renderer_document_lifecycle_waiter(

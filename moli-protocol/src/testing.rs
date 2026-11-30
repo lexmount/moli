@@ -20,8 +20,9 @@ use super::conn::{
 use crate::automation::{AutomationCommand, AutomationResult, DevToolsError};
 use crate::domains::activity::ProtocolSchedulerWork;
 use moli_core::{
-    LayoutPolicy, OptionalResourceFetchMask, RendererOutputFence, RendererOutputStreamControl,
-    RendererOutputStreamIdentity, RendererOutputTransportMessage, runtime::NavigationRuntimeConfig,
+    LayoutPolicy, OptionalResourceFetchMask, RendererOutputCursor, RendererOutputFence,
+    RendererOutputStreamControl, RendererOutputStreamIdentity, RendererOutputTransportMessage,
+    runtime::NavigationRuntimeConfig,
 };
 use moli_fetch::FetchConfig;
 #[cfg(test)]
@@ -59,6 +60,7 @@ pub struct TestContext {
     background_navigation_completion_rx:
         tokio::sync::mpsc::UnboundedReceiver<crate::domains::page::BackgroundNavigationCompletion>,
     background_navigation_scheduler_enabled: bool,
+    pending_renderer_delivery: VecDeque<(RendererOutputCursor, Vec<BackgroundProtocolEvent>)>,
     renderer_insertions: std::collections::HashMap<RendererOutputStreamIdentity, u64>,
     renderer_insertion_output: VecDeque<(
         moli_core::RendererOutputCursor,
@@ -894,6 +896,7 @@ impl TestContext {
             background_navigation_completion_rx,
             background_navigation_scheduler_enabled: false,
             renderer_insertions: Default::default(),
+            pending_renderer_delivery: VecDeque::new(),
             renderer_insertion_output: VecDeque::new(),
         }
     }
@@ -1885,6 +1888,7 @@ impl TestContext {
     async fn route_test_scheduler_work_queue(&mut self, work: &mut VecDeque<TestSchedulerWork>) {
         self.route_ready_protocol_scheduler_work_for_test_context(work)
             .await;
+        self.queue_ready_renderer_delivery(work);
         while let Some(item) = work.pop_front() {
             match item {
                 TestSchedulerWork::ProtocolWorkCompleted(completed) => {
@@ -1937,6 +1941,25 @@ impl TestContext {
                 .await;
             if let Some(Some(completed)) = self.pending_owned_protocol_work.next().now_or_never() {
                 work.push_back(TestSchedulerWork::ProtocolWorkCompleted(completed));
+            }
+            self.queue_ready_renderer_delivery(work);
+        }
+    }
+
+    fn queue_ready_renderer_delivery(&mut self, work: &mut VecDeque<TestSchedulerWork>) {
+        let mut blocked = std::collections::HashSet::new();
+        for _ in 0..self.pending_renderer_delivery.len() {
+            let (cursor, mut output) = self.pending_renderer_delivery.pop_front().unwrap();
+            if !blocked.contains(&cursor.stream()) {
+                let ready = BackgroundProtocolEvent::take_ready_renderer_output_prefix(&mut output);
+                let events = self.retain_renderer_insertion_output(Some(cursor), ready);
+                if !events.is_empty() {
+                    work.push_back(TestSchedulerWork::ProtocolEvents(events));
+                }
+            }
+            if !output.is_empty() {
+                blocked.insert(cursor.stream());
+                self.pending_renderer_delivery.push_back((cursor, output));
             }
         }
     }
@@ -2004,6 +2027,11 @@ impl TestContext {
 
     async fn run_one_ready_test_scheduler_turn(&mut self) -> TestSchedulerTurnOutcome {
         let mut work = VecDeque::new();
+        self.queue_ready_renderer_delivery(&mut work);
+        if !work.is_empty() {
+            Box::pin(self.route_test_scheduler_work_queue(&mut work)).await;
+            return TestSchedulerTurnOutcome::Processed(TestSchedulerInputKind::StateEvents);
+        }
         let scheduler_events = self
             .state
             .with_state(|state| state.take_scheduler_events())
@@ -2312,10 +2340,8 @@ impl TestContext {
         for event in scheduler_events {
             match event {
                 CdpSchedulerEvent::RendererOutputProjected { cursor, output, .. } => {
-                    let events = self.retain_renderer_insertion_output(Some(cursor), output);
-                    if !events.is_empty() {
-                        work.push_back(TestSchedulerWork::ProtocolEvents(events));
-                    }
+                    self.pending_renderer_delivery.push_back((cursor, output));
+                    self.queue_ready_renderer_delivery(work);
                 }
                 CdpSchedulerEvent::ProtocolTaskPrepared { pending } => {
                     self.pending_owned_protocol_work
@@ -2729,8 +2755,13 @@ pub(crate) async fn collect_ready_scheduler_output(
         .collect::<VecDeque<_>>();
     while let Some(event) = queue.pop_front() {
         let outcome = match event {
-            Input::Event(CdpSchedulerEvent::RendererOutputProjected { output, .. }) => {
-                crate::conn::CdpTurnOutcome::new_with_protocol_events(output, Vec::new())
+            Input::Event(CdpSchedulerEvent::RendererOutputProjected { mut output, .. }) => {
+                let ready = BackgroundProtocolEvent::take_ready_renderer_output_prefix(&mut output);
+                assert!(
+                    output.is_empty(),
+                    "a pending Renderer output reservation requires TestContext"
+                );
+                crate::conn::CdpTurnOutcome::new_with_protocol_events(ready, Vec::new())
             }
             Input::Event(CdpSchedulerEvent::ProtocolTaskPrepared { pending }) => {
                 let completed = pending.wait().await;
@@ -3037,6 +3068,7 @@ mod tests {
             background_navigation_completion_rx,
             background_navigation_scheduler_enabled: false,
             renderer_insertions: Default::default(),
+            pending_renderer_delivery: VecDeque::new(),
             renderer_insertion_output: VecDeque::new(),
         };
         let opened = |page_id| {

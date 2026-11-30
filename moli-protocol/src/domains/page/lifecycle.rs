@@ -256,17 +256,32 @@ pub(crate) fn project_renderer_document_lifecycle_background_events(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
     events: Vec<RendererDocumentLifecycleEvent>,
+    source: Option<moli_core::RendererOutputCursor>,
 ) -> Vec<BackgroundProtocolEvent> {
-    let (binding, accepted) =
-        conn.ingest_renderer_document_lifecycle_events_for_owner(owner, events);
+    let (binding, accepted, reservation) =
+        conn.ingest_renderer_document_lifecycle_at_source(owner, events, source);
     let mut output = Vec::new();
     if let Some(binding) = binding {
+        let remaining = if let Some((index, reservation)) = reservation {
+            let (before, after) = accepted.split_at(index);
+            emit_bound_renderer_document_lifecycle_background_events(
+                conn,
+                &mut output,
+                owner,
+                &binding,
+                before,
+            );
+            output.push(reservation);
+            after
+        } else {
+            &accepted
+        };
         emit_bound_renderer_document_lifecycle_background_events(
             conn,
             &mut output,
             owner,
             &binding,
-            &accepted,
+            remaining,
         );
     }
     output.extend(conn.publish_ready_main_document_load_output(owner));

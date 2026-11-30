@@ -1014,9 +1014,21 @@ async fn flush_protocol_output_with_runtime_deferred_reply_routing(
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
     output: ProtocolOutputSequence,
 ) -> bool {
-    let mut pending_flush = VecDeque::new();
-    pending_flush.push_back(RuntimeDeferredReplyFlushItem::Protocol(output));
+    flush_runtime_deferred_reply_queue(
+        frontend_router,
+        scheduler,
+        pending_runtime_deferred_replies,
+        VecDeque::from([RuntimeDeferredReplyFlushItem::Protocol(output)]),
+    )
+    .await
+}
 
+async fn flush_runtime_deferred_reply_queue(
+    frontend_router: &CdpFrontendRouter,
+    scheduler: &mut CdpScheduler,
+    pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
+    mut pending_flush: VecDeque<RuntimeDeferredReplyFlushItem>,
+) -> bool {
     while let Some(item) = pending_flush.pop_front() {
         match item {
             RuntimeDeferredReplyFlushItem::Protocol(mut output) => {
@@ -1212,47 +1224,34 @@ async fn flush_runtime_deferred_reply_advance(
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
     advance: RuntimeDeferredReplyAdvance,
 ) -> bool {
+    let mut pending_flush = VecDeque::new();
     match advance {
-        RuntimeDeferredReplyAdvance::Pending(pending) => {
+        RuntimeDeferredReplyAdvance::Pending(mut pending) => {
+            let initial = take_runtime_deferred_initial_protocol_output(&mut pending);
             enqueue_pending_runtime_deferred_reply_state(
                 pending_runtime_deferred_replies,
                 *pending,
             );
-            true
+            pending_flush.push_back(RuntimeDeferredReplyFlushItem::Protocol(initial));
         }
         RuntimeDeferredReplyAdvance::Complete(completion) => {
             let completion = (*completion)
                 .settle_exact_outputs_before_response(scheduler)
                 .await;
-            let (completion_output, post_response_events, output_release_permit) =
-                completion.into_parts();
-            frontend_router.enqueue_protocol_output_sequence(completion_output);
-            if !post_response_events.is_empty()
-                && !flush_protocol_output_with_runtime_deferred_reply_routing(
-                    frontend_router,
-                    scheduler,
-                    pending_runtime_deferred_replies,
-                    ProtocolOutputSequence::from_background_events(post_response_events),
-                )
-                .await
-            {
-                return false;
-            }
-            let followup_output =
-                finish_runtime_deferred_reply_completed_command(scheduler, output_release_permit);
-            if !followup_output.is_empty() {
-                flush_protocol_output_with_runtime_deferred_reply_routing(
-                    frontend_router,
-                    scheduler,
-                    pending_runtime_deferred_replies,
-                    followup_output,
-                )
-                .await
-            } else {
-                true
-            }
+            enqueue_runtime_deferred_reply_completion_flush(
+                &mut pending_flush,
+                completion,
+                ProtocolOutputSequence::empty(),
+            );
         }
     }
+    flush_runtime_deferred_reply_queue(
+        frontend_router,
+        scheduler,
+        pending_runtime_deferred_replies,
+        pending_flush,
+    )
+    .await
 }
 
 enum RuntimeDeferredReplyAdvance {

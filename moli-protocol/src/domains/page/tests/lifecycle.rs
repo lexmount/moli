@@ -358,34 +358,6 @@ async fn wait_for_authoritative_renderer_load(
     })
 }
 
-fn take_released_renderer_load_event(
-    ctx: &mut TestContext,
-    session_id: &str,
-    load_stamp: moli_core::page::RendererLifecycleEventStamp,
-) -> moli_core::page::RendererDocumentLifecycleEvent {
-    let released = ctx.with_fixture(|conn| {
-        conn.release_renderer_document_load_visibility_barrier_for_owner(
-            &crate::conn::CommandOwnerScope::for_session(session_id),
-            LOADER_ID,
-        )
-        .expect("load visibility barrier should remain active")
-    });
-    let load_event = released
-        .into_iter()
-        .find(|event| {
-            matches!(
-                event.kind,
-                RendererDocumentLifecycleEventKind::Milestone(
-                    RendererDocumentLifecycleMilestone::Load
-                )
-            )
-        })
-        .expect("releasing the visibility barrier should publish renderer load");
-    assert_eq!(load_event.sequence, load_stamp.sequence);
-    assert_eq!(load_event.timestamp_micros, load_stamp.timestamp_micros);
-    load_event
-}
-
 fn console_message_index(messages: &[serde_json::Value], value: &str) -> usize {
     messages
         .iter()
@@ -1008,7 +980,20 @@ async fn set_lifecycle_events_enabled_replays_only_protocol_visible_load_state()
     }))
     .await;
     ctx.expect_result(4, json!({}), Some("SID-visible"));
-    let load_event = take_released_renderer_load_event(&mut ctx, "SID-visible", load_stamp);
+    ctx.with_fixture(|conn| {
+        let owner = crate::conn::CommandOwnerScope::for_session("SID-visible");
+        let unprojected = conn
+            .release_renderer_document_load_visibility_barrier_for_owner(&owner, LOADER_ID)
+            .expect("load visibility barrier should remain active");
+        assert!(
+            unprojected.is_empty(),
+            "the source publication already owns Load"
+        );
+    });
+    assert_eq!(
+        wait_for_visible_renderer_load(&mut ctx, "SID-visible").await,
+        load_stamp
+    );
 
     ctx.process_async(json!({
         "id": 5,
@@ -1023,7 +1008,7 @@ async fn set_lifecycle_events_enabled_replays_only_protocol_visible_load_state()
     assert_eq!(load["params"]["name"], "load");
     assert_eq!(
         load["params"]["timestamp"],
-        json!(load_event.timestamp_micros as f64 / 1_000_000.0)
+        json!(load_stamp.timestamp_micros as f64 / 1_000_000.0)
     );
     ctx.expect_result(5, json!({}), Some("SID-visible"));
     assert!(ctx.sent.is_empty());

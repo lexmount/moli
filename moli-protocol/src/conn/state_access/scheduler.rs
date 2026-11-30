@@ -208,6 +208,26 @@ impl ProtocolWorkflowState<'_> {
             .devtools_document_lifecycle_wait_state(context, key)
     }
 
+    pub fn devtools_document_lifecycle_wait_state_with_output(
+        self,
+        context: &AutomationContext,
+        key: &DevToolsDocumentLifecycleWaitKey,
+    ) -> (
+        DevToolsDocumentLifecycleWaitState,
+        Option<moli_core::RendererOutputCursor>,
+    ) {
+        let state = self
+            .connection
+            .devtools_document_lifecycle_wait_state(context, key);
+        let source = (state == DevToolsDocumentLifecycleWaitState::Reached)
+            .then(|| {
+                self.connection
+                    .devtools_document_lifecycle_output_predecessor(context, key)
+            })
+            .flatten();
+        (state, source)
+    }
+
     pub fn disable_file_dialog_opened_listener_for_target(self, target_id: &str) -> bool {
         self.connection
             .disable_file_dialog_opened_listener_for_target(target_id)
