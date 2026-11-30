@@ -10,6 +10,10 @@ use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_st
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
+pub mod effect_timing;
+
+use effect_timing::EffectTiming;
+
 pub const ANIMATION_PLAY_STATE_SLOT: &str = "__moliAnimationPlayState";
 
 const ANIMATION_ID_SLOT: &str = "__moliAnimationId";
@@ -72,21 +76,6 @@ struct KeyframeEffectObjectDeclaration<'s> {
     target: v8::Local<'s, v8::Value>,
     #[webapi(slot = KEYFRAME_EFFECT_KEYFRAMES_SLOT)]
     keyframes: v8::Local<'s, v8::Value>,
-    #[webapi(slot = KEYFRAME_EFFECT_END_TIME_SLOT)]
-    end_time: f64,
-}
-
-#[derive(webidl::WebIdlDictionary)]
-#[webidl(prefix = "KeyframeEffectOptions")]
-struct KeyframeEffectTiming {
-    #[webidl(converter = "double", default = 0.0)]
-    delay: f64,
-    #[webidl(with = keyframe_duration_member)]
-    duration: f64,
-    #[webidl(name = "endDelay", converter = "double", default = 0.0)]
-    end_delay: f64,
-    #[webidl(converter = "unrestricted_double", default = 1.0)]
-    iterations: f64,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -236,86 +225,30 @@ pub fn keyframe_effect_constructor_callback<'s>(
     let source = args.get(0).try_cast::<v8::Object>().ok().filter(|&source| {
         args.length() == 1 && web_api_interfaces::KeyframeEffect::is_instance(scope, source)
     });
-    let (target, keyframes, end_time) = if let Some(source) = source {
+    let (target, keyframes, timing) = if let Some(source) = source {
         let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
             return;
         };
-        let target = animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT);
-        let keyframes = animation_slot_value(scope, source, KEYFRAME_EFFECT_KEYFRAMES_SLOT);
-        let end_time = get_private_value(scope, source, KEYFRAME_EFFECT_END_TIME_SLOT)
-            .and_then(|value| value.number_value(scope))
-            .unwrap_or(0.0);
-        (target, keyframes, end_time)
+        (
+            animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT),
+            animation_slot_value(scope, source, KEYFRAME_EFFECT_KEYFRAMES_SLOT),
+            EffectTiming::read(scope, source),
+        )
     } else {
-        let end_time = match keyframe_effect_end_time(scope, args.get(2)) {
-            Ok(time) => time,
+        let timing = match EffectTiming::from_options(scope, args.get(2)) {
+            Ok(timing) => timing,
             Err(error) => {
                 webidl::throw_error(scope, &error);
                 return;
             }
         };
-        (args.get(0), args.get(1), end_time)
+        (args.get(0), args.get(1), timing)
     };
-    KeyframeEffectObjectDeclaration::new(target, keyframes, end_time)
+    KeyframeEffectObjectDeclaration::new(target, keyframes)
         .initialize(scope, args.this())
         .expect("KeyframeEffect declaration should initialize object");
+    timing.store(scope, args.this());
     rv.set(args.this().into());
-}
-
-fn keyframe_effect_end_time<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    options: v8::Local<'s, v8::Value>,
-) -> Result<f64, webidl::WebIdlError> {
-    let timing = if let Ok(options) = v8::Local::<v8::Object>::try_from(options) {
-        webidl::parse_dictionary_object::<KeyframeEffectTiming>(scope, options)?
-    } else {
-        KeyframeEffectTiming {
-            delay: 0.0,
-            duration: if options.is_null_or_undefined() {
-                0.0
-            } else {
-                webidl::convert::<webidl::UnrestrictedDouble>(
-                    scope,
-                    options,
-                    webidl::Context::argument("KeyframeEffect", 3),
-                )?
-                .0
-            },
-            end_delay: 0.0,
-            iterations: 1.0,
-        }
-    };
-    for (name, value) in [
-        ("duration", timing.duration),
-        ("iterations", timing.iterations),
-    ] {
-        if value.is_nan() || value < 0.0 {
-            return Err(webidl::WebIdlError::cannot_convert(
-                webidl::Context::member("KeyframeEffectOptions", name),
-                "a non-negative number",
-            ));
-        }
-    }
-    let active_duration = if timing.duration == 0.0 || timing.iterations == 0.0 {
-        0.0
-    } else {
-        timing.duration * timing.iterations
-    };
-    Ok((timing.delay + active_duration + timing.end_delay).max(0.0))
-}
-
-fn keyframe_duration_member<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    options: v8::Local<'s, v8::Object>,
-    name: &'static str,
-) -> Result<f64, webidl::WebIdlError> {
-    let context = webidl::Context::member("KeyframeEffectOptions", name);
-    match webidl::property_result(scope, options, name, context)? {
-        None => Ok(0.0),
-        Some(value) if value.is_undefined() => Ok(0.0),
-        Some(value) if value.is_string() && value.to_rust_string_lossy(scope) == "auto" => Ok(0.0),
-        Some(value) => Ok(webidl::convert::<webidl::UnrestrictedDouble>(scope, value, context)?.0),
-    }
 }
 
 pub fn new_keyframe_effect_object<'s>(
@@ -323,9 +256,11 @@ pub fn new_keyframe_effect_object<'s>(
     target: v8::Local<'s, v8::Value>,
     keyframes: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    KeyframeEffectObjectDeclaration::new(target, keyframes, 0.0)
+    let effect = KeyframeEffectObjectDeclaration::new(target, keyframes)
         .bind(scope)
-        .ok()
+        .ok()?;
+    EffectTiming::default().store(scope, effect);
+    Some(effect)
 }
 
 fn keyframe_effect_set_keyframes_callback<'s>(

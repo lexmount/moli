@@ -116,6 +116,40 @@ fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn finishing_an_already_finished_animation_preserves_its_start_time() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-finish-start-time.test/",
+        "<!doctype html><body><div></div>",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const animation = document.querySelector('div').animate(null, 1000);
+        animation.finish();
+        const start = animation.startTime;
+        const firstSample = document.timeline.currentTime;
+        let laterSample = null;
+        requestAnimationFrame(() => { laterSample = document.timeline.currentTime; });
+        "#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+            animation.finish();
+            JSON.stringify([laterSample > firstSample, animation.startTime === start, animation.currentTime]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,1000]",
+    );
+}
+
 #[test]
 fn element_get_animations_tracks_script_created_animations() {
     let mut vm = new_parsed_test_vm(
