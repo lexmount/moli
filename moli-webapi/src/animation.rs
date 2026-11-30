@@ -8,7 +8,7 @@ use crate::{
 };
 use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_string, v8str};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
-use moli_webidl as webidl;
+use moli_webidl::{self as webidl, WebIdlEnumSnapshot};
 
 pub mod effect_timing;
 mod keyframes;
@@ -43,6 +43,34 @@ pub const KEYFRAME_EFFECT_TARGET_SLOT: &str = "__moliKeyframeEffectTarget";
 
 pub const KEYFRAME_EFFECT_KEYFRAMES_SLOT: &str = "__moliKeyframeEffectKeyframes";
 pub const KEYFRAME_EFFECT_END_TIME_SLOT: &str = "__moliKeyframeEffectEndTime";
+const KEYFRAME_EFFECT_COMPOSITE_SLOT: &str = "__moliKeyframeEffectComposite";
+const KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT: &str = "__moliKeyframeEffectIterationComposite";
+
+#[derive(Default, webidl::WebIdlEnum)]
+#[webidl(rename_all = "kebab-case")]
+enum CompositeOperation {
+    #[default]
+    Replace,
+    Add,
+    Accumulate,
+}
+
+#[derive(Default, webidl::WebIdlEnum)]
+#[webidl(rename_all = "kebab-case")]
+enum IterationCompositeOperation {
+    #[default]
+    Replace,
+    Accumulate,
+}
+
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "KeyframeEffectOptions")]
+struct KeyframeCompositeOptions {
+    #[webidl(converter = "enum")]
+    composite: Option<CompositeOperation>,
+    #[webidl(name = "iterationComposite", converter = "enum")]
+    iteration_composite: Option<IterationCompositeOperation>,
+}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Animation)]
@@ -80,6 +108,10 @@ struct KeyframeEffectObjectDeclaration<'s> {
     target: v8::Local<'s, v8::Value>,
     #[webapi(slot = KEYFRAME_EFFECT_KEYFRAMES_SLOT)]
     keyframes: v8::Local<'s, v8::Value>,
+    #[webapi(slot = KEYFRAME_EFFECT_COMPOSITE_SLOT)]
+    composite: v8::Local<'s, v8::String>,
+    #[webapi(slot = KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT)]
+    iteration_composite: v8::Local<'s, v8::String>,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -90,6 +122,12 @@ struct KeyframeEffectPrototypeDeclaration {
 
     #[webapi(method, length = 1, callback = keyframe_effect_set_keyframes_callback, receiver = false)]
     set_keyframes: (),
+
+    #[webapi(accessor_property, getter = keyframe_effect_composite_getter, setter = keyframe_effect_composite_setter)]
+    composite: (),
+
+    #[webapi(accessor_property, getter = keyframe_effect_iteration_composite_getter, setter = keyframe_effect_iteration_composite_setter)]
+    iteration_composite: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -238,7 +276,7 @@ pub fn keyframe_effect_constructor_callback<'s>(
     let source = args.get(0).try_cast::<v8::Object>().ok().filter(|&source| {
         args.length() == 1 && web_api_interfaces::KeyframeEffect::is_instance(scope, source)
     });
-    let (target, keyframes, timing) = if let Some(source) = source {
+    let (target, keyframes, timing, composite, iteration_composite) = if let Some(source) = source {
         let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
             return;
         };
@@ -246,10 +284,12 @@ pub fn keyframe_effect_constructor_callback<'s>(
             animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT),
             animation_slot_value(scope, source, KEYFRAME_EFFECT_KEYFRAMES_SLOT),
             EffectTiming::read(scope, source),
+            read_composite_mode(scope, source, KEYFRAME_EFFECT_COMPOSITE_SLOT),
+            read_composite_mode(scope, source, KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT),
         )
     } else {
-        let timing = match EffectTiming::from_options(scope, args.get(2)) {
-            Ok(timing) => timing,
+        let (timing, compositing) = match EffectTiming::from_options(scope, args.get(2)) {
+            Ok(options) => options,
             Err(error) => {
                 webidl::throw_error(scope, &error);
                 return;
@@ -266,9 +306,26 @@ pub fn keyframe_effect_constructor_callback<'s>(
                 return;
             }
         };
-        (args.get(0), keyframes.into(), timing)
+        let composite = v8str(
+            scope,
+            compositing.composite.unwrap_or_default().snapshot_token(),
+        );
+        let iteration_composite = v8str(
+            scope,
+            compositing
+                .iteration_composite
+                .unwrap_or_default()
+                .snapshot_token(),
+        );
+        (
+            args.get(0),
+            keyframes.into(),
+            timing,
+            composite,
+            iteration_composite,
+        )
     };
-    KeyframeEffectObjectDeclaration::new(target, keyframes)
+    KeyframeEffectObjectDeclaration::new(target, keyframes, composite, iteration_composite)
         .initialize(scope, args.this())
         .expect("KeyframeEffect declaration should initialize object");
     timing.store(scope, args.this());
@@ -280,7 +337,8 @@ pub fn new_keyframe_effect_object<'s>(
     target: v8::Local<'s, v8::Value>,
     keyframes: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let effect = KeyframeEffectObjectDeclaration::new(target, keyframes)
+    let replace = v8str(scope, "replace");
+    let effect = KeyframeEffectObjectDeclaration::new(target, keyframes, replace, replace)
         .bind(scope)
         .ok()?;
     EffectTiming::default().store(scope, effect);
@@ -324,6 +382,82 @@ fn keyframe_effect_set_keyframes_callback<'s>(
         Err(error) => webidl::throw_error(scope, &error),
     }
     rv.set_undefined();
+}
+
+fn read_composite_mode<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+    slot: &'static str,
+) -> v8::Local<'s, v8::String> {
+    get_private_value(scope, effect, slot)
+        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
+        .unwrap_or_else(|| v8str(scope, "replace"))
+}
+
+fn keyframe_effect_composite_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated KeyframeEffect receiver validation");
+    rv.set(read_composite_mode(scope, effect, KEYFRAME_EFFECT_COMPOSITE_SLOT).into());
+}
+
+fn keyframe_effect_iteration_composite_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated KeyframeEffect receiver validation");
+    rv.set(read_composite_mode(scope, effect, KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT).into());
+}
+
+fn keyframe_effect_composite_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_composite_mode::<CompositeOperation>(
+        scope,
+        args,
+        KEYFRAME_EFFECT_COMPOSITE_SLOT,
+        "composite",
+    );
+}
+
+fn keyframe_effect_iteration_composite_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_composite_mode::<IterationCompositeOperation>(
+        scope,
+        args,
+        KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT,
+        "iterationComposite",
+    );
+}
+
+fn set_composite_mode<'s, Mode: webidl::WebIdlEnum + WebIdlEnumSnapshot>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    slot: &'static str,
+    member: &'static str,
+) {
+    let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated KeyframeEffect receiver validation");
+    let context = webidl::Context::member("KeyframeEffect", member);
+    match webidl::convert::<webidl::EnumValue<Mode>>(scope, args.get(0), context) {
+        Ok(mode) => set_private_value(
+            scope,
+            effect,
+            slot,
+            v8str(scope, mode.0.snapshot_token()).into(),
+        ),
+        Err(error) => webidl::throw_error(scope, &error),
+    }
 }
 
 pub fn initialize_animation_object<'s>(
