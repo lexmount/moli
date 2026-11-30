@@ -250,21 +250,20 @@ fn sum_value(graph: &Graph) -> Result<Vec<Term>, Error> {
 }
 
 /// Convert internal numeric state without invoking an overridable JS method.
-pub(in crate::context_bootstrap::css_runtime::typed_om) fn to_unit_number<'s>(
+pub(in crate::context_bootstrap) fn to_unit_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-    unit: &str,
+    units: &[&str],
 ) -> Option<f64> {
     let graph = Graph::read(scope, &[object])?;
     let result = sum_value(&graph).and_then(|mut terms| {
         if terms.len() != 1 {
             return Err(Error::Incompatible);
         }
-        terms
-            .pop()
-            .unwrap()
-            .into_unit()?
-            .convert(unit)
+        let value = terms.pop().unwrap().into_unit()?;
+        units
+            .iter()
+            .find_map(|unit| value.convert(unit))
             .ok_or(Error::Incompatible)
     });
     match result {

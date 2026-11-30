@@ -842,16 +842,8 @@ fn animation_current_time_setter<'s>(
         }
         return;
     }
-    let time = match webidl::convert::<webidl::Double>(
-        scope,
-        value,
-        webidl::Context::member("Animation", "currentTime"),
-    ) {
-        Ok(time) => time.0,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return;
-        }
+    let Some(time) = convert_animation_time(scope, value, "currentTime") else {
+        return;
     };
     seek_animation_clock(scope, animation, time);
     request_css_animation_sample(scope, animation);
@@ -862,6 +854,35 @@ fn animation_current_time_setter<'s>(
         playback::complete_task(scope, animation);
     }
     playback::schedule_if_needed(scope, animation);
+}
+
+fn convert_animation_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    member: &'static str,
+) -> Option<f64> {
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+        && web_api_interfaces::CSSNumericValue::is_instance(scope, object)
+    {
+        let milliseconds =
+            css_runtime::css_numeric_to_unit_number(scope, object, &["ms", "number"])?;
+        if !milliseconds.is_finite() {
+            throw_type_error(scope, "An animation time must be finite.");
+            return None;
+        }
+        return Some(milliseconds);
+    }
+    match webidl::convert::<webidl::Double>(
+        scope,
+        value,
+        webidl::Context::member("Animation", member),
+    ) {
+        Ok(time) => Some(time.0),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            None
+        }
+    }
 }
 
 fn seek_animation_clock<'s>(
@@ -1597,17 +1618,10 @@ fn set_animation_start_time_value<'s>(
         let start = if value.is_null_or_undefined() {
             None
         } else {
-            match webidl::convert::<webidl::Double>(
-                scope,
-                value,
-                webidl::Context::member("Animation", "startTime"),
-            ) {
-                Ok(time) => Some(time.0),
-                Err(error) => {
-                    webidl::throw_error(scope, &error);
-                    return;
-                }
-            }
+            let Some(time) = convert_animation_time(scope, value, "startTime") else {
+                return;
+            };
+            Some(time)
         };
         let current = read_animation_current_time(scope, animation);
         playback::apply_pending_rate(scope, animation);
@@ -1632,10 +1646,11 @@ fn set_animation_start_time_value<'s>(
     }
     let stored = if value.is_null_or_undefined() {
         v8::null(scope).into()
-    } else if let Some(number) = value.number_value(scope) {
-        v8::Number::new(scope, number).into()
     } else {
-        value
+        let Some(time) = convert_animation_time(scope, value, "startTime") else {
+            return;
+        };
+        v8::Number::new(scope, time).into()
     };
     set_private_value(scope, animation, ANIMATION_START_TIME_SLOT, stored);
     if !value.is_null_or_undefined() {
