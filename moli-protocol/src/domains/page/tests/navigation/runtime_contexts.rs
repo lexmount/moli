@@ -1,6 +1,155 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn navigation_reports_console_calls_from_initial_blank_and_srcdoc_realms() {
+    async fn page() -> impl axum::response::IntoResponse {
+        (
+            [(axum::http::header::CONTENT_TYPE.as_str(), "text/html")],
+            r#"<!doctype html><body><script>
+const consoleCalls = prefix => `
+  console.log('${prefix} log');
+  console.count('${prefix}');
+  console.count('${prefix}');
+  console.countReset('${prefix}');
+  console.count('${prefix}');
+  console.group('${prefix} group');
+  console.groupEnd();
+`;
+eval(consoleCalls('top'));
+const blank = document.createElement('iframe');
+document.body.append(blank);
+blank.contentDocument.write('<title>initial blank document</title>');
+blank.contentDocument.close();
+blank.contentWindow.eval(consoleCalls('blank'));
+const srcdoc = document.createElement('iframe');
+srcdoc.srcdoc = '<script>' + consoleCalls('srcdoc') + '</scr' + 'ipt>';
+document.body.append(srcdoc);
+const sandboxed = document.createElement('iframe');
+sandboxed.sandbox = 'allow-scripts';
+sandboxed.srcdoc = '<script>console.log("sandboxed")</scr' + 'ipt>';
+document.body.append(sandboxed);
+</script>"#,
+        )
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().route("/", axum::routing::get(page)),
+        )
+        .await
+        .unwrap();
+    });
+
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ctx.enable_page_events_for_test(Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 4102,
+        "method": "Page.navigate",
+        "sessionId": "SID-1",
+        "params": { "url": "data:text/html,<p>initial document</p>" },
+    }))
+    .await;
+    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+    ctx.process_async(json!({
+        "id": 4103,
+        "method": "Runtime.enable",
+        "sessionId": "SID-1",
+    }))
+    .await;
+    ctx.expect_result(4103, json!({}), Some("SID-1"));
+    ctx.sent.clear();
+    ctx.process_async(json!({
+        "id": 4104,
+        "method": "Page.navigate",
+        "sessionId": "SID-1",
+        "params": { "url": format!("{origin}/") }
+    }))
+    .await;
+    wait_until_messages(&mut ctx, "SID-1", "srcdoc console output", |messages| {
+        ["srcdoc log", "sandboxed"].into_iter().all(|expected| {
+            messages.iter().any(|message| {
+                message["method"] == "Runtime.consoleAPICalled"
+                    && message["params"]["args"][0]["value"] == expected
+            })
+        })
+    })
+    .await;
+    let sent = ctx.take_all();
+    for (prefix, expected_url) in [
+        ("top", format!("{origin}/")),
+        ("blank", "about:blank".to_owned()),
+        ("srcdoc", "about:srcdoc".to_owned()),
+        ("sandboxed", "about:srcdoc".to_owned()),
+    ] {
+        let log = if prefix == "sandboxed" {
+            prefix.to_owned()
+        } else {
+            format!("{prefix} log")
+        };
+        let (first_index, first_message) = sent
+            .iter()
+            .enumerate()
+            .find(|(_, message)| {
+                message["method"] == "Runtime.consoleAPICalled"
+                    && message["params"]["args"][0]["value"] == log
+            })
+            .unwrap_or_else(|| panic!("missing {prefix} console output: {sent:?}"));
+        let context_id = &first_message["params"]["executionContextId"];
+        let (creation_index, creation) = sent
+            .iter()
+            .enumerate()
+            .find(|(_, message)| {
+                message["method"] == "Runtime.executionContextCreated"
+                    && message["params"]["context"]["id"] == *context_id
+            })
+            .unwrap_or_else(|| panic!("missing {prefix} context creation: {sent:?}"));
+        assert!(creation_index < first_index, "{prefix}: {sent:?}");
+        assert_eq!(creation["params"]["context"]["name"], expected_url);
+        let expected_origin = if prefix == "sandboxed" {
+            "://"
+        } else {
+            &origin
+        };
+        assert_eq!(creation["params"]["context"]["origin"], expected_origin);
+        if prefix == "sandboxed" {
+            continue;
+        }
+        let native_messages = sent
+            .iter()
+            .filter(|message| {
+                message["method"] == "Runtime.consoleAPICalled"
+                    && message["params"]["executionContextId"] == *context_id
+            })
+            .map(|message| {
+                (
+                    message["params"]["type"].as_str().unwrap(),
+                    message["params"]["args"][0]["value"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            native_messages,
+            [
+                ("log", log),
+                ("count", format!("{prefix}: 1")),
+                ("count", format!("{prefix}: 2")),
+                ("count", format!("{prefix}: 1")),
+                ("startGroup", format!("{prefix} group")),
+                ("endGroup", "console.groupEnd".into()),
+            ],
+            "{prefix}: {sent:?}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn navigate_with_runtime_frontend_enabled_network_child_playwright_style_utility_script_uses_child_scope()
  {
     async fn parent() -> impl axum::response::IntoResponse {

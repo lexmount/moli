@@ -831,8 +831,9 @@ struct RendererInspectorIsolateBackendIdentity;
 
 /// Opaque reference tying a renderer agent to its isolate's Inspector backend.
 ///
-/// The reference deliberately exposes no V8 operations. The document-isolate
-/// holder remains the backend owner and controls isolate entry and teardown.
+/// The document-isolate holder remains the backend owner and controls isolate
+/// entry and teardown. Native callbacks can use the weak Inspector reference
+/// only with a scope of that already-entered isolate.
 #[derive(Clone)]
 pub(crate) struct RendererInspectorIsolateBackendHandle {
     endpoint: Rc<RendererInspectorPageEndpoint>,
@@ -842,6 +843,8 @@ pub(crate) struct RendererInspectorIsolateBackendHandle {
 // through Page bootstrap and navigation futures, so clones must stay small.
 struct RendererInspectorPageEndpoint {
     identity: Rc<RendererInspectorIsolateBackendIdentity>,
+    native_inspector: Weak<OnceCell<v8::inspector::V8Inspector>>,
+    unique_id_state: Weak<RendererInspectorClientUniqueIdState>,
     target: RendererDevToolsTargetHandle,
     isolate_environment_ingress: RendererInspectorIoIngress,
     session_executor: Option<Rc<RendererInspectorSessionExecutorLocal>>,
@@ -860,7 +863,7 @@ impl std::fmt::Debug for RendererInspectorIsolateBackendHandle {
 
 pub(in crate::script_vm) struct RendererInspectorIsolateBackend {
     identity: Rc<RendererInspectorIsolateBackendIdentity>,
-    inspector: OnceCell<v8::inspector::V8Inspector>,
+    inspector: Rc<OnceCell<v8::inspector::V8Inspector>>,
     isolate_ptr: v8::UnsafeRawIsolatePtr,
     pub(super) context_registry: DocumentInspectorContextRegistry,
     unique_id_state: Rc<RendererInspectorClientUniqueIdState>,
@@ -931,7 +934,7 @@ impl RendererInspectorIsolateBackend {
         );
         Self {
             identity,
-            inspector: OnceCell::new(),
+            inspector: Rc::new(OnceCell::new()),
             isolate_ptr,
             context_registry,
             unique_id_state,
@@ -954,6 +957,8 @@ impl RendererInspectorIsolateBackend {
         RendererInspectorIsolateBackendHandle {
             endpoint: Rc::new(RendererInspectorPageEndpoint {
                 identity: Rc::clone(&self.identity),
+                native_inspector: Rc::downgrade(&self.inspector),
+                unique_id_state: Rc::downgrade(&self.unique_id_state),
                 target: self.target.clone(),
                 isolate_environment_ingress: self.target.io_ref().clone(),
                 session_executor: Some(self.session_executor.clone()),
@@ -1068,6 +1073,58 @@ impl RendererInspectorIsolateBackend {
 }
 
 impl RendererInspectorIsolateBackendHandle {
+    pub(super) fn create_context_on_entered_isolate<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
+        context_group_id: DocumentInspectorContextGroupId,
+        name: &[u8],
+        origin: &[u8],
+        aux_data: &[u8],
+    ) -> Option<Option<String>> {
+        let inspector = self.endpoint.native_inspector.upgrade()?;
+        let inspector = inspector.get()?;
+        let unique_id = self.endpoint.unique_id_state.upgrade()?;
+        let executor = self.endpoint.session_executor.as_ref()?;
+        self.assert_entered_isolate(scope);
+        let previous = context.set_slot(Rc::new(executor.route_id));
+        assert!(
+            previous.is_none_or(|previous| *previous == executor.route_id),
+            "an Inspector context must retain its Page executor"
+        );
+        Some(unique_id.capture_context_unique_id(|| {
+            inspector.context_created(
+                context,
+                context_group_id.get(),
+                v8::inspector::StringView::from(name),
+                v8::inspector::StringView::from(origin),
+                v8::inspector::StringView::from(aux_data),
+            );
+        }))
+    }
+
+    pub(super) fn destroy_context_on_entered_isolate<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
+    ) {
+        self.assert_entered_isolate(scope);
+        if let Some(inspector) = self.endpoint.native_inspector.upgrade()
+            && let Some(inspector) = inspector.get()
+        {
+            inspector.context_destroyed(context);
+        }
+    }
+
+    fn assert_entered_isolate(&self, scope: &mut v8::PinScope<'_, '_>) {
+        assert!(
+            scope
+                .get_slot::<Rc<RendererInspectorIsolateBackendIdentity>>()
+                .is_some_and(|identity| Rc::ptr_eq(identity, &self.endpoint.identity)),
+            "child Inspector context must use its entered isolate"
+        );
+    }
+
     #[cfg(feature = "devtools")]
     pub(super) fn register_session_executor_route(
         &self,
@@ -1112,6 +1169,8 @@ impl RendererInspectorIsolateBackendHandle {
         Self {
             endpoint: Rc::new(RendererInspectorPageEndpoint {
                 identity: Rc::new(RendererInspectorIsolateBackendIdentity),
+                native_inspector: Weak::new(),
+                unique_id_state: Weak::new(),
                 isolate_environment_ingress: io_ingress.clone(),
                 target: RendererDevToolsTargetHandle::new(
                     pause_bridge,

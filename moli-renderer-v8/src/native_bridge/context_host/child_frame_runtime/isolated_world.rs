@@ -14,6 +14,7 @@ use crate::{
         OwnerDispatchScope, RuntimeObservableContextToken,
         child_window_surface::bind_materialized_child_window_indexed_db_factory,
     },
+    script_vm::{ChildDefaultInspectorContextMetadata, ChildInspectorContextRegistrar},
     util::set_private_value,
 };
 use anyhow::Result;
@@ -52,13 +53,25 @@ impl PageScriptHost {
         pending_contexts: WeakPrebootstrappedChildDefaultContexts,
         resource_owner_id: crate::resource_owner::ResourceOwnerId,
         promise_reject_dispatch: crate::script_vm::PromiseRejectDispatchSlot,
+        inspector: ChildInspectorContextRegistrar,
     ) {
         self.child_default_context_bootstrap = Some(ChildDefaultContextBootstrapConfig {
             host,
             pending_contexts,
             resource_owner_id,
             promise_reject_dispatch,
+            inspector,
         });
+    }
+
+    pub(crate) fn rebind_child_default_context_inspector(
+        &mut self,
+        inspector: ChildInspectorContextRegistrar,
+    ) {
+        self.child_default_context_bootstrap
+            .as_mut()
+            .expect("retained Page has a child context bootstrap")
+            .inspector = inspector;
     }
 
     #[cfg(test)]
@@ -142,6 +155,9 @@ impl PageScriptHost {
             let stale_context = v8::Local::new(scope, &stale.context);
             {
                 let stale_scope = &mut v8::ContextScope::new(scope, stale_context);
+                stale
+                    .runtime
+                    .destroy_prebootstrapped_child_inspector(stale_scope, stale_context);
                 crate::native_bridge::clear_context_wrapper_cache_for_teardown(stale_scope, false);
             }
             self.pending_history_traversal_admissions
@@ -164,7 +180,7 @@ impl PageScriptHost {
         let global_template = self.bridge.bindings.window_global_template(scope);
         let indexed_db_manager = self.indexed_db_manager.clone();
         let storage_bucket_store = Some(self.storage_bucket_store.clone());
-        let runtime = crate::script_vm::bootstrap_child_default_context_in_scope(
+        let mut runtime = crate::script_vm::bootstrap_child_default_context_in_scope(
             scope,
             global_template,
             host,
@@ -188,6 +204,16 @@ impl PageScriptHost {
         self.frame_owner_store
             .ensure_child_realm(handle)
             .ok_or_else(|| anyhow::anyhow!("missing child realm owner record"))?;
+        let committed = self
+            .frame_owner_current_child_snapshot(handle)
+            .ok_or_else(|| anyhow::anyhow!("missing committed child Document"))?;
+        // Same-turn contentWindow usage can execute child code immediately.
+        // Give that realm an Inspector identity before returning the Window.
+        runtime.set_prebootstrapped_child_inspector(config.inspector.attach(
+            child_scope,
+            local_context,
+            ChildDefaultInspectorContextMetadata::from_committed(&committed),
+        ));
         pending_contexts.borrow_mut().insert(
             handle,
             PrebootstrappedChildDefaultContext {

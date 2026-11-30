@@ -20,7 +20,6 @@ pub(crate) use self::agent::{
 #[cfg(not(feature = "devtools"))]
 pub(super) use self::agent_sessions::PageInspectorSessionTarget;
 use self::context_registration::DocumentInspectorContextRegistrations;
-#[cfg(test)]
 use self::context_registry::DocumentInspectorContextGroupId;
 pub(in crate::script_vm) use self::context_registry::DocumentInspectorContextRegistrationId;
 use self::document_backend::DocumentInspectorBackendState;
@@ -116,6 +115,100 @@ pub(super) struct ReportedExecutionContext {
     pub(super) unique_id: Option<String>,
 }
 
+pub(crate) struct ChildDefaultInspectorContextMetadata<'a> {
+    pub(crate) document_url: &'a Url,
+    pub(crate) security_origin: &'a str,
+    pub(crate) frame_id: &'a str,
+}
+
+impl ChildDefaultInspectorContextMetadata<'_> {
+    fn aux_data(&self) -> String {
+        json!({
+            "isDefault": true,
+            "type": "default",
+            "frameId": self.frame_id,
+        })
+        .to_string()
+    }
+
+    fn inspector_origin(&self) -> &str {
+        inspector_execution_context_origin(self.security_origin)
+    }
+}
+
+impl<'a> ChildDefaultInspectorContextMetadata<'a> {
+    pub(crate) fn from_committed(
+        committed: &'a crate::frame_owner_model::ChildFrameOwnerSnapshot,
+    ) -> Self {
+        let security_origin = if committed
+            .settings
+            .document_policy_container
+            .sandbox
+            .forces_opaque_origin
+        {
+            "null"
+        } else {
+            &committed.settings.origin
+        };
+        Self {
+            document_url: &committed.document_url,
+            security_origin,
+            frame_id: &committed.frame_id.0,
+        }
+    }
+}
+
+/// The Page agent can report a child context while its same-origin WindowProxy
+/// first exposes that realm synchronously inside a native callback.
+#[derive(Clone)]
+pub(crate) struct ChildInspectorContextRegistrar {
+    backend: RendererInspectorIsolateBackendHandle,
+    context_group_id: DocumentInspectorContextGroupId,
+}
+
+pub(crate) struct PrebootstrappedChildInspectorContext {
+    registrar: ChildInspectorContextRegistrar,
+    reported: ReportedExecutionContext,
+}
+
+impl ChildInspectorContextRegistrar {
+    pub(crate) fn attach<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
+        metadata: ChildDefaultInspectorContextMetadata<'_>,
+    ) -> Option<PrebootstrappedChildInspectorContext> {
+        let aux_data = metadata.aux_data();
+        let unique_id = self.backend.create_context_on_entered_isolate(
+            scope,
+            context,
+            self.context_group_id,
+            metadata.document_url.as_str().as_bytes(),
+            metadata.inspector_origin().as_bytes(),
+            aux_data.as_bytes(),
+        )?;
+        Some(PrebootstrappedChildInspectorContext {
+            registrar: self.clone(),
+            reported: ReportedExecutionContext {
+                id: i64::from(v8::inspector::V8Inspector::execution_context_id(context)),
+                unique_id,
+            },
+        })
+    }
+}
+
+impl PrebootstrappedChildInspectorContext {
+    pub(crate) fn destroy<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
+    ) {
+        self.registrar
+            .backend
+            .destroy_context_on_entered_isolate(scope, context);
+    }
+}
+
 impl DocumentInspectorBinding {
     pub(crate) fn configure_debugger(&self, enabled: bool) {
         self.agent.configure_debugger(enabled);
@@ -152,6 +245,13 @@ impl DocumentInspectorBinding {
 
     pub(crate) fn dom_debugger_pause_scheduler(&self) -> RendererDomDebuggerPauseScheduler {
         self.agent.dom_debugger_pause_scheduler()
+    }
+
+    pub(crate) fn child_context_registrar(&self) -> ChildInspectorContextRegistrar {
+        ChildInspectorContextRegistrar {
+            backend: self.agent.isolate_backend_handle(),
+            context_group_id: self.agent.context_group_id(),
+        }
     }
 
     pub(crate) fn deactivate_page_vm_binding_for_teardown(&mut self) {
@@ -382,12 +482,12 @@ impl DocumentInspectorBinding {
         }
         let aux_data = serde_json::to_string(&Value::Object(aux_data))
             .expect("default execution context aux data should serialize");
-        let origin = inspector_execution_context_origin(final_url);
+        let origin = moli_url::origin_ascii_serialization(final_url);
         let context_unique_id = backend.context_created_with_unique_id(
             context,
             context_group_id,
             final_url.as_str().as_bytes(),
-            origin.as_bytes(),
+            inspector_execution_context_origin(&origin).as_bytes(),
             aux_data.as_bytes(),
         );
         let execution_context_id = v8::inspector::V8Inspector::execution_context_id(context);
@@ -508,55 +608,39 @@ impl DocumentInspectorBinding {
         backend: &mut RendererInspectorIsolateBackend,
         context: v8::Local<'s, v8::Context>,
         registered_context: v8::Global<v8::Context>,
-        document_url: &Url,
-        frame_id: &str,
-    ) -> Result<(
+        metadata: ChildDefaultInspectorContextMetadata<'_>,
+        prebootstrapped: Option<PrebootstrappedChildInspectorContext>,
+    ) -> (
         ReportedExecutionContext,
         DocumentInspectorContextRegistrationId,
-    )> {
+    ) {
         self.agent.assert_isolate_backend(backend);
-        #[cfg(feature = "devtools")]
-        let snap = self.outbound_snapshots();
-        let aux_data = serde_json::to_string(&json!({
-            "isDefault": true,
-            "type": "default",
-            "frameId": frame_id,
-        }))?;
         let context_group_id = self.agent.context_group_id();
-        let origin = inspector_execution_context_origin(document_url);
-        let context_unique_id = backend.context_created_with_unique_id(
-            context,
-            context_group_id,
-            document_url.as_str().as_bytes(),
-            origin.as_bytes(),
-            aux_data.as_bytes(),
-        );
-        let v8_context_id = v8::inspector::V8Inspector::execution_context_id(context);
-        #[cfg(feature = "devtools")]
-        let messages = self.outbound_after_snapshots(&snap);
-        #[cfg(feature = "devtools")]
-        let mut reported_context =
-            reported_execution_context_created(&messages).unwrap_or_else(|| {
-                ReportedExecutionContext {
-                    id: i64::from(v8_context_id),
-                    unique_id: None,
-                }
-            });
-        #[cfg(not(feature = "devtools"))]
-        let mut reported_context = ReportedExecutionContext {
-            id: i64::from(v8_context_id),
-            unique_id: None,
+        let reported_context = if let Some(prebootstrapped) = prebootstrapped {
+            assert_eq!(prebootstrapped.registrar.context_group_id, context_group_id);
+            prebootstrapped.registrar.backend.assert_matches(backend);
+            prebootstrapped.reported
+        } else {
+            let aux_data = metadata.aux_data();
+            let unique_id = backend.context_created_with_unique_id(
+                context,
+                context_group_id,
+                metadata.document_url.as_str().as_bytes(),
+                metadata.inspector_origin().as_bytes(),
+                aux_data.as_bytes(),
+            );
+            ReportedExecutionContext {
+                id: i64::from(v8::inspector::V8Inspector::execution_context_id(context)),
+                unique_id,
+            }
         };
-        if reported_context.unique_id.is_none() {
-            reported_context.unique_id = context_unique_id;
-        }
         let registration_id = self.context_registrations.register_non_default(
             renderer_document_isolate,
             self.agent.isolate_backend_handle(),
             registered_context,
             None,
         );
-        Ok((reported_context, registration_id))
+        (reported_context, registration_id)
     }
 
     pub(super) fn record_execution_context_state(
@@ -601,12 +685,11 @@ impl DocumentInspectorBinding {
     }
 }
 
-fn inspector_execution_context_origin(url: &Url) -> String {
-    let origin = moli_url::origin_ascii_serialization(url);
-    if origin == "null" {
-        "://".to_owned()
+fn inspector_execution_context_origin(serialized_origin: &str) -> &str {
+    if serialized_origin == "null" {
+        "://"
     } else {
-        origin
+        serialized_origin
     }
 }
 

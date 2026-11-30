@@ -845,7 +845,8 @@ pub(crate) use input_helpers::*;
 pub(crate) use inspector::RendererInspectorObjectWrapper;
 use inspector::*;
 pub(crate) use inspector::{
-    DocumentInspectorBinding, RendererDomDebuggerPauseScheduler, RendererDomDebuggerScheduledPause,
+    ChildDefaultInspectorContextMetadata, ChildInspectorContextRegistrar, DocumentInspectorBinding,
+    RendererDomDebuggerPauseScheduler, RendererDomDebuggerScheduledPause,
 };
 use isolated_worlds::*;
 pub(crate) use runtime_bindings::PromiseRejectDispatchSlot;
@@ -2204,6 +2205,7 @@ impl ScriptVmPageRealmBootstrap {
                 Rc::downgrade(&prebootstrapped_child_default_contexts),
                 resource_owner_id,
                 promise_reject_dispatch.clone(),
+                page_inspector.child_context_registrar(),
             );
 
         let initialize_main_world = renderer_page_script_environment.is_none()
@@ -2663,8 +2665,20 @@ impl ScriptVm {
         for child in self.child_frame_realm_store.values_mut() {
             child.runtime.mark_closed();
         }
-        for child in prebootstrapped_contexts.values_mut() {
-            child.runtime.mark_closed();
+        if !prebootstrapped_contexts.is_empty() {
+            self.renderer_document_isolate
+                .with_renderer_document_isolate_mut(|isolate| {
+                    let scope = std::pin::pin!(v8::HandleScope::new(isolate));
+                    let scope = &mut scope.init();
+                    for child in prebootstrapped_contexts.values_mut() {
+                        let context = v8::Local::new(scope, &child.context);
+                        let child_scope = &mut v8::ContextScope::new(scope, context);
+                        child
+                            .runtime
+                            .destroy_prebootstrapped_child_inspector(child_scope, context);
+                        child.runtime.mark_closed();
+                    }
+                });
         }
         for world in &mut pending_isolated {
             world.runtime.mark_closed();

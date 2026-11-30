@@ -134,6 +134,9 @@ impl ScriptVm {
         self._context_host
             .borrow_mut()
             .rebind_initial_window_debugger(self.page_inspector.dom_debugger_pause_scheduler());
+        self._context_host
+            .borrow_mut()
+            .rebind_child_default_context_inspector(self.page_inspector.child_context_registrar());
         let environment = self
             .renderer_page_script_environment
             .as_ref()

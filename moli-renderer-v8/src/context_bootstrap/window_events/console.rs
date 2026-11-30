@@ -82,6 +82,33 @@ pub(in crate::context_bootstrap) fn console_group_collapsed_callback<'s>(
     rv.set_undefined();
 }
 
+pub(in crate::context_bootstrap) fn console_group_end_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    call_original_console_method(scope, &args, "groupEnd");
+    rv.set_undefined();
+}
+
+pub(in crate::context_bootstrap) fn console_count_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    call_original_console_method(scope, &args, "count");
+    rv.set_undefined();
+}
+
+pub(in crate::context_bootstrap) fn console_count_reset_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    call_original_console_method(scope, &args, "countReset");
+    rv.set_undefined();
+}
+
 pub(in crate::context_bootstrap) fn console_assert_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

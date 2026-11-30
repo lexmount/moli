@@ -5,6 +5,7 @@ use crate::native_bridge::{
 };
 
 use super::RendererDeferredContextHostReleaseQueue;
+use super::inspector::PrebootstrappedChildInspectorContext;
 
 /// One execution owner, created before fallible Window bootstrap and moved
 /// with the Context through prebootstrap and publication. Retained JS objects
@@ -20,6 +21,7 @@ pub(crate) struct WindowRealmRuntimeState {
     pub(crate) context: v8::Global<v8::Context>,
     pub(crate) runtime_observable_context_token: RuntimeObservableContextToken,
     pub(crate) bridge_ref: Option<PageScriptHostBridgeRef>,
+    prebootstrapped_child_inspector: Option<PrebootstrappedChildInspectorContext>,
     host: Weak<RefCell<PageScriptHost>>,
     isolated: bool,
 }
@@ -47,6 +49,7 @@ impl WindowRealmRuntime {
                 context: v8::Global::new(scope, context),
                 runtime_observable_context_token,
                 bridge_ref: None,
+                prebootstrapped_child_inspector: None,
                 host,
                 isolated,
             }),
@@ -64,7 +67,32 @@ impl WindowRealmRuntime {
     }
 
     pub(crate) fn mark_closed(&mut self) {
+        debug_assert!(self.state.prebootstrapped_child_inspector.is_none());
         self.closed = true;
+    }
+
+    pub(crate) fn set_prebootstrapped_child_inspector(
+        &mut self,
+        registration: Option<PrebootstrappedChildInspectorContext>,
+    ) {
+        assert!(self.state.prebootstrapped_child_inspector.is_none());
+        self.state.prebootstrapped_child_inspector = registration;
+    }
+
+    pub(super) fn take_prebootstrapped_child_inspector(
+        &mut self,
+    ) -> Option<PrebootstrappedChildInspectorContext> {
+        self.state.prebootstrapped_child_inspector.take()
+    }
+
+    pub(crate) fn destroy_prebootstrapped_child_inspector<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
+    ) {
+        if let Some(registration) = self.take_prebootstrapped_child_inspector() {
+            registration.destroy(scope, context);
+        }
     }
 
     pub(super) fn release_bridge_ref(&mut self) {
@@ -104,14 +132,17 @@ impl Drop for WindowRealmRuntime {
 }
 
 impl WindowRealmRuntimeState {
-    pub(super) fn close_in_entered_isolate(self, isolate: &mut v8::OwnedIsolate) {
-        let Some(host) = self.host.upgrade() else {
-            return;
-        };
+    pub(super) fn close_in_entered_isolate(mut self, isolate: &mut v8::OwnedIsolate) {
         let scope = std::pin::pin!(v8::HandleScope::new(isolate));
         let scope = &mut scope.init();
         let context = v8::Local::new(scope, &self.context);
         let scope = &mut v8::ContextScope::new(scope, context);
+        if let Some(registration) = self.prebootstrapped_child_inspector.take() {
+            registration.destroy(scope, context);
+        }
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
         let host_ptr = host.as_ptr();
         let child_handle = (!self.isolated)
             .then(|| {

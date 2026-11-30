@@ -323,6 +323,7 @@ struct ChildDefaultContextBootstrapConfig {
     pending_contexts: WeakPrebootstrappedChildDefaultContexts,
     resource_owner_id: crate::resource_owner::ResourceOwnerId,
     promise_reject_dispatch: crate::script_vm::PromiseRejectDispatchSlot,
+    inspector: crate::script_vm::ChildInspectorContextRegistrar,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
