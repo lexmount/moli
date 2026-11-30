@@ -519,9 +519,26 @@ where
 pub fn prepare_layout_pass_reusing<S, R>(
     source: &S,
     styles: &mut R,
+    request: LayoutPassRequest,
+    retained: Option<Box<RetainedLayoutWorld<S::NodeId>>>,
+    changes: Option<&[LayoutSourceChange<S::NodeId>]>,
+) -> Result<PreparedLayoutPass<S::NodeId>, LayoutError>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    prepare_layout_pass_reusing_with_updates(source, styles, request, retained, changes, None)
+}
+
+/// Use explicit changes to select a scoped relayout, or revalidate the
+/// retained tree using the update view for its current flat tree.
+pub fn prepare_layout_pass_reusing_with_updates<S, R>(
+    source: &S,
+    styles: &mut R,
     mut request: LayoutPassRequest,
     retained: Option<Box<RetainedLayoutWorld<S::NodeId>>>,
     changes: Option<&[LayoutSourceChange<S::NodeId>]>,
+    updates: Option<&crate::LayoutSourceUpdates<'_, S::NodeId>>,
 ) -> Result<PreparedLayoutPass<S::NodeId>, LayoutError>
 where
     S: LayoutSource,
@@ -586,7 +603,8 @@ where
                 // Shaped inputs can survive. Recheck sizes and line placement.
                 world.inline_numeric_reuse = None;
             }
-            crate::builder::update_layout_world(source, styles, &mut world, changes)?.map(
+            let updates = if viewport_changed { None } else { updates };
+            crate::builder::update_layout_world(source, styles, &mut world, updates)?.map(
                 |(count, pruned, reuse_numeric_layout)| {
                     let mode = if reuse_numeric_layout && !viewport_changed {
                         DocumentLayoutMode::Retained {

@@ -812,6 +812,14 @@ impl ResolvedLayoutElementStyles {
     }
 }
 
+/// Current eager styles for an element with an eligible previous principal box.
+#[allow(clippy::large_enum_variant)]
+pub enum LayoutElementStyleUpdate {
+    /// The primary style still matches and the element has no eager pseudos.
+    Unchanged,
+    Resolved(Option<ResolvedLayoutElementStyles>),
+}
+
 /// Heap-owned pseudo style carried through recursive box construction.
 ///
 /// `ResolvedLayoutStyle` is intentionally rich and therefore large. Keeping
@@ -830,6 +838,21 @@ impl ResolvedLayoutPseudoStyle {
     }
 }
 
+/// Pending work on the source tree since the working world was published.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LayoutSourceUpdate {
+    /// Walk through this node to reach pending descendant work.
+    Descendants,
+    /// Review this node's inputs.
+    Node,
+    /// Review this node and all descendants, even if its style matches.
+    Subtree,
+}
+
+/// A complete update view for the current flat tree. A missing entry denotes
+/// a clean node. Callers must include ancestors and both sides of tree splices.
+pub type LayoutSourceUpdates<'a, N> = dyn Fn(N) -> Option<LayoutSourceUpdate> + 'a;
+
 /// Renderer-owned access to element, lazy marker, and anonymous styles.
 pub trait LayoutStyleResolver<N>
 where
@@ -840,10 +863,23 @@ where
         node: N,
     ) -> Result<Option<ResolvedLayoutElementStyles>, LayoutError>;
 
-    /// Whether the published primary style is still current and the element
-    /// generates the same principal box without eager pseudo children.
+    /// Check a principal's style before selecting a retained relayout boundary.
     fn can_reuse_element_style(&mut self, _node: N, _previous: &ResolvedLayoutStyle) -> bool {
         false
+    }
+
+    /// Resolve the current styles once, with the option of reusing the previous
+    /// primary style if it still matches and there are no eager pseudos.
+    fn refresh_element_styles(
+        &mut self,
+        node: N,
+        previous: &ResolvedLayoutStyle,
+    ) -> Result<LayoutElementStyleUpdate, LayoutError> {
+        if self.can_reuse_element_style(node, previous) {
+            return Ok(LayoutElementStyleUpdate::Unchanged);
+        }
+        self.element_styles(node)
+            .map(LayoutElementStyleUpdate::Resolved)
     }
 
     /// Returns the style for a marker that generates a box on this list item.
