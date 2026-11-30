@@ -347,7 +347,7 @@ impl moli_animation::PlaybackState for AnimationInstance {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Easing {
-    pub(crate) css: String,
+    authored_css: Option<String>,
     function: style::values::computed::easing::TimingFunction,
 }
 
@@ -378,17 +378,27 @@ impl Easing {
             .ok()?
             .to_computed_value_without_context()?;
         Some(Self {
-            css: value.to_owned(),
+            authored_css: Some(value.to_owned()),
             function,
         })
     }
     pub(crate) fn linear() -> Self {
+        Self::from_computed(style::values::computed::TimingFunction::Keyword(
+            style::values::generics::easing::TimingKeyword::Linear,
+        ))
+    }
+    pub(crate) fn from_computed(function: style::values::computed::TimingFunction) -> Self {
         Self {
-            css: "linear".to_owned(),
-            function: style::values::computed::easing::TimingFunction::Keyword(
-                style::values::generics::easing::TimingKeyword::Linear,
-            ),
+            authored_css: None,
+            function,
         }
+    }
+    pub(crate) fn css_text(&self) -> std::borrow::Cow<'_, str> {
+        use style_traits::ToCss;
+        self.authored_css.as_deref().map_or_else(
+            || self.function.to_css_string().into(),
+            std::borrow::Cow::Borrowed,
+        )
     }
     pub(crate) fn sample(&self, progress: f64, before: bool) -> f64 {
         use style::values::generics::easing::BeforeFlag;

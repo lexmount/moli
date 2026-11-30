@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn computed_transition_timing_lists_repeat_independently() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-lifecycle.test/cyclic-transition-timing",
+        r#"<!doctype html><style>
+          #box { opacity:0; width:100px; height:100px;
+                 transition-property: opacity, width, height;
+                 transition-duration: calc(0.5s + 0.5s), 2s;
+                 transition-delay: -250ms;
+                 transition-timing-function: steps(2), linear; }
+        </style><div id=box></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    assert_eq!(
+        vm.eval(r#"
+            void getComputedStyle(box).opacity;
+            box.style.cssText = 'opacity:1;width:200px;height:200px';
+            const durations = {};
+            for (const a of box.getAnimations()) {
+                durations[a.transitionProperty] = a.effect.getTiming().duration;
+                a.pause();
+                a.currentTime = 500;
+            }
+            const style = getComputedStyle(box);
+            JSON.stringify([durations.opacity, durations.width, durations.height, style.opacity, style.width, style.height]);
+        "#).unwrap(),
+        r#"[1000,2000,1000,"0.5","137.5px","150px"]"#,
+    );
+}
+
+#[test]
 fn escaped_custom_transition_preserves_the_computed_property_and_list_index() {
     let mut vm = new_parsed_test_vm(
         "https://css-lifecycle.test/escaped-transition",
