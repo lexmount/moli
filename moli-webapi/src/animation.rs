@@ -6,14 +6,17 @@ use crate::{
     event_target::{SIMPLE_EVENT_TARGET_LISTENERS_SLOT, simple_object_event_set_handler},
     interfaces as web_api_interfaces,
 };
-use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_string, v8str};
+use moli_v8_util::{
+    get_private_value, new_intrinsic_interface_instance, set_private_value, throw_type_error,
+    v8_string_from_utf16_units, v8str,
+};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl::{self as webidl, WebIdlEnumSnapshot};
 
 pub mod effect_timing;
 mod keyframes;
 
-use effect_timing::EffectTiming;
+use effect_timing::{EffectTiming, TimingMembers};
 
 pub const ANIMATION_PLAY_STATE_SLOT: &str = "__moliAnimationPlayState";
 
@@ -70,6 +73,134 @@ struct KeyframeCompositeOptions {
     composite: Option<CompositeOperation>,
     #[webidl(name = "iterationComposite", converter = "enum")]
     iteration_composite: Option<IterationCompositeOperation>,
+}
+
+struct KeyframeEffectOptions {
+    timing: TimingMembers,
+    compositing: KeyframeCompositeOptions,
+}
+
+impl KeyframeEffectOptions {
+    fn convert<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        options: v8::Local<'s, v8::Value>,
+        context: webidl::Context,
+    ) -> Result<Self, webidl::WebIdlError> {
+        let timing = TimingMembers::from_keyframe_options(scope, options, context)?;
+        let compositing = match v8::Local::<v8::Object>::try_from(options) {
+            Ok(object) => webidl::parse_dictionary_object(scope, object)?,
+            Err(_) => KeyframeCompositeOptions::default(),
+        };
+        Ok(Self {
+            timing,
+            compositing,
+        })
+    }
+
+    fn prepare<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'s, v8::Value>,
+        keyframes: v8::Local<'s, v8::Value>,
+        context: webidl::Context,
+    ) -> Result<(KeyframeEffectObjectDeclaration<'s>, EffectTiming), webidl::WebIdlError> {
+        let timing = EffectTiming::from_members(self.timing)?;
+        let keyframes = keyframes::parse(scope, keyframes, context)?;
+        let composite = self.compositing.composite.unwrap_or_default();
+        let iteration_composite = self.compositing.iteration_composite.unwrap_or_default();
+        let declaration = KeyframeEffectObjectDeclaration::new(
+            target,
+            keyframes.into(),
+            v8str(scope, composite.snapshot_token()),
+            v8str(scope, iteration_composite.snapshot_token()),
+        );
+        Ok((declaration, timing))
+    }
+}
+
+pub struct KeyframeAnimationOptions<'s> {
+    effect: KeyframeEffectOptions,
+    id: Option<webidl::DomString16>,
+    timeline: Option<v8::Local<'s, v8::Value>>,
+}
+
+impl<'s> KeyframeAnimationOptions<'s> {
+    pub fn convert(
+        scope: &mut v8::PinScope<'s, '_>,
+        options: v8::Local<'s, v8::Value>,
+    ) -> Result<Self, webidl::WebIdlError> {
+        let effect = KeyframeEffectOptions::convert(
+            scope,
+            options,
+            webidl::Context::argument("Element.animate", 2),
+        )?;
+        let Ok(object) = v8::Local::<v8::Object>::try_from(options) else {
+            return Ok(Self {
+                effect,
+                id: None,
+                timeline: None,
+            });
+        };
+        let id = webidl::optional_member::<webidl::DomString16>(
+            scope,
+            object,
+            "id",
+            webidl::Context::member("KeyframeAnimationOptions", "id"),
+        )?;
+        let context = webidl::Context::member("KeyframeAnimationOptions", "timeline");
+        let timeline = webidl::property_result(scope, object, "timeline", context)?
+            .filter(|value| !value.is_undefined());
+        if let Some(value) = timeline
+            && !value.is_null()
+        {
+            webidl::convert_with_options::<webidl::InterfaceObject>(
+                scope,
+                value,
+                context,
+                &webidl::InterfaceOptions {
+                    name: "AnimationTimeline",
+                    brand_check: web_api_interfaces::AnimationTimeline::is_instance,
+                },
+            )?;
+        }
+        Ok(Self {
+            effect,
+            id,
+            timeline,
+        })
+    }
+
+    pub fn construct(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'s, v8::Object>,
+        keyframes: v8::Local<'s, v8::Value>,
+        default_timeline: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>>,
+    ) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>)> {
+        let (declaration, timing) = match self.effect.prepare(
+            scope,
+            target.into(),
+            keyframes,
+            webidl::Context::argument("Element.animate", 1),
+        ) {
+            Ok(effect) => effect,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return None;
+            }
+        };
+        let effect = declaration.bind(scope).ok()?;
+        timing.store(scope, effect);
+        let timeline = self.timeline.unwrap_or_else(|| {
+            default_timeline(scope).map_or_else(|| v8::null(scope).into(), Into::into)
+        });
+        let animation = new_intrinsic_interface_instance(scope, "Animation")?;
+        initialize_animation_object(scope, animation, effect.into(), timeline);
+        if let Some(id) = self.id {
+            store_animation_id(scope, animation, &id.0);
+        }
+        Some((animation, effect))
+    }
 }
 
 #[derive(WebApiObject)]
@@ -190,12 +321,8 @@ fn animation_id_getter_callback<'s>(
         return;
     }
     let id = get_private_value(scope, args.this(), ANIMATION_ID_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    if let Some(id) = v8_string(scope, &id) {
-        rv.set(id.into());
-    }
+        .unwrap_or_else(|| v8str(scope, "").into());
+    rv.set(id);
 }
 
 fn animation_id_setter_callback<'s>(
@@ -210,7 +337,7 @@ fn animation_id_setter_callback<'s>(
         );
         return;
     }
-    let id = match webidl::convert::<webidl::DomString>(
+    let id = match webidl::convert::<webidl::DomString16>(
         scope,
         args.get(0),
         webidl::Context::member("Animation", "id"),
@@ -221,8 +348,16 @@ fn animation_id_setter_callback<'s>(
             return;
         }
     };
-    if let Some(id) = v8_string(scope, &id) {
-        set_private_value(scope, args.this(), ANIMATION_ID_SLOT, id.into());
+    store_animation_id(scope, args.this(), &id);
+}
+
+fn store_animation_id<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    id: &[u16],
+) {
+    if let Some(id) = v8_string_from_utf16_units(scope, id) {
+        set_private_value(scope, animation, ANIMATION_ID_SLOT, id.into());
     }
 }
 
@@ -276,56 +411,39 @@ pub fn keyframe_effect_constructor_callback<'s>(
     let source = args.get(0).try_cast::<v8::Object>().ok().filter(|&source| {
         args.length() == 1 && web_api_interfaces::KeyframeEffect::is_instance(scope, source)
     });
-    let (target, keyframes, timing, composite, iteration_composite) = if let Some(source) = source {
+    let (declaration, timing) = if let Some(source) = source {
         let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
             return;
         };
-        (
+        let declaration = KeyframeEffectObjectDeclaration::new(
             animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT),
             animation_slot_value(scope, source, KEYFRAME_EFFECT_KEYFRAMES_SLOT),
-            EffectTiming::read(scope, source),
             read_composite_mode(scope, source, KEYFRAME_EFFECT_COMPOSITE_SLOT),
             read_composite_mode(scope, source, KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT),
-        )
+        );
+        (declaration, EffectTiming::read(scope, source))
     } else {
-        let (timing, compositing) = match EffectTiming::from_options(scope, args.get(2)) {
-            Ok(options) => options,
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return;
-            }
-        };
-        let keyframes = match keyframes::parse(
+        match KeyframeEffectOptions::convert(
             scope,
-            args.get(1),
-            webidl::Context::argument("KeyframeEffect", 2),
-        ) {
-            Ok(keyframes) => keyframes,
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return;
-            }
-        };
-        let composite = v8str(
-            scope,
-            compositing.composite.unwrap_or_default().snapshot_token(),
-        );
-        let iteration_composite = v8str(
-            scope,
-            compositing
-                .iteration_composite
-                .unwrap_or_default()
-                .snapshot_token(),
-        );
-        (
-            args.get(0),
-            keyframes.into(),
-            timing,
-            composite,
-            iteration_composite,
+            args.get(2),
+            webidl::Context::argument("KeyframeEffect", 3),
         )
+        .and_then(|options| {
+            options.prepare(
+                scope,
+                args.get(0),
+                args.get(1),
+                webidl::Context::argument("KeyframeEffect", 2),
+            )
+        }) {
+            Ok(effect) => effect,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
     };
-    KeyframeEffectObjectDeclaration::new(target, keyframes, composite, iteration_composite)
+    declaration
         .initialize(scope, args.this())
         .expect("KeyframeEffect declaration should initialize object");
     timing.store(scope, args.this());

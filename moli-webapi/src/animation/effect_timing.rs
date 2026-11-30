@@ -15,7 +15,7 @@ use style::{
 };
 use style_traits::{ParsingMode, ToCss};
 
-use super::{KEYFRAME_EFFECT_END_TIME_SLOT, KeyframeCompositeOptions};
+use super::KEYFRAME_EFFECT_END_TIME_SLOT;
 
 const TIMING_SLOT: &str = "__moliKeyframeEffectTiming";
 const CSS_OVERRIDES_SLOT: &str = "__moliKeyframeEffectCssOverrides";
@@ -75,7 +75,7 @@ enum DurationInput {
 
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "EffectTiming")]
-struct TimingMembers {
+pub(super) struct TimingMembers {
     #[webidl(converter = "double")]
     delay: Option<f64>,
     #[webidl(converter = "enum")]
@@ -95,6 +95,24 @@ struct TimingMembers {
 }
 
 impl TimingMembers {
+    pub(super) fn from_keyframe_options<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        options: v8::Local<'s, v8::Value>,
+        context: webidl::Context,
+    ) -> Result<Self, webidl::WebIdlError> {
+        if let Ok(object) = v8::Local::<v8::Object>::try_from(options) {
+            return webidl::parse_dictionary_object(scope, object);
+        }
+        if options.is_null_or_undefined() {
+            return Ok(Self::default());
+        }
+        let number = webidl::convert::<webidl::UnrestrictedDouble>(scope, options, context)?;
+        Ok(Self {
+            duration: Some(DurationInput::Number(number.0)),
+            ..Self::default()
+        })
+    }
+
     fn css_override_mask(&self) -> u32 {
         (u32::from(self.delay.is_some()) * CSS_DELAY)
             | (u32::from(self.direction.is_some()) * CSS_DIRECTION)
@@ -154,26 +172,10 @@ impl Default for EffectTiming {
 }
 
 impl EffectTiming {
-    pub(super) fn from_options<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        options: v8::Local<'s, v8::Value>,
-    ) -> Result<(Self, KeyframeCompositeOptions), webidl::WebIdlError> {
+    pub(super) fn from_members(input: TimingMembers) -> Result<Self, webidl::WebIdlError> {
         let mut timing = Self::default();
-        let mut input = TimingMembers::default();
-        let mut compositing = KeyframeCompositeOptions::default();
-        if let Ok(object) = v8::Local::<v8::Object>::try_from(options) {
-            input = webidl::parse_dictionary_object(scope, object)?;
-            compositing = webidl::parse_dictionary_object(scope, object)?;
-        } else if !options.is_null_or_undefined() {
-            let number = webidl::convert::<webidl::UnrestrictedDouble>(
-                scope,
-                options,
-                webidl::Context::argument("KeyframeEffect", 3),
-            )?;
-            input.duration = Some(DurationInput::Number(number.0));
-        }
         timing.apply(input)?;
-        Ok((timing, compositing))
+        Ok(timing)
     }
 
     pub fn for_css(

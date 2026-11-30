@@ -8,8 +8,9 @@ pub(super) use moli_webapi::animation::{
     require_animation_receiver,
 };
 use moli_webapi::animation::{
-    ANIMATION_PENDING_TASK_SLOT, AnimationPromise, animation_creation_order,
-    animation_timeline_getter, effect_timing::EffectTiming, set_animation_timeline_value,
+    ANIMATION_PENDING_TASK_SLOT, AnimationPromise, KeyframeAnimationOptions,
+    animation_creation_order, animation_timeline_getter, effect_timing::EffectTiming,
+    set_animation_timeline_value,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -121,7 +122,7 @@ fn css_animation_metadata_getter<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Element, enumerable)]
 struct ElementAnimationPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = element_animate_callback)]
+    #[webapi(method, length = 1, callback = element_animate_callback)]
     animate: (),
     #[webapi(method, length = 0, callback = element_get_animations_callback)]
     get_animations: (),
@@ -380,37 +381,36 @@ fn element_animate_callback<'s>(
 ) {
     let target = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Element receiver validation");
+    let keyframes_context = webidl::Context::argument("Element.animate", 1);
+    if args.length() == 0 {
+        webidl::throw_error(
+            scope,
+            &webidl::WebIdlError::missing_required(keyframes_context),
+        );
+        return;
+    }
+    let keyframes = args.get(0);
+    if let Err(error) = webidl::dictionary_value(keyframes, keyframes_context) {
+        webidl::throw_error(scope, &error);
+        return;
+    }
+    let options = match KeyframeAnimationOptions::convert(scope, args.get(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
     let Some(context) = target.get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(constructor) = global_constructor_object(scope, "Animation")
-        .and_then(|constructor| v8::Local::<v8::Function>::try_from(constructor).ok())
-    else {
-        rv.set_undefined();
+    let Some((animation, effect)) = options.construct(scope, target, keyframes, |scope| {
+        timeline::element_timeline(scope, target)
+    }) else {
         return;
     };
-    let options = args.get(1);
-    let Some(effect) = new_keyframe_effect_for_target(scope, target, args.get(0), options) else {
-        return;
-    };
-    let timeline_option = if let Ok(options) = v8::Local::<v8::Object>::try_from(options) {
-        let Some(timeline) = options.get(scope, v8str(scope, "timeline").into()) else {
-            return;
-        };
-        timeline
-    } else {
-        v8::undefined(scope).into()
-    };
-    let timeline = if timeline_option.is_undefined() {
-        timeline::element_timeline(scope, target).map_or_else(|| v8::null(scope).into(), Into::into)
-    } else {
-        timeline_option
-    };
-    let Some(animation) = constructor.new_instance(scope, &[effect.into(), timeline]) else {
-        rv.set_undefined();
-        return;
-    };
+    effect_timing::attach(scope, effect, animation);
     animation_play(scope, animation);
     rv.set(animation.into());
 }
@@ -536,17 +536,6 @@ pub(crate) fn construct_css_animation_event<'s>(
         event.name,
         event.elapsed_time,
     )
-}
-
-fn new_keyframe_effect_for_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    keyframes: v8::Local<'s, v8::Value>,
-    options: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let constructor = global_constructor_object(scope, "KeyframeEffect")
-        .and_then(|constructor| v8::Local::<v8::Function>::try_from(constructor).ok())?;
-    constructor.new_instance(scope, &[target.into(), keyframes, options])
 }
 
 fn new_css_animation<'s>(

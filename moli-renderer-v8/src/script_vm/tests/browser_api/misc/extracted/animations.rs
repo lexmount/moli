@@ -166,6 +166,44 @@ fn animation_time_properties_convert_native_css_numbers() {
 }
 
 #[test]
+fn element_animate_converts_options_before_reading_keyframes() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-options.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const reads = [];
+            const options = Object.create({
+              get duration() { reads.push("duration"); return 300; },
+              get composite() { reads.push("composite"); return "add"; },
+              get id() {
+                reads.push("id");
+                return { toString() {
+                  reads.push("id string");
+                  return String.fromCharCode(0xd800);
+                } };
+              },
+              get timeline() { reads.push("timeline"); return null; }
+            });
+            const frames = [{ get opacity() { reads.push("keyframe"); return "1"; } }];
+            const animation = document.body.animate(frames, options);
+            const id = animation.id.charCodeAt(0);
+            animation.id = String.fromCharCode(0xdc00);
+            let invalidTimeline = false;
+            try { document.body.animate(frames, { timeline: {} }); }
+            catch (error) { invalidTimeline = error instanceof TypeError; }
+            JSON.stringify([reads, id, animation.id.charCodeAt(0),
+                animation.timeline, animation.effect.composite, invalidTimeline]);
+            "#,
+        )
+        .unwrap(),
+        r#"[["duration","composite","id","id string","timeline","keyframe"],55296,56320,null,"add",true]"#,
+    );
+}
+
+#[test]
 fn script_keyframe_updates_replace_the_snapshot_only_after_success() {
     let mut vm = new_parsed_test_vm(
         "https://animation-keyframes.test/",
@@ -439,7 +477,7 @@ fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
             (() => {
               const target = document.getElementById("target");
               const descriptors = [
-                [Element.prototype, "animate", 0],
+                [Element.prototype, "animate", 1],
                 [Element.prototype, "getAnimations", 0],
                 [KeyframeEffect.prototype, "setKeyframes", 1],
                 [Animation.prototype, "play", 0],
@@ -479,7 +517,7 @@ fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
 
     assert_eq!(
         result,
-        r#"{"descriptors":["animate:function:animate:0:0:true:true:true","getAnimations:function:getAnimations:0:0:true:true:true","setKeyframes:function:setKeyframes:1:1:true:true:true","play:function:play:0:0:true:true:true","pause:function:pause:0:0:true:true:true","cancel:function:cancel:0:0:true:true:true","finish:function:finish:0:0:true:true:true","reverse:function:reverse:0:0:true:true:true","commitStyles:function:commitStyles:0:0:true:true:true"],"setKeyframesResult":true,"animationInstance":true,"animationState":"running","animationsIsArray":true}"#
+        r#"{"descriptors":["animate:function:animate:1:1:true:true:true","getAnimations:function:getAnimations:0:0:true:true:true","setKeyframes:function:setKeyframes:1:1:true:true:true","play:function:play:0:0:true:true:true","pause:function:pause:0:0:true:true:true","cancel:function:cancel:0:0:true:true:true","finish:function:finish:0:0:true:true:true","reverse:function:reverse:0:0:true:true:true","commitStyles:function:commitStyles:0:0:true:true:true"],"setKeyframesResult":true,"animationInstance":true,"animationState":"running","animationsIsArray":true}"#
     );
 }
 #[test]
