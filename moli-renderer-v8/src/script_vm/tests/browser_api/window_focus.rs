@@ -115,6 +115,70 @@ fn changing_elements_inside_a_frame_preserves_document_focus_during_blur() {
 }
 
 #[test]
+fn blurring_a_focused_frame_returns_focus_to_the_owners_window() {
+    let probe = r#"((target) => {
+  const outer = document.body.appendChild(document.createElement('iframe'));
+  const middle = outer.contentDocument;
+  const nested = target.startsWith('nested');
+  const inner = nested ? middle.body.appendChild(middle.createElement('iframe')) : outer;
+  const child = inner.contentDocument;
+  const input = child.body.appendChild(child.createElement('input'));
+  if (target === 'owner') outer.focus({preventScroll: true});
+  else input.focus({preventScroll: true});
+  if (target === 'empty') {
+    input.blur();
+    if (document.activeElement !== outer || !child.hasFocus() || child.activeElement !== child.body) {
+      throw Error('blurring the input should retain its Window focus');
+    }
+  }
+  const events = [];
+  const record = (object, type, label) => object.addEventListener(type, event => {
+    if (event.target === object) events.push(label);
+  });
+  record(input, 'blur', 'input:blur');
+  record(outer, 'blur', 'owner:blur');
+  record(inner.contentWindow, 'blur', 'child:blur');
+  record(window, 'focus', 'top:focus');
+  if (nested) record(outer.contentWindow, 'focus', 'middle:focus');
+  if (target === 'unfocused') {
+    document.body.appendChild(document.createElement('iframe')).blur();
+  } else if (target === 'nested-inner') {
+    inner.blur();
+  } else {
+    outer.blur();
+  }
+  return [
+    document.activeElement === document.body, middle.hasFocus(),
+    child.hasFocus(), child.activeElement === child.body, events.join(','),
+  ].join('|');
+})"#;
+    for (target, expected) in [
+        ("empty", "true|false|false|true|child:blur,top:focus"),
+        (
+            "input",
+            "true|false|false|true|input:blur,child:blur,top:focus",
+        ),
+        (
+            "owner",
+            "true|false|false|true|child:blur,top:focus,owner:blur",
+        ),
+        (
+            "nested-inner",
+            "false|true|false|true|input:blur,child:blur,middle:focus",
+        ),
+        (
+            "nested-outer",
+            "true|false|false|true|input:blur,child:blur,top:focus",
+        ),
+        ("unfocused", "false|true|true|false|"),
+    ] {
+        let mut vm = new_storage_html_test_vm("https://frame-blur.test/");
+        let result = vm.eval(&format!("{probe}({target:?})")).unwrap();
+        assert_eq!(result, expected, "{target}");
+    }
+}
+
+#[test]
 fn reentrant_focus_dispatches_window_events_from_the_focused_frame() {
     let mut vm = new_storage_html_test_vm("https://window-focus-transition.test/");
     let result = vm

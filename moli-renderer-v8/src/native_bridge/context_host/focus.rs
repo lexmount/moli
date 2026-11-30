@@ -13,15 +13,19 @@ impl PageScriptHost {
             Some(PendingWindowMessageEndpoint::ChildWindow(container)) => container,
             None => return false,
         };
+        self.focus_is_in_frame(container)
+    }
+
+    pub(crate) fn focus_is_in_frame(&self, frame: DomHandle) -> bool {
         let Some(focused) = self.focused_frame_owner() else {
             return false;
         };
-        focused == container
+        focused == frame
             || self
                 .dom_host()
                 .owner_document_handle(focused)
                 .is_some_and(|owner| {
-                    self.child_browsing_context_host_is_ancestor_of_document(container, owner)
+                    self.child_browsing_context_host_is_ancestor_of_document(frame, owner)
                 })
     }
 
@@ -61,8 +65,16 @@ impl PageScriptHost {
         runtime_ptr: *mut Self,
         handle: DomHandle,
     ) -> Option<PendingWindowMessageEndpoint> {
+        let next = unsafe { &*runtime_ptr }.window_endpoint_for_focus_target(handle)?;
+        Self::focus_window(scope, runtime_ptr, next).then_some(next)
+    }
+
+    pub(crate) fn focus_window(
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut Self,
+        next: PendingWindowMessageEndpoint,
+    ) -> bool {
         let runtime = unsafe { &mut *runtime_ptr };
-        let next = runtime.window_endpoint_for_focus_target(handle)?;
         let previous = if runtime.focused_window == next {
             None
         } else {
@@ -80,7 +92,7 @@ impl PageScriptHost {
         if dispatch_focus {
             Self::dispatch_window_focus_event(scope, runtime_ptr, next, "focus");
         }
-        (previous.is_some() || dispatch_focus).then_some(next)
+        previous.is_some() || dispatch_focus
     }
 
     fn dispatch_window_focus_event(
