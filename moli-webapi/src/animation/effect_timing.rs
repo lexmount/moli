@@ -15,7 +15,7 @@ use style::{
 };
 use style_traits::{ParsingMode, ToCss};
 
-use super::KEYFRAME_EFFECT_END_TIME_SLOT;
+use super::{KEYFRAME_EFFECT_END_TIME_SLOT, KeyframeCompositeOptions};
 
 const TIMING_SLOT: &str = "__moliKeyframeEffectTiming";
 const CSS_OVERRIDES_SLOT: &str = "__moliKeyframeEffectCssOverrides";
@@ -157,11 +157,13 @@ impl EffectTiming {
     pub(super) fn from_options<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         options: v8::Local<'s, v8::Value>,
-    ) -> Result<Self, webidl::WebIdlError> {
+    ) -> Result<(Self, KeyframeCompositeOptions), webidl::WebIdlError> {
         let mut timing = Self::default();
         let mut input = TimingMembers::default();
+        let mut compositing = KeyframeCompositeOptions::default();
         if let Ok(object) = v8::Local::<v8::Object>::try_from(options) {
             input = webidl::parse_dictionary_object(scope, object)?;
+            compositing = webidl::parse_dictionary_object(scope, object)?;
         } else if !options.is_null_or_undefined() {
             let number = webidl::convert::<webidl::UnrestrictedDouble>(
                 scope,
@@ -171,7 +173,7 @@ impl EffectTiming {
             input.duration = Some(DurationInput::Number(number.0));
         }
         timing.apply(input)?;
-        Ok(timing)
+        Ok((timing, compositing))
     }
 
     pub fn for_css(
