@@ -40,7 +40,7 @@ pub(in crate::context_bootstrap) use math::{
     css_math_clamp_constructor_callback, css_math_invert_constructor_callback,
     css_math_max_constructor_callback, css_math_min_constructor_callback,
     css_math_negate_constructor_callback, css_math_product_constructor_callback,
-    css_math_sum_constructor_callback,
+    css_math_sum_constructor_callback, to_unit_number as css_numeric_to_unit_number,
 };
 
 pub(in crate::context_bootstrap) fn install_css_typed_om_template_bindings<'s>(
