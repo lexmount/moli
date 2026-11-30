@@ -520,19 +520,21 @@ where
             .laid_out
             .as_ref()
             .is_some_and(|layout| layout.is_rtl());
+        let vertical = context.fragments.vertical.is_some();
         for line in &context.fragments.lines {
-            local_overflow = local_overflow.union(inline_bounds(line.scrollable_rect(rtl)));
+            local_overflow =
+                local_overflow.union(inline_bounds(line.scrollable_rect(rtl, vertical)));
         }
         for fragment in context.fragments.text.iter(&context.source_map) {
             let line = &context.fragments.lines[fragment.line_index];
-            let rect = inline_scrollable_rect(fragment.rect, line, rtl);
+            let rect = inline_scrollable_rect(fragment.rect, line, rtl, vertical);
             local_overflow = local_overflow.union(inline_bounds(rect));
         }
         // These are structural inline boxes. Atomic boxes and their descendants
         // contribute their own overflow through child_contribution instead.
         for fragment in &context.fragments.boxes {
             let line = &context.fragments.lines[fragment.line_index];
-            let rect = inline_scrollable_rect(fragment.rect, line, rtl);
+            let rect = inline_scrollable_rect(fragment.rect, line, rtl, vertical);
             local_overflow = local_overflow.union(inline_bounds(rect));
         }
     }
@@ -555,13 +557,21 @@ fn inline_scrollable_rect(
     mut rect: LayoutRect,
     line: &InlineLineFragment,
     rtl: bool,
+    vertical: bool,
 ) -> LayoutRect {
-    let scrollable = line.scrollable_rect(rtl);
+    let scrollable = line.scrollable_rect(rtl, vertical);
     if scrollable != line.rect {
-        let left = rect.x.max(scrollable.x);
-        let right = rect.right().min(scrollable.right());
-        rect.x = left.min(right);
-        rect.width = (right - left).max(0.0);
+        if vertical {
+            let top = rect.y.max(scrollable.y);
+            let bottom = rect.bottom().min(scrollable.bottom());
+            rect.y = top.min(bottom);
+            rect.height = (bottom - top).max(0.0);
+        } else {
+            let left = rect.x.max(scrollable.x);
+            let right = rect.right().min(scrollable.right());
+            rect.x = left.min(right);
+            rect.width = (right - left).max(0.0);
+        }
     }
     rect
 }

@@ -481,7 +481,7 @@ impl InlineLinePlacement {
             .unwrap_or_default()
     }
 
-    fn glyph_offset(&self, run_index: usize, style_index: usize) -> f32 {
+    pub(crate) fn glyph_offset(&self, run_index: usize, style_index: usize) -> f32 {
         self.glyph_offsets
             .iter()
             .find(|offset| offset.run_index == run_index && offset.style_index == style_index)
@@ -636,11 +636,57 @@ impl InlineFormattingContext {
     }
 }
 
+/// Maps Parley's inline/block coordinates into physical column geometry.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VerticalInlineCoordinates {
+    block_start: f32,
+    block_direction: f32,
+}
+
+impl VerticalInlineCoordinates {
+    pub(crate) fn new(writing_mode: taffy::WritingMode, width: f32) -> Self {
+        if writing_mode.is_block_flow_reversed() {
+            Self {
+                block_start: width,
+                block_direction: -1.0,
+            }
+        } else {
+            Self {
+                block_start: 0.0,
+                block_direction: 1.0,
+            }
+        }
+    }
+
+    pub(crate) fn block_position(self, block_offset: f32) -> f32 {
+        self.block_start + self.block_direction * block_offset
+    }
+
+    pub(crate) fn rect(self, logical: PaintRect) -> PaintRect {
+        let x = self
+            .block_position(logical.y)
+            .min(self.block_position(logical.bottom()));
+        PaintRect::new(x, logical.x, logical.height, logical.width)
+    }
+
+    pub(crate) fn transform(self) -> crate::LayoutTransform2D {
+        crate::LayoutTransform2D::new([
+            0.0,
+            1.0,
+            f64::from(self.block_direction),
+            0.0,
+            f64::from(self.block_start),
+            0.0,
+        ])
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InlineFragments {
     pub(crate) lines: Vec<InlineLineFragment>,
     pub(crate) text: InlineTextFragments,
     pub(crate) boxes: Vec<InlineBoxFragment>,
+    pub(crate) vertical: Option<VerticalInlineCoordinates>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -656,12 +702,17 @@ pub(crate) struct InlineLineFragment {
 }
 
 impl InlineLineFragment {
-    pub(crate) fn scrollable_rect(&self, rtl: bool) -> PaintRect {
+    pub(crate) fn scrollable_rect(&self, rtl: bool, vertical: bool) -> PaintRect {
         let mut rect = self.rect;
-        let hanging = self.hanging_advance.min(rect.width);
-        rect.width -= hanging;
+        let (start, size) = if vertical {
+            (&mut rect.y, &mut rect.height)
+        } else {
+            (&mut rect.x, &mut rect.width)
+        };
+        let hanging = self.hanging_advance.min(*size);
+        *size -= hanging;
         if rtl {
-            rect.x += hanging;
+            *start += hanging;
         }
         rect
     }
@@ -820,13 +871,18 @@ pub(crate) fn build_inline_fragments(
     context: &InlineFormattingContext,
     layout: &Layout<TextBrush>,
     line_placements: &[InlineLinePlacement],
+    vertical: Option<VerticalInlineCoordinates>,
 ) -> InlineFragments {
     // Binary overlap lookup relies on both endpoints being monotonic. Validate
     // each immutable normalization product once, rather than rescanning the
     // complete maps for every visual glyph cluster in debug and test builds.
     debug_assert!(output_ranges_are_monotonic(&context.text_spans));
     debug_assert!(output_ranges_are_monotonic(&context.source_map));
-    let mut fragments = InlineFragments::default();
+    let mut fragments = InlineFragments {
+        vertical,
+        ..InlineFragments::default()
+    };
+    let physical_rect = |rect| vertical.map_or(rect, |coordinates| coordinates.rect(rect));
     let mut box_fragments = HashMap::<(LayoutBoxId, usize), FragmentAccumulator>::new();
     let mut source_fragments = HashMap::<SourceFragmentKey, SourceFragmentAccumulator>::new();
     let style_paint_outsets = layout
@@ -859,7 +915,7 @@ pub(crate) fn build_inline_fragments(
                 .selection
                 .as_ref()
                 .map_or(InlinePaintBounds::Empty, |_| {
-                    InlinePaintBounds::Bounded(line_rect)
+                    InlinePaintBounds::Bounded(physical_rect(line_rect))
                 }),
             baseline: placement.map_or(metrics.baseline, |placement| placement.baseline),
         });
@@ -910,7 +966,9 @@ pub(crate) fn build_inline_fragments(
                 let glyph_guard = run.font_size().max(0.0) * 2.0 + 1.0;
                 let line = &mut fragments.lines[line_index];
                 match style_paint_outsets.get(style_index).copied().flatten() {
-                    Some(outsets) => line.paint_bounds.include(outsets.outset(rect, glyph_guard)),
+                    Some(outsets) => line
+                        .paint_bounds
+                        .include(outsets.outset(physical_rect(rect), glyph_guard)),
                     None => line.paint_bounds = InlinePaintBounds::Unbounded,
                 }
             }
@@ -1007,7 +1065,8 @@ pub(crate) fn build_inline_fragments(
                 .get(0)
                 .and_then(|line| line.runs().next())
                 .map_or(1.0, |run| run.font_size().max(0.0) * 2.0 + 1.0);
-            line.paint_bounds.include(outsets.outset(rect, guard));
+            line.paint_bounds
+                .include(outsets.outset(physical_rect(rect), guard));
         } else {
             line.paint_bounds = InlinePaintBounds::Unbounded;
         }
@@ -1032,7 +1091,7 @@ pub(crate) fn build_inline_fragments(
             Some(InlineBoxFragment {
                 line_index,
                 box_id,
-                rect: accumulator.rect(line_rect)?,
+                rect: physical_rect(accumulator.rect(line_rect)?),
                 has_start_edge: accumulator.has_start_edge,
                 has_end_edge: accumulator.has_end_edge,
             })
@@ -1071,8 +1130,13 @@ pub(crate) fn build_inline_fragments(
             key.line_index,
             key.rtl,
             accumulator.output_range,
-            rect,
+            physical_rect(rect),
         );
+    }
+    if let Some(coordinates) = vertical {
+        for line in &mut fragments.lines {
+            line.rect = coordinates.rect(line.rect);
+        }
     }
     fragments
 }
@@ -4241,7 +4305,7 @@ mod tests {
                     line_placements: Vec::new(),
                     fragments: InlineFragments::default(),
                 };
-                let fragments = build_inline_fragments(&context, &layout, &[]);
+                let fragments = build_inline_fragments(&context, &layout, &[], None);
                 assert_ne!(fragments.text.len(), 0);
                 for fragment in fragments.text.iter(&context.source_map) {
                     let line = layout.lines().nth(fragment.line_index).unwrap();

@@ -130,6 +130,151 @@ async fn legacy_line_clamp_keeps_hidden_range_geometry_out_of_hit_testing() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn vertical_cjk_uses_column_geometry_for_layout_and_paint() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-cjk.html")?,
+        );
+        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        )));
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: MoliCJK; src: url(data:font/ttf;base64,{font}) format('truetype'); }}
+html, body {{ margin: 0; background: white; }}
+.case, .slot {{ position: absolute; top: 8px; }}
+.case, .column {{ writing-mode: vertical-rl; font: 16px/16px MoliCJK; }}
+.column {{ display: inline-block; height: 64px; overflow: hidden; }}
+.slot {{ width: 180px; line-height: 0; }}
+#tall {{ line-height: 32px; }}
+#zero {{ left: 108px; width: 40px; height: 64px; line-height: 0; }}
+.clamp {{ left: 156px; width: 88px; height: 96px; overflow: hidden;
+          display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }}
+#short-clamp {{ top: 112px; height: 32px; }}
+#mixed {{ left: 252px; width: 48px; height: 104px; overflow: hidden; line-height: 1; }}
+#rl, #lr, #nowrap {{ width: 48px; height: 32px; }}
+#rl {{ left: 308px; }}
+#lr {{ left: 364px; writing-mode: vertical-lr; }}
+#nowrap {{ left: 364px; top: 72px; white-space: nowrap; }}
+#floated {{ height: auto; border: 1px solid red; }}
+#float {{ float: left; width: 100px; height: 20px; background: lime; }}
+</style>`;
+document.body.innerHTML = `
+<div class=slot style="left:8px"><div class=column id=normal>中文中文</div></div>
+<div class=slot style="left:56px"><div class=column id=tall>中文中文</div></div>
+<div class=case id=zero>中文中文</div>
+<div class="case clamp" id=clamp>中文中文</div>
+<div class="case clamp" id=short-clamp>中文中文</div>
+<div class=case id=mixed><span style="font-size:8px">中文</span><span style="font-size:32px">中文</span></div>
+<div class=case id=rl>中文中文</div>
+<div class=case id=lr>中文中文</div>
+<div class=case id=nowrap>中文中文</div>
+<div class=slot style="left:420px"><div class=column id=floated><i id=float></i>中文中文</div></div>
+`;
+"#,
+        ))?;
+        page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(608, 152, 1.0))?
+            .expect("vertical text paint");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let geometry = page.vm_mut().eval(
+            r#"JSON.stringify(Object.fromEntries(
+    Array.from(document.querySelectorAll('[id]'), box => {
+        const rect = box.getBoundingClientRect();
+        const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+        const glyphs = [];
+        for (let text; text = walker.nextNode();) {
+            for (let i = 0; i < text.length; ++i) {
+                const range = document.createRange();
+                range.setStart(text, i);
+                range.setEnd(text, i + 1);
+                const glyph = range.getBoundingClientRect();
+                glyphs.push([glyph.x - rect.x, glyph.y - rect.y, glyph.width, glyph.height]);
+            }
+        }
+        return [box.id, {rect: [rect.x, rect.y, rect.width, rect.height], glyphs}];
+    })
+))"#,
+        )?;
+        let geometry: serde_json::Value = serde_json::from_str(&geometry)?;
+        let rect = |id: &str| -> [f64; 4] {
+            std::array::from_fn(|axis| geometry[id]["rect"][axis].as_f64().unwrap())
+        };
+        let glyphs = |id: &str| -> Vec<[f64; 4]> {
+            geometry[id]["glyphs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|glyph| std::array::from_fn(|axis| glyph[axis].as_f64().unwrap()))
+                .collect()
+        };
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * image.width as usize + x) * 4;
+            &image.rgba[offset..offset + 4]
+        };
+        let has_ink = |x, y, width, height| {
+            (y..y + height).any(|row| {
+                (x..x + width).any(|col| pixel(col, row)[..3].iter().all(|&channel| channel < 128))
+            })
+        };
+        for (id, advances) in [
+            ("normal", [16, 16, 16, 16]),
+            ("tall", [16, 16, 16, 16]),
+            ("zero", [16, 16, 16, 16]),
+            ("clamp", [16, 16, 16, 16]),
+            ("mixed", [8, 8, 32, 32]),
+            ("nowrap", [16, 16, 16, 16]),
+        ] {
+            let [x, y, width, _] = rect(id);
+            let glyphs = glyphs(id);
+            assert_eq!(glyphs.len(), 4, "{id}");
+            let mut top = 0;
+            for (glyph, advance) in glyphs.iter().zip(advances) {
+                assert!((glyph[1] - top as f64).abs() < 0.01, "{id} {glyphs:?}");
+                assert!((glyph[3] - advance as f64).abs() < 0.01, "{id} {glyphs:?}");
+                assert!(
+                    has_ink(x as usize, y as usize + top, width as usize, advance),
+                    "{id} glyph at {top} must remain visible"
+                );
+                top += advance;
+            }
+        }
+        assert_eq!(rect("normal")[2], 16.0);
+        assert_eq!(rect("tall")[2], 32.0);
+
+        for id in ["rl", "lr"] {
+            let [first, second, third, fourth] = glyphs(id).try_into().unwrap();
+            assert_eq!([first[1], second[1], third[1], fourth[1]], [0.0, 16.0, 0.0, 16.0]);
+            let direction = if id == "rl" { -1.0 } else { 1.0 };
+            assert!(((third[0] - first[0]) * direction - 16.0).abs() < 0.01);
+        }
+
+        let [x, y, width, height] = rect("short-clamp").map(|value| value as usize);
+        let first_column = x + width - 16;
+        assert!(has_ink(first_column, y, 16, height));
+        assert!(!has_ink(x, y, first_column - x, height), "columns after the clamp must not paint");
+
+        let [x, y, width, _] = rect("float");
+        assert_eq!(width, 100.0);
+        assert!(rect("floated")[2] >= 102.0, "the float contributes its full width");
+        assert_eq!(pixel(x as usize + 95, y as usize + 5), &[0, 255, 0, 255]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("vertical CJK layout and paint");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn floated_min_width_text_aligns_in_the_constrained_content_box() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

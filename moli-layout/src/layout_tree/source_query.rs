@@ -483,6 +483,7 @@ where
             box_id: LayoutOutputBoxId,
             line_index: usize,
             rtl: bool,
+            vertical: bool,
             coordinate_space: LayoutCoordinateSpaceId,
             rect: LayoutRect,
         }
@@ -497,6 +498,7 @@ where
                     line_index,
                     source_utf16_range,
                     rtl,
+                    vertical,
                     ..
                 } = &fragment.kind
                 else {
@@ -531,16 +533,24 @@ where
                 let start_ratio = selected_start as f32 / denominator;
                 let end_ratio = selected_end as f32 / denominator;
                 let visual_start_ratio = if *rtl { 1.0 - end_ratio } else { start_ratio };
+                // Select and merge along the inline axis before returning
+                // physical rectangles to CSSOM.
+                let logical = if *vertical {
+                    fragment.rect.transpose()
+                } else {
+                    fragment.rect
+                };
                 let rect = LayoutRect::new(
-                    fragment.rect.x + fragment.rect.width * visual_start_ratio,
-                    fragment.rect.y,
-                    fragment.rect.width * (end_ratio - start_ratio),
-                    fragment.rect.height,
+                    logical.x + logical.width * visual_start_ratio,
+                    logical.y,
+                    logical.width * (end_ratio - start_ratio),
+                    logical.height,
                 );
                 Some(SelectedTextRect {
                     box_id: *box_id,
                     line_index: *line_index,
                     rtl: *rtl,
+                    vertical: *vertical,
                     coordinate_space: fragment.coordinate_space,
                     rect,
                 })
@@ -558,6 +568,7 @@ where
                 .then_with(|| left.box_id.index().cmp(&right.box_id.index()))
                 .then_with(|| left.line_index.cmp(&right.line_index))
                 .then_with(|| left.rtl.cmp(&right.rtl))
+                .then_with(|| left.vertical.cmp(&right.vertical))
                 .then_with(|| left.rect.y.total_cmp(&right.rect.y))
                 .then_with(|| left.rect.x.total_cmp(&right.rect.x))
         });
@@ -575,6 +586,7 @@ where
                 previous.box_id == fragment.box_id
                     && previous.line_index == fragment.line_index
                     && previous.rtl == fragment.rtl
+                    && previous.vertical == fragment.vertical
                     && previous.coordinate_space == fragment.coordinate_space
                     && (previous.rect.y - fragment.rect.y).abs() <= tolerance
                     && (previous.rect.height - fragment.rect.height).abs() <= tolerance
@@ -591,8 +603,13 @@ where
         let mut quads = merged
             .into_iter()
             .filter_map(|fragment| {
+                let rect = if fragment.vertical {
+                    fragment.rect.transpose()
+                } else {
+                    fragment.rect
+                };
                 self.coordinate_space(fragment.coordinate_space)
-                    .map(|space| space.local_to_viewport.map_rect(fragment.rect))
+                    .map(|space| space.local_to_viewport.map_rect(rect))
             })
             .collect::<Vec<_>>();
         quads.sort_by(|left, right| {

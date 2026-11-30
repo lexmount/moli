@@ -6,8 +6,12 @@ use parley::{
 use super::{PaintProjectionMetrics, cull::rects_intersect};
 use crate::{
     LayoutBox, LayoutBoxId, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor, PaintFragment,
-    PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration, PaintTextShadow,
-    inline::{InlineFormattingContext, InlinePaintBounds, InlineSelection, glyph_cluster_ranges},
+    PaintGlyph, PaintGlyphRun, PaintPoint, PaintShape, PaintSnapshot, PaintTextDecoration,
+    PaintTextShadow,
+    inline::{
+        InlineFormattingContext, InlineLinePlacement, InlinePaintBounds, InlineSelection,
+        VerticalInlineCoordinates, glyph_cluster_ranges,
+    },
     stylo_to_parley::TextBrush,
 };
 
@@ -118,6 +122,8 @@ fn project_text_phase<N>(
         transform,
         phase,
         text,
+        vertical: context.fragments.vertical,
+        logical_offset: PaintPoint::ZERO,
     };
     let visible_lines = context.visible_lines(text_layout.len());
     for (line_index, line) in text_layout.lines().take(visible_lines).enumerate() {
@@ -147,11 +153,17 @@ fn project_text_phase<N>(
             continue;
         }
         let line_placement = context.line_placements.get(line_index);
+        let mut upright = paint.vertical.map(|coordinates| {
+            vertical_line_glyphs(&line, coordinates, line_placement, PaintPoint::ZERO)
+        });
         for (item_index, item) in line.items().enumerate() {
             let glyph_run = match item {
                 PositionedLayoutItem::InlineBox(_) => continue,
                 PositionedLayoutItem::GlyphRun(glyph_run) => glyph_run,
             };
+            let vertical_glyphs = upright
+                .as_mut()
+                .map(|glyphs| take_vertical_glyphs(glyphs, &glyph_run));
             let run = glyph_run.run();
             if paint.text.is_some() && mapped_run != Some(run.index()) {
                 cluster_ranges = glyph_cluster_ranges(run).into_iter();
@@ -182,7 +194,14 @@ fn project_text_phase<N>(
                 usize::from(glyph_run.style_index()),
                 &glyph_run.style().brush,
             );
-            paint.project_run(&glyph_run, brush, vertical_offset, clusters, snapshot);
+            paint.project_run(
+                &glyph_run,
+                brush,
+                vertical_offset,
+                vertical_glyphs,
+                clusters,
+                snapshot,
+            );
         }
         if line_index + 1 == visible_lines
             && !matches!(mask_scope, Some(TextClipMaskScope::InlineBox(_)))
@@ -191,20 +210,89 @@ fn project_text_phase<N>(
             && let Some(line) = marker.get(0)
         {
             let marker_paint = TextRunPaint {
-                origin_x: origin_x + position.x,
-                origin_y: origin_y + position.y,
+                origin_x,
+                origin_y,
                 transform,
                 phase,
                 text: None,
+                vertical: paint.vertical,
+                logical_offset: position,
             };
+            let mut upright = paint
+                .vertical
+                .map(|coordinates| vertical_line_glyphs(&line, coordinates, None, position));
             let brush = layout_box.style.parley_text_style().brush;
             for item in line.items() {
                 if let PositionedLayoutItem::GlyphRun(run) = item {
-                    marker_paint.project_run(&run, &brush, 0.0, Vec::new(), snapshot);
+                    let vertical_glyphs = upright
+                        .as_mut()
+                        .map(|glyphs| take_vertical_glyphs(glyphs, &run));
+                    marker_paint.project_run(
+                        &run,
+                        &brush,
+                        0.0,
+                        vertical_glyphs,
+                        Vec::new(),
+                        snapshot,
+                    );
                 }
             }
         }
     }
+}
+
+/// Place each shaped atom in its vertical advance slot, with the glyphs
+/// inside that atom left upright. A ligature can cover several graphemes,
+/// and a single grapheme can contain multiple glyphs.
+fn vertical_line_glyphs<'a, 'b>(
+    line: &parley::Line<'a, TextBrush>,
+    coordinates: VerticalInlineCoordinates,
+    placement: Option<&'b InlineLinePlacement>,
+    logical_offset: PaintPoint,
+) -> impl Iterator<Item = PaintGlyph> + use<'a, 'b> {
+    let metrics = *line.metrics();
+    line.positioned_visual_clusters()
+        .flat_map(move |(cluster, inline_offset)| {
+            let run = cluster.run();
+            let font = run.font_metrics();
+            let block_offset = placement.map_or(0.0, |placement| {
+                placement.glyph_offset(run.index(), usize::from(cluster.style_index()))
+            });
+            let center = metrics.baseline
+                + block_offset
+                + logical_offset.y
+                + (font.descent - font.ascent) * 0.5;
+            let glyphs = cluster.glyphs();
+            let advance = glyphs.clone().map(|glyph| glyph.advance).sum::<f32>();
+            let preceding_advance = if cluster.is_rtl() && cluster.is_ligature_start() {
+                advance - cluster.advance()
+            } else {
+                0.0
+            };
+            let x = coordinates.block_position(center) - advance * 0.5;
+            let y = metrics.inline_min_coord + inline_offset + logical_offset.x - preceding_advance
+                + (advance + font.ascent - font.descent) * 0.5;
+            let mut pen = x;
+            glyphs.map(move |glyph| {
+                let positioned = PaintGlyph {
+                    id: glyph.id,
+                    x: pen + glyph.x,
+                    y: y + glyph.y,
+                };
+                pen += glyph.advance;
+                positioned
+            })
+        })
+}
+
+fn take_vertical_glyphs(
+    glyphs: &mut impl Iterator<Item = PaintGlyph>,
+    run: &parley::GlyphRun<'_, TextBrush>,
+) -> Vec<PaintGlyph> {
+    let count = run.glyphs().count();
+    let positioned = glyphs.by_ref().take(count).collect::<Vec<_>>();
+    debug_assert_eq!(positioned.len(), count);
+    positioned
 }
 
 struct TextRunPaint {
@@ -213,6 +301,8 @@ struct TextRunPaint {
     transform: LayoutTransform2D,
     phase: TextPaintPhase,
     text: Option<std::sync::Arc<str>>,
+    vertical: Option<VerticalInlineCoordinates>,
+    logical_offset: PaintPoint,
 }
 
 impl TextRunPaint {
@@ -221,17 +311,26 @@ impl TextRunPaint {
         glyph_run: &parley::GlyphRun<'_, crate::stylo_to_parley::TextBrush>,
         brush: &TextBrush,
         vertical_offset: f32,
+        vertical_glyphs: Option<Vec<PaintGlyph>>,
         clusters: Vec<std::ops::Range<usize>>,
         snapshot: &mut PaintSnapshot,
     ) {
-        let glyphs = glyph_run
-            .positioned_glyphs()
-            .map(|glyph| PaintGlyph {
-                id: glyph.id,
-                x: self.origin_x + glyph.x,
-                y: self.origin_y + glyph.y + vertical_offset,
-            })
-            .collect::<Vec<_>>();
+        let glyphs = if let Some(mut glyphs) = vertical_glyphs {
+            for glyph in &mut glyphs {
+                glyph.x += self.origin_x;
+                glyph.y += self.origin_y;
+            }
+            glyphs
+        } else {
+            glyph_run
+                .positioned_glyphs()
+                .map(|glyph| PaintGlyph {
+                    id: glyph.id,
+                    x: (self.origin_x + self.logical_offset.x) + glyph.x,
+                    y: (self.origin_y + self.logical_offset.y) + glyph.y + vertical_offset,
+                })
+                .collect::<Vec<_>>()
+        };
         if glyphs.is_empty() {
             return;
         }
@@ -289,8 +388,21 @@ impl TextRunPaint {
         }
 
         let metrics = run.font_metrics();
-        let baseline = self.origin_y + glyph_run.baseline() + vertical_offset;
-        let x = self.origin_x + glyph_run.offset();
+        let (x, baseline, decoration_transform) = if let Some(vertical) = self.vertical {
+            (
+                self.logical_offset.x + glyph_run.offset(),
+                self.logical_offset.y + glyph_run.baseline() + vertical_offset,
+                self.transform
+                    .concatenate(LayoutTransform2D::translation(self.origin_x, self.origin_y))
+                    .concatenate(vertical.transform()),
+            )
+        } else {
+            (
+                (self.origin_x + self.logical_offset.x) + glyph_run.offset(),
+                (self.origin_y + self.logical_offset.y) + glyph_run.baseline() + vertical_offset,
+                self.transform,
+            )
+        };
         let width = glyph_run.advance().max(0.0);
         let decoration = brush.decoration;
         let decoration_color = if self.phase == TextPaintPhase::ClipMask {
@@ -311,7 +423,7 @@ impl TextRunPaint {
                     thickness,
                     color: decoration_color,
                     style: decoration.style,
-                    transform: self.transform,
+                    transform: decoration_transform,
                 },
             ))
         };
@@ -352,6 +464,7 @@ pub(super) struct InlineTextPaint<'a> {
 struct InlineTextLine<'a> {
     items: Vec<PositionedLayoutItem<'a, crate::stylo_to_parley::TextBrush>>,
     clusters: Vec<Vec<std::ops::Range<usize>>>,
+    vertical_glyphs: Option<Vec<Vec<PaintGlyph>>>,
 }
 
 impl<'a> InlineTextPaint<'a> {
@@ -401,11 +514,22 @@ impl<'a> InlineTextPaint<'a> {
             if culled {
                 metrics.culled_text_line_count = metrics.culled_text_line_count.saturating_add(1);
             }
-            let items = text_layout
-                .get(line_index)
-                .unwrap()
-                .items()
-                .collect::<Vec<_>>();
+            let line = text_layout.get(line_index).unwrap();
+            let items = line.items().collect::<Vec<_>>();
+            let vertical_glyphs = context.fragments.vertical.map(|coordinates| {
+                let placement = context.line_placements.get(line_index);
+                let mut upright =
+                    vertical_line_glyphs(&line, coordinates, placement, PaintPoint::ZERO);
+                items
+                    .iter()
+                    .map(|item| match item {
+                        PositionedLayoutItem::GlyphRun(run) => {
+                            take_vertical_glyphs(&mut upright, run)
+                        }
+                        PositionedLayoutItem::InlineBox(_) => Vec::new(),
+                    })
+                    .collect()
+            });
             let mut mapped_run = None;
             let mut ranges = Vec::new().into_iter();
             let clusters = items
@@ -426,7 +550,11 @@ impl<'a> InlineTextPaint<'a> {
                     ranges.by_ref().take(glyphs.glyphs().count()).collect()
                 })
                 .collect();
-            InlineTextLine { items, clusters }
+            InlineTextLine {
+                items,
+                clusters,
+                vertical_glyphs,
+            }
         });
         if culled {
             return;
@@ -438,6 +566,10 @@ impl<'a> InlineTextPaint<'a> {
             return;
         }
         let clusters = std::mem::take(&mut line.clusters[item_index]);
+        let vertical_glyphs = line
+            .vertical_glyphs
+            .as_mut()
+            .map(|glyphs| std::mem::take(&mut glyphs[item_index]));
         if matches!(context.selection, Some(InlineSelection::Range(_)))
             && let Some(range) = clusters
                 .iter()
@@ -452,6 +584,8 @@ impl<'a> InlineTextPaint<'a> {
             transform,
             phase: TextPaintPhase::Foreground,
             text: self.text.clone(),
+            vertical: context.fragments.vertical,
+            logical_offset: PaintPoint::ZERO,
         };
         let vertical_offset = context
             .line_placements
@@ -461,6 +595,7 @@ impl<'a> InlineTextPaint<'a> {
             glyphs,
             context.paint_brush(usize::from(glyphs.style_index()), &glyphs.style().brush),
             vertical_offset,
+            vertical_glyphs,
             if paint.text.is_some() {
                 clusters
             } else {
@@ -596,7 +731,7 @@ pub(super) fn caret_rect<N>(layout_box: &LayoutBox<N>) -> Option<LayoutRect> {
         (rect.x1 - rect.x0).max(1.5) as f32,
         (rect.y1 - rect.y0).max(0.0) as f32,
     );
-    (rect.height > 0.0).then_some(rect)
+    (rect.height > 0.0 && rect.width > 0.0).then_some(rect)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -615,5 +750,15 @@ fn selection_rect(
         .get(line_index)
         .map(|placement| (placement.rect.y, placement.rect.height))
         .unwrap_or((fallback_y, fallback_height));
-    LayoutRect::new(origin_x + x, origin_y + y, width, height)
+    let logical = LayoutRect::new(x, y, width, height);
+    let rect = context
+        .fragments
+        .vertical
+        .map_or(logical, |coordinates| coordinates.rect(logical));
+    LayoutRect::new(
+        origin_x + rect.x,
+        origin_y + rect.y,
+        rect.width,
+        rect.height,
+    )
 }

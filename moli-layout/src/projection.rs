@@ -1231,6 +1231,7 @@ where
                         line_index: text.line_index,
                         source_utf16_range: text.source_utf16_range.clone(),
                         rtl: text.rtl,
+                        vertical: context.fragments.vertical.is_some(),
                     },
                     rect: offset_rect(text.rect, content_origin),
                     inline_box_model: None,

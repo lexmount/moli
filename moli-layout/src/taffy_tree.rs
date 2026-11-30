@@ -2446,6 +2446,33 @@ where
         let is_floated = box_is_effectively_floated(self, id);
         let alignment = self.boxes[id].style.text_align();
         let final_layout_requested = inputs.run_mode == RunMode::PerformLayout;
+        // This path projects upright text and unadorned inline spans. Keep IFCs
+        // with actual inline objects or float exclusion slots on the existing
+        // measurement and positioning path.
+        let vertical = matches!(
+            writing_mode,
+            taffy::WritingMode::VerticalRl | taffy::WritingMode::VerticalLr
+        ) && !self.boxes[id].kind.is_internal_table_box()
+            && !block_context
+                .as_ref()
+                .is_some_and(|context| context.has_floats())
+            && self.boxes[id]
+                .inline_layout
+                .as_ref()
+                .is_some_and(|context| {
+                    context.objects.iter().all(|object| {
+                        let style = self.boxes[object.box_id].style.numeric();
+                        matches!(
+                            object.role,
+                            InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
+                        ) && style.margin()
+                            == taffy::Rect::ZERO.map(taffy::LengthPercentageAuto::length)
+                            && style.padding()
+                                == taffy::Rect::ZERO.map(taffy::LengthPercentage::length)
+                            && style.border()
+                                == taffy::Rect::ZERO.map(taffy::LengthPercentage::length)
+                    })
+                });
         let numeric_inputs = (self.inline_numeric_reuse.is_some()
             && self
                 .table_cell_percentage_height
@@ -2572,6 +2599,7 @@ where
                     &mut content_widths,
                     is_floated,
                     block_context,
+                    vertical,
                 );
                 let size = result.size;
                 measurement = Some(result);
@@ -2609,30 +2637,53 @@ where
                     .max(0.0),
                 height: content_box_height,
             };
+            let vertical_coordinates = vertical.then(|| {
+                crate::inline::VerticalInlineCoordinates::new(writing_mode, content_box_size.width)
+            });
+            let available_block_size = if vertical {
+                content_box_size.width
+            } else {
+                content_box_height
+            };
             let block_offset = single_subject_block_alignment_offset(
                 Some(style.align_content()),
-                content_box_height - measurement.alignment_block_size,
+                available_block_size - measurement.alignment_block_size,
             );
             measurement.translate_block_axis(block_offset);
-            output.block_content_end = Some(
-                measurement.alignment_block_size
-                    + padding.top
-                    + border.top
-                    + scrollbar_insets.top
-                    + block_offset,
-            );
-            output.scrollable_overflow_rect.bottom = output.scrollable_overflow_rect.bottom.max(
-                measurement.scrollable_block_size
-                    + padding.top
-                    + padding.bottom
-                    + block_offset.max(0.0),
-            );
-            output.baselines.first = measurement
-                .first_baseline
-                .map(|baseline| baseline + padding.top + border.top + scrollbar_insets.top);
-            output.baselines.last = measurement
-                .last_baseline
-                .map(|baseline| baseline + padding.top + border.top + scrollbar_insets.top);
+            let block_start_inset = match writing_mode {
+                taffy::WritingMode::VerticalRl if vertical => {
+                    padding.right + border.right + scrollbar_insets.right
+                }
+                taffy::WritingMode::VerticalLr if vertical => {
+                    padding.left + border.left + scrollbar_insets.left
+                }
+                _ => padding.top + border.top + scrollbar_insets.top,
+            };
+            output.block_content_end =
+                Some(measurement.alignment_block_size + block_start_inset + block_offset);
+            if let Some(coordinates) = vertical_coordinates {
+                let x = padding.left + border.left + scrollbar_insets.left;
+                output.horizontal_baselines.first = measurement
+                    .first_baseline
+                    .map(|baseline| x + coordinates.block_position(baseline));
+                output.horizontal_baselines.last = measurement
+                    .last_baseline
+                    .map(|baseline| x + coordinates.block_position(baseline));
+            } else {
+                output.scrollable_overflow_rect.bottom =
+                    output.scrollable_overflow_rect.bottom.max(
+                        measurement.scrollable_block_size
+                            + padding.top
+                            + padding.bottom
+                            + block_offset.max(0.0),
+                    );
+                output.baselines.first = measurement
+                    .first_baseline
+                    .map(|baseline| baseline + block_start_inset);
+                output.baselines.last = measurement
+                    .last_baseline
+                    .map(|baseline| baseline + block_start_inset);
+            }
             if measurement.has_non_phantom_line {
                 output.margins_can_collapse_through = false;
             }
@@ -2647,8 +2698,12 @@ where
                 if let Some(clamp) = inline_context.line_clamp.as_mut() {
                     clamp.show_marker = measurement.show_clamp_marker;
                 }
-                let fragments =
-                    build_inline_fragments(&inline_context, text_layout, line_placements);
+                let fragments = build_inline_fragments(
+                    &inline_context,
+                    text_layout,
+                    line_placements,
+                    vertical_coordinates,
+                );
                 self.position_inline_objects(
                     &inline_context,
                     text_layout,
@@ -2709,7 +2764,19 @@ where
         content_widths_memo: &mut InlineContentWidthsMemo,
         is_floated: bool,
         block_context: Option<&mut BlockContext<'_>>,
+        vertical: bool,
     ) -> InlineMeasurement {
+        // Parley receives logical inline and block dimensions as width and
+        // height. Its normal line breaks then describe columns in vertical flow.
+        let (known_dimensions, available_space, inline_axis) = if vertical {
+            (
+                known_dimensions.transpose(),
+                available_space.transpose(),
+                AbsoluteAxis::Vertical,
+            )
+        } else {
+            (known_dimensions, available_space, AbsoluteAxis::Horizontal)
+        };
         // A previous probe may have justified its accepted lines, which
         // changes whitespace cluster advances in place. Start the next probe
         // by asking Parley to undo that line-specific state before intrinsic
@@ -2867,16 +2934,19 @@ where
         let content_widths =
             content_widths_memo.content_widths_for_probe(layout, indent, indent_options);
         let has_definite_width = known_dimensions.width.is_some()
-            || inputs.known_dimensions.width.is_some()
+            || inputs.known_dimensions.get_abs(inline_axis).is_some()
             || self.boxes[owner]
                 .style
                 .numeric()
                 .size()
-                .width
-                .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
+                .get_abs(inline_axis)
+                .maybe_resolve(
+                    inputs.parent_size.get_abs(inline_axis),
+                    resolve_stylo_calc_value,
+                )
                 .is_some();
         let is_unstretched_flex_or_grid_item = inputs.run_mode == RunMode::PerformLayout
-            && inputs.known_dimensions.width.is_none()
+            && inputs.known_dimensions.get_abs(inline_axis).is_none()
             && self.boxes[owner].layout_parent.is_some_and(|parent| {
                 let display = self.boxes[parent].style.display();
                 display.is_flex_container() || display.is_grid_container()
@@ -2886,7 +2956,8 @@ where
             SizingPurpose::IntrinsicContribution | SizingPurpose::ContentProbe
         );
         let shrink_to_fit = !has_definite_width
-            && (is_floated
+            && (vertical
+                || is_floated
                 // A content-based block parent can probe this IFC with a
                 // finite available width while its own content width is still
                 // unknown. That is an intrinsic contribution, so clamp the
@@ -2954,21 +3025,9 @@ where
         // exceed the containing block. Clamp both known and measured widths:
         // the float slots are nonnegative, and Parley requires each line's
         // available width to be no greater than the paragraph's width.
-        // Vertical flow measures the column length down the block axis, so the
-        // inline size is one character wide. Taffy and Parley both report the
-        // horizontal extent of the unbroken line here, which would size the
-        // column to the whole run.
-        let owner_layout_style = &self.boxes[owner].style;
-        let vertical_writing_mode = !matches!(
-            owner_layout_style.writing_mode(),
-            taffy::WritingMode::HorizontalTb
-        );
         let mut width = known_dimensions
             .width
             .unwrap_or_else(|| match available_space.width {
-                _ if vertical_writing_mode => {
-                    content_widths.min.max(owner_layout_style.font_size())
-                }
                 AvailableSpace::MinContent => content_widths.min.max(float_min_width),
                 AvailableSpace::MaxContent => content_widths.max + float_max_width,
                 // Taffy has already resolved and clamped the content-box
@@ -2988,8 +3047,11 @@ where
             && inputs.sizing_mode == SizingMode::InherentSize
             && let Some(mut minimum) = owner_style
                 .min_size()
-                .width
-                .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
+                .get_abs(inline_axis)
+                .maybe_resolve(
+                    inputs.parent_size.get_abs(inline_axis),
+                    resolve_stylo_calc_value,
+                )
         {
             // The leaf adapter constrains the outer box after measuring. Its
             // minimum must also constrain the paragraph before line alignment.
@@ -3003,11 +3065,13 @@ where
                 let border = owner_style
                     .border()
                     .resolve_or_zero(basis, resolve_stylo_calc_value);
-                minimum -= padding.horizontal_axis_sum() + border.horizontal_axis_sum();
+                minimum -= padding.sum_axes().get_abs(inline_axis)
+                    + border.sum_axes().get_abs(inline_axis);
             }
             minimum -= self
                 .get_scrollbar_insets(owner.to_taffy())
-                .horizontal_axis_sum();
+                .sum_axes()
+                .get_abs(inline_axis);
             width = width.max(minimum.max(0.0));
         }
         // Taffy may feed an intrinsic inline size back through a quantized
@@ -3025,23 +3089,9 @@ where
         } else {
             width
         };
-        // Vertical flow stacks characters down a column, and Parley only breaks
-        // lines horizontally. Constrain the line to one em instead: every
-        // character then starts its own line, so the stacked lines reproduce a
-        // column of text. A narrower bound is rejected as too small to place a
-        // single cluster and leaves the text on one line. Latin text also
-        // stacks one letter per line, which is why this stays a partial
-        // implementation of `writing-mode` rather than real vertical layout.
-        let max_advance = if vertical_writing_mode {
-            // One cluster per line needs a bound no wider than the narrowest
-            // unbreakable unit, not the owner's font size: an 8px CJK span in a
-            // 16px owner would otherwise fit two characters per line.
-            Some(owner_layout_style.font_size().min(content_widths.min))
-        } else {
-            match available_space.width {
-                AvailableSpace::MaxContent => None,
-                AvailableSpace::MinContent | AvailableSpace::Definite(_) => Some(line_break_width),
-            }
+        let max_advance = match available_space.width {
+            AvailableSpace::MaxContent => None,
+            AvailableSpace::MinContent | AvailableSpace::Definite(_) => Some(line_break_width),
         };
         let has_inline_float = context
             .objects
@@ -3151,10 +3201,15 @@ where
             height = height.max(float_height);
         }
         let alignment_block_size = height.max(alignment_float_height);
+        let logical_size = Size {
+            width,
+            height: known_dimensions.height.unwrap_or(height),
+        };
         InlineMeasurement {
-            size: Size {
-                width,
-                height: known_dimensions.height.unwrap_or(height),
+            size: if vertical {
+                logical_size.transpose()
+            } else {
+                logical_size
             },
             alignment_block_size,
             scrollable_block_size: full_height.max(alignment_block_size),
