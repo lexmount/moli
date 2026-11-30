@@ -1,6 +1,6 @@
 use super::super::constructors::*;
 use super::super::{
-    animation_runtime::{animation_constructor_callback, keyframe_effect_constructor_callback},
+    animation_runtime::{animation_constructor_callback, dom_keyframe_effect_constructor_callback},
     broadcast_channel::broadcast_channel_constructor_callback,
     canvas::{
         canvas_rendering_context_2d_constructor_callback, offscreen_canvas_constructor_callback,
@@ -1080,7 +1080,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::KeyframeEffect => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::KeyframeEffect,
-                keyframe_effect_constructor_callback
+                dom_keyframe_effect_constructor_callback
             ))
             .length(2)
             .build(scope)

@@ -4,13 +4,13 @@ pub(super) use moli_webapi::animation::{
     ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_PLAY_STATE_SLOT,
     ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT, KEYFRAME_EFFECT_END_TIME_SLOT,
     KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT, animation_effect_getter,
-    animation_start_time_getter, initialize_animation_object, keyframe_effect_constructor_callback,
-    require_animation_receiver,
+    animation_start_time_getter, dom_keyframe_effect_constructor_callback,
+    initialize_animation_object, require_animation_receiver,
 };
 use moli_webapi::animation::{
     ANIMATION_PENDING_TASK_SLOT, AnimationPromise, KeyframeAnimationOptions,
-    animation_creation_order, animation_timeline_getter, effect_timing::EffectTiming,
-    set_animation_timeline_value,
+    animation_creation_order, animation_timeline_getter, convert_animation_timeline,
+    effect_timing::EffectTiming, set_animation_timeline_value,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -209,38 +209,46 @@ pub(super) fn install_animation_template_bindings<'s>(
 pub(super) fn animation_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if !args.is_construct_call() {
+        moli_webapi::animation::animation_constructor_callback(scope, args, rv);
+        return;
+    }
     let animation = args.this();
-    let effect = if args.is_construct_call() {
-        match effect_timing::convert_effect(
+    let effect = match effect_timing::convert_effect(
+        scope,
+        args.get(0),
+        webidl::Context::argument("Animation", 1),
+    ) {
+        Ok(effect) => effect,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    let timeline = if args.get(1).is_undefined() {
+        timeline::current_document_timeline(scope)
+            .map_or_else(|| v8::null(scope).into(), Into::into)
+    } else {
+        match convert_animation_timeline(
             scope,
-            args.get(0),
-            webidl::Context::argument("Animation", 1),
+            args.get(1),
+            webidl::Context::argument("Animation", 2),
         ) {
-            Ok(effect) => effect,
+            Ok(timeline) => timeline,
             Err(error) => {
                 webidl::throw_error(scope, &error);
                 return;
             }
         }
-    } else {
-        None
     };
-    let default_timeline = if args.is_construct_call() && args.get(1).is_undefined() {
-        timeline::current_document_timeline(scope)
-    } else {
-        None
-    };
-    moli_webapi::animation::animation_constructor_with_default_timeline(
-        scope,
-        args,
-        rv,
-        default_timeline,
-    );
+    let effect_value = effect.map_or_else(|| v8::null(scope).into(), Into::into);
+    initialize_animation_object(scope, animation, effect_value, timeline);
     if let Some(effect) = effect {
         effect_timing::attach(scope, effect, animation);
     }
+    rv.set(animation.into());
 }
 
 pub(super) fn animation_effect_setter<'s>(
@@ -716,9 +724,20 @@ fn animation_timeline_setter<'s>(
 ) {
     let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Animation receiver validation");
+    let timeline = match convert_animation_timeline(
+        scope,
+        args.get(0),
+        webidl::Context::member("Animation", "timeline"),
+    ) {
+        Ok(timeline) => timeline,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
     let old_document = animation_playback_document(scope, animation);
     let previous_time = read_animation_current_time(scope, animation);
-    if !set_animation_timeline_value(scope, animation, args.get(0)) {
+    if !set_animation_timeline_value(scope, animation, timeline) {
         return;
     }
     if old_document != animation_playback_document(scope, animation)
