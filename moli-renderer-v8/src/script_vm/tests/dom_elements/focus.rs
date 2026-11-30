@@ -160,6 +160,67 @@ fn blur_callbacks_keep_focus_within_on_common_flat_tree_ancestors() {
 }
 
 #[test]
+fn slot_reassignment_updates_focus_within_matches_and_computed_style() {
+    let probe = r#"((mutation) => {
+  const host = document.getElementById('host');
+  const input = host.firstElementChild;
+  const shadow = host.attachShadow({
+    mode: 'open', slotAssignment: mutation === 'assign' ? 'manual' : 'named',
+  });
+  shadow.innerHTML = `
+    <style>
+      div { background-color: rgb(0, 0, 0) }
+      div:focus-within { background-color: rgb(255, 0, 0) }
+    </style>
+    <div id="old"><slot name="x"></slot></div>
+    <div id="next"><slot name="y"></slot></div>`;
+  const old = shadow.getElementById('old');
+  const next = shadow.getElementById('next');
+  const oldSlot = old.firstElementChild;
+  const nextSlot = next.firstElementChild;
+  if (mutation === 'assign') oldSlot.assign(input);
+  if (mutation === 'name' || mutation === 'remove-name-ns') nextSlot.name = 'x';
+  if (mutation === 'remove-slot') nextSlot.removeAttribute('name');
+
+  input.focus({preventScroll: true});
+  const read = element => [element.matches(':focus-within'), getComputedStyle(element).backgroundColor];
+  const states = [read(old), read(next)];
+  if (mutation === 'slot') input.slot = 'y';
+  if (mutation === 'slot-ns') input.setAttributeNS(null, 'slot', 'y');
+  if (mutation === 'remove-slot') input.removeAttribute('slot');
+  if (mutation === 'name') oldSlot.name = 'z';
+  if (mutation === 'remove-name-ns') oldSlot.removeAttributeNS(null, 'name');
+  if (mutation === 'assign') nextSlot.assign(input);
+  return [...states, read(old), read(next), document.activeElement === input].join('|');
+})"#;
+    let expected = concat!(
+        "true,rgb(255, 0, 0)|false,rgb(0, 0, 0)|",
+        "false,rgb(0, 0, 0)|true,rgb(255, 0, 0)|true"
+    );
+    for policy in [
+        moli_page_types::LayoutPolicy::Lazy,
+        moli_page_types::LayoutPolicy::Realtime,
+    ] {
+        for mutation in [
+            "slot",
+            "slot-ns",
+            "remove-slot",
+            "name",
+            "remove-name-ns",
+            "assign",
+        ] {
+            let mut vm = new_parsed_test_vm(
+                "https://slot-focus-within.test/",
+                r#"<!doctype html><div id="host"><input slot="x"></div>"#,
+            );
+            vm.set_layout_policy(policy);
+            let result = vm.eval(&format!("{probe}({mutation:?})")).unwrap();
+            assert_eq!(result, expected, "{policy:?}, {mutation}");
+        }
+    }
+}
+
+#[test]
 fn mutating_the_retained_focus_within_subtree_invalidates_its_old_ancestors() {
     let probe = r#"((mutation) => {
   document.body.innerHTML = `
