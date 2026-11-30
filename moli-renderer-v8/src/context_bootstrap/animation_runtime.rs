@@ -9,6 +9,7 @@ pub(super) use moli_webapi::animation::{
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webidl as webidl;
 
 use crate::native_bridge::node_runtime_and_handle_from_object;
 use crate::util::{get_private_object, get_private_value, set_private_value};
@@ -88,6 +89,37 @@ pub(super) fn animation_constructor_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if args.is_construct_call() {
+        for (index, options) in [
+            (
+                0,
+                webidl::InterfaceOptions {
+                    name: "AnimationEffect",
+                    brand_check: web_api_interfaces::AnimationEffect::is_instance,
+                },
+            ),
+            (
+                1,
+                webidl::InterfaceOptions {
+                    name: "AnimationTimeline",
+                    brand_check: web_api_interfaces::AnimationTimeline::is_instance,
+                },
+            ),
+        ] {
+            let value = args.get(index);
+            if !value.is_null_or_undefined()
+                && let Err(error) = webidl::convert_with_options::<webidl::InterfaceObject>(
+                    scope,
+                    value,
+                    webidl::Context::argument("Animation", index as usize + 1),
+                    &options,
+                )
+            {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    }
     let default_timeline = if args.is_construct_call() && args.get(1).is_undefined() {
         timeline::current_document_timeline(scope)
     } else {
