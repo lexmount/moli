@@ -753,7 +753,7 @@ impl ServiceWorkerRuntimeService {
             register_callbacks,
             queued_job.skip_waiting_after_install,
         );
-        pending_register_job.start_current_moli_job();
+        pending_register_job.start_update();
         let registration = state.registrations.get_mut(&registration_id)?;
         registration
             .pending_register_jobs
@@ -819,7 +819,7 @@ impl ServiceWorkerRuntimeService {
             register_callbacks,
             queued_job.skip_waiting_after_install,
         );
-        pending_register_job.start_current_moli_job();
+        pending_register_job.start_update();
         registration
             .pending_register_jobs
             .insert(new_version_id, pending_register_job);

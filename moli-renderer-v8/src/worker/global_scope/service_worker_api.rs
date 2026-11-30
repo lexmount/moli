@@ -205,6 +205,7 @@ pub(super) fn service_worker_registration_update_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    const RUNTIME_UNAVAILABLE: &str = "Failed to execute 'update' on 'ServiceWorkerRegistration': Service Worker runtime is unavailable.";
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
@@ -213,29 +214,15 @@ pub(super) fn service_worker_registration_update_callback<'s>(
 
     let Some((registration_id, version_id, parent_tx)) = service_worker_runtime_identity(scope)
     else {
-        let _ = resolver.reject(
+        reject_worker_type_error(
             scope,
-            v8::Exception::type_error(
-                scope,
-                v8str(
-                    scope,
-                    "Failed to execute 'update' on 'ServiceWorkerRegistration': registration is unavailable.",
-                ),
-            ),
+            resolver,
+            "Failed to execute 'update' on 'ServiceWorkerRegistration': registration is unavailable.",
         );
         return;
     };
     let Some(state) = get_worker_state(scope) else {
-        let _ = resolver.reject(
-            scope,
-            v8::Exception::type_error(
-                scope,
-                v8str(
-                    scope,
-                    "Failed to execute 'update' on 'ServiceWorkerRegistration': Service Worker runtime is unavailable.",
-                ),
-            ),
-        );
+        reject_worker_type_error(scope, resolver, RUNTIME_UNAVAILABLE);
         return;
     };
     let request_id = {
@@ -255,23 +242,10 @@ pub(super) fn service_worker_registration_update_callback<'s>(
         ))
         .is_err()
     {
-        let pending = {
-            let mut state = state.borrow_mut();
-            state.take_pending_service_worker_registration_update(request_id)
-        };
-        if let Some(pending) = pending {
-            let resolver = v8::Local::new(scope, &pending.resolver);
-            let _ = resolver.reject(
-                scope,
-                v8::Exception::type_error(
-                    scope,
-                    v8str(
-                        scope,
-                        "Failed to execute 'update' on 'ServiceWorkerRegistration': Service Worker runtime is unavailable.",
-                    ),
-                ),
-            );
-        }
+        state
+            .borrow_mut()
+            .take_pending_service_worker_registration_update(request_id);
+        reject_worker_type_error(scope, resolver, RUNTIME_UNAVAILABLE);
     }
 }
 

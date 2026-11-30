@@ -1552,7 +1552,7 @@ mod tests {
                 crate::native_bridge::WindowDocumentOwner::for_test(1),
                 completion_tx,
             )]);
-        pending_register_job.start_current_moli_job();
+        pending_register_job.start_update();
         registration
             .pending_register_jobs
             .insert(version_id, pending_register_job);

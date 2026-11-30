@@ -474,7 +474,7 @@ impl ServiceWorkerRuntimeService {
                 .get_mut(&registration_id)
                 .and_then(|registration| registration.pending_register_jobs.remove(&version_id))
                 .map(|mut pending_job| {
-                    let callbacks = pending_job.complete_without_install();
+                    let callbacks = pending_job.complete();
                     (callbacks, snapshot)
                 });
             state.record_target_destroyed(version_id);
