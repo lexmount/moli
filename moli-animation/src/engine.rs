@@ -82,6 +82,12 @@ impl<T: PlaybackState> AnimationEngine<T> {
     pub fn get(&self, id: AnimationId) -> Option<Rc<RefCell<T>>> {
         self.instances.get(&id)?.instance.upgrade()
     }
+    pub fn remove(&mut self, id: AnimationId) {
+        if self.instances.remove(&id).is_some_and(|entry| entry.queued) {
+            self.active
+                .retain(|animation| animation.borrow().playback().id() != id);
+        }
+    }
     pub fn command(
         &mut self,
         id: AnimationId,

@@ -284,6 +284,84 @@ async fn retiring_a_creator_stops_its_promises_but_keeps_live_parent_event_handl
 }
 
 #[tokio::test]
+async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
+    use crate::native_bridge::{OwnerDispatchScope, element::dispatch_animation_timeline_tick};
+    use std::time::{Duration, Instant};
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-contract.test/service-owner-migration",
+        "<!doctype html><div id=box></div>",
+        &loader,
+    );
+    vm.eval(r#"
+        globalThis.events = [];
+        (async () => {
+            const frame = () => new Promise(resolve => {
+                const iframe = document.createElement('iframe');
+                iframe.onload = () => resolve(iframe);
+                iframe.srcdoc = '<body>Frame</body>';
+                document.body.append(iframe);
+            });
+            const creator = await frame();
+            globalThis.destination = await frame();
+            const w = creator.contentWindow;
+            const effect = new w.KeyframeEffect(document.getElementById('box'), {opacity: [0, 1]}, 60000);
+            globalThis.motion = new w.Animation(effect, document.timeline);
+            motion.addEventListener('finish', event => events.push([event.currentTime, event.target === motion]));
+            motion.play();
+            creator.remove();
+        })();
+    "#).unwrap();
+    wait_for_css_events(
+        &mut vm,
+        &loader,
+        "String(!!globalThis.motion && !motion.pending)",
+        "true",
+    )
+    .await;
+
+    vm.eval("motion.effect.target = destination.contentDocument.body;")
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+        let runtime = unsafe { &*host };
+        let global = scope.get_current_context().global(scope);
+        let motion = global
+            .get(scope, crate::util::v8str(scope, "motion").into())
+            .unwrap();
+        let motion = v8::Local::<v8::Object>::try_from(motion).unwrap();
+        let instance = crate::animation_bindings::instance(scope, motion).unwrap();
+        let service = instance.borrow().service_owner.unwrap();
+        let OwnerDispatchScope::Child(frame) = service.dispatch_scope() else {
+            panic!("the live target iframe should service the animation");
+        };
+        let parent = runtime.current_window_document_task_target(scope).unwrap();
+        let _sample = runtime
+            .common
+            .animations
+            .enter_script_time(Instant::now() + Duration::from_secs(61));
+
+        // The original Document can still have a pending timeline task. Run
+        // it first, once the animation would finish on this time sample.
+        dispatch_animation_timeline_tick(scope, host, runtime.document_handle(), parent.owner());
+        let context = runtime
+            .child_browsing_context_relevant_context(scope, frame)
+            .unwrap();
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let dispatch = service.dispatch_scope();
+        let previous = dispatch.enter(scope);
+        let document = runtime
+            .child_browsing_context_document_handle(frame)
+            .unwrap();
+        dispatch_animation_timeline_tick(scope, host, document, service.owner());
+        dispatch.restore(scope, previous);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval("JSON.stringify(events)").unwrap(), "[[60000,true]]");
+}
+
+#[tokio::test]
 async fn css_finish_snapshots_have_a_timeline_before_the_first_wrapper_exists() {
     for timing in [
         "0s linear both",
