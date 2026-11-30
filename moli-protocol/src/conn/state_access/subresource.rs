@@ -1,5 +1,5 @@
 use anyhow::Result;
-use moli_core::page::CompletedResourceCommand;
+use moli_core::page::{CompletedResourceCommand, PendingResourceCommand};
 
 use super::ProtocolWorkflowState;
 use crate::domains::fetch::SubresourceAutoContinueCompletion;
@@ -15,22 +15,21 @@ impl ProtocolWorkflowState<'_> {
 }
 
 impl ProtocolWorkflowState<'_> {
-    pub(crate) fn prepare_subresource_continue_action(
+    pub(crate) fn start_subresource_continuation(
         self,
-        owner: crate::conn::CommandOwnerScope,
-        action: crate::domains::activity::PreparedSubresourceContinueAction,
+        continuation: crate::domains::activity::PreparedSubresourceContinuation,
     ) -> (
-        Vec<crate::conn::BackgroundProtocolEvent>,
-        Option<crate::domains::activity::PreparedSubresourceContinueWait>,
+        crate::domains::activity::SubresourceContinueCompletion,
+        Result<PendingResourceCommand>,
     ) {
-        let mut events = Vec::new();
-        let pending = crate::domains::activity::prepare_subresource_continue_action(
-            self.connection,
-            &mut events,
-            &owner,
-            action,
-        );
-        (events, pending)
+        continuation.start(self.connection)
+    }
+
+    pub(crate) fn start_automatic_subresource_continuation(
+        self,
+        continuation: crate::domains::fetch::PreparedSubresourceAutoContinue,
+    ) -> Option<(SubresourceAutoContinueCompletion, PendingResourceCommand)> {
+        continuation.start(self.connection)
     }
 
     pub(crate) fn finish_subresource_continue_action(

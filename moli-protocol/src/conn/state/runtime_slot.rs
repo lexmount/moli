@@ -1791,7 +1791,7 @@ mod tests {
         assert!(conn.enable_network_listener_for_session_owner(Some(DISABLED)));
 
         let publish = |conn: &mut CdpConnection, item| {
-            let (events, _, _) = prepare_worker_resource(
+            let events = prepare_worker_resource(
                 conn,
                 CONTEXT.to_owned(),
                 TARGET.to_owned(),

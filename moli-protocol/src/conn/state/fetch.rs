@@ -719,16 +719,22 @@ impl TargetFetchState {
         Some(pending)
     }
 
+    fn in_flight_subresource_fetch_matches(
+        &self,
+        internal_id: u64,
+        network_request_id: &str,
+    ) -> bool {
+        self.in_flight_subresource_fetches
+            .get(&internal_id)
+            .is_some_and(|request| request.pending.network_request_id == network_request_id)
+    }
+
     pub(crate) fn rollback_in_flight_subresource_fetch_request(
         &mut self,
         internal_id: u64,
         network_request_id: &str,
     ) {
-        if self
-            .in_flight_subresource_fetches
-            .get(&internal_id)
-            .is_some_and(|request| request.pending.network_request_id == network_request_id)
-        {
+        if self.in_flight_subresource_fetch_matches(internal_id, network_request_id) {
             self.in_flight_subresource_fetches.remove(&internal_id);
         }
     }
@@ -2116,6 +2122,15 @@ impl TargetFetchOwner {
     ) -> Option<PendingSubresourceFetchResponseRequest> {
         self.pending
             .take_pending_subresource_fetch_response_request(request_id, session_id)
+    }
+
+    pub(crate) fn in_flight_subresource_fetch_matches(
+        &self,
+        internal_id: u64,
+        network_request_id: &str,
+    ) -> bool {
+        self.pending
+            .in_flight_subresource_fetch_matches(internal_id, network_request_id)
     }
 
     pub(crate) fn rollback_in_flight_subresource_fetch_request(

@@ -36,7 +36,7 @@ pub use scheduler_work::{
 pub(crate) use subresource::PreparedSubresourceContinueAction;
 pub(in crate::domains) use subresource::prepare_subresource_continue_action_for_renderer_record;
 pub(crate) use subresource::{
-    PreparedSubresourceContinueWait, SubresourceContinueCompletion,
+    PreparedSubresourceContinuation, SubresourceContinueCompletion,
     prepare_subresource_continue_action,
 };
 pub(crate) use subresource::{

@@ -750,6 +750,20 @@ impl CdpConnection {
             .then_some(pending)
     }
 
+    pub(crate) fn in_flight_subresource_fetch_matches(
+        &self,
+        owner: &CommandOwnerScope,
+        internal_id: u64,
+        network_request_id: &str,
+    ) -> bool {
+        self.resource_target_state_for_owner(owner)
+            .is_some_and(|state| {
+                state
+                    .fetch_owner
+                    .in_flight_subresource_fetch_matches(internal_id, network_request_id)
+            })
+    }
+
     pub(crate) fn rollback_in_flight_subresource_fetch_request_for_owner(
         &mut self,
         owner: &CommandOwnerScope,

@@ -16,7 +16,9 @@ pub(super) enum SubresourceResponseInterception {
 }
 
 pub(crate) struct PreparedSubresourceAutoContinue {
-    pending: PendingResourceCommand,
+    owner: CommandOwnerScope,
+    residence: crate::conn::PendingSubresourceFetchResidence,
+    command: moli_core::RendererPageCommand,
     correlation: PreparedSubresourceCorrelation,
     binding: Option<TargetRootDocumentProtocolAttachmentIdentity>,
 }
@@ -45,10 +47,10 @@ impl PreparedSubresourceAutoContinue {
         let correlation = PreparedSubresourceCorrelation::prepare_automatic(
             conn, owner, request_id, request, response,
         )?;
-        let pending = conn.start_subresource_command(
-            owner,
-            &residence,
-            moli_core::RendererPageCommand::DevTools(
+        Some(Self {
+            owner: owner.clone(),
+            residence,
+            command: moli_core::RendererPageCommand::DevTools(
                 RendererDevToolsPageCommand::ContinuePendingSubresourceFetch {
                     internal_id,
                     url: None,
@@ -59,27 +61,62 @@ impl PreparedSubresourceAutoContinue {
                     handle_auth_requests,
                 },
             ),
-        );
-        match pending {
-            Ok(pending) => Some(Self {
+            correlation,
+            binding,
+        })
+    }
+
+    pub(crate) fn start(
+        self,
+        conn: &mut CdpConnection,
+    ) -> Option<(SubresourceAutoContinueCompletion, PendingResourceCommand)> {
+        if !self.correlation.is_current(conn)
+            || self.binding.as_ref().is_some_and(|binding| {
+                !conn.target_root_document_output_identity_is_current(binding)
+            })
+        {
+            self.correlation.rollback(conn);
+            return None;
+        }
+        match conn.start_subresource_command(&self.owner, &self.residence, self.command) {
+            Ok(pending) => Some((
+                SubresourceAutoContinueCompletion {
+                    correlation: self.correlation,
+                    binding: self.binding,
+                },
                 pending,
-                correlation,
-                binding,
-            }),
+            )),
             Err(error) => {
-                correlation.rollback(conn);
-                tracing::debug!(%error, internal_id, "automatic subresource continuation could not start");
+                self.correlation.rollback(conn);
+                tracing::debug!(%error, "automatic subresource continuation could not start");
                 None
             }
         }
     }
 
-    pub(crate) async fn run(self, driver: &mut ProtocolWorkflowDriver) -> Result<()> {
-        let completed = self.pending.wait().await;
-        let completion = SubresourceAutoContinueCompletion {
-            correlation: self.correlation,
-            binding: self.binding,
+    pub(crate) fn publish(self, conn: &mut CdpConnection) {
+        let access = conn.protocol_state_access();
+        let workflow = crate::conn::PreparedCommandWorkflow::new(move |context| async move {
+            let mut driver = ProtocolWorkflowDriver::new(access);
+            match self.run(&mut driver).await {
+                Ok(()) => {
+                    context.complete(crate::domains::command_output::CommandOutputPlan::default())
+                }
+                Err(error) => context.fail(
+                    crate::domains::command_output::CommandOutputPlan::error(-32000, error),
+                ),
+            }
+        });
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+    }
+
+    async fn run(self, driver: &mut ProtocolWorkflowDriver) -> Result<()> {
+        let Some((completion, pending)) =
+            driver.with_state(move |state| state.start_automatic_subresource_continuation(self))?
+        else {
+            return Ok(());
         };
+        let completed = pending.wait().await;
         driver.with_state(move |state| {
             state.finish_subresource_auto_continue(completion, completed);
         })
