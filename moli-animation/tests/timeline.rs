@@ -88,6 +88,27 @@ fn changing_timeline_origin_preserves_numeric_start_time_and_pending_ready() {
 }
 
 #[test]
+fn replacing_a_timeline_preserves_an_explicit_overrun_while_still_finished() {
+    use moli_animation::TimelineState;
+
+    let now = Instant::now();
+    for (next, expected) in [(now, 2.5), (now + Duration::from_millis(250), 0.75)] {
+        let mut state = effect(now);
+        let _ = state.command(AnimationCommand::Finish, now).unwrap();
+        let _ = state.command(AnimationCommand::Seek(2.5), now).unwrap();
+        let start = state.start_millis(now);
+
+        // Distinct DocumentTimeline objects can share a time origin.
+        state.rebase_timeline(now, next);
+        let _ = state
+            .command(AnimationCommand::SetTimeline(TimelineState::Active), now)
+            .unwrap();
+        assert_eq!(state.start_millis(next), start);
+        assert_eq!(state.current_seconds(now), Some(expected));
+    }
+}
+
+#[test]
 fn replacing_the_timeline_at_zero_rate_rebases_start_time_and_releases_the_hold() {
     let now = Instant::now();
     let next = now + Duration::from_secs(1);
