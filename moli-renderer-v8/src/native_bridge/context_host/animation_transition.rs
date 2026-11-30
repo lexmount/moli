@@ -162,7 +162,7 @@ impl AnimationTransitionState {
         self.any_ticking_effect(|_, _| true)
     }
 
-    #[cfg(feature = "molio")]
+    #[cfg(feature = "devtools")]
     pub(super) fn has_advancing_effects(
         &self,
         now: Instant,
@@ -170,7 +170,6 @@ impl AnimationTransitionState {
     ) -> bool {
         self.any_ticking_effect(|target, playback| {
             !playback.is_pending()
-                && playback.timeline_attached()
                 && playback.play_state(now) == "running"
                 && playback.current_phase(now) == moli_animation::AnimationPhase::Active
                 && has_viewport_target(target)
@@ -189,6 +188,7 @@ impl AnimationTransitionState {
                 };
                 !a.playback.is_idle()
                     && !a.playback.clock().is_paused()
+                    && a.playback.timeline_attached()
                     && a.playback.clock().rate != 0.0
                     && !a.frames.is_empty()
                     && matches(target, &a.playback)

@@ -1009,6 +1009,20 @@ fn screencast_frame_ack_command(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> Comm
 }
 
 impl CdpConnection {
+    pub(crate) fn page_screencast_frame_updates(
+        &mut self,
+        registration: &PageScreencastRegistration,
+        ready: impl FnOnce() -> std::sync::Arc<tokio::sync::Notify>,
+    ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Instant>>> {
+        let state = &self
+            .target_page_session_state_for_owner(&registration.owner_scope)?
+            .page_screencast;
+        if state.generation() != registration.generation {
+            return None;
+        }
+        Some(state.config()?.paint_session.as_ref()?.frame_updates(ready))
+    }
+
     pub fn page_screencast_subscription_status(
         &mut self,
         registration: &PageScreencastRegistration,
