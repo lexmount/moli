@@ -1,7 +1,9 @@
 //! Project sampled effects onto a derived style. Canonical before-change style
 //! stays unanimated; layout and paint receive the sampled, typed Stylo values.
 use super::MoliStyleEngine;
-use crate::{document_runtime::DomHandle, dom::native::DomHost};
+use crate::{animation_model::Easing, document_runtime::DomHandle, dom::native::DomHost};
+use moli_animation::CssTime;
+use std::{borrow::Cow, rc::Rc, time::Duration};
 use style::{
     context::{CascadeInputs, TreeCountingCaches},
     custom_properties::substitute,
@@ -23,6 +25,37 @@ use style::{
         computed::{Context, ToComputedValue},
     },
 };
+
+pub(crate) struct TransitionDeclaration {
+    pub(crate) property: Cow<'static, str>,
+    pub(crate) allow_discrete: bool,
+    pub(crate) delay: CssTime,
+    pub(crate) duration: Duration,
+    pub(crate) easing: Rc<Easing>,
+}
+
+pub(crate) fn transition_declarations(values: &ComputedValues) -> Vec<TransitionDeclaration> {
+    use style::values::computed::TransitionBehavior;
+    let ui = values.get_ui();
+    let easings = ui
+        .transition_timing_function_iter()
+        .map(|function| Rc::new(Easing::from_computed(function)))
+        .collect::<Vec<_>>();
+    super::property_metadata::transition_property_longhands(
+        ui.transition_property_iter(),
+        values.writing_mode,
+    )
+    .into_iter()
+    .map(|(property, index)| TransitionDeclaration {
+        property,
+        allow_discrete: ui.transition_behavior_mod(index) == TransitionBehavior::AllowDiscrete,
+        delay: CssTime::from_seconds(f64::from(ui.transition_delay_mod(index).seconds()))
+            .unwrap_or_default(),
+        duration: moli_animation::duration(f64::from(ui.transition_duration_mod(index).seconds())),
+        easing: Rc::clone(&easings[index % easings.len()]),
+    })
+    .collect()
+}
 
 fn animation_value_from_declaration(
     declaration: &PropertyDeclaration,
