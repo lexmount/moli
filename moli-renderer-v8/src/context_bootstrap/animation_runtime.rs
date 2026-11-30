@@ -1,14 +1,15 @@
 use super::*;
 use crate::web_api_interfaces;
 pub(super) use moli_webapi::animation::{
-    ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_FINISHED_RESOLVE_SLOT,
-    ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT,
-    KEYFRAME_EFFECT_END_TIME_SLOT, KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT,
-    animation_effect_getter, animation_start_time_getter, initialize_animation_object,
-    keyframe_effect_constructor_callback, require_animation_receiver,
+    ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_PLAY_STATE_SLOT,
+    ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT, KEYFRAME_EFFECT_END_TIME_SLOT,
+    KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT, animation_effect_getter,
+    animation_start_time_getter, initialize_animation_object, keyframe_effect_constructor_callback,
+    require_animation_receiver,
 };
 use moli_webapi::animation::{
-    animation_creation_order, animation_timeline_getter, set_animation_timeline_value,
+    ANIMATION_PENDING_TASK_SLOT, AnimationPromise, animation_creation_order,
+    animation_timeline_getter, set_animation_timeline_value,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -21,7 +22,10 @@ use crate::util::{get_private_object, get_private_value, set_private_value};
 mod css_registry;
 pub(crate) mod css_timing;
 mod element_registry;
+pub(crate) use element_registry::resume_pending_animations_after_adoption;
+mod playback;
 mod timeline;
+pub(crate) use playback::{animation_playback_document, sample_script_animation_frame};
 pub(crate) use timeline::publish_document_timeline_sample;
 
 const ANIMATION_MICROTASK_ANIMATION_SLOT: &str = "__moliAnimationMicrotaskAnimation";
@@ -59,6 +63,8 @@ struct AnimationPrototypeMethodsDeclaration {
         setter = animation_playback_rate_setter
     )]
     playback_rate: (),
+    #[webapi(method, length = 1, callback = animation_update_playback_rate_callback)]
+    update_playback_rate: (),
     #[webapi(method, length = 0, callback = animation_play_callback, receiver = false)]
     play: (),
     #[webapi(method, length = 0, callback = animation_pause_callback)]
@@ -257,6 +263,12 @@ pub(super) fn animation_pause_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let animation = args.this();
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
+        || playback::pending_task(scope, animation).is_some()
+    {
+        playback::pause(scope, animation);
+        return;
+    }
     if let Some(current_time) = read_animation_current_time(scope, animation) {
         set_animation_clock(scope, animation, None, Some(current_time));
     }
@@ -271,14 +283,24 @@ pub(super) fn animation_cancel_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if get_private_object(scope, args.this(), CSS_ANIMATION_TARGET_SLOT).is_none() {
-        clear_animation_effect_style(scope, args.this());
+    let animation = args.this();
+    let state = animation_play_state(scope, animation);
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none() {
+        clear_animation_effect_style(scope, animation);
     }
-    element_registry::unregister(scope, args.this());
-    cancel_animation_clock(scope, args.this());
-    set_animation_play_state(scope, args.this(), "idle");
-    bump_animation_finish_token(scope, args.this());
-    request_css_animation_sample(scope, args.this());
+    element_registry::unregister(scope, animation);
+    cancel_animation_clock(scope, animation);
+    let reset_ready = playback::cancel_task(scope, animation);
+    if state != "idle" {
+        AnimationPromise::Finished.reject_for_cancel(scope, animation);
+        AnimationPromise::Finished.replace(scope, animation);
+    }
+    set_animation_play_state(scope, animation, "idle");
+    bump_animation_finish_token(scope, animation);
+    request_css_animation_sample(scope, animation);
+    if reset_ready {
+        AnimationPromise::Ready.resolve(scope, animation);
+    }
     rv.set_undefined();
 }
 
@@ -288,7 +310,8 @@ pub(super) fn animation_finish_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let animation = args.this();
-    let Some(limit) = animation_finish_boundary(scope, animation) else {
+    let rate = playback::effective_rate(scope, animation);
+    let Some(limit) = animation_finish_boundary(scope, animation, rate) else {
         moli_v8_util::throw_dom_exception(
             scope,
             "InvalidStateError",
@@ -296,16 +319,19 @@ pub(super) fn animation_finish_callback<'s>(
         );
         return;
     };
+    playback::apply_pending_rate(scope, animation);
     animation_finish(scope, animation, limit);
     rv.set_undefined();
 }
 
-pub(super) fn animation_reverse_callback(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+pub(super) fn animation_reverse_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set_undefined();
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    playback::reverse(scope, animation);
 }
 
 pub(super) fn animation_commit_styles_callback<'s>(
@@ -360,9 +386,7 @@ fn element_animate_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !args.get(0).is_null_or_undefined() || !args.get(1).is_null_or_undefined() {
-        animation_play(scope, animation);
-    }
+    animation_play(scope, animation);
     rv.set(animation.into());
 }
 
@@ -660,9 +684,18 @@ fn animation_timeline_setter<'s>(
 ) {
     let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Animation receiver validation");
-    if !set_animation_timeline_value(scope, animation, args.get(0))
-        || get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
+    let old_document = animation_playback_document(scope, animation);
+    if !set_animation_timeline_value(scope, animation, args.get(0)) {
+        return;
+    }
+    if old_document != animation_playback_document(scope, animation)
+        && let Some((host, _)) = old_document
     {
+        let order = animation_creation_order(scope, animation);
+        unsafe { &mut *host }.remove_script_animation_frame(order);
+    }
+    playback::schedule_if_needed(scope, animation);
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none() {
         return;
     }
     if timeline_time(scope, animation).is_some() {
@@ -710,7 +743,37 @@ fn animation_playback_rate_setter<'s>(
     };
     let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Animation receiver validation");
+    set_animation_playback_rate(scope, animation, rate);
+}
+
+fn animation_update_playback_rate_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let rate = match webidl::convert::<webidl::Double>(
+        scope,
+        args.get(0),
+        webidl::Context::member("Animation", "updatePlaybackRate"),
+    ) {
+        Ok(rate) => rate.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    playback::update_rate(scope, animation, rate);
+}
+
+fn set_animation_playback_rate<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    rate: f64,
+) {
     let current_time = read_animation_current_time(scope, animation);
+    playback::clear_pending_rate(scope, animation);
     set_private_value(
         scope,
         animation,
@@ -721,6 +784,7 @@ fn animation_playback_rate_setter<'s>(
         seek_animation_clock(scope, animation, current_time);
     }
     request_css_animation_sample(scope, animation);
+    playback::schedule_if_needed(scope, animation);
 }
 
 fn animation_current_time_setter<'s>(
@@ -752,6 +816,13 @@ fn animation_current_time_setter<'s>(
     };
     seek_animation_clock(scope, animation, time);
     request_css_animation_sample(scope, animation);
+    if playback::pending_task(scope, animation) == Some(playback::PendingTask::Pause) {
+        playback::apply_pending_rate(scope, animation);
+        set_animation_clock(scope, animation, None, Some(time));
+        playback::remove_frame(scope, animation);
+        playback::complete_task(scope, animation);
+    }
+    playback::schedule_if_needed(scope, animation);
 }
 
 fn seek_animation_clock<'s>(
@@ -768,7 +839,10 @@ fn seek_animation_clock<'s>(
         } else {
             start_animation_clock(scope, animation, now, time);
         }
-        if animation_has_reached_boundary(scope, animation, time) {
+        if animation_play_state(scope, animation) != "paused"
+            && playback::pending_task(scope, animation).is_none()
+            && reached_animation_finish_limit(scope, animation, time).is_some()
+        {
             let start = animation_start_time(scope, animation);
             if let Some(token) = finish_animation_clock(scope, animation, start, time) {
                 queue_animation_finish_microtask(scope, animation, token);
@@ -843,8 +917,7 @@ pub(crate) fn css_animation_sample_at_frame<'s>(
     let mut current_time = read_animation_current_time(scope, animation);
     if css_animation_clock_is_running(scope, animation)
         && let Some(time) = current_time
-        && animation_has_reached_boundary(scope, animation, time)
-        && let Some(limit) = animation_finish_boundary(scope, animation)
+        && let Some(limit) = reached_animation_finish_limit(scope, animation, time)
     {
         let start = animation_start_time(scope, animation);
         if let Some(token) = finish_animation_clock(scope, animation, start, limit) {
@@ -956,10 +1029,15 @@ fn commit_css_animation_styles<'s>(
 }
 
 fn animation_play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
+        || playback::pending_task(scope, animation).is_some()
+    {
+        playback::play(scope, animation);
+        return;
+    }
     if animation_play_state(scope, animation) == "running" {
         return;
     }
-    let css_animation = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some();
     if (animation_start_time(scope, animation).is_none()
         || animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT).is_some())
         && let Some(now) = timeline_time(scope, animation)
@@ -989,18 +1067,8 @@ fn animation_play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s,
         start_animation_clock(scope, animation, now, initial_time);
         take_css_animation_seek_time(scope, animation);
     }
-    if css_animation {
-        set_animation_play_state(scope, animation, "running");
-        request_css_animation_sample(scope, animation);
-        return;
-    }
-    apply_animation_effect_style(scope, animation);
     set_animation_play_state(scope, animation, "running");
-    element_registry::register(scope, animation);
-    let token = bump_animation_finish_token(scope, animation);
-    if animation_finish_boundary(scope, animation).is_some() {
-        queue_animation_finish_microtask(scope, animation, token);
-    }
+    request_css_animation_sample(scope, animation);
 }
 
 fn queue_animation_finish_microtask<'s>(
@@ -1194,9 +1262,15 @@ fn animation_finish<'s>(
         let rate = animation_playback_rate(scope, animation);
         timeline_time(scope, animation).map(|timeline| timeline - current_time / rate)
     });
-    let finished = finish_animation_clock(scope, animation, start, current_time).is_some();
+    let mut finish_token = finish_animation_clock(scope, animation, start, current_time);
+    if finish_token.is_none() && AnimationPromise::Finished.is_pending(scope, animation) {
+        // finish() resolves immediately even if a seek already queued notification.
+        finish_token = Some(bump_animation_finish_token(scope, animation));
+    }
     request_css_animation_sample(scope, animation);
-    if finished {
+    playback::remove_frame(scope, animation);
+    playback::complete_task(scope, animation);
+    if finish_token.is_some_and(|token| animation_finish_token(scope, animation) == token) {
         notify_animation_finished(scope, animation, current_time);
     }
 }
@@ -1222,11 +1296,7 @@ fn notify_animation_finished<'s>(
     animation: v8::Local<'s, v8::Object>,
     current_time: f64,
 ) {
-    if let Some(resolve) = get_private_value(scope, animation, ANIMATION_FINISHED_RESOLVE_SLOT)
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    {
-        let _ = resolve.call(scope, v8::undefined(scope).into(), &[animation.into()]);
-    }
+    AnimationPromise::Finished.resolve(scope, animation);
     if web_api_interfaces::Animation::is_instance(scope, animation)
         && let Some(context) = animation.get_creation_context(scope)
     {
@@ -1258,8 +1328,8 @@ fn animation_end_time<'s>(
 fn animation_finish_boundary<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
+    rate: f64,
 ) -> Option<f64> {
-    let rate = animation_playback_rate(scope, animation);
     if rate < 0.0 {
         return Some(0.0);
     }
@@ -1267,14 +1337,15 @@ fn animation_finish_boundary<'s>(
     (rate > 0.0 && end.is_finite()).then_some(end)
 }
 
-fn animation_has_reached_boundary<'s>(
+fn reached_animation_finish_limit<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
     current_time: f64,
-) -> bool {
+) -> Option<f64> {
     let rate = animation_playback_rate(scope, animation);
-    (rate < 0.0 && current_time <= 0.0)
-        || (rate > 0.0 && current_time >= animation_end_time(scope, animation))
+    let limit = animation_finish_boundary(scope, animation, rate)?;
+    ((rate < 0.0 && current_time <= limit) || (rate > 0.0 && current_time >= limit))
+        .then_some(limit)
 }
 
 fn animation_finish_microtask_callback<'s>(
@@ -1289,25 +1360,12 @@ fn animation_finish_microtask_callback<'s>(
     else {
         return;
     };
-    let expected_token =
-        private_number(scope, payload, ANIMATION_MICROTASK_TOKEN_SLOT).unwrap_or(-1.0);
-    let current_token =
-        private_number(scope, animation, ANIMATION_FINISH_TOKEN_SLOT).unwrap_or(0.0);
-    if (current_token - expected_token).abs() > f64::EPSILON {
-        return;
-    }
-    match animation_play_state(scope, animation).as_str() {
-        "running" => {
-            if let Some(limit) = animation_finish_boundary(scope, animation) {
-                animation_finish(scope, animation, limit);
-            }
-        }
-        "finished" => {
-            if let Some(time) = read_animation_current_time(scope, animation) {
-                notify_animation_finished(scope, animation, time);
-            }
-        }
-        _ => {}
+    if private_number(scope, payload, ANIMATION_MICROTASK_TOKEN_SLOT)
+        == Some(animation_finish_token(scope, animation) as f64)
+        && animation_play_state(scope, animation) == "finished"
+        && let Some(time) = read_animation_current_time(scope, animation)
+    {
+        notify_animation_finished(scope, animation, time);
     }
 }
 
@@ -1320,14 +1378,22 @@ fn set_animation_effect_value<'s>(
         animation_play_state(scope, animation).as_str(),
         "running" | "paused"
     );
+    let pending = playback::pending_task(scope, animation).is_some();
+    if pending {
+        element_registry::set_pending_membership(scope, animation, false);
+    }
     if is_current {
         element_registry::unregister(scope, animation);
     }
     set_private_value(scope, animation, ANIMATION_EFFECT_SLOT, value);
+    if pending {
+        element_registry::set_pending_membership(scope, animation, true);
+    }
     if is_current {
         element_registry::register(scope, animation);
     }
     request_css_animation_sample(scope, animation);
+    playback::schedule_if_needed(scope, animation);
 }
 
 fn set_animation_start_time_value<'s>(
@@ -1335,6 +1401,43 @@ fn set_animation_start_time_value<'s>(
     animation: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
 ) {
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none() {
+        let start = if value.is_null_or_undefined() {
+            None
+        } else {
+            match webidl::convert::<webidl::Double>(
+                scope,
+                value,
+                webidl::Context::member("Animation", "startTime"),
+            ) {
+                Ok(time) => Some(time.0),
+                Err(error) => {
+                    webidl::throw_error(scope, &error);
+                    return;
+                }
+            }
+        };
+        let current = read_animation_current_time(scope, animation);
+        playback::apply_pending_rate(scope, animation);
+        let hold = if start.is_none() || animation_playback_rate(scope, animation) == 0.0 {
+            current
+        } else {
+            None
+        };
+        set_animation_clock(scope, animation, start, hold);
+        if start.is_some() {
+            set_animation_play_state(scope, animation, "running");
+            element_registry::register(scope, animation);
+        } else if hold.is_some() {
+            set_animation_play_state(scope, animation, "paused");
+        } else {
+            set_animation_play_state(scope, animation, "idle");
+            element_registry::unregister(scope, animation);
+        }
+        playback::complete_task(scope, animation);
+        playback::schedule_if_needed(scope, animation);
+        return;
+    }
     let stored = if value.is_null_or_undefined() {
         v8::null(scope).into()
     } else if let Some(number) = value.number_value(scope) {
@@ -1371,7 +1474,9 @@ fn set_animation_play_state<'s>(
 ) {
     if state != "finished" && animation_play_state(scope, animation) == "finished" {
         bump_animation_finish_token(scope, animation);
-        moli_webapi::animation::reset_animation_finished_promise(scope, animation);
+        if !AnimationPromise::Finished.is_pending(scope, animation) {
+            AnimationPromise::Finished.replace(scope, animation);
+        }
     }
     set_private_value(
         scope,
@@ -1385,8 +1490,7 @@ fn bump_animation_finish_token<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> u32 {
-    let current = private_number(scope, animation, ANIMATION_FINISH_TOKEN_SLOT).unwrap_or(0.0);
-    let next = current as u32 + 1;
+    let next = animation_finish_token(scope, animation).wrapping_add(1);
     set_private_value(
         scope,
         animation,
@@ -1394,6 +1498,13 @@ fn bump_animation_finish_token<'s>(
         v8::Number::new(scope, next as f64).into(),
     );
     next
+}
+
+fn animation_finish_token<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> u32 {
+    private_number(scope, animation, ANIMATION_FINISH_TOKEN_SLOT).unwrap_or(0.0) as u32
 }
 
 use crate::util::private_string_property as private_string;

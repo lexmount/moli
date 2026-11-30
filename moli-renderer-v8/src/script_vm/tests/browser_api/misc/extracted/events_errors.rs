@@ -295,9 +295,14 @@ fn clipboard_event_constructor_applies_event_init_and_clipboard_data() {
 
     assert_eq!(result, "true|true|true|false|paste|true|true|true|true");
 }
-#[test]
-fn element_animate_autoplays_and_settles_finished_promise() {
-    let mut vm = new_parsed_test_vm("https://animations.test/", "<!doctype html><body></body>");
+#[tokio::test(flavor = "current_thread")]
+async fn element_animate_autoplays_and_settles_finished_promise() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animations.test/",
+        "<!doctype html><body></body>",
+        &loader,
+    );
 
     vm.eval(
         r#"
@@ -316,6 +321,9 @@ fn element_animate_autoplays_and_settles_finished_promise() {
     )
     .expect("Element.animate probe should evaluate");
 
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("native frames should let the animation finish");
     assert_eq!(
         vm.eval("globalThis.__animationProbe.join('|')")
             .expect("animation probe should be readable"),
