@@ -410,11 +410,20 @@ fn paint_fragment_stream(
     output: Rect,
     shadow_image_bytes: &mut usize,
 ) {
+    // Native filters can move offscreen ink into the output. Count their
+    // enclosing scope, including layers and clips pushed inside it.
+    let mut filter_scope_depth = 0_usize;
     let mut index = 0usize;
     while index < fragments.len() {
         let fragment = &fragments[index];
         if let PaintFragment::BoxShadow(shadow) = fragment
-            && shadows::paint_cached_shadow(scene, shadow, scale, shadow_image_bytes)
+            && shadows::paint_cached_shadow(
+                scene,
+                shadow,
+                scale,
+                (filter_scope_depth == 0).then_some(output),
+                shadow_image_bytes,
+            )
         {
             index += 1;
             continue;
@@ -427,6 +436,20 @@ fn paint_fragment_stream(
             _ => None,
         };
         let Some(filter) = isolated_filter else {
+            match fragment {
+                PaintFragment::PushLayer {
+                    filter: Some(_), ..
+                } => filter_scope_depth += 1,
+                PaintFragment::PushLayer { .. } | PaintFragment::PushClip { .. }
+                    if filter_scope_depth > 0 =>
+                {
+                    filter_scope_depth += 1;
+                }
+                PaintFragment::PopLayer => {
+                    filter_scope_depth = filter_scope_depth.saturating_sub(1);
+                }
+                _ => {}
+            }
             paint_fragment(scene, snapshot, fragment, scale, output);
             index += 1;
             continue;

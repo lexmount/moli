@@ -101,7 +101,7 @@ impl ShadowKey {
 }
 
 struct ShadowTile {
-    offset: Vec2,
+    bounds: Rect,
     brush: ImageBrush,
 }
 
@@ -149,7 +149,10 @@ impl ShadowMask {
                 }
                 bytes += pixels.len();
                 tiles.push(ShadowTile {
-                    offset: origin + Vec2::new(x as f64, y as f64),
+                    bounds: Rect::from_origin_size(
+                        (origin + Vec2::new(x as f64, y as f64)).to_point(),
+                        (tile_width as f64, tile_height as f64),
+                    ),
                     brush: ImageBrush {
                         image: ImageData {
                             data: Blob::new(Arc::new(pixels)),
@@ -169,13 +172,34 @@ impl ShadowMask {
         Self { tiles, bytes }
     }
 
-    fn paint(&self, scene: &mut impl PaintScene, position: Vec2) {
-        for tile in &self.tiles {
+    fn paint(
+        &self,
+        scene: &mut impl PaintScene,
+        position: Vec2,
+        output: Option<Rect>,
+        image_bytes: &mut usize,
+    ) -> bool {
+        let tiles = self.tiles.iter().filter(|tile| {
+            output.is_none_or(|output| !tile.bounds.intersect(output).is_zero_area())
+        });
+        let bytes = if output.is_some() {
+            tiles.clone().map(|tile| tile.brush.image.data.len()).sum()
+        } else {
+            self.bytes
+        };
+        if bytes > *image_bytes {
+            return false;
+        }
+        // Recorded draw commands can outlive eviction, and Vello encodes
+        // image bytes into the scene. Charge the tiles actually submitted.
+        *image_bytes -= bytes;
+        for tile in tiles {
             scene.draw_image(
                 tile.brush.as_ref(),
-                Affine::translate(position + tile.offset),
+                Affine::translate(position + tile.bounds.origin().to_vec2()),
             );
         }
+        true
     }
 }
 
@@ -215,6 +239,7 @@ impl ShadowCache {
         key: ShadowKey,
         bounds: Rect,
         position: Vec2,
+        output: Option<Rect>,
         image_bytes: &mut usize,
     ) -> bool {
         let Some(index) = self.entries.iter().position(|entry| entry.key == key) else {
@@ -228,16 +253,10 @@ impl ShadowCache {
         if entry.mask.is_none() && bounds.area() * 4.0 <= *image_bytes as f64 {
             entry.mask = Some(ShadowMask::render(&entry.key, bounds));
         }
-        let mut painted = false;
-        if let Some(mask) = &entry.mask
-            && mask.bytes <= *image_bytes
-        {
-            // Recorded draw commands can outlive eviction, and Vello encodes
-            // image bytes into the scene. Bound this work per raster call too.
-            *image_bytes -= mask.bytes;
-            mask.paint(scene, position);
-            painted = true;
-        }
+        let painted = entry
+            .mask
+            .as_ref()
+            .is_some_and(|mask| mask.paint(scene, position, output, image_bytes));
         self.insert(entry);
         painted
     }
@@ -247,27 +266,146 @@ pub(super) fn paint_cached_shadow(
     scene: &mut impl PaintScene,
     shadow: &PaintBoxShadow,
     scale: f64,
+    output: Option<Rect>,
     image_bytes: &mut usize,
 ) -> bool {
-    if *image_bytes == 0 {
-        return false;
-    }
     let Some((key, position)) = ShadowKey::new(shadow, scale) else {
         return false;
     };
     let Some(bounds) = key.bounds() else {
         return false;
     };
-    SHADOWS.with_borrow_mut(|cache| cache.paint(scene, key, bounds, position, image_bytes))
+    let output = if let Some(output) = output {
+        let visible = bounds.intersect(output - position);
+        if visible.is_zero_area() {
+            return true;
+        }
+        (visible != bounds).then_some(visible)
+    } else {
+        None
+    };
+    if *image_bytes == 0 {
+        return false;
+    }
+    SHADOWS.with_borrow_mut(|cache| cache.paint(scene, key, bounds, position, output, image_bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyrender::{Scene, recording::RenderCommand};
     use moli_layout::{
-        PaintColor, PaintCornerRadii, PaintCornerRadius, PaintFragment, PaintPoint, PaintRect,
-        PaintSnapshot, PaintViewport,
+        PaintBlendMode, PaintColor, PaintCompositeMode, PaintCornerRadii, PaintCornerRadius,
+        PaintFilter, PaintFragment, PaintPoint, PaintRect, PaintShape, PaintSnapshot,
+        PaintViewport,
     };
+
+    fn shadow_for(rect: PaintRect, blur_radius: f32) -> PaintBoxShadow {
+        PaintBoxShadow {
+            rect,
+            radii: PaintCornerRadii::default(),
+            color: PaintColor::new(0.0, 0.0, 0.0, 0.8),
+            offset: PaintPoint::new(0.0, 0.0),
+            blur_radius,
+            spread_radius: 0.0,
+            inset: false,
+            transform: PaintTransform2D::IDENTITY,
+        }
+    }
+
+    fn record_shadows(snapshot: &PaintSnapshot, output: Rect, image_bytes: &mut usize) -> Scene {
+        let mut scene = Scene::new();
+        super::super::paint_fragment_stream(
+            &mut scene,
+            snapshot,
+            &snapshot.fragments,
+            f64::from(snapshot.surface.device_scale),
+            super::super::validated_snapshot_layout(snapshot).unwrap(),
+            output,
+            image_bytes,
+        );
+        scene
+    }
+
+    #[test]
+    fn offscreen_box_shadow_does_not_warm_the_cache() {
+        let mut snapshot = PaintSnapshot::new(PaintViewport::new(100, 100, 1.0), PaintColor::WHITE);
+        // The layout culler can retain this shadow, whose actual ink is
+        // entirely to the right of the output.
+        snapshot.push_fragment(PaintFragment::BoxShadow(shadow_for(
+            PaintRect::new(250.0, -800.0, 1800.0, 1800.0),
+            50.0,
+        )));
+        for _ in 0..2 {
+            let image = crate::raster_snapshot(&snapshot).unwrap();
+            assert!(image.rgba.iter().all(|channel| *channel == 255));
+        }
+        SHADOWS.with_borrow(|cache| {
+            assert_eq!(cache.bytes, 0);
+            assert!(cache.entries.is_empty());
+        });
+    }
+
+    #[test]
+    fn cached_box_shadow_charges_only_tiles_in_the_output_band() {
+        let mut snapshot = PaintSnapshot::new(PaintViewport::new(100, 480, 1.0), PaintColor::WHITE);
+        let mut shadow = shadow_for(PaintRect::new(40.0, 80.0, 512.0, 512.0), 12.0);
+        snapshot.push_fragment(PaintFragment::BoxShadow(shadow.clone()));
+        let band = Rect::new(0.0, 320.0, 100.0, 340.0);
+        for _ in 0..2 {
+            let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
+            record_shadows(&snapshot, band, &mut budget);
+        }
+
+        let tile_bytes = TILE_SIDE * TILE_SIDE * 4;
+        SHADOWS.with_borrow(|cache| assert!(cache.bytes > tile_bytes));
+        let mut budget = tile_bytes;
+        let scene = record_shadows(&snapshot, band, &mut budget);
+        assert_eq!(scene.commands.len(), 1);
+        assert!(matches!(scene.commands[0], RenderCommand::Fill(_)));
+        assert_eq!(budget, 0);
+
+        shadow.rect.x += 200.0;
+        snapshot.fragments[0] = PaintFragment::BoxShadow(shadow);
+        let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
+        let scene = record_shadows(&snapshot, band, &mut budget);
+        assert!(scene.commands.is_empty());
+        assert_eq!(budget, MAX_RASTER_SHADOW_IMAGE_BYTES);
+    }
+
+    #[test]
+    fn drop_shadow_filter_keeps_box_shadow_ink_outside_the_output() {
+        let mut snapshot = PaintSnapshot::new(PaintViewport::new(100, 100, 1.0), PaintColor::WHITE);
+        let shadow =
+            PaintFragment::BoxShadow(shadow_for(PaintRect::new(140.0, 20.0, 30.0, 30.0), 12.0));
+        let clip = PaintRect::new(0.0, 0.0, 200.0, 100.0);
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 1.0,
+            blend_mode: PaintBlendMode::Normal,
+            composite: PaintCompositeMode::SrcOver,
+            clip: PaintShape::Rect(clip),
+            transform: PaintTransform2D::IDENTITY,
+            filter: Some(PaintFilter::DropShadow {
+                offset: PaintPoint::new(-90.0, 0.0),
+                blur_radius: 2.0,
+                color: PaintColor::new(0.0, 0.0, 0.0, 1.0),
+            }),
+        });
+        snapshot.push_fragment(PaintFragment::push_clip(clip));
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        snapshot.push_fragment(shadow.clone());
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        snapshot.push_fragment(shadow);
+
+        let direct = crate::raster_snapshot(&snapshot).unwrap();
+        SHADOWS.with_borrow(|cache| assert_eq!(cache.bytes, 0));
+        let cached = crate::raster_snapshot(&snapshot).unwrap();
+        SHADOWS.with_borrow(|cache| assert!(cache.bytes > 0));
+        // The filter brings the left edge of the offscreen shadow into view.
+        let probe = (35 * 100 + 48) * 4;
+        assert!(direct.rgba[probe] < 220);
+        assert!(direct.rgba[probe].abs_diff(cached.rgba[probe]) <= 2);
+    }
 
     #[test]
     fn translated_box_shadow_reuses_pixels_at_the_same_device_phase() {
