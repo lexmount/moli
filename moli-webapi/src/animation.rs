@@ -99,7 +99,7 @@ struct KeyframeEffectTiming {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::KeyframeEffect, enumerable)]
 struct KeyframeEffectPrototypeDeclaration {
-    #[webapi(method, length = 1, callback = keyframe_effect_set_keyframes_callback, receiver = false)]
+    #[webapi(method, length = 1, callback = keyframe_effect_set_keyframes_callback)]
     set_keyframes: (),
 }
 
@@ -312,16 +312,36 @@ fn keyframe_duration_member<'s>(
     }
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "KeyframeEffect.setKeyframes")]
+struct SetKeyframesArgs<'s> {
+    #[webidl(required)]
+    keyframes: v8::Local<'s, v8::Value>,
+}
+
 fn keyframe_effect_set_keyframes_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(parsed) = webidl::parse_args::<SetKeyframesArgs>(scope, &args) else {
+        return;
+    };
+    if let Err(error) = webidl::dictionary_value(
+        parsed.keyframes,
+        webidl::Context::argument("KeyframeEffect.setKeyframes", 1),
+    ) {
+        webidl::throw_error(scope, &error);
+        return;
+    }
+    let Some(effect) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
+        return;
+    };
     set_private_value(
         scope,
-        args.this(),
+        effect,
         KEYFRAME_EFFECT_KEYFRAMES_SLOT,
-        args.get(0),
+        parsed.keyframes,
     );
     rv.set_undefined();
 }
