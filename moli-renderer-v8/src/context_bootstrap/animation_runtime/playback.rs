@@ -268,6 +268,9 @@ pub(super) fn pause<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'
         set_animation_clock(scope, animation, None, Some(time));
     }
     set_animation_play_state(scope, animation, "paused");
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none() {
+        element_registry::register(scope, animation);
+    }
     queue_task(scope, animation, PendingTask::Pause);
 }
 

@@ -12,11 +12,13 @@ use moli_v8_util::{
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl::{self as webidl, WebIdlEnumSnapshot};
+use style::values::specified::animation::AnimationComposition;
 
 pub mod effect_timing;
 mod keyframes;
 
 use effect_timing::{EffectTiming, TimingMembers};
+pub use keyframes::StyleKeyframe;
 
 pub const ANIMATION_PLAY_STATE_SLOT: &str = "__moliAnimationPlayState";
 
@@ -538,6 +540,41 @@ fn read_composite_mode<'s>(
     get_private_value(scope, effect, slot)
         .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
         .unwrap_or_else(|| v8str(scope, "replace"))
+}
+
+pub struct KeyframeEffectStyle {
+    pub keyframes: Vec<StyleKeyframe>,
+    pub accumulate_iterations: bool,
+}
+
+pub fn keyframe_effect_style<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+) -> Option<KeyframeEffectStyle> {
+    let frames = get_private_value(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT)?;
+    let frames = v8::Local::<v8::Array>::try_from(frames).ok()?;
+    let composite = read_composite_mode(scope, effect, KEYFRAME_EFFECT_COMPOSITE_SLOT);
+    let composite = style_composition(&composite.to_rust_string_lossy(scope))
+        .unwrap_or(AnimationComposition::Replace);
+    let keyframes = keyframes::style_keyframes(scope, frames, composite);
+    if keyframes.is_empty() {
+        return None;
+    }
+    let iteration_composite =
+        read_composite_mode(scope, effect, KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT);
+    Some(KeyframeEffectStyle {
+        keyframes,
+        accumulate_iterations: iteration_composite.to_rust_string_lossy(scope) == "accumulate",
+    })
+}
+
+fn style_composition(token: &str) -> Option<AnimationComposition> {
+    match token {
+        "replace" => Some(AnimationComposition::Replace),
+        "add" => Some(AnimationComposition::Add),
+        "accumulate" => Some(AnimationComposition::Accumulate),
+        _ => None,
+    }
 }
 
 fn keyframe_effect_composite_getter<'s>(

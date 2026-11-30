@@ -1849,19 +1849,21 @@ impl PageScriptHost {
             .css_animations_from_current_observation(self.dom_host(), handle, style)
     }
 
-    pub(crate) fn css_animated_property_from_current_observation(
+    pub(crate) fn animated_property_from_current_observation(
         &self,
         handle: DomHandle,
         style: &StyloComputedStyleSnapshot,
         property: &str,
+        script_samples: &[crate::style_engine::ScriptAnimationSample],
     ) -> Option<String> {
         self.style_engine
-            .css_animated_property_from_current_observation(
+            .animated_property_from_current_observation(
                 self.dom_host(),
                 handle,
                 style,
                 property,
                 self.css_animation_samples_for_node(handle),
+                script_samples,
             )
     }
 
