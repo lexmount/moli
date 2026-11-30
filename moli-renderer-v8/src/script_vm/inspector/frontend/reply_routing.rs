@@ -133,6 +133,7 @@ impl InspectorOutbound {
                 .any(|message| message.value.id_i64() == Some(i64::from(call_id)))
     }
 
+    #[cfg(test)]
     pub(in crate::script_vm::inspector) fn values_after(
         &self,
         snapshot_len: usize,

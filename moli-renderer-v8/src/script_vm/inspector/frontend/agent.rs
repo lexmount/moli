@@ -283,7 +283,7 @@ mod tests {
             let scope = pin!(v8::HandleScope::new(&mut isolate));
             let scope = &mut scope.init();
             let context = v8::Context::new(scope, Default::default());
-            backend.context_created_with_unique_id(
+            backend.create_context(
                 context,
                 agent.context_group_id(),
                 b"https://document-open.test/",

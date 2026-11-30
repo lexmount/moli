@@ -72,7 +72,7 @@ fn context_for_page(
         let callback = v8::Function::new(scope, close_processed).unwrap();
         global.set(scope, key.into(), callback.into()).unwrap();
     }
-    backend.context_created_with_unique_id(
+    backend.create_context(
         context,
         page.agent.context_group_id(),
         b"page",
