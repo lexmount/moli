@@ -6,7 +6,6 @@ mod output_slot;
 #[cfg(feature = "test-support")]
 mod output_work;
 mod publication_route;
-mod runtime_command_barrier;
 mod scheduler_work;
 mod subresource;
 
@@ -18,17 +17,13 @@ pub(crate) use main_document::{
 #[cfg(test)]
 pub(crate) use output_ingress::PreparedProtocolOutputs;
 pub(crate) use output_ingress::{
-    AdmittedRendererOutputPublication, OrderedRendererOutputIngress, ProtocolOutputProjectionMode,
+    AdmittedRendererOutputPublication, OrderedRendererOutputIngress,
     RendererOutputIngressAdmission, RendererOutputProjection,
     project_protocol_local_command_outputs,
 };
 pub(in crate::domains) use output_payloads::ProtocolOutputPayloads;
 pub(in crate::domains) use output_slot::{ProtocolOutputSink, ProtocolOutputSlot};
 pub(crate) use publication_route::{RendererPublicationOwner, renderer_publication_owners};
-pub use runtime_command_barrier::{
-    RuntimeCommandOutputBarrierCompletion, RuntimeCommandOutputBarrierPermit,
-    RuntimeCommandOutputBarrierTerminal, RuntimeCommandOutputBarriers,
-};
 pub(crate) use scheduler_work::ReadyProtocolSchedulerWork;
 pub use scheduler_work::{
     ProtocolNavigationDependency, ProtocolSchedulerWork, ProtocolSchedulerWorkKind,
@@ -50,10 +45,6 @@ pub(crate) use subresource::{
 };
 
 pub(crate) use main_document::PreparedMainDocumentDownload;
-
-pub(crate) use runtime_command_barrier::{
-    PreparedPublicationOutputProjection, ReadyRuntimeCommandOutputProjection,
-};
 
 #[cfg(test)]
 pub(in crate::domains) async fn project_frozen_slot_for_test(

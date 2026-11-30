@@ -1,6 +1,6 @@
 use moli_protocol::{BackgroundProtocolEvent, RendererOutputDependencies};
 
-use super::{CommandOutputReleasePermit, ProtocolOutputSequence};
+use super::{CommandResponseFlushPermit, ProtocolOutputSequence};
 
 /// Reply output and its explicit release authority. Published work is already
 /// owned by the scheduler and cannot be stranded inside this reply.
@@ -10,7 +10,7 @@ pub(crate) struct CommandTurnOutput {
     renderer_output_boundary: Option<moli_core::RendererOutputFence>,
     post_response_events: Vec<BackgroundProtocolEvent>,
     renderer_output_dependencies: RendererOutputDependencies,
-    output_release_permit: Option<CommandOutputReleasePermit>,
+    output_release_permit: Option<CommandResponseFlushPermit>,
 }
 
 impl CommandTurnOutput {
@@ -32,7 +32,7 @@ impl CommandTurnOutput {
         }
     }
 
-    pub(crate) fn with_output_release_permit(mut self, permit: CommandOutputReleasePermit) -> Self {
+    pub(crate) fn with_output_release_permit(mut self, permit: CommandResponseFlushPermit) -> Self {
         self.output_release_permit = Some(permit);
         self
     }
@@ -103,7 +103,7 @@ impl CommandTurnOutput {
         Option<moli_core::RendererOutputFence>,
         Vec<BackgroundProtocolEvent>,
         RendererOutputDependencies,
-        Option<CommandOutputReleasePermit>,
+        Option<CommandResponseFlushPermit>,
     ) {
         (
             self.protocol_output,

@@ -3,6 +3,9 @@
   <body>
     <main id="before">before</main>
     <script>
+      addEventListener("unhandledrejection", () => {
+        globalThis.unhandledRejectionObserved = true;
+      }, { once: true });
       Promise.reject(new Error("promise boom"));
     </script>
     <main id="after">after</main>

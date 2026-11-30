@@ -247,13 +247,6 @@ impl PendingCdpCommandDispatch {
         }
     }
 
-    pub fn runtime_command_executes_page_javascript(&self) -> bool {
-        match &self.inner {
-            PendingCdpCommandDispatchKind::Runtime(pending) => pending.executes_page_javascript(),
-            _ => false,
-        }
-    }
-
     pub fn waits_for_scheduler_deferred_inspector_reply(&self) -> bool {
         match &self.inner {
             PendingCdpCommandDispatchKind::Runtime(pending) => {

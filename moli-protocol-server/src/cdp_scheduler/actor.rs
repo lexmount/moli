@@ -39,7 +39,7 @@ use super::frontend_control::CdpFrontendControlState;
 use super::{
     CdpBackgroundEventReceiver, CdpBackgroundNavigationCompletionReceiver, CdpOwnerActorLifecycle,
     CdpRendererPublicationReceiver, CdpScheduler, CdpSchedulerEventReceivers,
-    CommandOutputReleasePermit, CommandStartAction, CommandTaskStep, CommandTurnOutput,
+    CommandResponseFlushPermit, CommandStartAction, CommandTaskStep, CommandTurnOutput,
     ProtocolAdapterScheduler, ProtocolAdapterSchedulerAdvance, ProtocolAdapterSchedulerInput,
     ProtocolOutputSequence,
 };
@@ -48,7 +48,7 @@ struct PendingRuntimeDeferredReplyState {
     pending: PendingCdpCommandDispatch,
 
     metadata: InFlightCommandMetadata,
-    output_release_permit: CommandOutputReleasePermit,
+    output_release_permit: CommandResponseFlushPermit,
     command_context: CommandDispatchContext,
     output_session_id: Option<String>,
     response_tx: mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
@@ -74,7 +74,7 @@ struct InternalCommandResponse {
 struct InFlightCommandState {
     metadata: InFlightCommandMetadata,
 
-    output_release_permit: CommandOutputReleasePermit,
+    output_release_permit: CommandResponseFlushPermit,
     command_context: CommandDispatchContext,
     pending_turn: u64,
     owner_session_id: Option<String>,
@@ -924,7 +924,7 @@ async fn flush_background_completion_input(
 enum RuntimeDeferredReplyFlushItem {
     Protocol(ProtocolOutputSequence),
     FinishCommand {
-        output_release_permit: Option<CommandOutputReleasePermit>,
+        output_release_permit: Option<CommandResponseFlushPermit>,
     },
 }
 
@@ -938,7 +938,7 @@ impl PendingRuntimeDeferredReplyState {
         pending: PendingCdpCommandDispatch,
 
         metadata: InFlightCommandMetadata,
-        output_release_permit: CommandOutputReleasePermit,
+        output_release_permit: CommandResponseFlushPermit,
         command_context: CommandDispatchContext,
         response_tx: mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
     ) -> Self {
@@ -983,7 +983,7 @@ impl RuntimeDeferredReplyCompletion {
     ) -> (
         ProtocolOutputSequence,
         Vec<BackgroundProtocolEvent>,
-        Option<CommandOutputReleasePermit>,
+        Option<CommandResponseFlushPermit>,
     ) {
         let (
             completion_output,
@@ -1116,11 +1116,12 @@ fn enqueue_runtime_deferred_reply_completion_flush(
 
 fn finish_runtime_deferred_reply_completed_command(
     scheduler: &mut CdpScheduler,
-    output_release_permit: Option<CommandOutputReleasePermit>,
+    output_release_permit: Option<CommandResponseFlushPermit>,
 ) -> ProtocolOutputSequence {
-    let mut followup_output = scheduler.finish_command_dispatch_output_flush(output_release_permit);
-    followup_output.append(scheduler.complete_ready_protocol_residences_after_command());
-    followup_output
+    if let Some(permit) = output_release_permit {
+        permit.finish();
+    }
+    scheduler.complete_ready_protocol_residences_after_command()
 }
 
 fn pending_runtime_deferred_reply_command_ids(
@@ -1695,7 +1696,7 @@ async fn start_ready_command_dispatch(
     command: &ParsedCdpCommand,
     metadata: InFlightCommandMetadata,
     step: CommandTaskStep,
-    output_release_permit: CommandOutputReleasePermit,
+    output_release_permit: CommandResponseFlushPermit,
     mut command_context: CommandDispatchContext,
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
     deferred_runtime_response_tx: &mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
@@ -1996,17 +1997,8 @@ async fn flush_completed_command_output(
     {
         return false;
     }
-    let released_output = scheduler.finish_command_dispatch_output_flush(output_release_permit);
-    if !released_output.is_empty()
-        && !flush_protocol_output_with_runtime_deferred_reply_routing(
-            frontend_router,
-            scheduler,
-            pending_runtime_deferred_replies,
-            released_output,
-        )
-        .await
-    {
-        return false;
+    if let Some(permit) = output_release_permit {
+        permit.finish();
     }
     let followup_output = scheduler.complete_ready_protocol_residences_after_command();
     if !followup_output.is_empty()
@@ -2536,7 +2528,7 @@ mod tests {
                 let output = CommandTurnOutput::new(
                     ProtocolOutputSequence::from_background_event(BackgroundProtocolEvent::command_success(metadata.id, metadata.session_id.as_deref(), json!({}))),
                 ).with_renderer_output_dependencies(dependencies)
-                    .with_output_release_permit(CommandOutputReleasePermit::new(permit, None));
+                    .with_output_release_permit(permit);
                 let publication = |cursor| RendererOutputTransportMessage::Publication(RendererOutputPublication::new_for_test(
                     cursor,
                     vec![RendererOutputRecord::new_for_test(RendererOutputItem::Observation(RendererProtocolObservation::RuntimeLifecycleError {
@@ -2689,7 +2681,7 @@ mod tests {
                         InFlightWork::Command(Box::new(InFlightCommandState {
                             metadata,
 
-                            output_release_permit: CommandOutputReleasePermit::new(permit, None),
+                            output_release_permit: permit,
                             command_context: CommandDispatchContext::new(context),
                             pending_turn: identity.turn,
                             owner_session_id: None,
@@ -2781,7 +2773,7 @@ mod tests {
                             internal_response: None,
                         },
 
-                        output_release_permit: CommandOutputReleasePermit::new(permit, None),
+                        output_release_permit: permit,
                         command_context: CommandDispatchContext::new(context),
                         pending_turn: identity.turn,
                         owner_session_id: None,

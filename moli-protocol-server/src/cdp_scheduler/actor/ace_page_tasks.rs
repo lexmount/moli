@@ -32,7 +32,7 @@ pub(super) struct InFlightAcePageTask {
     pub wait_task: CommandWaitTask,
     pending: PendingAcePageTaskDispatch,
     context: CommandDispatchContext,
-    permit: CommandOutputReleasePermit,
+    permit: CommandResponseFlushPermit,
     reply: oneshot::Sender<Result<AcePageTaskResult, AcePageTaskError>>,
 }
 
@@ -145,7 +145,7 @@ impl CdpScheduler {
         task: Box<dyn moli_core::ace_page_task::AcePageTask>,
     ) -> (
         PendingAcePageTaskDispatch,
-        CommandOutputReleasePermit,
+        CommandResponseFlushPermit,
         CommandDispatchContext,
     ) {
         let (permit, flush) = self
@@ -158,10 +158,6 @@ impl CdpScheduler {
             .with_state(|state| state.start_ace_page_task(target_id, task, &mut context))
             .expect("live protocol actor state");
         self.apply_scheduler_events(events);
-        (
-            pending,
-            CommandOutputReleasePermit::new(permit, None),
-            context,
-        )
+        (pending, permit, context)
     }
 }

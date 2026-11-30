@@ -2159,7 +2159,10 @@ fn cli_dump_html_keeps_unhandled_promise_rejections_out_of_stdout() -> Result<()
     let runtime = fixture_runtime()?;
     let server = runtime.block_on(FixtureServer::spawn())?;
     let url = server.url("/compat/unhandled-promise-rejection");
-    let output = run_fetch_cli(&url)?;
+    let output = run_fetch_cli_with_args(
+        &url,
+        &["--wait-script", "globalThis.unhandledRejectionObserved"],
+    )?;
     runtime.block_on(server.shutdown());
 
     assert!(

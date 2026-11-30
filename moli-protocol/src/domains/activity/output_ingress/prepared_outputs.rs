@@ -2,45 +2,18 @@ use moli_core::{RendererOwnerAction, RendererProtocolObservation};
 
 use super::super::contextual_projection::ProtocolOutputProjectionContext;
 use super::super::output_payloads::{ProtocolOutputPayload, ProtocolOutputPayloads};
-use super::super::output_slot::{
-    ProtocolOutputDelivery, ProtocolOutputResponseOrder, ProtocolOutputSink, ProtocolOutputSlot,
-};
+use super::super::output_slot::{ProtocolOutputSink, ProtocolOutputSlot};
 use crate::conn::{CdpConnection, CommandDispatchContext, CommandOwnerScope};
-#[cfg(test)]
-use crate::domains::page::{PagePreparedOutputSlot, SLOT_TOP_LEVEL_LOCATION_NAVIGATION};
 
 /// One move-owned protocol projection batch prepared from concrete output.
 ///
-/// The batch owns typed payload exactly once and preserves the producer's
-/// explicit FIFO order. It cannot select renderer work or inspect current renderer state. Consumers
-/// must either project it, hold its remaining after-response slots behind an
-/// exact command barrier, or consume only its owner actions during stale
-/// cleanup.
+/// The batch owns typed payload exactly once and consumes it in source order.
 #[derive(Debug)]
-#[must_use = "prepared protocol outputs must be projected, held, or cleaned up exactly once"]
+#[must_use = "prepared protocol outputs must be projected exactly once"]
 pub(crate) struct PreparedProtocolOutputs {
     ordered_slots: Vec<ProtocolOutputSlot>,
     payloads: ProtocolOutputPayloads,
     emit_root_network_idle_after_projection: bool,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum ProtocolOutputProjectionMode {
-    All,
-    BeforeResponse,
-    OwnerActions,
-}
-
-impl ProtocolOutputProjectionMode {
-    fn admits(self, slot: ProtocolOutputSlot) -> bool {
-        match self {
-            Self::All => true,
-            Self::BeforeResponse => {
-                slot.command_response_order() == ProtocolOutputResponseOrder::BeforeResponse
-            }
-            Self::OwnerActions => slot.delivery() == ProtocolOutputDelivery::OwnerAction,
-        }
-    }
 }
 
 impl PreparedProtocolOutputs {
@@ -61,14 +34,10 @@ impl PreparedProtocolOutputs {
         conn: &mut CdpConnection,
         owner: &CommandOwnerScope,
         context: &mut crate::conn::CommandWorkflowContext,
-        mode: ProtocolOutputProjectionMode,
         source: Option<moli_core::RendererOutputCursor>,
-    ) -> Self {
+    ) {
         context.materialize_projection_output();
-        self.ordered_slots.retain(|slot| {
-            if !mode.admits(*slot) {
-                return true;
-            }
+        for slot in self.ordered_slots.drain(..) {
             slot.project_finite(
                 conn,
                 &mut ProtocolOutputProjectionContext::new(owner, context.context_mut())
@@ -76,12 +45,8 @@ impl PreparedProtocolOutputs {
                 &mut self.payloads,
             );
             context.materialize_projection_output();
-            false
-        });
-        if !matches!(mode, ProtocolOutputProjectionMode::OwnerActions) {
-            self.emit_root_network_idle_if_ready(conn, owner, context.context_mut());
         }
-        self
+        self.emit_root_network_idle_if_ready(conn, owner, context.context_mut());
     }
 
     #[cfg(test)]
@@ -94,12 +59,6 @@ impl PreparedProtocolOutputs {
         context.with_state(driver, move |state, context| {
             state.project_prepared_outputs(self, owner, context, None);
         })
-    }
-
-    pub(in crate::domains::activity) fn has_after_response_slots(&self) -> bool {
-        self.ordered_slots
-            .iter()
-            .any(|slot| slot.command_response_order() == ProtocolOutputResponseOrder::AfterResponse)
     }
 
     pub(in crate::domains::activity) fn empty() -> Self {
@@ -489,25 +448,6 @@ impl PreparedProtocolOutputs {
             }
         }
         prepared
-    }
-
-    #[cfg(test)]
-    pub(in crate::domains::activity) fn from_top_level_location_navigation_for_test(
-        owner: crate::conn::TargetPageResidenceIdentity,
-        navigation: moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation,
-    ) -> Self {
-        Self {
-            ordered_slots: vec![SLOT_TOP_LEVEL_LOCATION_NAVIGATION],
-            payloads: ProtocolOutputPayloads::from_slot(
-                PagePreparedOutputSlot::from_outputs(
-                    crate::domains::page::PagePreparedOutputs::from_top_level_location_navigation_for_test(
-                        owner,
-                        Some(navigation),
-                    ),
-                ),
-            ),
-            emit_root_network_idle_after_projection: false,
-        }
     }
 
     fn emit_root_network_idle_if_ready(

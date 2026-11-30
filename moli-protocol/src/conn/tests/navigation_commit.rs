@@ -97,7 +97,7 @@ async fn project_child_fact_during_handoff(
     let mut command = CommandDispatchContext::default();
     let (mut context, _scope) =
         crate::conn::CommandWorkflowContext::take_from(&mut command, None, None);
-    let child = handle
+    let (owner, child) = handle
         .with_state(|state| {
             state.fixture(|conn| {
                 let (page, binding) = conn
@@ -145,6 +145,7 @@ async fn project_child_fact_during_handoff(
     child
         .project_using(
             &mut crate::conn::ProtocolWorkflowDriver::new(handle.clone()),
+            owner,
             &mut context,
         )
         .unwrap();

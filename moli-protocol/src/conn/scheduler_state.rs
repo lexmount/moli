@@ -257,8 +257,6 @@ pub(super) struct CdpConnectionSchedulerState {
     next_protocol_work_publish_sequence: u64,
     published_protocol_work: Vec<crate::ProtocolSchedulerWork>,
     pub(super) renderer_output_ingress: crate::domains::activity::OrderedRendererOutputIngress,
-    pub(super) runtime_command_output_barriers:
-        crate::domains::activity::RuntimeCommandOutputBarriers,
     pub(super) bidi_file_dialogs: crate::domains::input::file_chooser::PendingBidiFileDialogs,
     scheduler_events: Vec<CdpSchedulerEvent>,
     recent_activity_traces: VecDeque<Value>,
@@ -293,20 +291,6 @@ impl CdpConnectionSchedulerState {
 
     pub(crate) fn push_scheduler_event(&mut self, event: CdpSchedulerEvent) {
         self.scheduler_events.push(event);
-    }
-
-    #[cfg(test)]
-    pub(super) fn take_unfenced_protocol_observations_for_test(
-        &mut self,
-    ) -> Vec<crate::ProtocolSchedulerWork> {
-        self.published_protocol_work
-            .extract_if(.., |work| {
-                work.kind()
-                    == crate::domains::activity::ProtocolSchedulerWorkKind::ProtocolObservation
-                    && work.renderer_output_predecessors().is_empty()
-                    && work.renderer_delivery_predecessor().is_none()
-            })
-            .collect()
     }
 
     pub(super) fn extend_scheduler_events(&mut self, events: Vec<CdpSchedulerEvent>) {

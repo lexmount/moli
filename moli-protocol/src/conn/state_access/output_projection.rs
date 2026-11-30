@@ -1,6 +1,6 @@
 use super::ProtocolWorkflowState;
 use crate::conn::{CommandOwnerScope, CommandWorkflowContext};
-use crate::domains::activity::{PreparedProtocolOutputs, ProtocolOutputProjectionMode};
+use crate::domains::activity::PreparedProtocolOutputs;
 
 impl ProtocolWorkflowState<'_> {
     pub(crate) fn project_prepared_outputs(
@@ -10,12 +10,6 @@ impl ProtocolWorkflowState<'_> {
         context: &mut CommandWorkflowContext,
         source: Option<moli_core::RendererOutputCursor>,
     ) {
-        let _ = outputs.project(
-            self.connection,
-            &owner,
-            context,
-            ProtocolOutputProjectionMode::All,
-            source,
-        );
+        outputs.project(self.connection, &owner, context, source);
     }
 }

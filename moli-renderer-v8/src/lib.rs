@@ -246,6 +246,7 @@ pub use native_bridge::element::ClientRect as RendererClientRect;
 #[cfg(feature = "molio")]
 #[doc(hidden)]
 pub use raster_worker::RendererRasterStream;
+pub use runtime::RendererPopupActivationParts;
 #[cfg(feature = "devtools")]
 pub use runtime::RendererScreencastPaintSession;
 pub use runtime::{
@@ -373,7 +374,6 @@ pub use runtime::{
     RendererViewportPointerInput, RendererViewportSubscription, RendererViewportWheelInput,
     RendererViewportWheelPhase,
 };
-pub use runtime::{RendererPopupActivationParts, RendererRuntimeInspectorMessageResponseOrder};
 pub use service_worker_runtime::{
     SharedServiceWorkerResourceStore, new_shared_json_service_worker_resource_store,
     new_shared_service_worker_resource_store,

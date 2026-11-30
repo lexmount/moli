@@ -559,9 +559,6 @@ pub(in crate::domains) const SLOT_CHILD_FRAME_ACTIVITY: ProtocolOutputSlot =
 // must not be held behind the command response barrier.
 pub(in crate::domains) const SLOT_SAME_DOCUMENT_NAVIGATION: ProtocolOutputSlot =
     ProtocolOutputSlot::SameDocumentNavigation;
-#[cfg(test)]
-pub(in crate::domains) const SLOT_TOP_LEVEL_LOCATION_NAVIGATION: ProtocolOutputSlot =
-    ProtocolOutputSlot::TopLevelLocationNavigation;
 
 fn start_bring_to_front_command(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> PageCommandTaskStep {
     let Some(session_id) = cmd.session_id else {

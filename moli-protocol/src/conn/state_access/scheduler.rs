@@ -7,10 +7,7 @@ use crate::domains::page::{
     CompletedPageScreencastCapture, PageScreencastCaptureCompletion, PageScreencastCaptureStart,
     PageScreencastRegistration, PageScreencastSubscriptionStatus,
 };
-use crate::{
-    AutomationCommand, BackgroundNavigationCompletion, RuntimeCommandOutputBarrierCompletion,
-    RuntimeCommandOutputBarrierPermit,
-};
+use crate::{AutomationCommand, BackgroundNavigationCompletion};
 use anyhow::Result;
 use moli_core::page::RendererVisualStateToken;
 
@@ -145,50 +142,6 @@ impl ProtocolWorkflowState<'_> {
     ) -> bool {
         self.connection
             .has_pending_document_navigation_for_session_owner(session_id)
-    }
-
-    pub fn admit_runtime_command_output_barrier(
-        self,
-        command_id: u64,
-        session_id: Option<&str>,
-    ) -> Option<RuntimeCommandOutputBarrierPermit> {
-        self.connection
-            .admit_runtime_command_output_barrier(command_id, session_id)
-    }
-
-    pub fn release_runtime_command_output_barrier_turn(
-        self,
-        permit: RuntimeCommandOutputBarrierPermit,
-    ) -> RuntimeCommandOutputBarrierCompletion {
-        self.finish_runtime_command_output_barrier(permit, false)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cancel_runtime_command_output_barrier_turn(
-        self,
-        permit: RuntimeCommandOutputBarrierPermit,
-    ) -> RuntimeCommandOutputBarrierCompletion {
-        self.finish_runtime_command_output_barrier(permit, true)
-    }
-
-    fn finish_runtime_command_output_barrier(
-        self,
-        permit: RuntimeCommandOutputBarrierPermit,
-        cancelled: bool,
-    ) -> RuntimeCommandOutputBarrierCompletion {
-        let (terminal, ready) =
-            self.connection
-                .with_runtime_command_output_barriers(move |conn, barriers| {
-                    barriers.prepare_completion(conn, permit, cancelled)
-                });
-        self.connection.project_released_runtime_outputs(ready);
-        RuntimeCommandOutputBarrierCompletion::new(
-            terminal,
-            CdpTurnOutcome::new_with_protocol_events(
-                Vec::new(),
-                self.connection.take_scheduler_events(),
-            ),
-        )
     }
 
     pub fn background_navigation_target_id_for_event(

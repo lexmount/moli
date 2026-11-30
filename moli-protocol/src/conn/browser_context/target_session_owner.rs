@@ -1726,6 +1726,7 @@ impl CdpConnection {
     /// taken, so callers can capture this identity immediately before starting
     /// that Page command and attach it to the returned prepared payload. A
     /// target without an installed Page has no current Page residence.
+    #[cfg(test)]
     pub(crate) fn target_page_residence_identity_for_session(
         &self,
         session_id: Option<&str>,

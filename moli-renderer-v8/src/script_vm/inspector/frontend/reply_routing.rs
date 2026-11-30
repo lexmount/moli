@@ -210,20 +210,10 @@ impl InspectorOutbound {
         preface.push(RendererRuntimeInspectorMessage::from_v8_inspector_message(
             value,
         ));
-        let (causal_command, batch) = match command_output {
-            Some(command_output) => (
-                Some(command_output.causal_identity),
-                RendererRuntimeInspectorMessageBatch::new_after_command_response(
-                    self.agent_token,
-                    session,
-                    preface,
-                ),
-            ),
-            None => (
-                causal_command,
-                RendererRuntimeInspectorMessageBatch::new(self.agent_token, session, preface),
-            ),
-        };
+        let causal_command = command_output
+            .map(|output| output.causal_identity)
+            .or(causal_command);
+        let batch = RendererRuntimeInspectorMessageBatch::new(self.agent_token, session, preface);
         let record = PendingRendererOutputRecord::observation(
             causal_command,
             RendererProtocolObservation::RuntimeInspector(batch),

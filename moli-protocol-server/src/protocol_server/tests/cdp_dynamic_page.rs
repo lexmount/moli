@@ -4864,13 +4864,38 @@ async fn stop_loading_stops_parsing_a_streaming_document() {
     })
     .await
     .expect("the streamed prefix is parsed");
-    send_cdp_command(&mut page, 4, "Page.stopLoading", None, json!({})).await;
+    let stop = send_cdp_command(&mut page, 4, "Page.stopLoading", None, json!({})).await;
+    assert!(response_by_id(&stop, 4)["error"].is_null());
+    // Browser acknowledges the request before Native has to stop the parser.
+    // Holding the body tail makes "complete" evidence of the Native stop.
+    let ready = send_cdp_command(
+        &mut page,
+        5,
+        "Runtime.evaluate",
+        None,
+        json!({
+            "expression": "new Promise(resolve => {
+                const check = () => {
+                    if (document.readyState === 'complete') resolve(document.readyState);
+                };
+                document.addEventListener('readystatechange', check);
+                check();
+            })",
+            "awaitPromise": true,
+            "returnByValue": true,
+        }),
+    )
+    .await;
+    assert_eq!(
+        response_by_id(&ready, 5)["result"]["result"]["value"],
+        "complete"
+    );
     release_tail.notify_one();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         evaluate_window_name_probe(
             &mut page,
-            5,
+            6,
             "[document.readyState, !!document.getElementById('tail')]"
         )
         .await,
