@@ -98,8 +98,6 @@ pub(crate) struct PendingServiceWorkerUnregister {
 pub(crate) struct ServiceWorkerRegistrationWatcher {
     pub(crate) owner: ServiceWorkerWindowOwner,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
-    #[cfg(test)]
-    pub(crate) scope_url: Url,
     pub(crate) storage_key: String,
     pub(crate) registration: v8::Weak<v8::Object>,
 }
@@ -400,8 +398,6 @@ impl PageScriptHost {
         let watcher_count = self.service_worker_registration_watchers.len();
         self.service_worker_registration_watchers
             .retain(|watcher| watcher.owner.window_document_owner() != retired_owner);
-        self.service_worker_lifecycle_watched_registrations
-            .retain(|(_, owner)| *owner != retired_owner);
         tracing::debug!(
             ?retired_owner,
             retired_register_resolvers =
@@ -438,31 +434,26 @@ impl PageScriptHost {
         };
         let mut rebound_registrations = Vec::new();
         self.service_worker_registration_watchers
-            .retain(|watcher| !watcher.registration.is_empty());
-        for watcher in &mut self.service_worker_registration_watchers {
-            if watcher.owner.document_owner() != Some(retired_owner) {
-                continue;
-            }
-            watcher.owner = current_window_owner;
-            rebound_registrations.push((watcher.registration_id, watcher.storage_key.clone()));
-        }
-        self.service_worker_lifecycle_watched_registrations
-            .retain(|(_, owner)| *owner != WindowDocumentOwner::Frame(retired_owner));
-        let mut rebound_watcher_count = 0usize;
+            .retain_mut(|watcher| {
+                if watcher.owner.document_owner() != Some(retired_owner) {
+                    return true;
+                }
+                if watcher.registration.is_empty() {
+                    return false;
+                }
+                watcher.owner = current_window_owner;
+                rebound_registrations.push((watcher.registration_id, watcher.storage_key.clone()));
+                true
+            });
+        let rebound_watcher_count = rebound_registrations.len();
         for (registration_id, storage_key) in rebound_registrations {
-            rebound_watcher_count += 1;
-            if self.service_worker_lifecycle_watched_registrations.insert((
-                registration_id,
-                current_window_owner.window_document_owner(),
-            )) {
-                self.browser_context_runtime
-                    .watch_service_worker_registration_lifecycle(
-                        registration_id,
-                        storage_key,
-                        current_window_owner.window_document_owner(),
-                        self.service_worker_task_sender(),
-                    );
-            }
+            self.browser_context_runtime
+                .watch_service_worker_registration_lifecycle(
+                    registration_id,
+                    storage_key,
+                    current_window_owner.window_document_owner(),
+                    self.service_worker_task_sender(),
+                );
         }
         tracing::debug!(
             ?retired_owner,
@@ -685,13 +676,17 @@ impl PageScriptHost {
     #[cfg(test)]
     pub(crate) fn service_worker_registration_watchers_for_test(
         &self,
-    ) -> Vec<(ServiceWorkerWindowOwner, Url, String)> {
+    ) -> Vec<(
+        ServiceWorkerWindowOwner,
+        ServiceWorkerRegistrationId,
+        String,
+    )> {
         self.service_worker_registration_watchers
             .iter()
             .map(|watcher| {
                 (
                     watcher.owner,
-                    watcher.scope_url.clone(),
+                    watcher.registration_id,
                     watcher.storage_key.clone(),
                 )
             })
@@ -951,39 +946,34 @@ impl PageScriptHost {
         let owner = request_context.owner();
         let storage_key = request_context.serialized_storage_key();
         self.compact_service_worker_registration_watchers();
-        if self
-            .service_worker_registration_watchers
-            .iter()
-            .any(|watcher| {
-                watcher.owner == owner
-                    && watcher.registration_id == registration_id
-                    && watcher.storage_key == storage_key
-                    && !watcher.registration.is_empty()
-            })
+        if let Some(watcher) =
+            self.service_worker_registration_watchers
+                .iter_mut()
+                .find(|watcher| {
+                    watcher.owner == owner
+                        && watcher.registration_id == registration_id
+                        && watcher.storage_key == storage_key
+                })
         {
+            if watcher.registration.is_empty() {
+                watcher.registration = v8::Weak::new(scope, registration);
+            }
             return;
         }
         self.service_worker_registration_watchers
             .push(ServiceWorkerRegistrationWatcher {
                 owner,
                 registration_id,
-                #[cfg(test)]
-                scope_url: snapshot.scope_url().clone(),
                 storage_key: storage_key.clone(),
                 registration: v8::Weak::new(scope, registration),
             });
-        if self
-            .service_worker_lifecycle_watched_registrations
-            .insert((registration_id, owner.window_document_owner()))
-        {
-            self.browser_context_runtime
-                .watch_service_worker_registration_lifecycle(
-                    registration_id,
-                    storage_key,
-                    owner.window_document_owner(),
-                    self.service_worker_task_sender(),
-                );
-        }
+        self.browser_context_runtime
+            .watch_service_worker_registration_lifecycle(
+                registration_id,
+                storage_key,
+                owner.window_document_owner(),
+                self.service_worker_task_sender(),
+            );
         tracing::debug!(
             ?dispatch_scope,
             window_document_owner = ?owner.window_document_owner(),
@@ -1016,12 +1006,10 @@ impl PageScriptHost {
     }
 
     fn compact_service_worker_registration_watchers(&mut self) {
-        // A wrapper can be rebuilt while the document's subscription stays active.
+        // Keep the subscription record while the document is current, even if
+        // its wrapper is collected and later recreated.
         let mut watchers = std::mem::take(&mut self.service_worker_registration_watchers);
-        watchers.retain(|watcher| {
-            !watcher.registration.is_empty()
-                && self.service_worker_window_owner_is_current(watcher.owner)
-        });
+        watchers.retain(|watcher| self.service_worker_window_owner_is_current(watcher.owner));
         self.service_worker_registration_watchers = watchers;
     }
 

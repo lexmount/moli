@@ -24,14 +24,14 @@ impl ScriptVm {
     pub(crate) fn service_worker_lifecycle_watcher_for_test(
         &self,
         dispatch_scope: crate::native_bridge::OwnerDispatchScope,
-        scope_url: &url::Url,
+        registration_id: crate::service_worker_runtime::ServiceWorkerRegistrationId,
     ) -> Option<(crate::native_bridge::WindowDocumentOwner, String)> {
         self._context_host
             .borrow()
             .service_worker_registration_watchers_for_test()
             .into_iter()
-            .find(|(owner, watcher_scope, _)| {
-                owner.dispatch_scope() == dispatch_scope && watcher_scope == scope_url
+            .find(|(owner, watcher_id, _)| {
+                owner.dispatch_scope() == dispatch_scope && *watcher_id == registration_id
             })
             .map(|(owner, _, storage_key)| (owner.window_document_owner(), storage_key))
     }
