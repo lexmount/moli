@@ -78,9 +78,9 @@ fn changing_timeline_origin_preserves_numeric_start_time_and_pending_ready() {
     let next = now + Duration::from_millis(200);
     let mut state = effect(now);
     let _ = state.command(AnimationCommand::Seek(0.5), now).unwrap();
-    let previous_start = state.clock().start_millis(now);
+    let previous_start = state.start_millis(now);
     state.rebase_timeline(now, next);
-    assert_eq!(state.clock().start_millis(next), previous_start);
+    assert_eq!(state.start_millis(next), previous_start);
     assert!((state.current_seconds(now).unwrap() - 0.3).abs() < 1e-9);
     let _ = state.command(AnimationCommand::Reverse, now).unwrap();
     state.rebase_timeline(next, now);
@@ -94,11 +94,11 @@ fn replacing_the_timeline_at_zero_rate_rebases_start_time_and_releases_the_hold(
     let mut state = effect(now);
     let _ = state.command(AnimationCommand::Seek(0.5), now).unwrap();
     let _ = state.command(AnimationCommand::SetRate(0.0), now).unwrap();
-    let start = state.clock().start_millis(now);
+    let start = state.start_millis(now);
     assert_eq!(state.current_seconds(now), Some(0.5));
 
     state.rebase_timeline(now, next);
-    assert_eq!(state.clock().start_millis(next), start);
+    assert_eq!(state.start_millis(next), start);
     assert_eq!(state.current_seconds(now), Some(0.0));
     assert_eq!(state.play_state(now), "running");
 
@@ -106,6 +106,6 @@ fn replacing_the_timeline_at_zero_rate_rebases_start_time_and_releases_the_hold(
     state.commit_pending(now);
     let _ = state.command(AnimationCommand::Seek(0.25), now).unwrap();
     state.rebase_timeline(next, now);
-    assert_eq!(state.clock().start_millis(now), None);
+    assert_eq!(state.start_millis(now), None);
     assert_eq!(state.current_seconds(now), Some(0.25));
 }

@@ -1,6 +1,6 @@
 use crate::{
-    AnimationClock, AnimationPhase, CssTime, EffectProgress, EffectTiming, SamplingMode,
-    timing::{compare_time, phase_at},
+    AnimationPhase, CssTime, EffectProgress, EffectTiming, SamplingMode,
+    timing::{compare_time, phase_at, signed_seconds},
 };
 use std::{
     cell::{Ref, RefCell},
@@ -32,6 +32,12 @@ enum PendingOperation {
     None,
     Play,
     Pause,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingCancel {
+    ready: ReadyPromiseUpdate,
+    elapsed: f64,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -73,13 +79,15 @@ pub struct AnimationState<E = EffectTiming> {
     phase_elapsed: f64,
     iteration_events: bool,
     css_iteration: Option<f64>,
-    clock: AnimationClock,
-    // A finished hold can be outside the effect's range after an explicit seek.
-    // Keep it separately from pausing and the advancing timeline mapping.
-    finished_hold: Option<f64>,
+    // Start time is measured from the anchor so signed, sub-frame positions
+    // do not depend on whether an Instant can represent them directly.
+    anchor: Instant,
+    start_time: Option<f64>,
+    hold_time: Option<f64>,
+    previous_current_time: Option<f64>,
+    rate: f64,
     effect: Option<Rc<RefCell<E>>>,
-    idle: bool,
-    pending_cancel: Option<ReadyPromiseUpdate>,
+    pending_cancel: Option<PendingCancel>,
     pending: PendingOperation,
     timeline: TimelineState,
     finish_notified: bool,
@@ -202,10 +210,12 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             phase_elapsed: 0.0,
             iteration_events: false,
             css_iteration: None,
-            clock: AnimationClock::new(now, false),
-            finished_hold: None,
+            anchor: now,
+            start_time: None,
+            hold_time: None,
+            previous_current_time: None,
+            rate: 1.0,
             effect: None,
-            idle: true,
             pending_cancel: None,
             pending: PendingOperation::None,
             timeline: TimelineState::Active,
@@ -252,11 +262,20 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     pub fn id(&self) -> AnimationId {
         self.id
     }
-    pub fn clock(&self) -> &AnimationClock {
-        &self.clock
+    pub fn start_millis(&self, origin: Instant) -> Option<f64> {
+        Some((signed_seconds(self.anchor, origin) + self.start_time?) * 1000.0)
+    }
+    pub fn playback_rate(&self) -> f64 {
+        self.rate
+    }
+    pub fn has_start_time(&self) -> bool {
+        self.start_time.is_some()
+    }
+    pub fn is_paused(&self) -> bool {
+        self.start_time.is_none() && self.hold_time.is_some()
     }
     pub fn is_idle(&self) -> bool {
-        self.idle
+        self.start_time.is_none() && self.hold_time.is_none() && !self.is_pending()
     }
     pub fn is_pending(&self) -> bool {
         self.pending != PendingOperation::None
@@ -273,7 +292,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     /// CSS admission starts at the timeline origin without a pending play task.
     pub fn css(now: Instant, effect: E) -> Self {
         let mut state = Self::new(now);
-        state.idle = false;
+        state.start_time = Some(0.0);
         state.effect = Some(Rc::new(RefCell::new(effect)));
         state
     }
@@ -311,18 +330,19 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         now: Instant,
     ) -> Result<CommandOutcome, InvalidPlaybackState> {
         let was_pending = self.is_pending();
-        let was_idle = self.idle;
+        let was_idle = self.is_idle();
         let generation = self.ready_generation;
         if !self.apply_command(command, now) {
             return Err(InvalidPlaybackState);
         }
-        self.update_finished_state(
-            now,
-            match command {
-                AnimationCommand::SetStartTime { .. } => FinishedStateUpdate::Seek,
-                _ => FinishedStateUpdate::Continuous,
-            },
-        );
+        match command {
+            AnimationCommand::SetStartTime { .. } => {
+                self.update_finished_state(now, FinishedStateUpdate::Seek);
+            }
+            AnimationCommand::Seek(_) | AnimationCommand::Finish | AnimationCommand::SetRate(_) => {
+            }
+            _ => self.update_finished_state(now, FinishedStateUpdate::Continuous),
+        }
         Ok(CommandOutcome {
             cancellation: (command == AnimationCommand::Cancel && !was_idle).then_some(self.cycle),
             ready: if self.is_pending() && self.ready_generation != generation {
@@ -365,13 +385,12 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
                     && self.timeline != TimelineState::None
                     && let Some(local) = self.current_seconds(now)
                 {
-                    self.clock.hold(now, Some(local));
-                    self.finished_hold = None;
+                    self.hold_position(Some(local));
                     self.pending = PendingOperation::None;
                 }
             }
             AnimationCommand::Reverse => {
-                let rate = self.clock.rate;
+                let rate = self.rate;
                 self.set_rate(now, -rate);
                 if !self.timeline.is_active() || !self.play_internal(now, PlayMode::Reverse) {
                     self.set_rate(now, rate);
@@ -380,14 +399,11 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             }
             AnimationCommand::SetTimeline(timeline) => {
                 let attached = timeline.is_active();
-                // Timeline availability does not change the start/hold mapping
-                // or the author's paused state. A running mapping is merely
-                // unresolved while its time source is unavailable.
-                if self.timeline.is_active() != attached && self.clock.has_start_time() {
-                    self.finished_hold = None;
-                }
                 if self.timeline.is_active() && !attached {
                     self.phase_elapsed = self.active_elapsed(now).as_secs_f64();
+                }
+                if self.timeline.is_active() != attached && self.has_start_time() {
+                    self.hold_time = None;
                 }
                 self.timeline = timeline;
             }
@@ -398,82 +414,121 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
                     self.current_seconds(now)
                 };
                 self.pending = PendingOperation::None;
-                self.finished_hold = None;
-                self.clock.set_start_time(now, origin, seconds, previous);
-                self.idle = seconds.is_none() && previous.is_none();
+                self.anchor = now;
+                self.start_time = seconds.map(|start| signed_seconds(origin, now) + start);
+                self.hold_time = previous.filter(|_| seconds.is_none() || self.rate == 0.0);
             }
         }
         true
     }
 
     fn seek_current_time(&mut self, now: Instant, local: f64) {
-        let completes_pause = self.pending == PendingOperation::Pause;
-        if self.idle || !self.timeline.is_active() || completes_pause {
-            self.clock.hold(now, Some(local));
-            self.finished_hold = None;
-            self.idle = false;
-            if completes_pause {
+        if !self.timeline.is_active() || self.pending == PendingOperation::Pause {
+            self.hold_position(Some(local));
+            if self.pending == PendingOperation::Pause {
                 self.pending = PendingOperation::None;
             }
-            return;
+        } else {
+            self.seek_position(now, local);
         }
-
-        let limited = self.is_finished_at(local);
-        // A running animation's finished hold can come from an explicit seek
-        // or from reaching its playback boundary. A seek that stays limited
-        // edits that hold, preserving the start time used by timing changes.
-        if !limited || self.play_state(now) != "finished" {
-            self.clock.seek(now, local);
-        }
-        self.finished_hold = limited.then_some(local);
+        self.update_finished_state(now, FinishedStateUpdate::Seek);
     }
 
-    /// Replacing a timeline preserves the numeric start time. Only a hold
-    /// with a resolved start time is cleared, including at zero rate.
+    fn seek_position(&mut self, now: Instant, local: f64) {
+        // A natural finish can be sampled before the next Document tick.
+        // Treat its boundary like any already resolved hold.
+        self.update_finished_state(now, FinishedStateUpdate::Continuous);
+        if self.start_time.is_none() || self.rate == 0.0 || self.hold_time.is_some() {
+            self.hold_time = Some(local);
+        } else {
+            self.set_running_position(now, local);
+        }
+    }
+
+    fn hold_position(&mut self, local: Option<f64>) {
+        self.start_time = None;
+        self.hold_time = local;
+    }
+
+    fn set_running_position(&mut self, now: Instant, local: f64) {
+        self.anchor = now;
+        self.start_time = Some(if self.rate == 0.0 {
+            0.0
+        } else {
+            -local / self.rate
+        });
+        self.hold_time = (self.rate == 0.0).then_some(local);
+    }
+
+    /// Preserve numeric start time when changing the timeline's origin.
     pub fn rebase_timeline(&mut self, previous: Instant, next: Instant) {
-        if self.idle || !self.clock.has_start_time() {
-            return;
+        if let Some(start) = &mut self.start_time {
+            *start += signed_seconds(next, previous);
+            self.hold_time = None;
+            self.previous_current_time = None;
         }
-        self.clock.rebase_start_time(previous, next);
-        self.finished_hold = None;
     }
 
-    // The animation's bounded current time is authoritative, including its
-    // completed hold. A rate change must not reintroduce time spent at the end.
     fn set_rate(&mut self, now: Instant, rate: f64) {
         let local = self.current_seconds(now);
-        self.clock.set_rate(now, rate);
+        self.rate = rate;
         if let Some(local) = local {
-            self.clock.seek(now, local);
+            if rate == 0.0 || !self.has_start_time() {
+                self.hold_time = Some(local);
+            } else {
+                self.set_running_position(now, local);
+            }
             self.update_finished_state(now, FinishedStateUpdate::Seek);
         }
     }
+
+    fn boundary(&self, local: f64) -> Option<f64> {
+        if self.rate > 0.0 {
+            let end = self.end_time();
+            compare_time(local, end).is_ge().then_some(end)
+        } else if self.rate < 0.0 && compare_time(local, 0.0).is_le() {
+            Some(0.0)
+        } else {
+            None
+        }
+    }
+
     fn is_finished_at(&self, local: f64) -> bool {
-        (self.clock.rate > 0.0 && compare_time(local, self.end_time()).is_ge())
-            || (self.clock.rate < 0.0 && compare_time(local, 0.0).is_le())
+        self.boundary(local).is_some()
     }
     pub fn preserve_current_time_on_timing_change(&mut self, now: Instant) {
-        self.finished_hold = self.current_seconds(now);
+        self.previous_current_time = self.current_seconds(now);
     }
-    // All positioning commands share this boundary policy. Notification history
-    // is committed separately by advance(), never consumed by a time getter.
-    fn update_finished_state(&mut self, now: Instant, update: FinishedStateUpdate) {
-        match update {
-            FinishedStateUpdate::Seek => {
-                self.finished_hold = self
-                    .unconstrained_current_seconds(now)
-                    .filter(|local| self.is_finished_at(*local));
+
+    fn limit_position(&self, advancing: f64) -> Option<f64> {
+        self.boundary(advancing).map(|boundary| {
+            let previous = self.previous_current_time.unwrap_or(boundary);
+            if self.rate > 0.0 {
+                boundary.max(previous)
+            } else {
+                boundary.min(previous)
             }
-            FinishedStateUpdate::Continuous => {
-                if self
-                    .finished_hold
-                    .is_some_and(|hold| !self.is_finished_at(hold))
-                {
-                    // Timing edits reevaluate the existing start-time mapping.
-                    self.finished_hold = None;
+        })
+    }
+
+    fn update_finished_state(&mut self, now: Instant, update: FinishedStateUpdate) {
+        if let Some(advancing) = self.timeline_position(now)
+            && !self.is_pending()
+            && self.rate != 0.0
+        {
+            match update {
+                FinishedStateUpdate::Seek => {
+                    let local = self.hold_time.unwrap_or(advancing);
+                    if self.is_finished_at(local) {
+                        self.hold_time = Some(local);
+                    } else if self.hold_time.is_some() {
+                        self.set_running_position(now, local);
+                    }
                 }
+                FinishedStateUpdate::Continuous => self.hold_time = self.limit_position(advancing),
             }
         }
+        self.previous_current_time = self.hold_time.or_else(|| self.timeline_position(now));
     }
     fn phase_boundaries(&self) -> (f64, f64) {
         self.effect_timing()
@@ -506,12 +561,13 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             ));
         }
         self.update_finished_state(now, FinishedStateUpdate::Continuous);
-        if let Some(ready) = self.pending_cancel.take() {
+        let cancellation = self.pending_cancel.take();
+        if let Some(cancel) = cancellation {
             let mut notification = self.notification(PlaybackNotificationKind::Cancel);
-            notification.ready_update = ready;
+            notification.ready_update = cancel.ready;
             events.push(AnimationEvent::Playback(notification));
         }
-        let next = if self.idle {
+        let next = if self.is_idle() {
             CssPhase::Idle
         } else if self.is_pending() && matches!(self.css_phase, CssPhase::Idle | CssPhase::Pending)
         {
@@ -535,7 +591,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         use CssPhase::{Active, After, Before, Idle, Pending};
         // CSS phases include unresolved and pending playback. Ordinary reads
         // never commit this history; commands in one task coalesce at a tick.
-        if mode == AdvanceMode::Tick || self.idle {
+        if mode == AdvanceMode::Tick || self.is_idle() {
             let iteration = if self.iteration_events && next == Active && !self.is_pending() {
                 self.effect_timing().map(|timing| {
                     timing
@@ -579,11 +635,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
                 }
                 (Pending | Before | Active, Idle) => emit(
                     PhaseEvent::Cancel,
-                    if self.idle {
-                        self.active_elapsed(now).as_secs_f64()
-                    } else {
-                        self.phase_elapsed
-                    },
+                    cancellation.map_or(self.phase_elapsed, |cancel| cancel.elapsed),
                 ),
                 _ => {}
             }
@@ -593,7 +645,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
                 self.phase_elapsed = self.active_elapsed(now).as_secs_f64();
             }
         }
-        if self.idle {
+        if self.is_idle() {
             return events;
         }
         let finished = !self.is_pending() && self.play_state(now) == "finished";
@@ -622,52 +674,45 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     pub fn end_time(&self) -> f64 {
         self.effect_timing().map_or(0.0, |timing| timing.end_time())
     }
-    fn unconstrained_current_seconds(&self, now: Instant) -> Option<f64> {
-        if self.idle
-            || (!self.timeline.is_active()
-                && !self.clock.is_paused()
-                && self.finished_hold.is_none())
-        {
+    fn timeline_position(&self, now: Instant) -> Option<f64> {
+        if !self.timeline.is_active() {
             return None;
         }
-        self.clock.resolved_seconds_at(now)
+        // A delayed CSS change must not move an already sampled anchor back.
+        Some(
+            (now.saturating_duration_since(self.anchor).as_secs_f64() - self.start_time?)
+                * self.rate,
+        )
     }
     pub fn current_seconds(&self, now: Instant) -> Option<f64> {
-        let local = self.unconstrained_current_seconds(now)?;
-        Some({
-            if let Some(hold) = self.finished_hold.filter(|hold| self.is_finished_at(*hold)) {
-                return Some(hold);
-            }
-            if self.clock.is_paused() || self.clock.rate == 0.0 {
-                local
-            } else if self.clock.rate < 0.0 {
-                local.max(0.0)
-            } else {
-                local.min(self.end_time())
-            }
-        })
+        let Some(advancing) = self.timeline_position(now) else {
+            return self.hold_time;
+        };
+        if self.rate == 0.0 || (self.is_pending() && self.hold_time.is_some()) {
+            return self.hold_time.or(Some(advancing));
+        }
+        // Sampling can precede the tick that commits the boundary. Use the
+        // same rule here without consuming any playback notification.
+        self.limit_position(advancing).or(Some(advancing))
     }
-    pub fn active_elapsed(&self, now: Instant) -> Duration {
+    fn active_elapsed(&self, now: Instant) -> Duration {
         self.effect_timing().map_or(Duration::ZERO, |timing| {
-            timing.active_elapsed(
-                self.current_seconds(now)
-                    .unwrap_or_else(|| self.clock.seconds_at(now)),
-            )
+            timing.active_elapsed(self.current_seconds(now).unwrap_or(0.0))
         })
     }
     pub fn current_phase(&self, now: Instant) -> AnimationPhase {
         phase_at(
             self.current_seconds(now).unwrap_or(0.0),
             self.phase_boundaries(),
-            self.clock.rate,
+            self.rate,
         )
     }
 
     pub fn play_state(&self, now: Instant) -> &'static str {
-        if self.idle {
+        if self.is_idle() {
             "idle"
         } else if self.pending == PendingOperation::Pause
-            || (self.pending != PendingOperation::Play && self.clock.is_paused())
+            || (self.pending != PendingOperation::Play && self.is_paused())
         {
             "paused"
         } else if self
@@ -685,7 +730,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
         let current = self.current_seconds(now);
         let local = current.unwrap_or_else(|| {
-            if self.clock.rate < 0.0 {
+            if self.rate < 0.0 {
                 self.end_time()
             } else {
                 0.0
@@ -697,9 +742,8 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         // A running clock is frozen when the pause task commits, not when
         // pause() is called. Idle animations need an initial hold immediately.
         if current.is_none() {
-            self.clock.hold(now, Some(local));
+            self.hold_position(Some(local));
         }
-        self.idle = false;
         self.queue_pending(PendingOperation::Pause);
         true
     }
@@ -710,14 +754,14 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         let local = self.current_seconds(now);
         let rewind = mode != PlayMode::CssUnpause
             && local.is_none_or(|time| {
-                if self.clock.rate < 0.0 {
+                if self.rate < 0.0 {
                     time <= 0.0 || time > self.end_time()
                 } else {
                     time < 0.0 || time >= self.end_time()
                 }
             });
         if rewind {
-            let local = if self.clock.rate < 0.0 {
+            let local = if self.rate < 0.0 {
                 self.end_time()
             } else {
                 0.0
@@ -726,24 +770,21 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
                 return false;
             }
             self.cycle = self.cycle.wrapping_add(1);
-            self.clock.hold(now, Some(local));
-            self.finished_hold = None;
+            self.hold_position(Some(local));
         }
         // A zero-rate animation can be running with both a start and a hold.
         // A resolved hold needs a new pending play operation, even when its
         // position did not rewind. Repeated calls keep the pending ready promise.
-        if self.clock.has_hold_time() {
-            let local = self.clock.resolved_seconds_at(now);
-            self.clock.hold(now, local);
+        if self.hold_time.is_some() {
+            self.start_time = None;
         }
-        if !self.clock.has_hold_time()
+        if self.hold_time.is_none()
             && self.pending != PendingOperation::Pause
             && mode != PlayMode::Reverse
         {
             self.pending = PendingOperation::None;
             return true;
         }
-        self.idle = false;
         self.queue_pending(PendingOperation::Play);
         true
     }
@@ -758,66 +799,68 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             return false;
         }
         let pause = self.pending == PendingOperation::Pause;
+        let local = self.current_seconds(now);
         if pause {
-            self.clock.hold(now, self.current_seconds(now));
-            self.finished_hold = None;
-        } else {
-            self.clock.update_play_state(now, false);
+            self.hold_position(local);
+        } else if let Some(local) = local {
+            self.set_running_position(now.max(self.anchor), local);
         }
         self.pending = PendingOperation::None;
+        self.update_finished_state(now, FinishedStateUpdate::Continuous);
         true
     }
     pub fn cancel(&mut self, now: Instant) {
-        if self.idle {
+        if self.is_idle() {
             return;
         }
-        let local = self.current_seconds(now).unwrap_or(0.0);
-        self.clock.seek(now, local);
-        self.finished_hold = None;
-        self.clock.update_play_state(now, true);
-        self.pending_cancel = Some(if self.is_pending() {
+        let elapsed = self.active_elapsed(now).as_secs_f64();
+        let ready = if self.is_pending() {
             self.rejected_ready_generation = Some(self.ready_generation);
             self.ready_generation = self.ready_generation.wrapping_add(1);
             ReadyPromiseUpdate::Reject
         } else {
             ReadyPromiseUpdate::Unchanged
-        });
+        };
+        self.pending_cancel = Some(PendingCancel { ready, elapsed });
         self.cycle = self.cycle.wrapping_add(1);
         if std::mem::take(&mut self.finish_notified) {
             self.finished_generation = self.finished_generation.wrapping_add(1);
         }
-        self.idle = true;
+        self.hold_position(None);
+        self.previous_current_time = None;
         self.pending = PendingOperation::None;
     }
     pub fn finish(&mut self, now: Instant) -> bool {
         let end = self.end_time();
-        if (self.clock.rate > 0.0 && !end.is_finite()) || self.clock.rate == 0.0 {
+        if (self.rate > 0.0 && !end.is_finite()) || self.rate == 0.0 {
             return false;
         }
-        self.idle = false;
-        if self.timeline.is_active() {
+        let local = if self.rate < 0.0 { 0.0 } else { end };
+        if !self.timeline.is_active() {
+            self.hold_position(Some(local));
+        } else {
+            self.seek_position(now, local);
+            if self.start_time.is_none() || self.pending == PendingOperation::Pause {
+                self.set_running_position(now, local);
+            }
             self.pending = PendingOperation::None;
         }
-        self.clock
-            .seek(now, if self.clock.rate < 0.0 { 0.0 } else { end });
-        self.clock
-            .update_play_state(now, !self.timeline.is_active());
-        self.finished_hold = None;
+        self.update_finished_state(now, FinishedStateUpdate::Seek);
         self.synchronous_finish = true;
         true
     }
     pub fn is_current(&self, now: Instant) -> bool {
         self.effect.is_some()
-            && !self.idle
+            && !self.is_idle()
             && self.current_seconds(now).is_some()
             && match self.current_phase(now) {
                 AnimationPhase::Active => self.play_state(now) != "finished",
-                AnimationPhase::Before => self.clock.rate > 0.0,
-                AnimationPhase::After => self.clock.rate < 0.0,
+                AnimationPhase::Before => self.rate > 0.0,
+                AnimationPhase::After => self.rate < 0.0,
             }
     }
     pub fn is_in_effect(&self, now: Instant) -> bool {
-        !self.idle
+        !self.is_idle()
             && self.current_seconds(now).is_some()
             && self
                 .effect_timing()
@@ -833,17 +876,16 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     /// them. This is deliberately separate from display fill semantics.
     pub fn progress_for_sample(&self, now: Instant, mode: SamplingMode) -> Option<EffectProgress> {
         let local = self.current_seconds(now)?;
-        self.effect_timing()?
-            .progress_at(local, self.clock.rate, mode)
+        self.effect_timing()?.progress_at(local, self.rate, mode)
     }
     /// Infinite effects remain registered for demand sampling, even though
     /// their next lifecycle boundary is absent and no timer should be armed.
     pub fn needs_timeline_service(&self, now: Instant) -> bool {
         self.timeline.is_active()
             && (self.next_deadline(now).is_some()
-                || (!self.idle
-                    && !self.clock.is_paused()
-                    && self.clock.rate != 0.0
+                || (!self.is_idle()
+                    && !self.is_paused()
+                    && self.rate != 0.0
                     && self.play_state(now) == "running"))
     }
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
@@ -853,12 +895,12 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         if self.is_pending() {
             return self.timeline.is_active().then_some(now);
         }
-        if self.idle {
+        if self.is_idle() {
             return None;
         }
         // Even a paused effect can have a newly observed phase. Commit it once
         // on the next Document turn; a stable paused effect has no timer.
-        if self.clock.is_paused() || self.clock.rate == 0.0 {
+        if self.is_paused() || self.rate == 0.0 {
             return (self.current_seconds(now).is_some() && self.phase != self.current_phase(now))
                 .then_some(now);
         }
@@ -871,7 +913,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             return None;
         }
         let (before, after) = self.phase_boundaries();
-        let boundary = if self.clock.rate < 0.0 {
+        let boundary = if self.rate < 0.0 {
             match self.phase {
                 AnimationPhase::After => after,
                 AnimationPhase::Active => before,
@@ -887,8 +929,9 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         let boundary = self
             .next_iteration_boundary(before, after)
             .unwrap_or(boundary);
-        let boundary = CssTime::from_seconds(boundary)?;
-        self.clock.deadline(boundary)
+        let wait = self.start_time? + CssTime::from_seconds(boundary)?.seconds() / self.rate;
+        self.anchor
+            .checked_add(Duration::try_from_secs_f64(wait.max(0.0)).ok()?)
     }
 
     fn next_iteration_boundary(&self, before: f64, after: f64) -> Option<f64> {
@@ -897,7 +940,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         if timing.duration.is_zero() || timing.duration_infinite || current + 1.0 == current {
             return None;
         }
-        let reverse = self.clock.rate < 0.0;
+        let reverse = self.rate < 0.0;
         let next = if reverse { current } else { current + 1.0 };
         let boundary = timing.delay.seconds()
             + (next - timing.iteration_start) * timing.duration.as_secs_f64();
@@ -1071,12 +1114,36 @@ mod tests {
             effect.next_deadline(now + Duration::from_secs(10)),
             Some(now + Duration::from_millis(40))
         );
-        effect
-            .clock
-            .update_play_state(now + Duration::from_secs(10), false);
+        effect.set_running_position(now + Duration::from_secs(10), 0.04);
         assert_eq!(
             effect.next_deadline(now + Duration::from_secs(10)),
             Some(now + Duration::from_secs(10))
         );
+    }
+
+    #[test]
+    fn an_earlier_sample_does_not_rewind_the_latest_start_mapping() {
+        let now = Instant::now();
+        let mut state = AnimationState::css(
+            now,
+            EffectTiming {
+                duration: Duration::from_secs(2),
+                ..EffectTiming::default()
+            },
+        );
+        let earlier = now - Duration::from_millis(20);
+        assert_eq!(state.current_seconds(earlier), Some(0.0));
+        let _ = state
+            .command(
+                AnimationCommand::SetStartTime {
+                    origin: now,
+                    seconds: Some(1.0),
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(state.current_seconds(now), Some(-1.0));
+        let _ = state.command(AnimationCommand::Seek(0.5), now).unwrap();
+        assert_eq!(state.current_seconds(earlier), Some(0.5));
     }
 }
