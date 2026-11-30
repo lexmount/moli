@@ -44,10 +44,9 @@ pub(super) fn instance_for_css_read<'s>(
     if let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
         crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
     {
-        crate::native_bridge::element::synchronize_css_animation_style(
-            unsafe { &*host },
-            &instance,
-        );
+        let runtime = unsafe { &*host };
+        crate::native_bridge::element::synchronize_css_animation_style(runtime, &instance);
+        synchronize_cancellations(scope, runtime);
     }
     Some(instance)
 }
@@ -97,8 +96,73 @@ pub(super) fn effect_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
-    get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT)
+    let target = animation_bindings::instance(scope, animation)?
+        .borrow()
+        .target()?;
+    let realm = animation.get_creation_context(scope)?;
+    node_wrapper(&mut v8::ContextScope::new(scope, realm), target)
+}
+
+fn node_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    handle: crate::document_runtime::DomHandle,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (_, crate::common_runtime::RuntimeExecutionContext::Window(host)) =
+        crate::common_runtime::CommonRuntimeBinding::from_scope(scope)?
+    else {
+        return None;
+    };
+    let value = crate::host::event_target_value(
+        scope,
+        host,
+        crate::document_runtime::EventTargetHandle::Node(handle),
+    )
+    .ok()?;
+    v8::Local::<v8::Object>::try_from(value).ok()
+}
+
+pub(super) fn effect_target_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    effect: &Effect,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let realm = object.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let target = effect
+        .borrow()
+        .target
+        .and_then(|target| node_wrapper(scope, target));
+    let value = target.map_or_else(|| v8::null(scope).into(), Into::into);
+    set_private_value(scope, object, KEYFRAME_EFFECT_TARGET_SLOT, value);
+    target
+}
+
+pub(super) fn animation_effect_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let instance = animation_bindings::instance(scope, object)?;
+    let effect = instance.borrow().playback.effect().cloned();
+    let realm = object.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let wrapper = effect.and_then(|effect| {
+        let common = CommonRuntimeState::from_scope(scope)?;
+        if let Some(wrapper) = common.animations.effect_wrapper(scope, &effect) {
+            return Some(wrapper);
+        }
+        let target = effect
+            .borrow()
+            .target
+            .and_then(|target| node_wrapper(scope, target));
+        let value = target.map_or_else(|| v8::null(scope).into(), Into::into);
+        let wrapper = KeyframeEffectObjectDeclaration::new(value)
+            .bind(scope)
+            .ok()?;
+        animation_bindings::bind_effect(scope, wrapper, effect);
+        Some(wrapper)
+    });
+    set_effect_wrapper(scope, object, wrapper);
+    wrapper
 }
 
 pub(super) fn script_instance<'s>(
@@ -120,6 +184,19 @@ pub(super) fn script_instance<'s>(
         &instance,
         v8::Local::<v8::Object>::try_from(effect).ok(),
     );
+}
+
+/// A synchronous style observation can cancel CSS playback while its event
+/// still belongs to a future Document update.
+pub(super) fn synchronize_cancellations(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+) {
+    for (animation, notification) in runtime.animation_transition_state().pending_cancellations() {
+        for object in animation_wrappers(scope, &animation) {
+            publish_playback_promises(scope, object, &animation, notification);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,8 +225,26 @@ fn commit_animation_change<'s>(
     );
     // An idle wrapper needs no new root. A wrapper that was already kept
     // alive can still have cancellation or finish events to deliver.
-    if !instance.borrow().playback.is_idle() || element_registry::is_registered(scope, object) {
+    let non_idle = !instance.borrow().playback.is_idle();
+    if non_idle || element_registry::is_registered(scope, object) {
         element_registry::register_for_target(scope, object, target);
+    }
+    if change == AnimationChange::Association {
+        for wrapper in animation_wrappers(scope, instance) {
+            if wrapper == object {
+                continue;
+            }
+            let Some(realm) = wrapper.get_creation_context(scope) else {
+                continue;
+            };
+            let scope = &mut v8::ContextScope::new(scope, realm);
+            if (non_idle || element_registry::is_registered(scope, wrapper))
+                && let Some(target) =
+                    effect_target(scope, wrapper).or_else(|| current_document(scope))
+            {
+                element_registry::register_for_target(scope, wrapper, target);
+            }
+        }
     }
     sync_finished_promise(scope, object, instance);
     if change == AnimationChange::Finish {
@@ -278,43 +373,49 @@ pub(super) fn default_timeline<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Loca
         .unwrap_or_else(|| v8::null(scope).into())
 }
 
-pub(super) fn css_animation_timeline<'s>(
+pub(super) fn animation_timeline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let instance = instance_for_css_read(scope, animation)?;
-    let document = {
+    let realm = animation.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let (document, origin, css_controlled) = {
         let instance = instance.borrow();
-        instance
-            .uses_css_timeline_binding()
-            .then_some(instance.timeline_document)?
+        (
+            instance.timeline_document,
+            instance.timeline_origin,
+            instance.uses_css_timeline_binding(),
+        )
     };
-    let (_, crate::common_runtime::RuntimeExecutionContext::Window(host)) =
-        crate::common_runtime::CommonRuntimeBinding::from_scope(scope)?
-    else {
-        return None;
+    if !css_controlled
+        && let Some(timeline) = get_private_object(scope, animation, ANIMATION_TIMELINE_SLOT)
+        && timeline_document(scope, timeline) == document
+        && timeline_origin(scope, timeline) == origin
+    {
+        return Some(timeline.into());
+    }
+    let value = if let Some(document) = document {
+        let document = node_wrapper(scope, document)?;
+        let timeline = timeline_for_document(scope, document)?;
+        if let Some(origin) = origin
+            && timeline_origin(scope, timeline) != Some(origin)
+        {
+            let base = CommonRuntimeState::from_scope(scope)?.animations.origin;
+            DocumentTimelineWrapper::new(document, origin_offset(origin, base))
+                .bind(scope)
+                .ok()?
+                .into()
+        } else {
+            timeline.into()
+        }
+    } else {
+        v8::null(scope).into()
     };
-    Some(document_timeline_value(scope, host, document))
-}
-
-fn document_timeline_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    host: *mut crate::native_bridge::PageScriptHost,
-    document: Option<crate::document_runtime::DomHandle>,
-) -> v8::Local<'s, v8::Value> {
-    document
-        .and_then(|document| {
-            let value = crate::host::event_target_value(
-                scope,
-                host,
-                crate::document_runtime::EventTargetHandle::Node(document),
-            )
-            .ok()?;
-            let document = v8::Local::<v8::Object>::try_from(value).ok()?;
-            timeline_for_document(scope, document)
-        })
-        .map(Into::into)
-        .unwrap_or_else(|| v8::null(scope).into())
+    if !css_controlled {
+        set_private_value(scope, animation, ANIMATION_TIMELINE_SLOT, value);
+    }
+    Some(value)
 }
 
 pub(super) fn wrapper<'s>(
@@ -328,32 +429,15 @@ pub(super) fn wrapper<'s>(
     if let Some(object) = common.animations.wrapper(scope, instance) {
         return Some(object);
     }
-    let object = match instance.borrow().kind {
-        AnimationKind::CssAnimation => CssAnimationWrapper::new().bind(scope).ok()?,
-        AnimationKind::CssTransition => CssTransitionWrapper::new().bind(scope).ok()?,
-        AnimationKind::Script => return None,
+    let receiver = match instance.borrow().kind {
+        AnimationKind::CssAnimation => Some(CssAnimationWrapper::new().bind(scope).ok()?),
+        AnimationKind::CssTransition => Some(CssTransitionWrapper::new().bind(scope).ok()?),
+        AnimationKind::Script => None,
     };
-    let effect = instance.borrow().playback.effect().cloned()?;
-    let effect_object = KeyframeEffectObjectDeclaration::new(target.into())
-        .bind(scope)
-        .ok()?;
-    animation_bindings::bind_effect(scope, effect_object, effect);
-    let document = {
-        let state = instance.borrow();
-        // CSS animation timelines are read from the native association. The
-        // wrapper slot holds only JS-selected timelines or the transition's
-        // fixed document timeline.
-        (!state.uses_css_timeline_binding())
-            .then_some(state.timeline_document)
-            .flatten()
-    };
-    let timeline = node_runtime_and_handle_from_object(scope, target)
-        .ok()
-        .map(|(host, _)| document_timeline_value(scope, host, document))
-        .unwrap_or_else(|| v8::null(scope).into());
-    initialize_animation_object(scope, object, timeline);
+    let timeline = v8::null(scope).into();
+    let object = initialize_animation_object(scope, receiver, timeline)?;
     animation_bindings::bind_animation(scope, object, instance.clone());
-    set_effect_wrapper(scope, object, Some(effect_object));
+    animation_effect_wrapper(scope, object);
     element_registry::register(scope, object);
     sync_finished_promise(scope, object, instance);
     let finished = {
@@ -477,10 +561,29 @@ fn commit_finish_notification<'s>(
     if let Some(runtime) = runtime {
         crate::native_bridge::element::queue_animation_finish_event(runtime, instance, now);
     }
-    if let Some(object) = object {
+    let mut wrappers = animation_wrappers(scope, instance);
+    if let Some(object) = object
+        && !wrappers.contains(&object)
+    {
+        wrappers.push(object);
+    }
+    for object in wrappers {
+        let Some(realm) = object.get_creation_context(scope) else {
+            continue;
+        };
+        let scope = &mut v8::ContextScope::new(scope, realm);
         sync_finished_promise(scope, object, instance);
         settle_finished_promise(scope, object);
     }
+}
+
+fn animation_wrappers<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: &Animation,
+) -> Vec<v8::Local<'s, v8::Object>> {
+    CommonRuntimeState::from_scope(scope)
+        .map(|common| common.animations.wrappers(scope, instance))
+        .unwrap_or_default()
 }
 
 pub(crate) fn publish_animation_playback<'s>(
@@ -492,24 +595,35 @@ pub(crate) fn publish_animation_playback<'s>(
     use moli_animation::PlaybackNotificationKind;
     let now = runtime.animation_time();
     let current = instance.borrow().playback.accepts(notification);
-    let object = CommonRuntimeState::from_scope(scope)
-        .and_then(|common| common.animations.wrapper(scope, instance));
+    let wrappers = animation_wrappers(scope, instance);
     if notification.kind == PlaybackNotificationKind::Finish {
         if current
             && instance
                 .borrow()
                 .playback
                 .finish_notification_is_pending(now)
-            && !object.is_some_and(|object| queue_finish_notification(scope, object))
+            && !wrappers
+                .into_iter()
+                .any(|object| queue_finish_notification(scope, object))
         {
             commit_finish_notification(scope, Some(runtime), None, instance);
         }
         return;
     }
-    let Some(object) = object else { return };
-    if current && can_release_wrapper(instance, now) {
-        element_registry::unregister(scope, object);
+    for object in wrappers {
+        if instance.borrow().playback.accepts(notification) && can_release_wrapper(instance, now) {
+            element_registry::unregister(scope, object);
+        }
+        publish_playback_promises(scope, object, instance, notification);
     }
+}
+
+fn publish_playback_promises<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    instance: &Animation,
+    notification: moli_animation::PlaybackNotification,
+) {
     if !promise_execution_is_current(scope, object) {
         return;
     }
@@ -518,6 +632,7 @@ pub(crate) fn publish_animation_playback<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
     sync_finished_promise(scope, object, instance);
+    let current = instance.borrow().playback.accepts(notification);
     if current && let Some(outcome) = notification.promise_update() {
         apply_promise_update(scope, object, instance, outcome);
     }
@@ -527,18 +642,29 @@ pub(crate) fn dispatch_animation_playback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     playback: &PlaybackEvent,
 ) {
-    let Some(object) = CommonRuntimeState::from_scope(scope)
-        .and_then(|common| common.animations.wrapper(scope, &playback.animation))
-    else {
-        return;
-    };
-    if object
-        .get_creation_context(scope)
-        .and_then(CommonRuntimeState::from_context)
-        .is_none()
-    {
-        return;
+    let current = scope.get_current_context();
+    for object in animation_wrappers(scope, &playback.animation) {
+        let Some(realm) = object.get_creation_context(scope) else {
+            continue;
+        };
+        if CommonRuntimeState::from_context(realm).is_none() {
+            continue;
+        }
+        let context = if crate::native_bridge::contexts_share_wrapper_world(current, realm) {
+            current
+        } else {
+            realm
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        dispatch_playback_event_for_wrapper(scope, playback, object);
     }
+}
+
+fn dispatch_playback_event_for_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    playback: &PlaybackEvent,
+    object: v8::Local<'s, v8::Object>,
+) {
     let kind = match playback.kind {
         PlaybackEventKind::Finish => "finish",
         PlaybackEventKind::Cancel => "cancel",
@@ -659,6 +785,11 @@ pub(super) fn apply_command<'s>(
     command: moli_animation::AnimationCommand,
     error_message: &'static str,
 ) -> bool {
+    if let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
+        crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
+    {
+        synchronize_cancellations(scope, unsafe { &*host });
+    }
     let result = instance
         .borrow_mut()
         .command(command, animation_time(scope));
@@ -684,8 +815,22 @@ pub(super) fn apply_command<'s>(
         outcome.ready,
         moli_animation::ReadyPromiseUpdate::Resolve | moli_animation::ReadyPromiseUpdate::Reject
     ) || outcome.finished != moli_animation::FinishedPromiseUpdate::Unchanged;
-    if !settles_promise || promise_execution_is_current(scope, object) {
-        apply_promise_update(scope, object, instance, outcome);
+    let mut wrappers = animation_wrappers(scope, instance);
+    if !wrappers.contains(&object) {
+        wrappers.push(object);
+    }
+    for object in wrappers {
+        if !settles_promise || promise_execution_is_current(scope, object) {
+            let Some(realm) = object.get_creation_context(scope) else {
+                continue;
+            };
+            apply_promise_update(
+                &mut v8::ContextScope::new(scope, realm),
+                object,
+                instance,
+                outcome,
+            );
+        }
     }
     if synchronous_finish {
         commit_finish_notification(
@@ -892,8 +1037,14 @@ fn set_effect_wrapper<'s>(
     object: v8::Local<'s, v8::Object>,
     effect: Option<v8::Local<'s, v8::Object>>,
 ) {
+    let previous = get_private_object(scope, object, ANIMATION_EFFECT_SLOT);
+    if previous == effect {
+        return;
+    }
     let null = v8::null(scope);
-    if let Some(previous) = get_private_object(scope, object, ANIMATION_EFFECT_SLOT) {
+    if let Some(previous) = previous
+        && get_private_object(scope, previous, KEYFRAME_EFFECT_ANIMATION_SLOT) == Some(object)
+    {
         set_private_value(scope, previous, KEYFRAME_EFFECT_ANIMATION_SLOT, null.into());
     }
     set_private_value(
@@ -913,14 +1064,13 @@ fn set_effect_association<'s>(
     animation: &Animation,
     effect_object: Option<v8::Local<'s, v8::Object>>,
 ) -> bool {
-    let (effect, previous_wrapper) = if let Some(object) = effect_object {
+    let effect = if let Some(object) = effect_object {
         let Some(effect) = animation_bindings::effect(scope, object) else {
             return false;
         };
-        let previous_wrapper = get_private_object(scope, object, KEYFRAME_EFFECT_ANIMATION_SLOT);
-        (Some(effect), previous_wrapper)
+        Some(effect)
     } else {
-        (None, None)
+        None
     };
     if animation
         .borrow()
@@ -932,13 +1082,28 @@ fn set_effect_association<'s>(
         return false;
     }
     let previous = AnimationInstance::set_effect(animation, effect, animation_time(scope));
-    if let Some(wrapper) = previous_wrapper {
-        set_effect_wrapper(scope, wrapper, None);
+    if let Some(common) = CommonRuntimeState::from_scope(scope) {
+        if let Some(previous) = previous {
+            let wrappers = common.animations.wrappers(scope, &previous);
+            for wrapper in &wrappers {
+                set_effect_wrapper(scope, *wrapper, None);
+            }
+            if let Some(wrapper) = wrappers.first() {
+                let _ = commit_animation_change(
+                    scope,
+                    *wrapper,
+                    &previous,
+                    AnimationChange::Association,
+                );
+            }
+        }
+        for wrapper in common.animations.wrappers(scope, animation) {
+            if wrapper != object {
+                animation_effect_wrapper(scope, wrapper);
+            }
+        }
     }
     set_effect_wrapper(scope, object, effect_object);
-    if let (Some(wrapper), Some(previous)) = (previous_wrapper, previous) {
-        let _ = commit_animation_change(scope, wrapper, &previous, AnimationChange::Association);
-    }
     true
 }
 
@@ -966,9 +1131,29 @@ pub(super) fn commit_effect_change<'s>(
     change: AnimationChange,
 ) {
     let owner = effect.borrow().animation();
-    if let Some(owner) = owner
-        && let Some(object) = get_private_object(scope, object, KEYFRAME_EFFECT_ANIMATION_SLOT)
+    let Some(owner) = owner else { return };
+    let Some(realm) = object.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let wrapper = CommonRuntimeState::from_scope(scope)
+        .and_then(|common| common.animations.wrapper(scope, &owner))
+        .or_else(|| animation_wrappers(scope, &owner).into_iter().next());
+    if let Some(wrapper) = wrapper {
+        let _ = commit_animation_change(scope, wrapper, &owner, change);
+    } else if let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
+        crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
     {
-        let _ = commit_animation_change(scope, object, &owner, change);
+        let runtime = unsafe { &*host };
+        let target = owner
+            .borrow()
+            .target()
+            .unwrap_or_else(|| runtime.document_handle());
+        crate::native_bridge::element::commit_animation_update(
+            runtime,
+            &owner,
+            target,
+            change == AnimationChange::Association,
+        );
     }
 }
