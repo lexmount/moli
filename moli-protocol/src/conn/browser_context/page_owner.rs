@@ -754,20 +754,38 @@ impl CdpConnection {
         let Some(route) = self.target_session_route_for_target_id(target_id) else {
             return false;
         };
-        self.set_page_file_chooser_opened_event_enabled_for_owner(
+        self.next_page_domain_subscription_generation = self
+            .next_page_domain_subscription_generation
+            .checked_add(1)
+            .expect("Page subscription generation exhausted");
+        let generation = self.next_page_domain_subscription_generation;
+        self.with_target_session_owner_mut_for_owner(
             &CommandOwnerScope::for_route(route),
-            true,
+            |owner| {
+                owner.mutate_session_state(|mut state| {
+                    state
+                        .page_session_state_mut()
+                        .bidi_file_dialog_subscription
+                        .get_or_insert(generation);
+                });
+            },
         )
+        .is_some()
     }
 
     pub fn disable_file_dialog_opened_listener_for_target(&mut self, target_id: &str) -> bool {
         let Some(route) = self.target_session_route_for_target_id(target_id) else {
             return false;
         };
-        self.set_page_file_chooser_opened_event_enabled_for_owner(
+        self.with_target_session_owner_mut_for_owner(
             &CommandOwnerScope::for_route(route),
-            false,
+            |owner| {
+                owner.mutate_session_state(|mut state| {
+                    state.page_session_state_mut().bidi_file_dialog_subscription = None;
+                });
+            },
         )
+        .is_some()
     }
 
     pub(crate) fn set_page_lifecycle_events_enabled_for_session_owner(
@@ -1171,7 +1189,8 @@ mod tests {
                 .active_page_target()
                 .devtools_sessions[moli_page_types::DevToolsSessionKey::Primary]
                 .page_session_state
-                .page_file_chooser_opened_event_enabled
+                .bidi_file_dialog_subscription
+                .is_some()
         );
 
         assert!(conn.disable_file_dialog_opened_listener_for_target("TID-file-dialog"));
@@ -1183,7 +1202,8 @@ mod tests {
                 .active_page_target()
                 .devtools_sessions[moli_page_types::DevToolsSessionKey::Primary]
                 .page_session_state
-                .page_file_chooser_opened_event_enabled
+                .bidi_file_dialog_subscription
+                .is_some()
         );
     }
 }

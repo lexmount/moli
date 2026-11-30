@@ -1766,7 +1766,9 @@ impl BidiDevToolsEventSources {
     }
 
     fn push_background_event(&mut self, event: BackgroundProtocolEvent) {
-        if event.is_frame_lifecycle_projection() || event.is_javascript_dialog_opening_projection()
+        if event.is_frame_lifecycle_projection()
+            || event.is_javascript_dialog_opening_projection()
+            || event.is_file_chooser_projection()
         {
             return;
         }

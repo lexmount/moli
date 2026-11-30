@@ -1284,11 +1284,11 @@ async fn canonical_activity_drain_order_survives_ordered_typed_event_stream() {
         ],
         "typed activity sidecars must stay in canonical activity order"
     );
-    assert!(matches!(
-        parts[0].1.as_ref(),
-        Some(AutomationEvent::PageFileChooserOpened(event))
-            if event.backend_node_id == RENDERER_BACKEND_NODE_ID_START + 42
-    ));
+    assert_eq!(
+        parts[0].0["params"]["backendNodeId"],
+        json!(RENDERER_BACKEND_NODE_ID_START + 42)
+    );
+    assert!(parts[0].1.is_none());
     assert!(
         parts.iter().any(|(_, event)| matches!(
             event,

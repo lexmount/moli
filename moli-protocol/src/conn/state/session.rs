@@ -438,6 +438,7 @@ pub(crate) struct TargetPageSessionState {
     pub(crate) page_bypass_csp_enabled: bool,
     pub(crate) page_font_families: serde_json::Map<String, serde_json::Value>,
     pub(crate) page_file_chooser_opened_event_enabled: bool,
+    pub(crate) bidi_file_dialog_subscription: Option<u64>,
     pub(crate) page_intercept_file_chooser_dialog_enabled: bool,
     pub(crate) page_screencast: PageScreencastSessionState,
 }
@@ -457,6 +458,7 @@ impl Default for TargetPageSessionState {
             page_bypass_csp_enabled: false,
             page_font_families: serde_json::Map::new(),
             page_file_chooser_opened_event_enabled: false,
+            bidi_file_dialog_subscription: None,
             page_intercept_file_chooser_dialog_enabled: false,
             page_screencast: PageScreencastSessionState::default(),
         }
@@ -499,6 +501,7 @@ impl PartialEq for TargetPageSessionState {
             && self.page_font_families == other.page_font_families
             && self.page_file_chooser_opened_event_enabled
                 == other.page_file_chooser_opened_event_enabled
+            && self.bidi_file_dialog_subscription == other.bidi_file_dialog_subscription
             && self.page_intercept_file_chooser_dialog_enabled
                 == other.page_intercept_file_chooser_dialog_enabled
             && self.page_screencast == other.page_screencast
