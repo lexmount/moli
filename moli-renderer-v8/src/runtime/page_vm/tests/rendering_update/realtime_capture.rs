@@ -129,6 +129,38 @@ fn paused_screencast_repaints_after_a_scanned_preload_decodes() {
     });
 }
 
+async fn wait_for_css_image(
+    page: &mut PageVm,
+    loader: &crate::network::ResourceRequestClient,
+    wake: &mut tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
+    image_url: &str,
+) {
+    let completion = page.vm().css_image_completion_notify_for_test();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let notified = completion.notified();
+            if page.vm().css_image_resource_is_ready_for_test(image_url) {
+                break;
+            }
+            if !page
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::ResourceCompletion,
+                    loader,
+                )
+                .await
+                .unwrap()
+            {
+                tokio::select! {
+                    _ = notified => {},
+                    message = wake.recv() => assert!(message.is_some()),
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("CSS image must decode: {image_url}"));
+}
+
 #[test]
 fn realtime_css_images_load_during_rendering_and_repaint_with_retained_layout() {
     use crate::runtime::tests::spawn_owner_wake_gated_binary_server_with_content_type;
@@ -194,30 +226,7 @@ fn realtime_css_images_load_during_rendering_and_repaint_with_retained_layout() 
 
         release_image.send(()).unwrap();
         server.await.unwrap();
-        let completion = page.vm().css_image_completion_notify_for_test();
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                let notified = completion.notified();
-                if page.vm().css_image_resource_is_ready_for_test(&image_url) {
-                    break;
-                }
-                if !page
-                    .run_exact_selected_page_task_for_test(
-                        PageSelectedTaskTestSelector::ResourceCompletion,
-                        &loader,
-                    )
-                    .await
-                    .unwrap()
-                {
-                    tokio::select! {
-                        _ = notified => {},
-                        message = wake.recv() => assert!(message.is_some()),
-                    }
-                }
-            }
-        })
-        .await
-        .expect("CSS image must decode");
+        wait_for_css_image(&mut page, &loader, &mut wake, &image_url).await;
 
         let Reply::Captured(ready) = page
             .capture_screencast_frame(request(Some(pending.visual_state)))
@@ -634,6 +643,112 @@ fn realtime_screenshot_uses_published_geometry_without_a_screencast() {
         "#).unwrap();
         run_opportunity(&mut page, &loader).await.unwrap();
         check_capture(&mut page, "collapsed table", 1);
+    });
+}
+
+#[test]
+fn realtime_screenshot_loads_replaced_border_image_after_geometry_read() {
+    use crate::runtime::tests::spawn_owner_wake_gated_binary_server_with_content_type;
+    use std::time::Duration;
+
+    run_page_vm_large_stack_async_test("realtime-screenshot-border-image", || async move {
+        let png_bytes = |color: [u8; 4]| {
+            let pixels = moli_image::RgbaImage::try_new(3, 3, color.repeat(9)).unwrap();
+            moli_image::encode_png(&pixels).unwrap().bytes
+        };
+        let initial_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png_bytes([255, 0, 0, 255])),
+        );
+        let (base, replacement_requested, release_replacement, server) =
+            spawn_owner_wake_gated_binary_server_with_content_type(
+                "/replacement.png",
+                png_bytes([0, 0, 255, 255]).to_vec(),
+                "image/png",
+            )
+            .await;
+        let replacement_url = format!("{base}/replacement.png");
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::IMAGE,
+        );
+        let (mut page, _, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse(&format!("{base}/document")).unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 24,
+            inner_height: 24,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))
+        .unwrap();
+        page.vm_mut()
+            .eval(&format!(
+                r#"document.body.style.cssText = 'margin:0;background:white';
+                document.body.innerHTML = '<div id="box"></div>';
+                document.getElementById('box').style.cssText =
+                    'width:12px;height:12px;border:4px solid lime;border-image:url("{initial_url}") 1 / 4px';"#,
+            ))
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        wait_for_css_image(&mut page, &loader, &mut wake, &initial_url).await;
+
+        let capture_border_pixel = |page: &mut PageVm| -> [u8; 4] {
+            let RendererCaptureScreenshotReply::Captured(image) = page
+                .capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())
+                .unwrap()
+            else {
+                panic!("expected a screenshot");
+            };
+            let pixels = moli_image::decode_png(&image.bytes).unwrap();
+            pixels.rgba[4..8].try_into().unwrap()
+        };
+        assert_eq!(capture_border_pixel(&mut page), [255, 0, 0, 255]);
+        assert_eq!(
+            page.vm_mut()
+                .eval(
+                    r#"const box = document.getElementById('box');
+                    box.style.borderImageSource = 'url("/replacement.png")';
+                    String(box.getBoundingClientRect().width)"#
+                )
+                .unwrap(),
+            "20",
+        );
+        // The synchronous geometry read has consumed the style change.
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        assert!(host.borrow().realtime_screen_layout_is_current());
+        assert!(!page.vm().has_screencast_paint_for_test());
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        assert!(
+            !page
+                .vm()
+                .css_image_resource_observability_for_test()
+                .4
+                .contains(&replacement_url),
+            "geometry reads must not admit CSS images",
+        );
+
+        capture_border_pixel(&mut page);
+        assert!(
+            page.vm()
+                .css_image_resource_observability_for_test()
+                .4
+                .contains(&replacement_url),
+            "the screenshot must admit the newly published border image",
+        );
+        tokio::time::timeout(Duration::from_secs(3), replacement_requested)
+            .await
+            .expect("the replacement image must be requested")
+            .unwrap();
+        release_replacement.send(()).unwrap();
+        server.await.unwrap();
+        wait_for_css_image(&mut page, &loader, &mut wake, &replacement_url).await;
+
+        assert_eq!(capture_border_pixel(&mut page), [0, 0, 255, 255]);
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
     });
 }
 

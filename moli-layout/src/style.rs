@@ -1663,6 +1663,7 @@ impl ResolvedLayoutStyle {
             && self.scrollbar_colors == next.scrollbar_colors
             && self.generated_content == next.generated_content
             && old.clone_background_image() == new.clone_background_image()
+            && old.get_border().border_image_source == new.get_border().border_image_source
     }
 
     pub(crate) fn same_inline_preparation(&self, next: &Self) -> bool {
