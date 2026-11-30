@@ -140,6 +140,32 @@ async fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline()
 }
 
 #[test]
+fn animation_time_properties_convert_native_css_numbers() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-typed-time.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const animation = new Animation(new KeyframeEffect(null, [], 10000), null);
+            const time = new CSSMathSum(CSS.s(2), CSS.ms(500));
+            time.to = () => { throw new Error("conversion must use the native value"); };
+            animation.currentTime = time;
+            const current = animation.currentTime;
+            animation.startTime = CSSNumericValue.parse("3000");
+            let invalidUnit = false;
+            try { animation.startTime = CSS.percent(10); }
+            catch (error) { invalidUnit = error instanceof TypeError; }
+            JSON.stringify([current, animation.startTime, animation.currentTime, invalidUnit]);
+            "#,
+        )
+        .unwrap(),
+        "[2500,3000,null,true]",
+    );
+}
+
+#[test]
 fn reassigning_a_keyframe_effect_target_moves_the_running_animation() {
     let mut vm = new_parsed_test_vm(
         "https://animation-effect-target.test/",

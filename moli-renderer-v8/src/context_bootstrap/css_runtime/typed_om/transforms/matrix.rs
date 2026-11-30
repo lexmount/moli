@@ -29,7 +29,7 @@ pub(super) fn component<'s>(
     let items = operands(scope, object)?;
     let number = |scope: &mut v8::PinScope<'s, '_>, index, unit| {
         let value = item(scope, items, index)?;
-        math::to_unit_number(scope, value, unit)
+        math::to_unit_number(scope, value, &[unit])
     };
     let matrix = match kind {
         Kind::Translate => DomMatrixComponents::translation(
