@@ -116,6 +116,7 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
             paths: HashSet::new(),
             subtrees: HashSet::new(),
         };
+        let mut path = Vec::new();
         for &change in changes {
             let node = match change {
                 LayoutSourceChange::Node(node) => {
@@ -131,7 +132,7 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
                     node
                 }
             };
-            dirty.mark_path(source, node)?;
+            dirty.mark_source(source, world, node, &mut path)?;
         }
         // Controls, markers, replaced content, and special formatting
         // streams still sample pass-local inputs or regenerate their boxes.
@@ -141,7 +142,7 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
                     || layout_box.text_selection.is_some()
                     || layout_box.style.display().is_list_item())
             {
-                dirty.mark_path(source, node)?;
+                dirty.mark_source(source, world, node, &mut path)?;
             }
         }
         for node in world
@@ -156,16 +157,66 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
             )
             .chain(split_inline_sources.iter().copied())
         {
-            dirty.mark_path(source, node)?;
+            dirty.mark_source(source, world, node, &mut path)?;
         }
         Some(dirty)
     }
 
-    fn mark_path(&mut self, source: &impl LayoutSource<NodeId = N>, mut node: N) -> Option<()> {
-        while self.paths.insert(node) && node != source.root() {
-            node = source.flat_parent(node)?;
+    fn mark_source(
+        &mut self,
+        source: &impl LayoutSource<NodeId = N>,
+        world: &LayoutWorld<N>,
+        node: N,
+        path: &mut Vec<N>,
+    ) -> Option<()> {
+        if self.mark_live_path(source, node, path) {
+            return Some(());
+        }
+
+        // A removed or newly undistributed source has no live flat-tree
+        // path. Revisit the stream that formerly supplied its boxes so it
+        // can retire them while other branches remain reusable.
+        let previous_boxes = world.source_box(node).into_iter().chain(
+            world
+                .display_contents_mapping
+                .get(&node)
+                .into_iter()
+                .flatten()
+                .copied(),
+        );
+        for id in previous_boxes {
+            let mut parent = world.boxes[id].structural_parent;
+            loop {
+                let owner = world.box_by_id(parent?)?;
+                if let Some(owner_source) = owner.source
+                    && self.mark_live_path(source, owner_source, path)
+                {
+                    break;
+                }
+                parent = owner.structural_parent;
+            }
         }
         Some(())
+    }
+
+    fn mark_live_path(
+        &mut self,
+        source: &impl LayoutSource<NodeId = N>,
+        mut node: N,
+        path: &mut Vec<N>,
+    ) -> bool {
+        path.clear();
+        while self.paths.insert(node) && node != source.root() {
+            path.push(node);
+            let Some(parent) = source.flat_parent(node) else {
+                for node in path.drain(..) {
+                    self.paths.remove(&node);
+                }
+                return false;
+            };
+            node = parent;
+        }
+        true
     }
 }
 
