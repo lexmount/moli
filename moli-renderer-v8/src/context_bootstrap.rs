@@ -1,6 +1,7 @@
 pub(crate) use moli_webapi::abort_signal_values as abort_signal;
 pub(crate) mod abort_signal_events;
 mod animation_runtime;
+pub(crate) use animation_runtime::with_document_timeline_frame_sample;
 mod assets;
 mod bar_prop;
 pub(crate) mod bridge_descriptor;

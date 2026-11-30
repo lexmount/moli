@@ -1,11 +1,40 @@
 use super::*;
-use crate::native_bridge::WindowEnvironmentSettings;
+use crate::document_runtime::DomHandle;
 use crate::native_bridge::document::document_associated_window_for_handle;
+use crate::native_bridge::{PageScriptHost, WindowEnvironmentSettings};
 use moli_webidl as webidl;
 
 const DOCUMENT_TIMELINE_SLOT: &str = "__moliDocumentTimeline";
 const TIMELINE_DOCUMENT_SLOT: &str = "__moliDocumentTimelineDocument";
 const TIMELINE_ORIGIN_TIME_SLOT: &str = "__moliDocumentTimelineOriginTime";
+
+struct DocumentTimelineFrameSample {
+    host: *mut PageScriptHost,
+    document: DomHandle,
+    time: f64,
+}
+
+pub(crate) fn with_document_timeline_frame_sample<R>(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: *mut PageScriptHost,
+    document: DomHandle,
+    time: f64,
+    invoke: impl FnOnce(&mut v8::PinScope<'_, '_>) -> R,
+) -> R {
+    let previous = scope.remove_slot::<DocumentTimelineFrameSample>();
+    scope.set_slot(DocumentTimelineFrameSample {
+        host,
+        document,
+        time,
+    });
+    let result = invoke(scope);
+    if let Some(previous) = previous {
+        scope.set_slot(previous);
+    } else {
+        scope.remove_slot::<DocumentTimelineFrameSample>();
+    }
+    result
+}
 
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "DocumentTimelineOptions")]
@@ -150,7 +179,15 @@ pub(super) fn current_time<'s>(
     let context = document_associated_window_for_handle(scope, host_ptr, handle)?
         .get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    let origin = performance_runtime::current_window_performance_time_origin_seed(scope)?;
     let offset = private_number(scope, timeline, TIMELINE_ORIGIN_TIME_SLOT).unwrap_or_default();
-    Some(dom_time_since_origin_millis(origin) - offset)
+    let time = if let Some(sample) = scope.get_slot::<DocumentTimelineFrameSample>()
+        && std::ptr::eq(sample.host, host_ptr)
+        && sample.document == handle
+    {
+        sample.time
+    } else {
+        let origin = performance_runtime::current_window_performance_time_origin_seed(scope)?;
+        dom_time_since_origin_millis(origin)
+    };
+    Some(time - offset)
 }
