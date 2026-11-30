@@ -355,7 +355,7 @@ async fn early_child_css_finish_uses_its_documents_native_timeline() {
 }
 
 #[tokio::test]
-async fn normal_finish_captures_at_publication_while_explicit_finish_keeps_its_snapshot() {
+async fn normal_finish_captures_at_the_microtask_while_explicit_finish_keeps_its_snapshot() {
     for (commands, expected) in [
         ("a.currentTime=1000;a.currentTime=2000", 2000),
         ("a.finish();a.currentTime=2000", 1000),
@@ -376,6 +376,38 @@ async fn normal_finish_captures_at_publication_while_explicit_finish_keeps_its_s
                 return[e.currentTime,Number.isFinite(e.timelineTime),e.target===a,e.isTrusted];
             }})().then(value=>result=JSON.stringify(value),error=>result=String(error));
         "#), &format!("[{expected},true,true,true]")).await;
+    }
+}
+
+#[tokio::test]
+async fn finish_notification_microtask_keeps_the_snapshot_across_later_seeks() {
+    for next in [2000, 500] {
+        assert_async_sample(
+            "<!doctype html><div id=box></div>",
+            &format!(r#"
+                globalThis.result = null;
+                (async () => {{
+                    const a = box.animate({{opacity:[0,1]}}, 1000);
+                    await a.ready;
+                    const finished = a.finished;
+                    let resolved = false;
+                    finished.then(() => resolved = true);
+                    const event = new Promise(resolve => a.onfinish = resolve);
+                    a.currentTime = 1000;
+                    await Promise.resolve();
+                    a.currentTime = {next};
+                    await Promise.resolve();
+                    const resolvedBeforeDispatch = resolved;
+                    const samePromise = a.finished === finished;
+                    if ({next} === 500) {{
+                        a.pause();
+                        a.currentTime = 500;
+                    }}
+                    return [resolvedBeforeDispatch, samePromise, (await event).currentTime];
+                }})().then(value => result = JSON.stringify(value), error => result = String(error));
+            "#),
+            if next == 2000 { "[true,true,1000]" } else { "[true,false,1000]" },
+        ).await;
     }
 }
 

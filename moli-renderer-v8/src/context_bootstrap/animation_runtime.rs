@@ -26,6 +26,7 @@ const ANIMATION_CANCEL_GENERATION_SLOT: &str = "__moliAnimationCancelGeneration"
 const ANIMATION_FINISHED_EXPOSED_SLOT: &str = "__moliAnimationFinishedExposed";
 const ANIMATION_FINISHED_SETTLED_SLOT: &str = "__moliAnimationFinishedSettled";
 const ANIMATION_FINISHED_GENERATION_SLOT: &str = "__moliAnimationFinishedGeneration";
+const ANIMATION_FINISH_MICROTASK_SLOT: &str = "__moliAnimationFinishMicrotask";
 const ANIMATION_EFFECT_SLOT: &str = "__moliAnimationEffect";
 const ANIMATION_TIMELINE_SLOT: &str = "__moliAnimationTimeline";
 const TIMELINE_DOCUMENT_SLOT: &str = "__moliTimelineDocument";
