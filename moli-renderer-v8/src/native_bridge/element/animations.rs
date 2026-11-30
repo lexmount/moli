@@ -256,7 +256,7 @@ fn effects_for_element(runtime: &PageScriptHost, handle: DomHandle) -> Vec<Anima
 pub(crate) fn synchronize_css_animation_style(runtime: &PageScriptHost, animation: &Animation) {
     let owner = {
         let state = animation.borrow();
-        state.css_owner.filter(|_| state.owned_by_css)
+        state.css_owner()
     };
     if let Some(owner) = owner {
         let _style = ComputedStyleRead::new(runtime, owner);
@@ -287,7 +287,7 @@ pub(crate) fn sample_animation_properties_through(
     // their CSS owners. Reconcile those owners before reading the effect stack.
     let mut observed = std::collections::HashSet::from([handle]);
     for effect in std::iter::once(animation).chain(&effects_for_element(runtime, handle)) {
-        let owner = effect.borrow().css_owner;
+        let owner = effect.borrow().css_owner();
         if let Some(owner) = owner.filter(|owner| observed.insert(*owner)) {
             let _style = ComputedStyleRead::new(runtime, owner);
         }
@@ -627,35 +627,25 @@ fn document_elements_in_tree_order(
 
 /// Establish the complete native association before timing can produce events.
 /// Creating a JS wrapper only exposes it; it must not complete initialization.
-fn initialize_css_animation(
+fn create_css_animation(
     runtime: &PageScriptHost,
-    instance: &mut AnimationInstance,
     handle: DomHandle,
     owner: WindowDocumentOwner,
-) -> bool {
-    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
-        return false;
-    };
-    let Some(origin) = runtime.document_animation_origin(document) else {
-        return false;
-    };
-    let Some(dispatch) = runtime.owner_dispatch_scope_for_node(handle) else {
-        return false;
-    };
+    kind: AnimationKind,
+    name: String,
+    now: Instant,
+) -> Option<AnimationInstance> {
+    let document = runtime.dom_host().owner_document_handle(handle)?;
+    let origin = runtime.document_animation_origin(document)?;
+    let dispatch = runtime.owner_dispatch_scope_for_node(handle)?;
+    let mut instance = AnimationInstance::css(kind, name, handle, now);
     instance.execution_owner = Some(crate::native_bridge::WindowDocumentTaskTarget::new(
         owner, dispatch,
     ));
     instance.service_owner = instance.execution_owner;
-    instance
-        .playback
-        .effect()
-        .expect("CSS animation has an effect")
-        .borrow_mut()
-        .target = Some(handle);
     instance.timeline_document = Some(document);
     instance.timeline_origin = Some(origin);
-    instance.css_owner = Some(handle);
-    true
+    Some(instance)
 }
 
 /// State changes are committed before any event callback runs. A callback may
@@ -695,28 +685,31 @@ fn scan_element_animations(
         ) else {
             continue;
         };
-        let animation = if let Some(index) = previous
+        let (animation, new_animation) = if let Some(index) = previous
             .iter()
             .rposition(|old| old.borrow().name == declaration.name)
         {
-            previous.remove(index)
+            (previous.remove(index), false)
         } else {
-            AnimationInstance::new(
+            let Some(instance) = create_css_animation(
+                runtime,
+                handle,
+                owner,
                 AnimationKind::CssAnimation,
-                declaration.name.clone(),
+                declaration.name,
                 changed_at,
-            )
-            .shared()
+            ) else {
+                continue;
+            };
+            (instance.shared(), true)
         };
         {
             let mut instance = animation.borrow_mut();
-            instance.composite_order = index as u64;
-            let new_animation = instance.execution_owner.is_none();
-            if new_animation && !initialize_css_animation(runtime, &mut instance, handle, owner) {
-                continue;
+            if let Some(css) = &mut instance.css {
+                css.order = index as u64;
             }
             instance.update_css_timing(declaration.timing, changed_at);
-            if instance.owned_by_css && instance.uses_css_timeline_binding() {
+            if instance.css.is_some() && instance.uses_css_timeline_binding() {
                 use crate::style_engine::CssAnimationTimeline;
                 use moli_animation::{AnimationCommand, TimelineState};
                 let document = (declaration.timeline == CssAnimationTimeline::Document)
@@ -744,7 +737,7 @@ fn scan_element_animations(
                     }
                 }
             }
-            if instance.css_controls_effect
+            if instance.css.as_ref().is_some_and(|css| css.controls_effect)
                 && let Some(effect) = instance.playback.effect()
             {
                 let mut effect = effect.borrow_mut();
@@ -775,7 +768,7 @@ fn animation_event_target(
         == Some(owner))
     .then(|| {
         let target = state
-            .css_owner
+            .css_owner()
             .or_else(|| state.target())
             .unwrap_or_else(|| runtime.document_handle());
         (owner, target)
@@ -855,12 +848,12 @@ fn browser_animation_updates(
     for record in records {
         let event = match record {
             AnimationEvent::Run { elapsed }
-                if instance.owned_by_css && instance.kind == AnimationKind::CssTransition =>
+                if instance.css.is_some() && instance.kind == AnimationKind::CssTransition =>
             {
                 CssLifecycleEvent::Transition("transitionrun", instance.name.clone(), elapsed)
             }
             AnimationEvent::Iteration { elapsed }
-                if instance.owned_by_css && instance.kind == AnimationKind::CssAnimation =>
+                if instance.css.is_some() && instance.kind == AnimationKind::CssAnimation =>
             {
                 CssLifecycleEvent::Animation("animationiteration", instance.name.clone(), elapsed)
             }
@@ -877,7 +870,7 @@ fn browser_animation_updates(
                     now,
                 ))
             }
-            AnimationEvent::Phase { kind, elapsed } if instance.owned_by_css => {
+            AnimationEvent::Phase { kind, elapsed } if instance.css.is_some() => {
                 match instance.kind {
                     AnimationKind::CssAnimation => CssLifecycleEvent::Animation(
                         match kind {
@@ -924,7 +917,7 @@ fn cancel_css_animation(
     target: DomHandle,
     now: Instant,
 ) -> AnimationUpdates {
-    animation.borrow_mut().cancel(now);
+    animation.borrow_mut().playback.cancel(now);
     let updates = observe_animation_phase(animation, target, now);
     animation.borrow_mut().disassociate_css();
     updates
@@ -1080,12 +1073,12 @@ fn advance_active_animations(
             let state = animation.borrow();
             (
                 state
-                    .css_owner
+                    .css_owner()
                     .or_else(|| state.target())
                     .unwrap_or_else(|| runtime.document_handle()),
                 (state.kind == AnimationKind::CssTransition
                     && state.playback.committed_phase() == AnimationPhase::After)
-                    .then_some((state.css_owner, state.playback.id())),
+                    .then_some((state.css_owner(), state.playback.id())),
             )
         };
         if let Some((Some(target), id)) = completed_transition
@@ -1310,11 +1303,16 @@ fn scan_element_transitions(
         {
             continue;
         }
-        let mut instance =
-            AnimationInstance::new(AnimationKind::CssTransition, id.name().into_owned(), now);
-        if !initialize_css_animation(runtime, &mut instance, handle, owner) {
+        let Some(instance) = create_css_animation(
+            runtime,
+            handle,
+            owner,
+            AnimationKind::CssTransition,
+            id.name().into_owned(),
+            now,
+        ) else {
             continue;
-        }
+        };
         let mut frames = crate::animation_model::KeyframeTrackBuilder::default();
         for (offset, value) in [(0.0, &from), (1.0, &value)] {
             frames.push_frame(

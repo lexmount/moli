@@ -106,8 +106,7 @@ pub(super) fn script_instance<'s>(
     animation: v8::Local<'s, v8::Object>,
     effect: v8::Local<'s, v8::Value>,
 ) {
-    let mut state =
-        AnimationInstance::new(AnimationKind::Script, String::new(), animation_time(scope));
+    let mut state = AnimationInstance::script(animation_time(scope));
     if let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
         crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
     {
