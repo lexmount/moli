@@ -920,6 +920,7 @@ impl CdpScheduler {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute_automation_command_with_protocol_messages(
         &mut self,
         receivers: &mut CdpSchedulerEventReceivers,
@@ -968,6 +969,16 @@ impl CdpScheduler {
         receivers: &mut CdpSchedulerEventReceivers,
         message: Value,
     ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
+        self.execute_internal_protocol_message_with_output(receivers, message, async |_, _| true)
+            .await
+    }
+
+    pub(crate) async fn execute_internal_protocol_message_with_output(
+        &mut self,
+        receivers: &mut CdpSchedulerEventReceivers,
+        message: Value,
+        forward: impl AsyncFnMut(&mut Self, &mut ProtocolOutputSequence) -> bool,
+    ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
         let mut context = CommandDispatchContext::default();
         let step = self
             .state
@@ -978,7 +989,7 @@ impl CdpScheduler {
                 )
             })
             .expect("live protocol actor state");
-        self.execute_owned_internal_command(receivers, step, context)
+        self.execute_owned_internal_command(receivers, step, context, forward)
             .await
     }
 
@@ -1002,6 +1013,7 @@ impl CdpScheduler {
         receivers: &mut CdpSchedulerEventReceivers,
         mut step: CdpCommandTaskStep,
         mut context: CommandDispatchContext,
+        mut forward: impl AsyncFnMut(&mut Self, &mut ProtocolOutputSequence) -> bool,
     ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
         let mut output = ProtocolOutputSequence::empty();
         let mut failure = None;
@@ -1032,6 +1044,13 @@ impl CdpScheduler {
                     });
                     let result = loop {
                         output.append(self.complete_ready_protocol_residences_after_command());
+                        if !output.is_empty() && !forward(self, &mut output).await {
+                            failure = Some(DevToolsError::new(
+                                moli_protocol::automation::DevToolsErrorKind::NoSuchSession,
+                                "Protocol output connection closed",
+                            ));
+                            break Err(moli_protocol::OwnedProtocolWaitFailure::Cancelled);
+                        }
                         tokio::select! {
                             biased;
                             result = &mut completed => break result.unwrap_or(Err(moli_protocol::OwnedProtocolWaitFailure::Cancelled)),
@@ -1131,12 +1150,13 @@ impl CdpScheduler {
         admitted
     }
 
-    pub(crate) async fn enable_runtime_listener_for_target(
+    pub(crate) async fn enable_runtime_listener_for_target_with_output(
         &mut self,
         receivers: &mut CdpSchedulerEventReceivers,
         target_id: &str,
+        forward: impl AsyncFnMut(&mut Self, &mut ProtocolOutputSequence) -> bool,
     ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
-        self.set_runtime_listener_for_target(receivers, target_id, true)
+        self.set_runtime_listener_for_target(receivers, target_id, true, forward)
             .await
     }
 
@@ -1145,7 +1165,7 @@ impl CdpScheduler {
         receivers: &mut CdpSchedulerEventReceivers,
         target_id: &str,
     ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
-        self.set_runtime_listener_for_target(receivers, target_id, false)
+        self.set_runtime_listener_for_target(receivers, target_id, false, async |_, _| true)
             .await
     }
 
@@ -1154,6 +1174,7 @@ impl CdpScheduler {
         receivers: &mut CdpSchedulerEventReceivers,
         target_id: &str,
         enabled: bool,
+        forward: impl AsyncFnMut(&mut Self, &mut ProtocolOutputSequence) -> bool,
     ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
         let mut context = CommandDispatchContext::default();
         let Some(step) = self
@@ -1169,7 +1190,7 @@ impl CdpScheduler {
         else {
             return Ok(ProtocolOutputSequence::empty());
         };
-        self.execute_owned_internal_command(receivers, step, context)
+        self.execute_owned_internal_command(receivers, step, context, forward)
             .await
     }
 

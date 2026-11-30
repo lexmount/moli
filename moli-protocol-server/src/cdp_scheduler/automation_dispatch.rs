@@ -76,6 +76,24 @@ impl CdpScheduler {
         timeout: Option<Duration>,
         background_id: Option<u64>,
     ) -> AutomationExecution {
+        self.execute_automation_command_with_output(
+            receivers,
+            command,
+            timeout,
+            background_id,
+            async |_, _| true,
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_automation_command_with_output(
+        &mut self,
+        receivers: &mut CdpSchedulerEventReceivers,
+        command: AutomationCommand,
+        timeout: Option<Duration>,
+        background_id: Option<u64>,
+        forward: impl AsyncFnMut(&mut Self, &mut ProtocolOutputSequence) -> bool,
+    ) -> AutomationExecution {
         let deadline = timeout.map(|timeout| TokioInstant::now() + timeout);
         let step = self
             .state
@@ -86,8 +104,14 @@ impl CdpScheduler {
                 )
             })
             .expect("live protocol actor state");
-        self.drive_automation_command(receivers, step, ProtocolOutputSequence::empty(), deadline)
-            .await
+        self.drive_automation_command(
+            receivers,
+            step,
+            ProtocolOutputSequence::empty(),
+            deadline,
+            forward,
+        )
+        .await
     }
 
     async fn drive_automation_command(
@@ -96,6 +120,7 @@ impl CdpScheduler {
         step: AutomationCommandTaskStep,
         output: ProtocolOutputSequence,
         mut deadline: Option<TokioInstant>,
+        mut forward: impl AsyncFnMut(&mut Self, &mut ProtocolOutputSequence) -> bool,
     ) -> AutomationExecution {
         let (sender, mut ready) = mpsc::unbounded_channel();
         let mut progress = self
@@ -120,6 +145,14 @@ impl CdpScheduler {
                 if !input_closed {
                     let events = self.complete_ready_protocol_residences_after_command();
                     pending.route_protocol_output(events, &mut output);
+                }
+                if !output.is_empty() && !forward(self, &mut output).await {
+                    terminal_error = Some(DevToolsError::new(
+                        DevToolsErrorKind::NoSuchSession,
+                        "Protocol output connection closed",
+                    ));
+                    input_closed = true;
+                    break None;
                 }
                 tokio::select! {
                     biased;
@@ -338,9 +371,15 @@ impl CdpScheduler {
                 state.fail_automation_command_wait(pending, OwnedProtocolWaitFailure::Cancelled)
             })
             .expect("live protocol actor state");
-        self.drive_automation_command(receivers, step, ProtocolOutputSequence::empty(), None)
-            .await
-            .protocol_output
+        self.drive_automation_command(
+            receivers,
+            step,
+            ProtocolOutputSequence::empty(),
+            None,
+            async |_, _| true,
+        )
+        .await
+        .protocol_output
     }
 
     async fn advance_automation_command_step(
