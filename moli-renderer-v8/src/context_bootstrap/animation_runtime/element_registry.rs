@@ -6,6 +6,102 @@ use crate::native_bridge::PageScriptHost;
 const ELEMENT_ANIMATIONS_SLOT: &str = "__moliElementAnimations";
 const ELEMENT_PENDING_ANIMATIONS_SLOT: &str = "__moliElementPendingAnimations";
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::KeyframeEffect, enumerable)]
+pub(super) struct KeyframeEffectTargetDeclaration {
+    #[webapi(accessor_property, getter = target_getter, setter = target_setter)]
+    target: (),
+}
+
+fn target_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated KeyframeEffect receiver validation");
+    if let Some(target) = get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) {
+        rv.set(target.into());
+    } else {
+        rv.set_null();
+    }
+}
+
+fn target_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated KeyframeEffect receiver validation");
+    let value = args.get(0);
+    let target = if value.is_null_or_undefined() {
+        None
+    } else {
+        match webidl::convert_with_options::<webidl::InterfaceObject>(
+            scope,
+            value,
+            webidl::Context::member("KeyframeEffect", "target"),
+            &webidl::InterfaceOptions {
+                name: web_api_interfaces::Element::NAME,
+                brand_check: web_api_interfaces::Element::is_instance,
+            },
+        ) {
+            Ok(target) => Some(target.0),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    };
+    if get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) == target {
+        return;
+    }
+
+    let animation = effect_timing::associated_animation(scope, effect);
+    let current = animation.filter(|animation| {
+        matches!(
+            animation_play_state(scope, *animation).as_str(),
+            "running" | "paused"
+        )
+    });
+    let scripted = current.filter(|animation| {
+        get_private_object(scope, *animation, CSS_ANIMATION_TARGET_SLOT).is_none()
+    });
+    let pending = animation.filter(|animation| playback::pending_task(scope, *animation).is_some());
+    if let Some(pending) = pending {
+        set_pending_membership(scope, pending, false);
+    }
+    if let Some(current) = current {
+        unregister(scope, current);
+    }
+    if let Some(scripted) = scripted
+        && animation_effect_style_property(
+            scope,
+            scripted,
+            &["backgroundImage", "background-image"],
+        )
+        .is_some()
+    {
+        clear_animation_effect_style(scope, scripted);
+    }
+    let value = target.map_or_else(|| v8::null(scope).into(), Into::into);
+    set_private_value(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT, value);
+    if let Some(current) = current {
+        register(scope, current);
+    }
+    if let Some(pending) = pending {
+        set_pending_membership(scope, pending, true);
+    }
+    if let Some(scripted) = scripted {
+        apply_animation_effect_style(scope, scripted);
+    }
+    if let Some(animation) = animation {
+        request_css_animation_sample(scope, animation);
+        playback::schedule_if_needed(scope, animation);
+    }
+}
+
 pub(crate) fn resume_pending_animations_after_adoption<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,

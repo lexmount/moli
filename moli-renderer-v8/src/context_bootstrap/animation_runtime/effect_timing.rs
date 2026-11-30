@@ -61,7 +61,7 @@ fn update_timing<'s>(
     }
 }
 
-fn associated_animation<'s>(
+pub(super) fn associated_animation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     effect: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
