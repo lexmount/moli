@@ -19,6 +19,7 @@ use anyrender::{Filter, filters::FilterEffect};
 use moli_layout::{PaintBoxShadow, PaintFilter};
 use peniko::kurbo::{Affine, Vec2};
 use peniko::{Color, Compose, Fill, Mix};
+use std::f64::consts::FRAC_1_SQRT_2;
 
 pub(super) fn paint_box_shadow(scene: &mut impl PaintScene, shadow: &PaintBoxShadow, scale: f64) {
     let Some(rect) = to_backend_rect(shadow.rect) else {
@@ -29,6 +30,9 @@ pub(super) fn paint_box_shadow(scene: &mut impl PaintScene, shadow: &PaintBoxSha
     }
     let spread = finite_nonnegative(shadow.spread_radius) as f64;
     let blur = finite_nonnegative(shadow.blur_radius) as f64;
+    // CSS sets sigma to half the blur radius. Vello CPU's analytic shadow
+    // uses erf(distance / width), so its width is sqrt(2) times sigma.
+    let blur_width = blur * FRAC_1_SQRT_2;
     let offset = Vec2::new(
         f64::from(finite_or_zero(shadow.offset.x)),
         f64::from(finite_or_zero(shadow.offset.y)),
@@ -72,7 +76,7 @@ pub(super) fn paint_box_shadow(scene: &mut impl PaintScene, shadow: &PaintBoxSha
             None,
             None,
         );
-        scene.draw_box_shadow(transform, shadow_rect, Color::WHITE, radius, blur);
+        scene.draw_box_shadow(transform, shadow_rect, Color::WHITE, radius, blur_width);
         scene.pop_layer();
         scene.pop_layer();
     } else {
@@ -85,7 +89,7 @@ pub(super) fn paint_box_shadow(scene: &mut impl PaintScene, shadow: &PaintBoxSha
             false,
         ));
         scene.push_clip_layer(device_transform(shadow.transform, scale), &clip);
-        scene.draw_box_shadow(transform, shadow_rect, color, radius, blur);
+        scene.draw_box_shadow(transform, shadow_rect, color, radius, blur_width);
         scene.pop_layer();
     }
 }
