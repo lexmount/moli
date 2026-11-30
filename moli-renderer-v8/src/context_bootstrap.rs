@@ -3,8 +3,9 @@ pub(crate) mod abort_signal_events;
 mod animation_runtime;
 pub(crate) use animation_runtime::{
     animation_start_time, clear_css_animation_seek_time, construct_css_animation_event,
-    css_animation_cancel_time, css_animation_clock_is_running, css_animation_timing, css_timing,
-    read_animation_current_time, synchronize_css_animations,
+    css_animation_cancel_time, css_animation_clock_is_running, css_animation_sample_at_frame,
+    css_animation_timing, css_timing, read_animation_current_time, request_css_animation_sample,
+    synchronize_css_animations,
 };
 mod assets;
 mod bar_prop;

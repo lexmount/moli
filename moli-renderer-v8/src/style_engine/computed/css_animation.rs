@@ -1,7 +1,9 @@
+use std::collections::{HashMap, HashSet};
+
 use moli_selector::StyloElement;
 use style::{
-    animation::ElementAnimationSet,
-    context::{CascadeInputs, StyleContext},
+    animation::{Animation, AnimationState, ElementAnimationSet, KeyframesIterationState},
+    context::{CascadeInputs, SharedStyleContext, StyleContext},
     dom::{TElement, TNode},
     properties::{
         ComputedValues, LonghandId, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
@@ -14,13 +16,17 @@ use style::{
     stylist::RuleInclusion,
     values::{
         computed::{self, ToComputedValue},
-        specified::TextSizeAdjust,
+        specified::{
+            TextSizeAdjust,
+            animation::{AnimationDirection, AnimationName},
+        },
     },
 };
 use style_traits::ToCss;
 
 use super::{
-    DomHandle, DomHost, MoliStyleEngine, StyloComputedStyleSnapshot, with_resolution_context,
+    CssAnimationSample, DomHandle, DomHost, MoliStyleEngine, StyloComputedStyleSnapshot,
+    with_resolution_context,
 };
 
 impl MoliStyleEngine {
@@ -32,6 +38,7 @@ impl MoliStyleEngine {
         handle: DomHandle,
         style: &StyloComputedStyleSnapshot,
         property: &str,
+        samples: &[CssAnimationSample],
     ) -> Option<String> {
         let base = &style.primary;
         let ui = base.get_ui();
@@ -44,28 +51,26 @@ impl MoliStyleEngine {
             PropertyId::Custom(name) => PropertyDeclarationId::Custom(name),
         }
         .to_physical(base.writing_mode);
-        if !declaration.is_animatable() {
-            return None;
-        }
-
         let world = self.active_owner_document_world(host, handle)?;
         self.dom_adapter.with_bound_host(host, |adapter| {
             let element = adapter.element(host, handle)?;
             with_resolution_context(&world, adapter, |mut resolution| {
                 let stylist = resolution.stylist();
-                let animates_property = ui.animation_name_iter().any(|name| {
+                let mut animates_property = false;
+                let mut animates_custom_property = false;
+                for name in ui.animation_name_iter() {
                     let Some(keyframes) = name
                         .as_atom()
                         .and_then(|name| stylist.lookup_keyframes(name, element))
                     else {
-                        return false;
+                        continue;
                     };
-                    keyframes
-                        .properties_changed
-                        .iter()
-                        .any(|id| id.to_physical(base.writing_mode) == declaration)
-                });
-                if !animates_property {
+                    for id in keyframes.properties_changed.iter() {
+                        animates_property |= id.to_physical(base.writing_mode) == declaration;
+                        animates_custom_property |= matches!(id, PropertyDeclarationId::Custom(_));
+                    }
+                }
+                if !animates_property && !animates_custom_property {
                     return None;
                 }
                 let is_text_size_adjust =
@@ -80,18 +85,24 @@ impl MoliStyleEngine {
                         RuleInclusion::All,
                         PseudoElementResolution::IfApplicable,
                     );
-                    let mut animations = ElementAnimationSet::default();
-                    animations.update_animations_for_new_style(
-                        element,
-                        shared,
-                        base,
-                        &mut resolver,
-                    );
-                    let sampled = animations
-                        .get_value_map_for_active_animations(shared.current_time_for_animations)?;
-                    if !sampled.contains_key(&declaration) {
+                    let mut animations = style_animations(element, shared, base, &mut resolver);
+                    if animations.animations.is_empty() {
                         return None;
                     }
+                    apply_sample_times(&mut animations, samples);
+                    let sampled = animations.get_value_map_for_active_animations(0.0);
+                    let Some(sampled) = sampled.filter(|values| {
+                        values.contains_key(&declaration)
+                            || values.keys().any(|id| {
+                                matches!(id.as_borrowed(), PropertyDeclarationId::Custom(_))
+                            })
+                    }) else {
+                        return if animates_property {
+                            style.resolved_property_value(property)
+                        } else {
+                            None
+                        };
+                    };
 
                     let block = PropertyDeclarationBlock::from_animation_value_map(&sampled);
                     let block = ServoArc::new(adapter.shared_lock().wrap(block));
@@ -118,6 +129,98 @@ impl MoliStyleEngine {
             })
         })
     }
+}
+
+fn style_animations<'dom>(
+    element: StyloElement<'dom>,
+    context: &SharedStyleContext,
+    base: &ServoArc<ComputedValues>,
+    resolver: &mut StyleResolverForElement<StyloElement<'dom>>,
+) -> ElementAnimationSet {
+    let ui = base.get_ui();
+    let mut names = HashSet::new();
+    let has_duplicate_names = ui
+        .animation_name_iter()
+        .filter_map(|name| name.as_atom().cloned())
+        .any(|name| !names.insert(name));
+    let mut animations = ElementAnimationSet::default();
+    if !has_duplicate_names {
+        animations.update_animations_for_new_style(element, context, base, resolver);
+        return animations;
+    }
+
+    // Stylo's mutable animation set matches existing effects by name.
+    // Build each duplicate separately and retain its original list index so
+    // the other animation longhands still cycle against the right entry.
+    let names = ui.clone_animation_name();
+    for (index, name) in names.0.iter().enumerate() {
+        if name.as_atom().is_none() {
+            continue;
+        }
+        let mut selected_names = names.clone();
+        for (slot, name) in selected_names.0.iter_mut().enumerate() {
+            if slot != index {
+                *name = AnimationName::none();
+            }
+        }
+        let mut style = base.clone();
+        ServoArc::make_mut(&mut style)
+            .mutate_ui()
+            .set_animation_name(selected_names);
+        let mut effect = ElementAnimationSet::default();
+        effect.update_animations_for_new_style(element, context, &style, resolver);
+        animations.animations.append(&mut effect.animations);
+    }
+    animations
+}
+
+fn apply_sample_times(animations: &mut ElementAnimationSet, samples: &[CssAnimationSample]) {
+    let mut times = HashMap::<&str, Vec<Option<f64>>>::new();
+    for sample in samples {
+        times
+            .entry(&sample.name)
+            .or_default()
+            .push(sample.current_time);
+    }
+    for animation in animations.animations.iter_mut().rev() {
+        // CSS preserves the last matching animation first when names repeat.
+        let time = times
+            .get_mut::<str>(animation.name.as_ref())
+            .and_then(Vec::pop)
+            .unwrap_or(Some(0.0));
+        match time {
+            Some(time) => apply_sample_time(animation, time),
+            None => animation.state = AnimationState::Canceled,
+        }
+    }
+}
+
+fn apply_sample_time(animation: &mut Animation, time: f64) {
+    let progress = (time - animation.delay) / animation.duration;
+    let iteration = progress.floor().max(0.0);
+    let iteration = match animation.iteration_state {
+        KeyframesIterationState::Finite(_, count) => {
+            let iteration = iteration.min((count.ceil() - 1.0).max(0.0));
+            animation.iteration_state = KeyframesIterationState::Finite(iteration, count);
+            iteration
+        }
+        KeyframesIterationState::Infinite(_) => {
+            animation.iteration_state = KeyframesIterationState::Infinite(iteration);
+            iteration
+        }
+    };
+    let odd_iteration = iteration % 2.0 == 1.0;
+    animation.current_direction = match animation.direction {
+        AnimationDirection::Normal => AnimationDirection::Normal,
+        AnimationDirection::Reverse => AnimationDirection::Reverse,
+        AnimationDirection::Alternate if odd_iteration => AnimationDirection::Reverse,
+        AnimationDirection::Alternate => AnimationDirection::Normal,
+        AnimationDirection::AlternateReverse if odd_iteration => AnimationDirection::Normal,
+        AnimationDirection::AlternateReverse => AnimationDirection::Reverse,
+    };
+    // Each reconstructed effect is sampled at its own local time. Stylo's
+    // progress state keeps that position independent of its construction time.
+    animation.state = AnimationState::Paused(progress - iteration);
 }
 
 fn computed_text_size_adjust<'dom>(

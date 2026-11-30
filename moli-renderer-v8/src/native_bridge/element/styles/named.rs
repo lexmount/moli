@@ -62,7 +62,7 @@ pub(super) fn style_named_getter<'s>(
     let Some(value) = live_style_named_property_value_for_handle(
         scope,
         args.holder(),
-        runtime,
+        runtime_ptr,
         handle,
         mode,
         &raw_key,
@@ -85,12 +85,11 @@ pub(crate) fn live_style_named_property_value<'s>(
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
         return None;
     };
-    let runtime = unsafe { &*runtime_ptr };
     let forces_empty = style_object_forces_empty_computed(scope, style, mode);
     live_style_named_property_value_for_handle(
         scope,
         style,
-        runtime,
+        runtime_ptr,
         handle,
         mode,
         raw_key,
@@ -101,7 +100,7 @@ pub(crate) fn live_style_named_property_value<'s>(
 fn live_style_named_property_value_for_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    runtime: &crate::native_bridge::PageScriptHost,
+    runtime_ptr: *mut crate::native_bridge::PageScriptHost,
     handle: crate::document_runtime::DomHandle,
     mode: StyleMode,
     raw_key: &str,
@@ -113,8 +112,9 @@ fn live_style_named_property_value_for_handle<'s>(
     if forces_empty {
         return resolve_known_style_property_name(raw_key).map(|_| String::new());
     }
+    let runtime = unsafe { &*runtime_ptr };
     let property = resolve_style_property_name(runtime, handle, mode, raw_key)?;
-    read_live_style_property(scope, style, runtime, handle, mode, &property)
+    read_live_style_property(scope, style, runtime_ptr, handle, mode, &property)
 }
 
 pub(super) fn style_named_query<'s>(

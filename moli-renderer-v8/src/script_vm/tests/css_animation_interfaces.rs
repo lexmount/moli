@@ -296,3 +296,43 @@ async fn css_animation_interfaces_seek_dispatches_phase_boundaries() {
         r#"[["animationstart",0,true,true],["animationiteration",2,true,true],["animationend",2.5,true,true],["animationstart",2.5,true,true],["animationend",0,true,true]]"#
     );
 }
+#[test]
+fn css_animation_interfaces_sample_live_css_variables_after_a_seek() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-animation.test/",
+        r#"<!doctype html><style>
+            @keyframes accent {
+                from { --tone: blue; }
+                to { --tone: green; }
+            }
+            #item {
+                --tone: red;
+                color: var(--tone);
+                animation: accent 1s linear both paused, accent 2s linear both paused;
+            }
+        </style><div id="item"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const item = document.getElementById('item');
+            const [first, second] = item.getAnimations();
+            const style = getComputedStyle(item);
+            const sample = () => [style.getPropertyValue('--tone').trim(), style.color].join(' ');
+            first.currentTime = 750;
+            second.currentTime = 0;
+            const top = sample();
+            second.cancel();
+            const below = sample();
+            first.currentTime = 0;
+            return [top, below, sample()].join('|');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "blue rgb(0, 0, 255)|green rgb(0, 128, 0)|blue rgb(0, 0, 255)"
+    );
+}

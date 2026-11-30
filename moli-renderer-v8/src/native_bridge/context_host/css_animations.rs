@@ -4,12 +4,14 @@ use super::rendering_updates::PendingRenderingUpdatePayload;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::context_bootstrap::{
     animation_start_time, clear_css_animation_seek_time, construct_css_animation_event,
-    css_animation_cancel_time, css_animation_clock_is_running, css_animation_timing,
+    css_animation_cancel_time, css_animation_clock_is_running, css_animation_sample_at_frame,
+    css_animation_timing,
     css_timing::{AnimationEvent, Phase},
     read_animation_current_time, synchronize_css_animations,
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::page_task_queue::RendererPageRenderingUpdateTaskKind;
+use crate::style_engine::CssAnimationSample;
 use moli_webapi::animation::animation_creation_order;
 
 #[derive(Default)]
@@ -21,6 +23,12 @@ pub(super) struct CssAnimationEvents {
 struct DocumentAnimations {
     styles: Option<StyleStamp>,
     animations: Vec<ObservedAnimation>,
+    samples: HashMap<DomHandle, ElementAnimationSamples>,
+}
+
+struct ElementAnimationSamples {
+    styles: StyleStamp,
+    animations: Vec<CssAnimationSample>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -33,6 +41,8 @@ struct StyleStamp {
 struct ObservedAnimation {
     target: DomHandle,
     animation: v8::Global<v8::Object>,
+    animation_order: u64,
+    position: usize,
     phase: Phase,
     current_time: f64,
 }
@@ -86,6 +96,72 @@ impl PageScriptHost {
         if let Some(target) = self.window_document_task_target_for_node(scope, handle) {
             self.queue_css_animation_events(target);
         }
+    }
+
+    pub(crate) fn record_css_animation_samples_for_node(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+        samples: Vec<CssAnimationSample>,
+    ) {
+        let Some(target) = self.window_document_task_target_for_node(scope, handle) else {
+            return;
+        };
+        let Some(document) =
+            self.window_document_handle_for_dispatch_scope(target.dispatch_scope())
+        else {
+            return;
+        };
+        let styles = self.css_animation_style_stamp(document);
+        let state = self
+            .css_animation_events
+            .documents
+            .entry(target)
+            .or_default();
+        for observed in state
+            .animations
+            .iter_mut()
+            .filter(|animation| animation.target == handle)
+        {
+            if let Some(position) = samples
+                .iter()
+                .position(|sample| sample.animation_order == observed.animation_order)
+            {
+                observed.position = position;
+            }
+        }
+        state.samples.insert(
+            handle,
+            ElementAnimationSamples {
+                styles,
+                animations: samples,
+            },
+        );
+        self.queue_css_animation_events(target);
+    }
+
+    pub(crate) fn css_animation_samples_for_node(
+        &self,
+        handle: DomHandle,
+    ) -> &[CssAnimationSample] {
+        self.css_animation_sample_entry(handle)
+            .map_or(&[], |samples| &samples.animations)
+    }
+
+    pub(crate) fn css_animation_samples_are_current(&self, handle: DomHandle) -> bool {
+        let Some(samples) = self.css_animation_sample_entry(handle) else {
+            return false;
+        };
+        self.dom_host()
+            .owner_document_handle(handle)
+            .is_some_and(|document| samples.styles == self.css_animation_style_stamp(document))
+    }
+
+    fn css_animation_sample_entry(&self, handle: DomHandle) -> Option<&ElementAnimationSamples> {
+        self.owner_dispatch_scope_for_node(handle)
+            .and_then(|scope| self.current_window_document_task_target_for_dispatch_scope(scope))
+            .and_then(|target| self.css_animation_events.documents.get(&target))
+            .and_then(|document| document.samples.get(&handle))
     }
 
     fn queue_css_animation_events(&mut self, target: WindowDocumentTaskTarget) {
@@ -161,12 +237,26 @@ impl PageScriptHost {
             self.refresh_css_animation_targets(scope, document, &mut state, &mut pending);
         }
         let mut needs_frame = false;
+        state.samples.clear();
+        let styles = self.css_animation_style_stamp(document);
         for observed in &mut state.animations {
             let animation = v8::Local::new(scope, &observed.animation);
             let Some(timing) = css_animation_timing(scope, animation) else {
                 continue;
             };
-            let current_time = read_animation_current_time(scope, animation).map(|ms| ms / 1000.0);
+            let Some(sample) = css_animation_sample_at_frame(scope, animation) else {
+                continue;
+            };
+            let current_time = sample.current_time;
+            state
+                .samples
+                .entry(observed.target)
+                .or_insert_with(|| ElementAnimationSamples {
+                    styles,
+                    animations: Vec::new(),
+                })
+                .animations
+                .push(sample);
             let phase = current_time.map_or(Phase::Idle, |time| timing.phase(time));
             let elapsed = current_time
                 .or_else(|| css_animation_cancel_time(scope, animation).map(|ms| ms / 1000.0))
@@ -240,11 +330,16 @@ impl PageScriptHost {
         pending: &mut Vec<PendingEvent<'s>>,
     ) {
         let targets = crate::native_bridge::element::animation_targets_in_document(self, document);
+        let mut target_positions = HashMap::new();
         let mut previous = std::mem::take(&mut state.animations)
             .into_iter()
-            .map(|record| {
-                let object = v8::Local::new(scope, &record.animation);
-                (animation_creation_order(scope, object), record)
+            .enumerate()
+            .map(|(position, record)| {
+                let target_position = *target_positions.entry(record.target).or_insert(position);
+                (
+                    record.animation_order,
+                    ((target_position, record.position), record),
+                )
             })
             .collect::<HashMap<_, _>>();
         let mut retained_targets = HashSet::new();
@@ -257,24 +352,28 @@ impl PageScriptHost {
                 continue;
             };
             retained_targets.insert(handle);
-            for animation in synchronize_css_animations(scope, wrapper, &metadata) {
+            for (position, animation) in synchronize_css_animations(scope, wrapper, &metadata)
+                .into_iter()
+                .enumerate()
+            {
                 let order = animation_creation_order(scope, animation);
-                state
-                    .animations
-                    .push(
-                        previous
-                            .remove(&order)
-                            .unwrap_or_else(|| ObservedAnimation {
-                                target: handle,
-                                animation: v8::Global::new(scope, animation),
-                                phase: Phase::Idle,
-                                current_time: 0.0,
-                            }),
-                    );
+                let mut observed = previous
+                    .remove(&order)
+                    .map(|(_, record)| record)
+                    .unwrap_or_else(|| ObservedAnimation {
+                        target: handle,
+                        animation: v8::Global::new(scope, animation),
+                        animation_order: order,
+                        position,
+                        phase: Phase::Idle,
+                        current_time: 0.0,
+                    });
+                observed.position = position;
+                state.animations.push(observed);
             }
         }
-        let mut removed = previous.into_iter().collect::<Vec<_>>();
-        removed.sort_unstable_by_key(|(order, _)| *order);
+        let mut removed = previous.into_values().collect::<Vec<_>>();
+        removed.sort_unstable_by_key(|(position, _)| *position);
         let mut reset_targets = HashSet::new();
         for (_, observed) in removed {
             let animation = v8::Local::new(scope, &observed.animation);
