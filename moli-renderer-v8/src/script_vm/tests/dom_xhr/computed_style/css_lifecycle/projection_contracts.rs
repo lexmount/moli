@@ -469,6 +469,85 @@ fn animated_length_and_font_size_cycles_use_their_unset_values() {
 }
 
 #[test]
+fn child_transitions_compare_inherited_animations_and_parent_after_change_style() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @keyframes hold {from,to {font-size:20px}}
+              #animated {font-size:10px;animation:hold 1s linear both paused}
+              #inherited {transition:font-size 1s linear}
+              #changing {font-size:10px;transition:font-size 1s linear}
+              #explicit {font-size:40px;transition:font-size 1s linear}
+            </style><div id=animated><div id=inherited>x</div></div>
+            <div id=changing><div id=explicit>x</div></div>"#,
+            r#"
+            const font = element => getComputedStyle(element).fontSize;
+            const holdHalfway = element => {
+                const effect = element.getAnimations().find(a => a.transitionProperty === 'font-size');
+                effect.pause();
+                effect.currentTime = 500;
+                return font(element);
+            };
+            const inheritedStart = font(inherited);
+            inherited.style.fontSize = '40px';
+            const inheritedMiddle = holdHalfway(inherited);
+
+            font(changing);
+            font(explicit);
+            changing.style.fontSize = '30px';
+            const parentMiddle = holdHalfway(changing);
+            explicit.style.fontSize = 'inherit';
+            const childMiddle = holdHalfway(explicit);
+            JSON.stringify([inheritedStart, inheritedMiddle, parentMiddle, childMiddle]);
+            "#,
+        ),
+        r#"["20px","30px","20px","35px"]"#,
+    );
+}
+
+#[test]
+fn sampled_position_is_adjusted_from_the_authored_display() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><span id=flow>x</span><span id=positioned style="position:absolute">y</span>"#,
+            r#"
+            const result = [];
+            for (const [element, position] of [[flow, 'absolute'], [positioned, 'static']]) {
+                const before = getComputedStyle(element).display;
+                const a = element.animate({ position: [position, position] }, {duration: 1000, fill: 'both'});
+                a.pause();
+                a.currentTime = 500;
+                const style = getComputedStyle(element);
+                result.push([before, style.position, style.display]);
+            }
+            JSON.stringify(result);
+            "#,
+        ),
+        r#"[["inline","absolute","block"],["block","static","inline"]]"#,
+    );
+}
+
+#[test]
+fn sampled_color_scheme_resolves_color_endpoints_before_interpolation() {
+    assert_eq!(
+        sample(
+            "<!doctype html><div id=box style='color-scheme:light'></div>",
+            r#"
+            const a = box.animate({
+                colorScheme: ['dark', 'dark'],
+                backgroundColor: ['light-dark(red, blue)', 'light-dark(red, blue)'],
+            }, {duration: 1000, fill: 'both'});
+            a.pause();
+            a.currentTime = 500;
+            const style = getComputedStyle(box);
+            JSON.stringify([style.colorScheme, style.backgroundColor]);
+            "#,
+        ),
+        r#"["dark","rgb(0, 0, 255)"]"#,
+    );
+}
+
+#[test]
 fn property_order_true() {
     assert_eq!(
         sample(

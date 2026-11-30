@@ -21,10 +21,11 @@ use style::{
     },
     dom::{AttributeTracker, DummyElementContext, ElementContext, TElement, TNode},
     properties::{
-        CASCADE_PROPERTY, CSSWideKeyword, ComputedValues, CustomDeclaration,
-        CustomDeclarationValue, Importance, LonghandIdSet, OwnedPropertyDeclarationId,
-        PrioritaryPropertyId, PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId,
-        StyleBuilder, animated_properties::AnimationValue, cascade::FirstLineReparenting,
+        CSSWideKeyword, ComputedValues, CustomDeclaration, CustomDeclarationValue, Importance,
+        LonghandIdSet, OwnedPropertyDeclarationId, PrioritaryPropertyId, PropertyDeclaration,
+        PropertyDeclarationBlock, PropertyDeclarationId, StyleBuilder,
+        animated_properties::AnimationValue,
+        cascade::{FirstLineReparenting, apply_animation_declaration},
     },
     properties_and_values::value::{AllowComputationallyDependent, SpecifiedValue},
     rule_cache::RuleCacheConditions,
@@ -245,13 +246,7 @@ impl AnimationProjection {
                     properties.remove(registration, &custom.name);
                 }
             }
-            _ => {
-                if let PropertyDeclarationId::Longhand(id) = declaration.id() {
-                    self.recascade |= PrioritaryPropertyId::from_longhand(id).is_some();
-                    // SAFETY: id() selects this resolved declaration's exact variant.
-                    unsafe { CASCADE_PROPERTY[id as usize](&declaration, context) };
-                }
-            }
+            _ => self.recascade |= apply_animation_declaration(&declaration, context),
         }
         let block = if kind == AnimationKind::CssTransition {
             &mut self.transitions
@@ -485,11 +480,8 @@ impl MoliStyleEngine {
                 if !projection.recascade {
                     return context.builder.build();
                 }
-                // Sampling font/zoom/writing-mode or a custom property changes
-                // other specified values on this element. Feed the sampled
-                // declarations back into Stylo's dependency-ordered cascade;
-                // mutating the derived struct alone leaves e.g. width:2em at
-                // the unanimated font size. Keep the canonical rule node intact.
+                // Recompute dependent values and repeat style adjustment from
+                // the authored declarations. Keep the canonical rule node intact.
                 drop(context);
                 let guard = adapter.shared_lock().read();
                 let guards = StylesheetGuards::same(&guard);

@@ -8,6 +8,7 @@ use crate::animation_model::{
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::native_bridge::context_host::RunningTransition;
 use crate::native_bridge::{PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
+use crate::style_engine::StyloComputedStyleSnapshot;
 
 use super::ComputedStyleRead;
 use super::events::dispatch_public_event;
@@ -432,6 +433,65 @@ fn capture_transition_animation_snapshot(
     TransitionAnimationSnapshot {
         values: sample_effect_values(runtime, &effects, now),
     }
+}
+
+#[derive(Clone, Copy)]
+enum TransitionStyle {
+    Before,
+    After,
+}
+
+fn transition_parent_sample(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    owner: WindowDocumentOwner,
+    now: Instant,
+    phase: TransitionStyle,
+) -> Option<style::servo_arc::Arc<style::properties::ComputedValues>> {
+    if !runtime.animation_transition_state().has_effects() {
+        return None;
+    }
+    let document = runtime.dom_host().owner_document_handle(handle)?;
+    let mut ancestors = Vec::new();
+    let mut current = handle;
+    while let Some((parent, base)) = runtime.animation_parent_style(current) {
+        ancestors.push((parent, base));
+        current = parent;
+    }
+    let mut sampled = None;
+    for (parent, base) in ancestors.into_iter().rev() {
+        let mut effects = effects_for_element(runtime, parent);
+        if matches!(phase, TransitionStyle::After) {
+            effects
+                .retain(|effect| effect.borrow().composite_kind() != AnimationKind::CssTransition);
+        }
+        let values = sample_effect_values(runtime, &effects, now);
+        if values.is_empty() && sampled.is_none() {
+            continue;
+        }
+        let base = if matches!(phase, TransitionStyle::Before) {
+            runtime
+                .animation_transition_state()
+                .document(owner)
+                .and_then(|state| {
+                    state
+                        .before_styles
+                        .get(&parent)
+                        .map(StyloComputedStyleSnapshot::computed_values)
+                })
+                .unwrap_or(base)
+        } else {
+            base
+        };
+        sampled = Some(runtime.project_animation_values_with_parent(
+            document,
+            parent,
+            &base,
+            &values,
+            sampled.as_ref(),
+        ));
+    }
+    sampled
 }
 
 fn sample_effect_values(
@@ -1295,10 +1355,19 @@ fn scan_element_transitions(
     // Keep the canonical baselines for declaration invalidation, not as the
     // visual endpoints of an effect covered by CSS/WAAPI animation.
     let before_style = before_style.map(|before| {
-        style.project_animation_samples_from(&before.computed_values(), &before_samples.values)
+        let parent = transition_parent_sample(runtime, handle, owner, now, TransitionStyle::Before);
+        style.project_animation_samples_from(
+            &before.computed_values(),
+            &before_samples.values,
+            parent.as_ref(),
+        )
     });
-    let current_style =
-        style.project_animation_samples_from(&canonical.computed_values(), &before_samples.values);
+    let parent = transition_parent_sample(runtime, handle, owner, now, TransitionStyle::After);
+    let current_style = style.project_animation_samples_from(
+        &canonical.computed_values(),
+        &before_samples.values,
+        parent.as_ref(),
+    );
     let current_values = current_style.computed_values();
     // Finish style reads before borrowing state; even a lazy fallback may make
     // another ordinary style observation and establish its initial baseline.
