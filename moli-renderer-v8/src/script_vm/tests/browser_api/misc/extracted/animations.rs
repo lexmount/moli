@@ -44,6 +44,32 @@ fn animation_accessors_reject_incompatible_receivers() {
     );
 }
 
+#[test]
+fn element_animate_uses_the_inert_owner_documents_timeline() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-detached-timeline.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const inert = new DOMParser().parseFromString('<div></div>', 'text/html');
+            const target = inert.querySelector('div');
+            const animation = target.animate(null);
+            JSON.stringify([
+                target.ownerDocument === inert,
+                inert.defaultView === null,
+                animation.timeline === inert.timeline,
+                animation.timeline instanceof DocumentTimeline,
+                animation.timeline.currentTime,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true,true,null]",
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn element_animation_dispatches_finish_to_event_target_listeners() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
